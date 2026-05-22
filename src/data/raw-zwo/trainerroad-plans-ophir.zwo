@@ -1,0 +1,14 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>1 hour split into 5x10 minute intervals alternating between 55 and 72% FTP with a 5 minute warmup and 5 minute cooldown.</description>
+    <name>Ophir</name>
+    <workout>
+        <Warmup Duration="300.0" PowerLow="0.420" PowerHigh="0.550"/>
+        <SteadyState Duration="600.0" PowerLow="0.720" PowerHigh="0.720"/>
+        <SteadyState Duration="600.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="600.0" PowerLow="0.720" PowerHigh="0.720"/>
+        <SteadyState Duration="600.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="600.0" PowerLow="0.720" PowerHigh="0.720"/>
+        <Cooldown Duration="300.0" PowerLow="0.550" PowerHigh="0.420"/>
+    </workout>
+</workout_file>

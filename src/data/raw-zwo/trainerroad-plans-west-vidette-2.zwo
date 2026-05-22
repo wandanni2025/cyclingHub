@@ -1,0 +1,19 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>West Vidette -2 is 30 minutes of aerobic Endurance riding ranging from 50-60% FTP.</description>
+    <name>West Vidette -2</name>
+    <workout>
+        <SteadyState Duration="180.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="180.0" PowerLow="0.530" PowerHigh="0.530"/>
+        <SteadyState Duration="120.0" PowerLow="0.560" PowerHigh="0.560"/>
+        <SteadyState Duration="180.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="180.0" PowerLow="0.570" PowerHigh="0.570"/>
+        <SteadyState Duration="180.0" PowerLow="0.590" PowerHigh="0.590"/>
+        <SteadyState Duration="120.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="60.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="180.0" PowerLow="0.580" PowerHigh="0.580"/>
+        <SteadyState Duration="60.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="180.0" PowerLow="0.560" PowerHigh="0.560"/>
+        <Cooldown Duration="180.0" PowerLow="0.560" PowerHigh="0.400"/>
+    </workout>
+</workout_file>

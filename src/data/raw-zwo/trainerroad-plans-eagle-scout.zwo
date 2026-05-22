@@ -1,0 +1,296 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Eagle Scout consists of 3x12-minute descending intervals or "strip sets" where each interval is broken into 2 minutes climbing out-of-the-saddle at 107% FTP, 4 minutes of threshold work right at 100% FTP and finally 6 minutes of Sweet Spot work at 93% FTP spent riding aerodynamically.Recoveries between intervals are each 4 minutes long.</description>
+    <name>Eagle Scout</name>
+    <workout>
+        <SteadyState Duration="120.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Welcome to Eagle Scout" timeoffset="10"/>
+            <textevent message="Coach here, ready to guide you through a few rounds..." timeoffset="17"/>
+            <textevent message="of intervals I call 'strip sets'" timeoffset="23"/>
+            <textevent message="More on this later" timeoffset="29"/>
+            <textevent message="For now..." timeoffset="34"/>
+            <textevent message="try to keep your spin fairly quick for a couple minutes" timeoffset="37"/>
+            <textevent message="90-95rpm is a good place to start..." timeoffset="44"/>
+            <textevent message="assuming that's comfortably quick for you..." timeoffset="49"/>
+            <textevent message="'comfortably' being the operative term" timeoffset="54"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.700" PowerHigh="0.700">
+            <textevent message="Just a little quicker with your spin..." timeoffset="0"/>
+            <textevent message="as long as your able to do it with plenty of control..." timeoffset="6"/>
+            <textevent message="meaning no bouncing in the saddle..." timeoffset="12"/>
+            <textevent message="and Power steadily on Target" timeoffset="17"/>
+        </SteadyState>
+        <SteadyState Duration="60.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="Pick things up a bit, try for 100+rpm" timeoffset="0"/>
+            <textevent message="If this causes you to bounce around at all..." timeoffset="7"/>
+            <textevent message="try relaxing your feet, ankles, calf muscles..." timeoffset="13"/>
+            <textevent message="or simply slow your spin a little bit" timeoffset="19"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Good, back to 90-95rpm" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="60.0" PowerLow="1.050" PowerHigh="1.050">
+            <textevent message="Again, somewhere above 100rpm..." timeoffset="0"/>
+            <textevent message="but no bouncing" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Nice, ease your leg speed back down" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="60.0" PowerLow="1.100" PowerHigh="1.100">
+            <textevent message="Last time, pick it up to 100+rpm" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Annnnnd slow things back down..." timeoffset="0"/>
+            <textevent message="but try to hold 90rpm or a bit higher" timeoffset="6"/>
+            <textevent message="Today's workout is a mix of riding positions..." timeoffset="30"/>
+            <textevent message="and a handful of drills..." timeoffset="36"/>
+            <textevent message="with some of the work performed nicely above FTP..." timeoffset="40"/>
+            <textevent message="some right at FTP..." timeoffset="46"/>
+            <textevent message="and some just a bit below FTP" timeoffset="50"/>
+            <textevent message="Each interval includes some optional out-of-the-saddle work..." timeoffset="56"/>
+            <textevent message="some seated work with additional drills..." timeoffset="62"/>
+            <textevent message="and some aero-position riding" timeoffset="67"/>
+            <textevent message="In a minute..." timeoffset="180"/>
+            <textevent message="you'll either continue your warm up in the saddle..." timeoffset="184"/>
+            <textevent message="or you'll rise for the initial supra-threshold effort" timeoffset="190"/>
+            <textevent message="If you plan to stand, keep a couple things in mind..." timeoffset="197"/>
+            <textevent message="First, try not to lunge forward..." timeoffset="203"/>
+            <textevent message="as that can foster the habit of throwing your bike backward" timeoffset="208"/>
+            <textevent message="Instead, rise with control..." timeoffset="215"/>
+            <textevent message="and quickly raise then stabilize your power" timeoffset="220"/>
+            <textevent message="Second..." timeoffset="226"/>
+            <textevent message="only remain standing if you feel you're doing it well" timeoffset="229"/>
+            <textevent message="Get ready!" timeoffset="236"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Seated, nice and quick..." timeoffset="0"/>
+            <textevent message="or standing, just not as quick" timeoffset="5"/>
+            <textevent message="In either case, pretty quick yet highly controlled" timeoffset="11"/>
+            <textevent message="If you're standing, try to keep your weight on your feet" timeoffset="18"/>
+            <textevent message="Heavy hands often mean you're working against yourself..." timeoffset="25"/>
+            <textevent message="by effectively 'pulling' power out of your pedal stroke" timeoffset="31"/>
+            <textevent message="So keep your feet weighted, hands light" timeoffset="38"/>
+            <textevent message="Fluidity when standing comes with practice..." timeoffset="44"/>
+            <textevent message="MUCH practice..." timeoffset="49"/>
+            <textevent message="so don't sweat it if you aren't particularly fluid yet" timeoffset="53"/>
+            <textevent message="One minute to go, hang in there" timeoffset="60"/>
+            <textevent message="If you're still standing..." timeoffset="86"/>
+            <textevent message="you'll sit softly in about 30 seconds" timeoffset="91"/>
+            <textevent message="And if you're seated..." timeoffset="97"/>
+            <textevent message="you get to slow your spin a little" timeoffset="102"/>
+            <textevent message="Get ready for a change..." timeoffset="108"/>
+            <textevent message="and try to make it as seamless as you can" timeoffset="113"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="In the saddle, spin above 90rpm" timeoffset="0"/>
+            <textevent message="Try to slow your breathing a bit..." timeoffset="7"/>
+            <textevent message="and clear any muscle heaviness by breathing fully" timeoffset="13"/>
+            <textevent message="Try shifting some of your attention..." timeoffset="30"/>
+            <textevent message="to the top of your pedal stroke..." timeoffset="36"/>
+            <textevent message="by actively but lightly kicking your toes forward" timeoffset="41"/>
+            <textevent message="Each time you hit 10 o'clock..." timeoffset="48"/>
+            <textevent message="lightly kick toward 2 o'clock" timeoffset="53"/>
+            <textevent message="30 more seconds..." timeoffset="60"/>
+            <textevent message="of lightly kicking over the top" timeoffset="64"/>
+            <textevent message="Time to switch your emphasis..." timeoffset="90"/>
+            <textevent message="to pulling across the bottom" timeoffset="95"/>
+            <textevent message="So now, when you hit 4 o'clock..." timeoffset="101"/>
+            <textevent message="lightly pull toward 8 o'clock" timeoffset="106"/>
+            <textevent message="Actively yet lightly drag your foot backward..." timeoffset="110"/>
+            <textevent message="and feel your hamstrings working..." timeoffset="118"/>
+            <textevent message="calf muscles too" timeoffset="123"/>
+            <textevent message="Time to switch your focus once again..." timeoffset="150"/>
+            <textevent message="by lightly lifting your knees" timeoffset="155"/>
+            <textevent message="Each time you hit 8 o'clock, lift each knee lightly" timeoffset="161"/>
+            <textevent message="This is similar to the motion of juggling a soccer ball..." timeoffset="168"/>
+            <textevent message="a little quicker perhaps..." timeoffset="174"/>
+            <textevent message="but not much harder" timeoffset="178"/>
+            <textevent message="Time to put it all together for this last 30 seconds" timeoffset="210"/>
+            <textevent message="Kick, pull, lift..." timeoffset="216"/>
+            <textevent message="Kick..." timeoffset="221"/>
+            <textevent message="Pull..." timeoffset="224"/>
+            <textevent message="Lift" timeoffset="227"/>
+        </SteadyState>
+        <SteadyState Duration="360.0" PowerLow="0.930" PowerHigh="0.930">
+            <textevent message="Keep that same quick spin..." timeoffset="0"/>
+            <textevent message="and pedal more naturally, no particular focus" timeoffset="5"/>
+            <textevent message="When you feel ready..." timeoffset="12"/>
+            <textevent message="settle into a more aerodynamic position" timeoffset="16"/>
+            <textevent message="Maybe you grab your drops..." timeoffset="22"/>
+            <textevent message="maybe you settle into aero bars..." timeoffset="27"/>
+            <textevent message="it might be as simple as softening your elbows a bit" timeoffset="32"/>
+            <textevent message="In any case..." timeoffset="39"/>
+            <textevent message="spend as much of this last stretch riding lower" timeoffset="43"/>
+            <textevent message="Come out of position as often as you need to..." timeoffset="50"/>
+            <textevent message="but don't let your changes in position affect your power" timeoffset="57"/>
+            <textevent message="Keep your watts as smooth as you can..." timeoffset="80"/>
+            <textevent message="and as close to your Target as possible" timeoffset="85"/>
+            <textevent message="Halfway there..." timeoffset="180"/>
+            <textevent message="staying aero as much as possible" timeoffset="185"/>
+            <textevent message="While it's usually a less comfortable position..." timeoffset="191"/>
+            <textevent message="it's usually a faster position..." timeoffset="197"/>
+            <textevent message="more 'slippery'" timeoffset="201"/>
+            <textevent message="And that can translate to more speed..." timeoffset="206"/>
+            <textevent message="for the same effort..." timeoffset="211"/>
+            <textevent message="or the same speed for less effort..." timeoffset="215"/>
+            <textevent message="when you're outdoors and in motion, anyway" timeoffset="220"/>
+            <textevent message="Final minute!" timeoffset="300"/>
+            <textevent message="See if you can stay aero the whole time" timeoffset="306"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Nicely done. Slow things down a bit..." timeoffset="0"/>
+            <textevent message="but keep moving and help those legs clear" timeoffset="6"/>
+            <textevent message="These active recovery periods are fairly short..." timeoffset="13"/>
+            <textevent message="but they'll do the trick as long as you go easy" timeoffset="19"/>
+            <textevent message="Next round in a minute, just like the first..." timeoffset="180"/>
+            <textevent message="which means standing to start..." timeoffset="186"/>
+            <textevent message="but exactly how long you'll remain out of the saddle..." timeoffset="191"/>
+            <textevent message="depends on how well you do it" timeoffset="197"/>
+            <textevent message="If you start to feel sloppy..." timeoffset="203"/>
+            <textevent message="have a seat for a little while" timeoffset="208"/>
+            <textevent message="Then rise again..." timeoffset="214"/>
+            <textevent message="when you feel like you can do it well..." timeoffset="218"/>
+            <textevent message="with steady, on-Target power..." timeoffset="223"/>
+            <textevent message="and minimally wasteful movement on your bike" timeoffset="228"/>
+            <textevent message="Get ready!" timeoffset="235"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Come on up..." timeoffset="0"/>
+            <textevent message="and find a fluid, controlled spin" timeoffset="4"/>
+            <textevent message="Try to spin above 65rpm..." timeoffset="10"/>
+            <textevent message="unless it disrupts your form..." timeoffset="15"/>
+            <textevent message="in which case, slow things down..." timeoffset="20"/>
+            <textevent message="to where you can ride with control" timeoffset="25"/>
+            <textevent message="Over time..." timeoffset="31"/>
+            <textevent message="try to lift your out-of-the-saddle spin..." timeoffset="34"/>
+            <textevent message="to somewhere near or even above 70rpm" timeoffset="39"/>
+            <textevent message="How's your body position?" timeoffset="60"/>
+            <textevent message="Heavy on the hands? Ease back slightly" timeoffset="67"/>
+            <textevent message="Heavy on the quads? Ease forward slightly" timeoffset="74"/>
+            <textevent message="Gradually find your out-of-the-saddle sweet spot" timeoffset="82"/>
+            <textevent message="This will likely take some time..." timeoffset="89"/>
+            <textevent message="but will come more and more readily..." timeoffset="94"/>
+            <textevent message="with frequent and consistent practice" timeoffset="99"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="Gently have a seat as you bring up your cadence..." timeoffset="0"/>
+            <textevent message="to somewhere ideally above 90rpm" timeoffset="7"/>
+            <textevent message="Let's get back to some quadrant drills" timeoffset="20"/>
+            <textevent message="Top quadrant first..." timeoffset="27"/>
+            <textevent message="which means lightly kicking over the top" timeoffset="32"/>
+            <textevent message="Bottom quadrant next..." timeoffset="60"/>
+            <textevent message="which means a light pull across the bottom" timeoffset="65"/>
+            <textevent message="Back quadrant now" timeoffset="90"/>
+            <textevent message="Lift your knees upward..." timeoffset="95"/>
+            <textevent message="and juggle that soccer ball" timeoffset="100"/>
+            <textevent message="Let's repeat that same cycle, lightly kick for now" timeoffset="120"/>
+            <textevent message="Switch to a light pull across the bottom" timeoffset="150"/>
+            <textevent message="Now lightly lift your knees upward" timeoffset="180"/>
+            <textevent message="Settle back into a more balanced pedalstroke..." timeoffset="210"/>
+            <textevent message="with no particular focus outside of riding fluidly" timeoffset="216"/>
+        </SteadyState>
+        <SteadyState Duration="360.0" PowerLow="0.940" PowerHigh="0.940">
+            <textevent message="Keep that same spin..." timeoffset="0"/>
+            <textevent message="and try to lower your HR a little" timeoffset="4"/>
+            <textevent message="Do this by relaxing and letting go of any unnecessary tension" timeoffset="10"/>
+            <textevent message="Draw full, deep, belly-driven breaths..." timeoffset="17"/>
+            <textevent message="completely emptying your lungs with each exhale" timeoffset="22"/>
+            <textevent message="Time to get aero, whatever that means for you" timeoffset="30"/>
+            <textevent message="Whichever position you settle into..." timeoffset="37"/>
+            <textevent message="be sure to make it powerful" timeoffset="42"/>
+            <textevent message="While the watts aren't crazy-high right now..." timeoffset="48"/>
+            <textevent message="you should still feel..." timeoffset="54"/>
+            <textevent message="as though you could crank out the power if you had to" timeoffset="58"/>
+            <textevent message="If your position restricts this capability..." timeoffset="65"/>
+            <textevent message="it's unrealistically severe..." timeoffset="71"/>
+            <textevent message="so soften things up until you feel legitimately powerful" timeoffset="75"/>
+            <textevent message="Over time..." timeoffset="82"/>
+            <textevent message="you might be able to adjust to a more severe position..." timeoffset="85"/>
+            <textevent message="but often it's more a matter of a less extreme position" timeoffset="91"/>
+            <textevent message="Halfway there!" timeoffset="180"/>
+            <textevent message="Sit upright when you feel you need a break..." timeoffset="185"/>
+            <textevent message="from your aero position" timeoffset="190"/>
+            <textevent message="Couple more minutes! Can you feel your sit-bones?" timeoffset="240"/>
+            <textevent message="All too often..." timeoffset="247"/>
+            <textevent message="riders tip forward when they try to ride low" timeoffset="251"/>
+            <textevent message="So try to keep your sit-bones anchored to the saddle..." timeoffset="258"/>
+            <textevent message="regardless of how low you position your body" timeoffset="264"/>
+            <textevent message="Always strive for a  powerful platform..." timeoffset="271"/>
+            <textevent message="because pushing from a strong, stable position..." timeoffset="277"/>
+            <textevent message="rather than one that teeters painfully on your pubic bone..." timeoffset="282"/>
+            <textevent message="is desirable for a number of obvious reasons" timeoffset="288"/>
+            <textevent message="Final 30 seconds, hang on!" timeoffset="330"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Very nice" timeoffset="0"/>
+            <textevent message="Ease up a bit and try to get comfortable" timeoffset="5"/>
+            <textevent message="Final interval in a minute, no surprises" timeoffset="180"/>
+            <textevent message="Same format but undoubtedly more fatigued muscles..." timeoffset="187"/>
+            <textevent message="which could mean standing less..." timeoffset="193"/>
+            <textevent message="or perhaps not at all" timeoffset="198"/>
+            <textevent message="Only rise if you feel like you're practicing good habits..." timeoffset="203"/>
+            <textevent message="habits you want to retain..." timeoffset="209"/>
+            <textevent message="and have a seat anytime..." timeoffset="213"/>
+            <textevent message="you feel those good habits start to fade" timeoffset="217"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Come on up if you can..." timeoffset="0"/>
+            <textevent message="at 65rpm or higher..." timeoffset="5"/>
+            <textevent message="90rpm or higher if you stay seated" timeoffset="10"/>
+            <textevent message="As much as 1 more minute, light hands, light feet" timeoffset="60"/>
+            <textevent message="Think of floating from pedal to pedal..." timeoffset="67"/>
+            <textevent message="but doing it powerfully and steadily" timeoffset="72"/>
+            <textevent message="And consider lightly kicking and pulling..." timeoffset="78"/>
+            <textevent message="if your Power becomes erratic" timeoffset="83"/>
+            <textevent message="Yep, even when standing..." timeoffset="90"/>
+            <textevent message="that kick &amp; pull can be important..." timeoffset="94"/>
+            <textevent message="especially the kick over the top of each pedal stroke" timeoffset="99"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="Gently have a seat..." timeoffset="0"/>
+            <textevent message="as you find a 90rpm spin, maybe a little quicker" timeoffset="4"/>
+            <textevent message="if your Power is wavering..." timeoffset="25"/>
+            <textevent message="start your active kicking across the top" timeoffset="30"/>
+            <textevent message="Try a bit of light pulling across the bottom..." timeoffset="60"/>
+            <textevent message="especially if your quads are loading up" timeoffset="65"/>
+            <textevent message="How about actively lifting your knees upward?" timeoffset="90"/>
+            <textevent message="Same sequence, kick lightly first" timeoffset="120"/>
+            <textevent message="Pull lightly next" timeoffset="150"/>
+            <textevent message="Finally, lift lightly" timeoffset="180"/>
+            <textevent message="No real need to train the downstroke..." timeoffset="187"/>
+            <textevent message="since that seems to happen regardless of focus" timeoffset="192"/>
+            <textevent message="Just wake up the other 3 quadrants of your pedalstroke" timeoffset="199"/>
+            <textevent message="OK, put it all together..." timeoffset="210"/>
+            <textevent message="kick, pull, lift" timeoffset="215"/>
+            <textevent message="Kick..." timeoffset="220"/>
+            <textevent message="Pull..." timeoffset="223"/>
+            <textevent message="Lift" timeoffset="226"/>
+        </SteadyState>
+        <SteadyState Duration="360.0" PowerLow="0.930" PowerHigh="0.930">
+            <textevent message="Keep your spin steady..." timeoffset="0"/>
+            <textevent message="and try to consciously slow your breathing" timeoffset="5"/>
+            <textevent message="Ride off that burn, try to relax..." timeoffset="12"/>
+            <textevent message="and prepare to cut a smaller hole in the wind..." timeoffset="17"/>
+            <textevent message="by riding a bit (or a lot) lower" timeoffset="23"/>
+            <textevent message="Get low..." timeoffset="29"/>
+            <textevent message="as long as you can sustain your Target power" timeoffset="33"/>
+            <textevent message="If your Power is stable and on-Target..." timeoffset="120"/>
+            <textevent message="stay aero" timeoffset="125"/>
+            <textevent message="Otherwise, sit up and set things straight" timeoffset="130"/>
+            <textevent message="Halfway there!" timeoffset="180"/>
+            <textevent message="Stay aero as much as possible..." timeoffset="187"/>
+            <textevent message="and keep any breaks necessary and short" timeoffset="192"/>
+            <textevent message="Get through another aero minute..." timeoffset="240"/>
+            <textevent message="or sit up if necessary" timeoffset="245"/>
+            <textevent message="Final minute!" timeoffset="300"/>
+            <textevent message="Get aero and stay there" timeoffset="305"/>
+        </SteadyState>
+        <Cooldown Duration="240.0" PowerLow="0.400" PowerHigh="0.300">
+            <textevent message="Nicely done!" timeoffset="0"/>
+            <textevent message="Warm down thoroughly..." timeoffset="7"/>
+            <textevent message="and ponder your post-workout nutrition..." timeoffset="12"/>
+            <textevent message="if you're not already on gulping some down" timeoffset="17"/>
+            <textevent message="See you next time" timeoffset="30"/>
+        </Cooldown>
+    </workout>
+</workout_file>

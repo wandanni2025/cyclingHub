@@ -1,0 +1,141 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Carson -4 is four intervals between 88-94% FTP ranging from 6-7 minutes in duration totaling 26 minutes worth of Sweet Spot work. 2-minute recoveries separate each interval.Optional hill climbing drills are included as well as muscle control work in the form of slow-cadence recommendations. Odd intervals also include some saddle-transition drills.</description>
+    <name>Carson -4</name>
+    <workout>
+        <SteadyState Duration="120.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Settle into a quick but comfortable spin for a few minutes" timeoffset="10"/>
+            <textevent message="Light stress on the legs &amp; comfortable breathing while you warm" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.650" PowerHigh="0.650">
+            <textevent message="Get ready for 3 steady minutes close to FTP" timeoffset="113"/>
+        </SteadyState>
+        <SteadyState Duration="180.0" PowerLow="0.910" PowerHigh="0.910">
+            <textevent message="Try to keep your cadence &amp; effort steady" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="300.0" PowerLow="0.380" PowerHigh="0.380">
+            <textevent message="Nice job, time to talk about today's workout" timeoffset="0"/>
+            <textevent message="Up ahead, Sweet Spot intervals ranging from 6-7 minutes" timeoffset="7"/>
+            <textevent message="These steady effort intervals are all high-end aerobic base..." timeoffset="17"/>
+            <textevent message="And while they aren't completely aerobic, i.e. they'll definitely burn some sugar..." timeoffset="27"/>
+            <textevent message="they will improve your aerobic fitness, or rather..." timeoffset="37"/>
+            <textevent message="how hard you can work &amp; still rely mostly on clean, plentiful oxygen" timeoffset="44"/>
+            <textevent message="The effort straddles the border between Tempo &amp; Threshold work" timeoffset="60"/>
+            <textevent message="They're a bit tougher than Tempo, but a bit more forgiving than Threshold..." timeoffset="70"/>
+            <textevent message="and all about establishing a strong base to later build your FTP upon" timeoffset="80"/>
+            <textevent message="It's uncomfortable, requires focus to stay there &amp; gets the heart going pretty good" timeoffset="90"/>
+            <textevent message="But it's low ENOUGH in intensity that you can actually do quite a lot of it..." timeoffset="100"/>
+            <textevent message="without overreaching too far or fatiguing yourself too greatly" timeoffset="110"/>
+            <textevent message="Sweet Spot work is highly productive without being very destructive..." timeoffset="120"/>
+            <textevent message="and you can even get away with multiple days in a row" timeoffset="130"/>
+            <textevent message="To enhance today's workout, you have the option of adding some climbing drills" timeoffset="180"/>
+            <textevent message="If you'd like, try to find something to elevate your front wheel a few inches" timeoffset="190"/>
+            <textevent message="Don't get too crazy with the height, but it should feel like you're on a 3-5% grade" timeoffset="200"/>
+            <textevent message="Phone books actually work really well in a pinch" timeoffset="210"/>
+            <textevent message="See, there IS a use for those things ;)" timeoffset="217"/>
+            <textevent message="First interval's about 30 seconds out so get ready to work" timeoffset="270"/>
+            <textevent message="This one's 5 minutes long &amp; it's at the lower end of the Sweet Spot range..." timeoffset="280"/>
+            <textevent message="so don't worry if you're not quite warmed up, this one's the easiest of the bunch" timeoffset="290"/>
+        </SteadyState>
+        <SteadyState Duration="360.0" PowerLow="0.900" PowerHigh="0.900">
+            <textevent message="6 minutes of seated climbing this time" timeoffset="0"/>
+            <textevent message="Climbing doesn't have to mean a slow cadence" timeoffset="7"/>
+            <textevent message="In fact, most of the best climbers in the world do it with a relatively quick spin" timeoffset="14"/>
+            <textevent message="Because they understand the trade-off between slow &amp; quick cadences" timeoffset="24"/>
+            <textevent message="Slow grinds are very muscular - which is fine from time to time &amp; in small doses" timeoffset="34"/>
+            <textevent message="but sustained climbs should favor a quicker, more heart-reliant spin" timeoffset="44"/>
+            <textevent message="Otherwise, you overcook your muscles when it's simply not necessary" timeoffset="54"/>
+            <textevent message="Who was that famous grand tour rider several years back..." timeoffset="64"/>
+            <textevent message="who kept his spin quick regardless of grade - time trial or climbing?" timeoffset="74"/>
+            <textevent message="You know, the one who doped. Oh, I remember..." timeoffset="84"/>
+            <textevent message="EVERYONE ;-)" timeoffset="94"/>
+            <textevent message="But seriously, save that strength for when you run out of gears &amp; are stuck grinding" timeoffset="100"/>
+            <textevent message="2 minutes in, watch your left knee for 30 seconds" timeoffset="120"/>
+            <textevent message="Straight up, straight down" timeoffset="130"/>
+            <textevent message="Now the right knee" timeoffset="150"/>
+            <textevent message="Up &amp; down like a piston in an engine" timeoffset="160"/>
+            <textevent message="Now both knees when they come to the top of the pedal stroke" timeoffset="180"/>
+            <textevent message="Any wobble? Keep your hips stable &amp; ditch the wobble" timeoffset="190"/>
+            <textevent message="2 minutes to go, climbing quickly &amp; smoothly" timeoffset="240"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Nicely done, light spin for a couple minutes" timeoffset="0"/>
+            <textevent message="Another round of slow grinding &amp; saddle transitions on the way" timeoffset="90"/>
+            <textevent message="Bring your cadence down to 75rpm, as long as your knees are in agreement" timeoffset="100"/>
+            <textevent message="Relax your arms &amp; try not to tense up when the interval begins" timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="360.0" PowerLow="0.940" PowerHigh="0.940">
+            <textevent message="Stay seated for this first minute" timeoffset="0"/>
+            <textevent message="Get ready to stand for 10 pedalstrokes..." timeoffset="53"/>
+            <textevent message="Up, count 10 on your right knee" timeoffset="60"/>
+            <textevent message="Smoothly back in the saddle for the rest of the minute" timeoffset="70"/>
+            <textevent message="Each time you return to the saddle..." timeoffset="77"/>
+            <textevent message="imagine its shell is cracked &amp; you don't want to worsen the damage" timeoffset="84"/>
+            <textevent message="Actually sit with THAT much grace, that much control" timeoffset="94"/>
+            <textevent message="This time when you stand, keep your weight on your feet, not your hands" timeoffset="110"/>
+            <textevent message="Up, count 10 on your left knee" timeoffset="120"/>
+            <textevent message="Hold steady at 75rpm" timeoffset="130"/>
+            <textevent message="This time, count when your right foot hits the bottom of the pedalstroke" timeoffset="170"/>
+            <textevent message="Up, 10 on the right foot" timeoffset="180"/>
+            <textevent message="Softly back into the saddle" timeoffset="187"/>
+            <textevent message="Get ready..." timeoffset="233"/>
+            <textevent message="Up, 10 when the left foot hits bottom" timeoffset="240"/>
+            <textevent message="Good, ride slowly &amp; smoothly - no knee wobble" timeoffset="250"/>
+            <textevent message="Last time, get ready..." timeoffset="293"/>
+            <textevent message="Rise, count your left right 10 times" timeoffset="300"/>
+            <textevent message="Smooth as can be at 75rpm for about a minute" timeoffset="310"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Excellent! Couple really easy minutes" timeoffset="0"/>
+            <textevent message="7 minutes this time, all seated at 85rpm" timeoffset="113"/>
+        </SteadyState>
+        <SteadyState Duration="420.0" PowerLow="0.880" PowerHigh="0.880">
+            <textevent message="Annnd go!" timeoffset="0"/>
+            <textevent message="How's your position on the bike?" timeoffset="60"/>
+            <textevent message="Are you comfortably draped over the handlebars?" timeoffset="67"/>
+            <textevent message="Or are you stiff-arming your bars like you're trying to push your bike away?" timeoffset="74"/>
+            <textevent message="Guess which one's the superior climbing position?" timeoffset="84"/>
+            <textevent message="3 minutes in, upper body still relaxed?" timeoffset="180"/>
+            <textevent message="Stability comes from your midsection, not your arms" timeoffset="187"/>
+            <textevent message="Tense arms not only add to your fatigue..." timeoffset="194"/>
+            <textevent message="but they're downright dangerous when it comes to bike handling" timeoffset="201"/>
+            <textevent message="So relaaaaax" timeoffset="208"/>
+            <textevent message="Let's watch our knees again, start with your left" timeoffset="240"/>
+            <textevent message="Right knee" timeoffset="270"/>
+            <textevent message="Both knees at the top of the pedal stroke - no wobble at 85rpm" timeoffset="300"/>
+            <textevent message="Good, now just focus on smooth climbing for 90 seconds" timeoffset="330"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Well done, take 'er easy" timeoffset="0"/>
+            <textevent message="Last round of saddle transitions - 6 times in 7 minutes" timeoffset="90"/>
+            <textevent message="If you're too tired to do these well, either skip them or do every other drill" timeoffset="100"/>
+            <textevent message="Slow that spin - 75rpm" timeoffset="113"/>
+        </SteadyState>
+        <SteadyState Duration="420.0" PowerLow="0.920" PowerHigh="0.920">
+            <textevent message="One minute of muscling those cranks smoothly" timeoffset="0"/>
+            <textevent message="Get ready to rise..." timeoffset="53"/>
+            <textevent message="Come on up! 10 on the left knee" timeoffset="60"/>
+            <textevent message="Really try not to spring onto your handlebars this time" timeoffset="110"/>
+            <textevent message="Up! 10 on the right knee" timeoffset="120"/>
+            <textevent message="Only a few more minutes. Get ready..." timeoffset="173"/>
+            <textevent message="Rise, left foot at bottom, 10 times" timeoffset="180"/>
+            <textevent message="Imagine someone's right on your rear wheel..." timeoffset="233"/>
+            <textevent message="and SMOOTHLY come up - right foot at bottom, 10 times" timeoffset="240"/>
+            <textevent message="Excellent! 3 minutes left" timeoffset="250"/>
+            <textevent message="This time, stay a little closer to your saddle..." timeoffset="293"/>
+            <textevent message="Up! 10 on the left knee" timeoffset="300"/>
+            <textevent message="Did more power stay on the pedals?" timeoffset="310"/>
+            <textevent message="Remember, your feet power the bike, your hands don't" timeoffset="320"/>
+            <textevent message="Last time, not too heavy on your hands" timeoffset="353"/>
+            <textevent message="Up, 10  on the right knee" timeoffset="360"/>
+            <textevent message="Awesome, settle &amp; make it look easy" timeoffset="370"/>
+        </SteadyState>
+        <Cooldown Duration="60.0" PowerLow="0.400" PowerHigh="0.300">
+            <textevent message="Great job! Spin off that heaviness" timeoffset="0"/>
+            <textevent message="Force/strength work like this is tough on the muscles" timeoffset="10"/>
+            <textevent message="So be kind to your legs today..." timeoffset="20"/>
+            <textevent message="AND tomorrow if you aren't used to this type of training" timeoffset="25"/>
+            <textevent message="We'll see you next time" timeoffset="35"/>
+        </Cooldown>
+    </workout>
+</workout_file>

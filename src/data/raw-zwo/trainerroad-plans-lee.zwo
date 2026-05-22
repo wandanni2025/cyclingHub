@@ -1,0 +1,24 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Lee&amp;nbsp;is 116 minutes of continuous progression from 50% FTP all the way up to 104% FTP via gradual&amp;nbsp;increases every 13.5-14 minutes.</description>
+    <name>Lee</name>
+    <workout>
+        <SteadyState Duration="240.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <Warmup Duration="30.0" PowerLow="0.500" PowerHigh="0.600"/>
+        <SteadyState Duration="810.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <Warmup Duration="30.0" PowerLow="0.600" PowerHigh="0.660"/>
+        <SteadyState Duration="810.0" PowerLow="0.660" PowerHigh="0.660"/>
+        <Warmup Duration="30.0" PowerLow="0.660" PowerHigh="0.720"/>
+        <SteadyState Duration="810.0" PowerLow="0.720" PowerHigh="0.720"/>
+        <Warmup Duration="30.0" PowerLow="0.720" PowerHigh="0.770"/>
+        <SteadyState Duration="810.0" PowerLow="0.770" PowerHigh="0.770"/>
+        <Warmup Duration="30.0" PowerLow="0.770" PowerHigh="0.830"/>
+        <SteadyState Duration="810.0" PowerLow="0.830" PowerHigh="0.830"/>
+        <Warmup Duration="30.0" PowerLow="0.830" PowerHigh="0.880"/>
+        <SteadyState Duration="810.0" PowerLow="0.880" PowerHigh="0.880"/>
+        <Warmup Duration="30.0" PowerLow="0.880" PowerHigh="0.940"/>
+        <SteadyState Duration="840.0" PowerLow="0.990" PowerHigh="0.990"/>
+        <SteadyState Duration="810.0" PowerLow="1.040" PowerHigh="1.040"/>
+        <Cooldown Duration="240.0" PowerLow="0.500" PowerHigh="0.400"/>
+    </workout>
+</workout_file>

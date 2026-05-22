@@ -1,0 +1,105 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>This slightly shorter version of Chamberlin consists of 3x8-minute Strip Sets starting with 1 minute at 130% FTP followed by 3 minutes at 97% FTP and finally 4 minutes at 94% FTP.4 minutes of recovery separate the intervals.</description>
+    <name>Chamberlin -4</name>
+    <workout>
+        <SteadyState Duration="180.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Today's workout is a multi-pronged attack" timeoffset="10"/>
+            <textevent message="Each interval starts with a strong hit..." timeoffset="20"/>
+            <textevent message="and is followed by near-FTP, sustained work" timeoffset="30"/>
+            <textevent message="We'll get into what this does for your fitness a little later..." timeoffset="40"/>
+            <textevent message="but for now, let's get warmed up" timeoffset="50"/>
+        </SteadyState>
+        <SteadyState Duration="180.0" PowerLow="0.900" PowerHigh="0.900">
+            <textevent message="Pick up the intensity a bit, cadence too" timeoffset="0"/>
+            <textevent message="Shoot for something in the 85-95rpm range" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.300" PowerHigh="1.300">
+            <textevent message="Quicker without bouncing, over 100rpm if possible" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Ease off the effort but keep your legs turning" timeoffset="0"/>
+            <textevent message="While you are spinning through this rest..." timeoffset="20"/>
+            <textevent message="let's talk about what these intervals are all about" timeoffset="30"/>
+            <textevent message="The high-intensity effort that starts each interval..." timeoffset="40"/>
+            <textevent message="will put a heavy load on the muscles you normally use..." timeoffset="50"/>
+            <textevent message="but after it's finished..." timeoffset="60"/>
+            <textevent message="the sustained work will require your body..." timeoffset="70"/>
+            <textevent message="to rely on the less frequently used muscles in your legs" timeoffset="80"/>
+            <textevent message="This will allow you to utilize additional muscle fibers..." timeoffset="90"/>
+            <textevent message="thus increasing your strength capacity &amp; your overall work capacity" timeoffset="100"/>
+            <textevent message="In other words, big power for a longer durations..." timeoffset="110"/>
+            <textevent message="and even after hard efforts" timeoffset="120"/>
+            <textevent message="Get ready for your first interval..." timeoffset="225"/>
+            <textevent message="with a quick but relaxed spin" timeoffset="231"/>
+        </SteadyState>
+        <SteadyState Duration="60.0" PowerLow="1.290" PowerHigh="1.290">
+            <textevent message="Go, go, go! Fast, controlled spin" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="180.0" PowerLow="0.970" PowerHigh="0.970">
+            <textevent message="Good!" timeoffset="0"/>
+            <textevent message="That effort has sapped your go-to muscle fibers..." timeoffset="10"/>
+            <textevent message="so now you get to rely more on different ones" timeoffset="20"/>
+            <textevent message="Stay steady at a comfortable cadence" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.940" PowerHigh="0.940">
+            <textevent message="Although the intensity has dropped..." timeoffset="0"/>
+            <textevent message="I'm sure it doesn't feel any easier since the drop was small" timeoffset="10"/>
+            <textevent message="But stay strong and try to make it look easy" timeoffset="20"/>
+            <textevent message="1 minute left, keep it up!" timeoffset="180"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="There we go!" timeoffset="0"/>
+            <textevent message="1 down, 2 to go" timeoffset="10"/>
+            <textevent message="Spin light &amp; easy and catch your breath" timeoffset="20"/>
+            <textevent message="We've got 1 minute before your next strip set" timeoffset="180"/>
+            <textevent message="If you had trouble maintaining the last one..." timeoffset="190"/>
+            <textevent message="make sure you start with a quicker spin, probably over 100rpm" timeoffset="200"/>
+            <textevent message="Then, settle into a comfortable 85-95rpm cadence" timeoffset="210"/>
+            <textevent message="Here we go..." timeoffset="235"/>
+        </SteadyState>
+        <SteadyState Duration="60.0" PowerLow="1.300" PowerHigh="1.300">
+            <textevent message="Speed up!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="180.0" PowerLow="0.970" PowerHigh="0.970">
+            <textevent message="Catch your breath and find your rhythm..." timeoffset="0"/>
+            <textevent message="both pedaling AND breathing" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.940" PowerHigh="0.940">
+            <textevent message="Good! Keep it up!" timeoffset="0"/>
+            <textevent message="Try to hide just how hard you're working" timeoffset="10"/>
+            <textevent message="This fools everyone into thinking you're the stronger rider..." timeoffset="20"/>
+            <textevent message="and it can even fool yourself into believing the work isn't all that tough" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Well done!" timeoffset="0"/>
+            <textevent message="Make sure you focus on recovery this time" timeoffset="10"/>
+            <textevent message="Now when these efforts feels tough..." timeoffset="120"/>
+            <textevent message="remember that you are forcing yourself..." timeoffset="130"/>
+            <textevent message="to rely on lesser-used muscle fibers, maybe totally unused ones" timeoffset="140"/>
+            <textevent message="Patience is key when working on this..." timeoffset="150"/>
+            <textevent message="so if you have difficulty maintaining power levels..." timeoffset="160"/>
+            <textevent message="that you are normally able to maintain with ease..." timeoffset="170"/>
+            <textevent message="don't worry about it, this is part of our masterful plan ;-)" timeoffset="180"/>
+            <textevent message="With enough practice, you'll be able to handle these with ease" timeoffset="190"/>
+            <textevent message="10 seconds..." timeoffset="230"/>
+        </SteadyState>
+        <SteadyState Duration="60.0" PowerLow="1.300" PowerHigh="1.300">
+            <textevent message="Push! 1 hard, fast minute" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="180.0" PowerLow="0.970" PowerHigh="0.970">
+            <textevent message="Good! Now maintain your control..." timeoffset="0"/>
+            <textevent message="and try to hold your power as steady &amp; on Target as you can" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.940" PowerHigh="0.940">
+            <textevent message="Ease off the gas only SLIGHTLY" timeoffset="0"/>
+            <textevent message="One more minute, try to convince everyone this is EASY!" timeoffset="180"/>
+        </SteadyState>
+        <Cooldown Duration="150.0" PowerLow="0.400" PowerHigh="0.300">
+            <textevent message="Way to go!" timeoffset="0"/>
+            <textevent message="Strong workouts make strong riders, but only with proper recovery" timeoffset="10"/>
+            <textevent message="Take extra time to cool down if you need it, start thinking nutrition..." timeoffset="20"/>
+            <textevent message="and we'll see you next time" timeoffset="30"/>
+        </Cooldown>
+    </workout>
+</workout_file>

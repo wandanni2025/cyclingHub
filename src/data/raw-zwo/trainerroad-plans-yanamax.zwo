@@ -1,0 +1,18 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Yanamax&amp;nbsp;totals just under 60&amp;nbsp;minutes of Tempo intervals spent between 81-88% FTP with intermittent, 5.25-minute recoveries at 55% FTP.</description>
+    <name>Yanamax</name>
+    <workout>
+        <SteadyState Duration="480.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="480.0" PowerLow="0.650" PowerHigh="0.650"/>
+        <SteadyState Duration="660.0" PowerLow="0.820" PowerHigh="0.820"/>
+        <SteadyState Duration="315.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="660.0" PowerLow="0.880" PowerHigh="0.880"/>
+        <SteadyState Duration="315.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="660.0" PowerLow="0.810" PowerHigh="0.810"/>
+        <SteadyState Duration="315.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="660.0" PowerLow="0.860" PowerHigh="0.860"/>
+        <SteadyState Duration="375.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <Cooldown Duration="480.0" PowerLow="0.500" PowerHigh="0.400"/>
+    </workout>
+</workout_file>

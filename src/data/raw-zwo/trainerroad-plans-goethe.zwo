@@ -1,0 +1,144 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Goethe is 4x10-minute intervals very close to FTP ranging from 98-102% FTP with short, 2-minute recoveries between intervals.</description>
+    <name>Goethe</name>
+    <workout>
+        <SteadyState Duration="150.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Welcome to Goethe! Today's intervals are multipurpose" timeoffset="10"/>
+            <textevent message="If you've recently assessed your FTP..." timeoffset="20"/>
+            <textevent message="these intervals will serve as a confirmation of that test" timeoffset="30"/>
+            <textevent message="If you haven't assessed formally..." timeoffset="40"/>
+            <textevent message="these intervals can be used to determine your FTP" timeoffset="50"/>
+            <textevent message="Or, this can simply be a challenging Threshold workout, testing aside" timeoffset="60"/>
+            <textevent message="In any case, let's spin easy for the next several minutes" timeoffset="70"/>
+        </SteadyState>
+        <SteadyState Duration="150.0" PowerLow="0.700" PowerHigh="0.700">
+            <textevent message="Lift your cadence slightly, as long as it doesn't force you to bounce" timeoffset="0"/>
+            <textevent message="Stay relaxed, pedal fluidly, and keep your sit-bones anchored to your saddle" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="180.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Use this 3-minute warming effort to establish your cadence" timeoffset="0"/>
+            <textevent message="Spin lightly &amp; quickly to continue warming your legs" timeoffset="10"/>
+            <textevent message="Also, check your position on the saddle" timeoffset="20"/>
+            <textevent message="If your sit-bones are not on the wings of the saddle..." timeoffset="30"/>
+            <textevent message="tilt your hips back &amp; forth until you feel them anchor on the seat" timeoffset="40"/>
+            <textevent message="Always best to establish proper saddle position BEFORE the hard work starts" timeoffset="50"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Good, legs should be starting to feel warm" timeoffset="0"/>
+            <textevent message="If you've recently done an FTP test..." timeoffset="10"/>
+            <textevent message="this will be a good opportunity to see if you under-performed a bit" timeoffset="20"/>
+            <textevent message="If the following intervals don't seem difficult for you..." timeoffset="30"/>
+            <textevent message="there's a good chance your fitness has been underestimated" timeoffset="40"/>
+            <textevent message="If you're using this as an FTP test ride with an electronic trainer..." timeoffset="50"/>
+            <textevent message="you'll need to switch your trainer to ERG mode for the intervals" timeoffset="60"/>
+            <textevent message="But if you're simply using this as a workout, enjoy!" timeoffset="70"/>
+            <textevent message="Regardless of your reason for being here..." timeoffset="80"/>
+            <textevent message="make sure you don't go out too hard on this first interval" timeoffset="90"/>
+            <textevent message="If you don't feel as though you've sufficiently warmed up..." timeoffset="100"/>
+            <textevent message="drop the Workout Intensity of this first interval 5%" timeoffset="110"/>
+            <textevent message="First interval in 10, try to spin above 85rpm" timeoffset="230"/>
+        </SteadyState>
+        <SteadyState Duration="600.0" PowerLow="0.980" PowerHigh="0.980">
+            <textevent message="Here we go! Set your spin somewhere in the 85-95rpm range" timeoffset="0"/>
+            <textevent message="Brace yourself for some discomfort, intervals at/around  FTP are hard" timeoffset="15"/>
+            <textevent message="Settle in &amp; embrace the mild burn, today it's the objective" timeoffset="25"/>
+            <textevent message="We're halfway through, check your cadence &amp; saddle positioning" timeoffset="300"/>
+            <textevent message="Still spinning between 85-95rpm?" timeoffset="310"/>
+            <textevent message="If that's not a cadence you can maintain, don't worry" timeoffset="320"/>
+            <textevent message="Just recognize it's something you need to work on" timeoffset="330"/>
+            <textevent message="Almost there, one minute left. Keep your spin light &amp; quick" timeoffset="540"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Nicely done!" timeoffset="0"/>
+            <textevent message="Take a couple of minutes to spin the legs out" timeoffset="10"/>
+            <textevent message="The next interval is slightly higher than the last interval's Target Power" timeoffset="60"/>
+            <textevent message="No need to be intimidated though..." timeoffset="70"/>
+            <textevent message="you're now plenty warmed up &amp; know what you're up against" timeoffset="80"/>
+            <textevent message="OK, next interval in 10, establish your cadence..." timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="600.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="and do your best to keep it throughout this interval" timeoffset="0"/>
+            <textevent message="Find your cadence &amp; saddle position right off the bat" timeoffset="10"/>
+            <textevent message="Make sure your sit bones are against  the wings of your saddle" timeoffset="20"/>
+            <textevent message="45 seconds down, time to settle in" timeoffset="45"/>
+            <textevent message="Find a breathing rhythm you can focus on - use full, steady breaths" timeoffset="115"/>
+            <textevent message="Halfway through, make sure you're light on your pedals" timeoffset="300"/>
+            <textevent message="Do your best to avoid mashing the pedals downward" timeoffset="310"/>
+            <textevent message="Couple minutes to go, keep your spin light &amp; quick" timeoffset="480"/>
+            <textevent message="Make sure you're not tensing up your upper body" timeoffset="490"/>
+            <textevent message="Start by relaxing your shoulders &amp; softening your elbows" timeoffset="500"/>
+            <textevent message="Also loosen your grip on the bars, relax your neck &amp; jaw" timeoffset="510"/>
+            <textevent message="Ditch any tension that's not helping you turn those pedals" timeoffset="520"/>
+            <textevent message="One minute to go, hang onto your smooth, relaxed form!" timeoffset="540"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="That's two down, so far so good!" timeoffset="0"/>
+            <textevent message="Take some deep breaths &amp; enjoy the recovery" timeoffset="10"/>
+            <textevent message="Lightly spin your legs, even consider backpedaling for a minute" timeoffset="20"/>
+            <textevent message="Next interval is just a couple of watts higher than that last one" timeoffset="70"/>
+            <textevent message="but those couple % points put you ABOVE your FTP" timeoffset="80"/>
+            <textevent message="So if you teetered on the brink of loading up during the previous interval.." timeoffset="90"/>
+            <textevent message="this one might put you in a particularly tough place" timeoffset="100"/>
+            <textevent message="We'll know in a minute &amp; we'll deal with it then, quick spin!" timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="600.0" PowerLow="1.020" PowerHigh="1.020">
+            <textevent message="Draw full breaths &amp; start out as relaxed as possible" timeoffset="0"/>
+            <textevent message="Take the first 45 seconds to settle in before making any judgements" timeoffset="10"/>
+            <textevent message="Find your cadence &amp; position yourself stably on the saddle" timeoffset="20"/>
+            <textevent message="Now that you're settled in you can start to feel out the effort level" timeoffset="45"/>
+            <textevent message="If your legs are already welling up, burning pretty noticeably..." timeoffset="55"/>
+            <textevent message="it might be best to drop the Workout Intensity 2-3%" timeoffset="65"/>
+            <textevent message="But if you're clearing pretty well, not feeling TOO much discomfort..." timeoffset="75"/>
+            <textevent message="just hang in there &amp; take things minute by minute" timeoffset="85"/>
+            <textevent message="The good thing about a 10 minute interval..." timeoffset="300"/>
+            <textevent message="is they give you plenty of time to focus on a few things" timeoffset="310"/>
+            <textevent message="Are you staying relaxed? Making it look easy?" timeoffset="320"/>
+            <textevent message="Are you gripping the bars too hard? Wasting energy?" timeoffset="330"/>
+            <textevent message="Do your sit bones FEEL the wings of your saddle?" timeoffset="340"/>
+            <textevent message="Focusing on form can take your mind off of the discomfort..." timeoffset="350"/>
+            <textevent message="and ultimately make you a smoother, more efficient cyclist" timeoffset="360"/>
+            <textevent message="Three minutes to go! Legs still clearing?" timeoffset="420"/>
+            <textevent message="You'll know they aren't if you're forced to slow your spin..." timeoffset="430"/>
+            <textevent message="or if the power is falling and you can't do anything to raise it" timeoffset="440"/>
+            <textevent message="If either is the case, consider a quick, 10-second backpedal" timeoffset="450"/>
+            <textevent message="Just long enough to clear off some accumulation, grab 2-3 big breaths..." timeoffset="460"/>
+            <textevent message="and wind it back up for the final 2 minutes" timeoffset="470"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.390" PowerHigh="0.390">
+            <textevent message="Well done! Deep breaths, exhale completely" timeoffset="0"/>
+            <textevent message="If you're feeling the need to backpedal frequently during the intervals..." timeoffset="10"/>
+            <textevent message="more than 3 times over 10 minutes..." timeoffset="20"/>
+            <textevent message="consider dropping the Workout Intensity 3-5%" timeoffset="30"/>
+            <textevent message="This will keep you very close to your FTP &amp; still in line with today's objectives" timeoffset="40"/>
+            <textevent message="But it means you have to backpedal less - or not at all" timeoffset="50"/>
+            <textevent message="Last round right at Threshold coming up..." timeoffset="100"/>
+            <textevent message="settle into your 85-95rpm spin &amp; relax" timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="600.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="Annnnnd we're off, anchor those sit bones" timeoffset="0"/>
+            <textevent message="Again, take this first 45 seconds to find your rhythm &amp; adjust to the work" timeoffset="10"/>
+            <textevent message="Focus on anything but the clock" timeoffset="45"/>
+            <textevent message="Ask yourself: &quot;What do I need to work on?&quot;" timeoffset="55"/>
+            <textevent message="Cadence?" timeoffset="65"/>
+            <textevent message="Pedal Stroke?" timeoffset="72"/>
+            <textevent message="Keeping the upper body relaxed?" timeoffset="79"/>
+            <textevent message="Whatever your goal(s) may be, take this time to work on it" timeoffset="86"/>
+            <textevent message="Only three minutes left in the interval" timeoffset="420"/>
+            <textevent message="Just because you're towards the end of a difficult workout..." timeoffset="432"/>
+            <textevent message="doesn't mean you get to throw proper form &amp; positioning out the window" timeoffset="440"/>
+            <textevent message="Ride so well you look as though you're not working hard at all" timeoffset="450"/>
+            <textevent message="You're in the home stretch now, just gut out one more minute!" timeoffset="540"/>
+        </SteadyState>
+        <Cooldown Duration="120.0" PowerLow="0.400" PowerHigh="0.300">
+            <textevent message="Very well done!" timeoffset="0"/>
+            <textevent message="If you've recently completed an FTP test..." timeoffset="10"/>
+            <textevent message="and this workout was difficult but doable..." timeoffset="18"/>
+            <textevent message="that's a good indication your FTP is set correctly" timeoffset="28"/>
+            <textevent message="If this workout was only moderately difficult for you..." timeoffset="38"/>
+            <textevent message="you might consider raising your FTP 2-3%" timeoffset="46"/>
+            <textevent message="Don't hesitate to continue cooling down after the workout clock runs down..." timeoffset="56"/>
+            <textevent message="and we'll see you next time" timeoffset="66"/>
+        </Cooldown>
+    </workout>
+</workout_file>

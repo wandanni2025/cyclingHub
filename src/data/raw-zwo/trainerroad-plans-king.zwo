@@ -1,0 +1,15 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>King is 30 minutes of aerobic Endurance riding spent somewhere between 65-78% FTP.</description>
+    <name>King</name>
+    <workout>
+        <SteadyState Duration="120.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="180.0" PowerLow="0.650" PowerHigh="0.650"/>
+        <SteadyState Duration="360.0" PowerLow="0.720" PowerHigh="0.720"/>
+        <Warmup Duration="60.0" PowerLow="0.720" PowerHigh="0.780"/>
+        <SteadyState Duration="360.0" PowerLow="0.780" PowerHigh="0.780"/>
+        <Cooldown Duration="60.0" PowerLow="0.780" PowerHigh="0.720"/>
+        <SteadyState Duration="360.0" PowerLow="0.720" PowerHigh="0.720"/>
+        <Cooldown Duration="300.0" PowerLow="0.720" PowerHigh="0.500"/>
+    </workout>
+</workout_file>

@@ -1,0 +1,413 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>10x2-minute largely aerobic efforts at 107% FTP with 4 standing 6-seconds neuromuscular bursts/sprints at 150-200% FTP. Recoveries between intervals are just about 5 minutes long.</description>
+    <name>Eisen</name>
+    <workout>
+        <SteadyState Duration="180.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Welcome! Eisen consists of ten 2-minute intervals" timeoffset="10"/>
+            <textevent message="Each interval is set to 107% FTP with 4, standing neuromuscular bursts" timeoffset="20"/>
+            <textevent message="Each burst is between 150-200% FTP and lasts 6 seconds" timeoffset="30"/>
+            <textevent message="Rest between intervals is 4 minutes" timeoffset="40"/>
+            <textevent message="This combination of VO2max &amp; neuromuscular intervals  accomplish 2 things:" timeoffset="50"/>
+            <textevent message="First, the time spent at VO2max will improve your aerobic power" timeoffset="60"/>
+            <textevent message="Second, the bursts will improve your ability to activate a lot of muscle mass quickly" timeoffset="70"/>
+            <textevent message="For now, keep warming those legs" timeoffset="80"/>
+        </SteadyState>
+        <SteadyState Duration="180.0" PowerLow="0.600" PowerHigh="0.600">
+            <textevent message="3-minute warming effort coming up in about 30 seconds" timeoffset="150"/>
+        </SteadyState>
+        <SteadyState Duration="180.0" PowerLow="0.900" PowerHigh="0.900">
+            <textevent message="3 minutes at 90% FTP" timeoffset="0"/>
+            <textevent message="Find a cadence between 85-95rpm and settle in" timeoffset="10"/>
+            <textevent message="Let's establish a good position in the saddle early on in the workout" timeoffset="20"/>
+            <textevent message="Relax your shoulders &amp; soften your elbows" timeoffset="30"/>
+            <textevent message="Try not to put too much weight on your handlebars..." timeoffset="40"/>
+            <textevent message="and make sure your sit bones are planted on the wings of your saddle" timeoffset="50"/>
+            <textevent message="If your sit bones are not properly seated on the wide part of your saddle..." timeoffset="60"/>
+            <textevent message="do your best to tilt your pelvis back a bit until they are" timeoffset="70"/>
+            <textevent message="If you think of your pelvis like a bowl that can tip forward &amp; backward..." timeoffset="80"/>
+            <textevent message="tipping it backward can better anchor them to your saddle" timeoffset="90"/>
+            <textevent message="Try to find this position now &amp; every time you're seated" timeoffset="100"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Still warming, next up are 4 clearing-effort bursts" timeoffset="10"/>
+            <textevent message="Let's use these clearing bursts to practice out-of-the-saddle work" timeoffset="20"/>
+            <textevent message="Do your best to make your transitions in &amp; out of the saddle as smooth as possible" timeoffset="30"/>
+            <textevent message="Make sure you're not too heavy on your hands..." timeoffset="40"/>
+            <textevent message="and you're not gripping the bars too tightly" timeoffset="50"/>
+            <textevent message="Find a balance of weight between all four contact points - both hands, both feet" timeoffset="60"/>
+            <textevent message="Next, focus on your cadence" timeoffset="70"/>
+            <textevent message="These are short, fast bursts, so your cadence should be set accordingly" timeoffset="80"/>
+            <textevent message="Shoot for a cadence of 120rpm or even higher, if you can control it" timeoffset="90"/>
+            <textevent message="First warm-up burst in 10 seconds..." timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Go fast! 6 seconds" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="54.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="And back down. Were you controlled while out of the saddle?" timeoffset="0"/>
+            <textevent message="Being smooth &amp;  in control is important - even more so indoors" timeoffset="10"/>
+            <textevent message="No drama when first standing up..." timeoffset="20"/>
+            <textevent message="no drama through the burst..." timeoffset="27"/>
+            <textevent message="and no drama when sitting back down" timeoffset="34"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Go fast!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="54.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Get a handle on your cadence &amp; ride easy" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Again! Go fast" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="54.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Ease off the gas, slow your spin" timeoffset="0"/>
+            <textevent message="One more, all the way up at 200% FTP" timeoffset="44"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Go! 6 seconds" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Excellent, have a seat &amp; spin comfortably quickly" timeoffset="0"/>
+            <textevent message="First interval starts in about 90 seconds" timeoffset="84"/>
+            <textevent message="We'll stay in the saddle for the VO2max work at 107% FTP..." timeoffset="94"/>
+            <textevent message="then we'll stand for the sprint-like bursts" timeoffset="104"/>
+            <textevent message="Your seated cadence should be high, at least 90rpm but preferably closer to 100rpm..." timeoffset="114"/>
+            <textevent message="but this depends on how quickly you can sustain a quick spin" timeoffset="124"/>
+            <textevent message="Your cadence for the bursts should be even faster - 120rpm, higher if you can control it" timeoffset="134"/>
+            <textevent message="Above all, make sure you're keeping complete control out of the saddle" timeoffset="144"/>
+            <textevent message="Slow your cadence a bit if things start to get out of hand" timeoffset="154"/>
+            <textevent message="Get ready..." timeoffset="289"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Here we go! Find your cadence" timeoffset="0"/>
+            <textevent message="Get ready to stand &amp; remember: smooth transition out of the saddle" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="And up!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Smooth transition back down" timeoffset="0"/>
+            <textevent message="Deep breaths, exhale completely" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="6 seconds!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="And back down - no drama, be smooth" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Up, 6 seconds!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Final burst ahead! Make it look easy" timeoffset="14"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Full gas!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Great job! Take 5 minutes to clear the legs" timeoffset="0"/>
+            <textevent message="Imagine these sort of intervals in a group-ride setting" timeoffset="54"/>
+            <textevent message="The 2 minute intervals are akin to a short climb..." timeoffset="64"/>
+            <textevent message="and the bursts might be when you generate big watts briefly..." timeoffset="74"/>
+            <textevent message="that help you break away from the pack" timeoffset="84"/>
+            <textevent message="It's the combination of already high-level work..." timeoffset="94"/>
+            <textevent message="with repeated, leg-searing efforts..." timeoffset="104"/>
+            <textevent message="that can potentially set you apart from other riders" timeoffset="114"/>
+            <textevent message="These are the kind of efforts necessary to give a breakaway a fighting chance" timeoffset="124"/>
+            <textevent message="Round 2 coming up, be ready!" timeoffset="284"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Quick legs! Don't let yourself get bogged down early" timeoffset="0"/>
+            <textevent message="Get ready for a smooth transition out of your saddle" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="6 seconds!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Back down, imagine the field of riders falling behind you" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Up! Fast legs!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Gently back down, rein in those legs" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Again! Be &quot;explosive&quot;" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="&quot;Explosive&quot; is a relative term since you're on a trainer..." timeoffset="0"/>
+            <textevent message="but it's still possible to get a lot of speed all at once" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Last time, all out!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Good job :)" timeoffset="0"/>
+            <textevent message="5 minutes easy" timeoffset="7"/>
+            <textevent message="Don't let your cadence drop too low during the recovery portions" timeoffset="14"/>
+            <textevent message="Try to stick with 85-95rpm" timeoffset="24"/>
+            <textevent message="These intervals are tough, but they're are only 2 minutes long" timeoffset="34"/>
+            <textevent message="Do your best to maintain a high cadence the entire time..." timeoffset="44"/>
+            <textevent message="because spinning too slowly can bog you down quickly" timeoffset="54"/>
+            <textevent message="Not to mention, it can really fry your muscles" timeoffset="64"/>
+            <textevent message="Next interval in 30 seconds, don't let it catch you off guard!" timeoffset="264"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Here we go! 100+rpm straight away" timeoffset="0"/>
+            <textevent message="Out of the saddle in 10 seconds, get ready" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Up!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Back in the saddle, gracefully" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Go fast!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Annnnd back it off &amp; settle in" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Again! 6 seconds" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Hang in there, these are brutal...but short" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Last time, go!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="3 down! Nice :)" timeoffset="0"/>
+            <textevent message="5 easy minutes, try to keep your legs turning" timeoffset="7"/>
+            <textevent message="Make sure you're taking full, deep breaths and keeping your legs moving" timeoffset="17"/>
+            <textevent message="Both of these things will help you recover a bit more quickly" timeoffset="27"/>
+            <textevent message="Round 4 is in 30 seconds, make sure your cadence is up" timeoffset="264"/>
+            <textevent message="And try to make sure you're keeping proper form as the fatigue builds" timeoffset="274"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Get ready to stand, lots of control..." timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Up!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="And back down, keep that cadence quick" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Back up! 6 seconds" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="As the bursts get higher, try to make them look as smooth as the first ones" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Get your speed fast!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Good, hang in there!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Last time, all-out!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Nice! Take it easy for 5 minutes" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Back at it, lots of speed, lots of control" timeoffset="0"/>
+            <textevent message="And you always have the option of staying seated..." timeoffset="10"/>
+            <textevent message="but that assumes you can generate big watts in the saddle" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Go!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Good, stay on top of your leg speed" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Go hard!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Excellent, just a couple left" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Go fast!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Ease off just a bit and HANG IN THERE" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Last time, everything you got!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="And recover! You're halfway through the workout" timeoffset="0"/>
+            <textevent message="If you've been able to maintain your watts and cadence so far..." timeoffset="10"/>
+            <textevent message="there's a good chance you won't have to bail during the 2nd half of this workout" timeoffset="20"/>
+            <textevent message="You know the drill by now..." timeoffset="274"/>
+            <textevent message="Fast cadence in the saddle, and even faster cadence out of the saddle" timeoffset="281"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Start out with plenty of control, keep it the whole time" timeoffset="0"/>
+            <textevent message="Shoot for your fastest CONTROLLABLE leg speed during the bursts" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="6 seconds!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Ease up just a bit, keep your speed" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Wind it up!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Do your best to keep a consistent  cadence from burst to burst" timeoffset="0"/>
+            <textevent message="If you spin at 120rpm during the first burst of each interval..." timeoffset="10"/>
+            <textevent message="try to keep it for the rest" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Go!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="This is where most riders quit, don't be one of them" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Last one, all out!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Deep breaths, bring that heart rate down &amp; recover well" timeoffset="0"/>
+            <textevent message="Focus on exhaling well, the rest will take care of itself" timeoffset="10"/>
+            <textevent message="Next interval in about 1 minute" timeoffset="234"/>
+            <textevent message="Let's try the next couple of intervals completely in the saddle" timeoffset="244"/>
+            <textevent message="Despite staying in the saddle for the duration of the interval..." timeoffset="254"/>
+            <textevent message="keep your cadence HIGH, around 100rpm in the valleys..." timeoffset="264"/>
+            <textevent message="and 120rpm or higher during the bursts" timeoffset="274"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Seated at 100rpm or quicker" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Seated with even more leg speed!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="So far so good? If you bogged down..." timeoffset="0"/>
+            <textevent message="wind up a little more leg speed before the burst" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Tons of speed!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Better that time? Stay seated if possible..." timeoffset="0"/>
+            <textevent message="but stand if necessary...and NO knee pain" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="High, seated spin!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Good, just hang on to it, almost there!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Last one, all out!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Well done, relax for 5 minutes &amp; spin out the fatigue" timeoffset="0"/>
+            <textevent message="We'll spend the next interval entirely in the saddle as well..." timeoffset="274"/>
+            <textevent message="only standing if necessary, when/if your cadence falls quickly" timeoffset="284"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="3 sets left but try to limit your focus to this 2 minutes only" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Quick legs, in the saddle" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Good, keep it together &amp; stay quick" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Again, all your speed at once!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Quick legs, be tough!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Hammer, 6 seconds!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Hang in there, under 30 seconds!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Last kick!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Keep 'em turning forward for at least another 30 seconds" timeoffset="0"/>
+            <textevent message="Help clear the buildup in your legs then backpedal for a minute or 2 if necessary" timeoffset="10"/>
+            <textevent message="Lets go back to standing bursts for the final 2 intervals" timeoffset="264"/>
+            <textevent message="Always optional of course, do whichever better suits your needs..." timeoffset="274"/>
+            <textevent message="especially if either approach limits your performance" timeoffset="284"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Get ready to stand in 10..." timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="And up!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="And smoothly back down, fatigued but controlled" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Again, get your speed quickly" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Good, ride off the burn &amp; breathe fully" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Wind it up!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Almost there, do your best to keep your legs quick" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="2.000" PowerHigh="2.000">
+            <textevent message="Last time, go!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="294.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Excellent! Final interval coming up" timeoffset="234"/>
+            <textevent message="Even if you're fatigued, and it's really likely you are..." timeoffset="244"/>
+            <textevent message="don't let it show" timeoffset="254"/>
+            <textevent message="Use this final interval as an opportunity to work on your &quot;poker face&quot;" timeoffset="264"/>
+            <textevent message="A poker face in cycling isn't limited to your facial expression either..." timeoffset="274"/>
+            <textevent message="a cycling poker face also includes perfect form that makes hard work look easy" timeoffset="284"/>
+        </SteadyState>
+        <SteadyState Duration="30.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Last time, best looking round of sprints yet" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Go fast!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="So far so good, keep your legs quick" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.600" PowerHigh="1.600">
+            <textevent message="Go! 6 beautiful seconds" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Last minute of work, don't show your discomfort" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.800" PowerHigh="1.800">
+            <textevent message="Fast legs!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="24.0" PowerLow="1.070" PowerHigh="1.070">
+            <textevent message="Excellent! Hide the pain by making it look easy" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="6.0" PowerLow="1.990" PowerHigh="1.990">
+            <textevent message="Everything you have left!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="354.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Very well done! That was a LOT of work" timeoffset="0"/>
+            <textevent message="Use the next 6 minutes to cool down &amp; ponder your nutrition" timeoffset="10"/>
+            <textevent message="And don't hesitate to take an extra day of recovery..." timeoffset="20"/>
+            <textevent message="if you find yourself with dead-heavy legs the next time you saddle up" timeoffset="30"/>
+            <textevent message="The fatigue from this one might surprise you ;-)" timeoffset="40"/>
+            <textevent message="We'll see you next time" timeoffset="50"/>
+        </SteadyState>
+    </workout>
+</workout_file>

@@ -1,0 +1,284 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Tyndall is a round of 4x8-minute sets of microbursts consisting of 15 seconds at 150% FTP followed directly by 15 seconds at 40% FTP, over and over and over again.Rest between sets of bursts are just over 5 minutes each. The first set of microbursts offers a ramping warmup which can help you determine any Workout Intensity reductions that might be necessary.</description>
+    <name>Tyndall</name>
+    <workout>
+        <SteadyState Duration="120.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Welcome to Tyndall, another in a series of highly demanding..." timeoffset="10"/>
+            <textevent message="and highly productive microburst workouts" timeoffset="20"/>
+            <textevent message="We'll be performing four 8-minute sets of microbursts today" timeoffset="30"/>
+            <textevent message="Each set consists of 15-second bursts at 150% FTP..." timeoffset="40"/>
+            <textevent message="followed immediately by 15 seconds of recovery" timeoffset="50"/>
+            <textevent message="You'll have about 5 minutes of recovery between sets" timeoffset="60"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.650" PowerHigh="0.650">
+            <textevent message="2-minute warming effort coming up..." timeoffset="90"/>
+            <textevent message="and it's closely followed by 3 practice microbursts" timeoffset="100"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.900" PowerHigh="0.900">
+            <textevent message="Try to put your cadence between 85-95rpm" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="60.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="We'll continue warming with 3 clearing bursts in about a minute" timeoffset="0"/>
+            <textevent message="These are quick, 12-second efforts with short recoveries in between" timeoffset="10"/>
+            <textevent message="Use a high cadence &amp; try to KEEP it high during the recoveries" timeoffset="20"/>
+            <textevent message="We recommend 100rpm or higher but it depends on your level of control" timeoffset="30"/>
+            <textevent message="No bouncing in the saddle and stay seated as much as possible" timeoffset="40"/>
+            <textevent message="Quick spin, 100+rpm" timeoffset="50"/>
+        </SteadyState>
+        <SteadyState Duration="12.0" PowerLow="1.300" PowerHigh="1.300"/>
+        <SteadyState Duration="24.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="12.0" PowerLow="1.400" PowerHigh="1.400"/>
+        <SteadyState Duration="24.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="12.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="216.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="As the warm-up bursts probably demonstrated..." timeoffset="6"/>
+            <textevent message="this workout is all about alternating brief periods of high intensity..." timeoffset="16"/>
+            <textevent message="with equally brief periods of rest" timeoffset="26"/>
+            <textevent message="This means that you will be able to accumulate a lot of time..." timeoffset="36"/>
+            <textevent message="at very high percentages of your FTP" timeoffset="46"/>
+            <textevent message="This also means that as the set progresses..." timeoffset="56"/>
+            <textevent message="your cardiovascular system will be heavily taxed..." timeoffset="66"/>
+            <textevent message="due to the high O2 uptake needed to repeat such high-watt efforts" timeoffset="76"/>
+            <textevent message="Additionally, microbursts will affect your anaerobic/sugar-fueled ability..." timeoffset="86"/>
+            <textevent message="as well as your brain-to-muscle communication channels..." timeoffset="96"/>
+            <textevent message="due to the very rapid recruitment of muscle fibers..." timeoffset="106"/>
+            <textevent message="needed to achieve the prescribed wattage as the intensity shoots up" timeoffset="116"/>
+            <textevent message="Do your best to maintain a steady, high cadence during each set" timeoffset="126"/>
+            <textevent message="100rpm is a good goal to shoot for, higher if you can control it..." timeoffset="136"/>
+            <textevent message="but try to maintain at least 90rpm as fatigue sets in" timeoffset="146"/>
+            <textevent message="The first set of bursts steps up from 130-150% of FTP" timeoffset="156"/>
+            <textevent message="This is to aid in the continuation of your warm up..." timeoffset="166"/>
+            <textevent message="as well as provide you with alternative wattage levels" timeoffset="176"/>
+            <textevent message="Try to find the highest effort level you can repeat without bailing" timeoffset="186"/>
+            <textevent message="10 seconds, get ready..." timeoffset="206"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300">
+            <textevent message="Here we go! Quick legs" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Turn off the power but keep the leg speed" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Good, up to 140% FTP, see if you can complete all 5 repeats" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.400" PowerHigh="1.400"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.400" PowerHigh="1.400"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.400" PowerHigh="1.400"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.400" PowerHigh="1.400"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.400" PowerHigh="1.400"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="If you're hanging in there, let's try the full 150% FTP" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="315.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="How do you feel after that first set?" timeoffset="5"/>
+            <textevent message="Do you feel like 150% FTP is realistic for all 16 bursts?" timeoffset="15"/>
+            <textevent message="If need be, drop the Workout Intensity 10-20% based on that first set" timeoffset="25"/>
+            <textevent message="Being able to hold your power &amp; cadence for the vast majority of each set..." timeoffset="35"/>
+            <textevent message="is preferable to completing partial sets at the full 150% FTP" timeoffset="45"/>
+            <textevent message="So be clear, the goal is to keep your leg speed and Target power..." timeoffset="55"/>
+            <textevent message="for as many microbursts as possible, backpedaling as infrequently as possible" timeoffset="65"/>
+            <textevent message="Next set coming up in about 30 seconds" timeoffset="285"/>
+            <textevent message="Work your spin up to 100rpm or even a little higher..." timeoffset="295"/>
+            <textevent message="but probably no more than 120rpm" timeoffset="305"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Lots of leg speed for 16 total repeats!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="First 4 behind you, are you keeping your leg speed high?" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="4 more repeats in the can, well done..." timeoffset="0"/>
+            <textevent message="keep your cadence up!" timeoffset="5"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Hang in there, final 4 repeats just ahead!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="315.0" PowerLow="0.390" PowerHigh="0.390">
+            <textevent message="Second set, done!" timeoffset="5"/>
+            <textevent message="It's acceptable to backpedal for a short while between sets if necessary..." timeoffset="15"/>
+            <textevent message="but it's important that you get back on top of your cadence..." timeoffset="25"/>
+            <textevent message="well before the next interval starts" timeoffset="35"/>
+            <textevent message="Mid-interval recoveries are only 15 seconds long..." timeoffset="45"/>
+            <textevent message="so any backpedaling during those valleys..." timeoffset="50"/>
+            <textevent message="needs to be very brief, 5 seconds at the most" timeoffset="55"/>
+            <textevent message="If you have to backpedal through 3 or more microbursts..." timeoffset="65"/>
+            <textevent message="consider knocking the intensity down 5-10% at a time" timeoffset="75"/>
+            <textevent message="Once again, it's more beneficial to do the bursts at a slightly lower intensity..." timeoffset="85"/>
+            <textevent message="and complete more or even all of the intervals..." timeoffset="95"/>
+            <textevent message="than to only complete some of them at too high of a Target power" timeoffset="105"/>
+            <textevent message="You'll still be accumulating a significant amount of time way above FTP..." timeoffset="115"/>
+            <textevent message="even if you do the bursts at 140 or even 130% FTP" timeoffset="125"/>
+            <textevent message="Keep those legs turning as you mull this over" timeoffset="135"/>
+            <textevent message="Next round in about 30 seconds..." timeoffset="285"/>
+            <textevent message="so start to work your cadence back up" timeoffset="290"/>
+            <textevent message="Quick legs, relaxed upper body, stable hips..." timeoffset="295"/>
+            <textevent message="and try to draw full, deep breaths the whole time" timeoffset="301"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Wind it up, get your power on Target as soon as possible" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Good, first 4 behind you..." timeoffset="0"/>
+            <textevent message="make sure you're breathing fully" timeoffset="5"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Halfway through the set! Keep it quick" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Excellent, final 4 just ahead - stay focused" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="3 more bursts, hang in there!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="315.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Great job! You've earned yourself a bit of downtime" timeoffset="5"/>
+            <textevent message="If done correctly, microbursts will put you in a very uncomfortable place" timeoffset="15"/>
+            <textevent message="But if you can learn to embrace the discomfort..." timeoffset="25"/>
+            <textevent message="and compartmentalize the pain, just tuck it away..." timeoffset="35"/>
+            <textevent message="you'll be surprised by how much abuse your body can handle" timeoffset="45"/>
+            <textevent message="Concentrate on something other than the clock..." timeoffset="55"/>
+            <textevent message="other than your pain or the number of repeats" timeoffset="60"/>
+            <textevent message="Instead, think about your pedalstroke..." timeoffset="66"/>
+            <textevent message="your breathing, body position or leg speed" timeoffset="71"/>
+            <textevent message="Anything that takes your mind off how hard you're working..." timeoffset="78"/>
+            <textevent message="and might increase your productivity is a useful distraction" timeoffset="84"/>
+            <textevent message="Next set is almost upon us..." timeoffset="295"/>
+            <textevent message="so relax your upper body, start breathing from your belly..." timeoffset="301"/>
+            <textevent message="and establish your quick, controlled cadence" timeoffset="307"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Final set underway!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="A quarter of the work is already behind you!" timeoffset="0"/>
+            <textevent message="Drop your shoulders, ditch that pain face" timeoffset="7"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Halfway point!" timeoffset="0"/>
+            <textevent message="Take these last repeats ONE at a time" timeoffset="5"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Be tough!" timeoffset="0"/>
+            <textevent message="And just focus on the next burst, nothing more" timeoffset="5"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Final 3 bursts, one at a time!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Try to keep spinning quickly, almost there!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="15.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Final interval of the day! Make it pretty" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.500" PowerHigh="1.500">
+            <textevent message="Calm upper body, make it look easy" timeoffset="0"/>
+        </SteadyState>
+        <Cooldown Duration="75.0" PowerLow="0.400" PowerHigh="0.300">
+            <textevent message="Excellent job! That was a thoroughly brutal workout" timeoffset="0"/>
+            <textevent message="It was also a very muscularly taxing one, lots of tissue damage..." timeoffset="10"/>
+            <textevent message="that needs to be remedied with proper recovery nutrition..." timeoffset="20"/>
+            <textevent message="and very soon, so start planning it now" timeoffset="30"/>
+            <textevent message="Once again, nicely done! We'll see you next time" timeoffset="40"/>
+        </Cooldown>
+    </workout>
+</workout_file>

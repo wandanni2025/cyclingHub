@@ -1,0 +1,19 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Galena +4 is 4x20-minute intervals between 90-95% FTP with 7 minutes of recovery between each.</description>
+    <name>Galena +4</name>
+    <workout>
+        <SteadyState Duration="180.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="180.0" PowerLow="0.700" PowerHigh="0.700"/>
+        <SteadyState Duration="180.0" PowerLow="0.900" PowerHigh="0.900"/>
+        <SteadyState Duration="300.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="1200.0" PowerLow="0.900" PowerHigh="0.900"/>
+        <SteadyState Duration="420.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="1200.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="420.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="1200.0" PowerLow="0.900" PowerHigh="0.900"/>
+        <SteadyState Duration="420.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="1200.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <Cooldown Duration="300.0" PowerLow="0.400" PowerHigh="0.300"/>
+    </workout>
+</workout_file>

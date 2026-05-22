@@ -1,0 +1,14 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Stickney consists of nearly 90 minutes of aerobic Endurance riding spent between 50-60% FTP.</description>
+    <name>Stickney</name>
+    <workout>
+        <SteadyState Duration="900.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="600.0" PowerLow="0.520" PowerHigh="0.520"/>
+        <SteadyState Duration="600.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="900.0" PowerLow="0.580" PowerHigh="0.580"/>
+        <SteadyState Duration="600.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="600.0" PowerLow="0.520" PowerHigh="0.520"/>
+        <Cooldown Duration="1200.0" PowerLow="0.500" PowerHigh="0.400"/>
+    </workout>
+</workout_file>

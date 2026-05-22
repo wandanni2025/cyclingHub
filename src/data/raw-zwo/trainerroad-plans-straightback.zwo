@@ -1,0 +1,46 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Straightback&amp;nbsp;puts yet another twist on the 3x20 Threshold workout. This format breaks up each of three 20-minute sets--using 1-minute recoveries--as follows: 5 minutes, 4 minutes, 3x3-minutes at 100, and closes things out with 2 minutes all ranging between 95-105% FTP.Recoveries between each set of intervals last 3 minutes.</description>
+    <name>Straightback</name>
+    <workout>
+        <SteadyState Duration="120.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="180.0" PowerLow="0.850" PowerHigh="0.850"/>
+        <SteadyState Duration="120.0" PowerLow="0.450" PowerHigh="0.450"/>
+        <SteadyState Duration="300.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="240.0" PowerLow="1.000" PowerHigh="1.000"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="180.0" PowerLow="1.000" PowerHigh="1.000"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="180.0" PowerLow="1.000" PowerHigh="1.000"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="180.0" PowerLow="1.020" PowerHigh="1.020"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="120.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="180.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="300.0" PowerLow="0.980" PowerHigh="0.980"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="240.0" PowerLow="1.000" PowerHigh="1.000"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="180.0" PowerLow="1.020" PowerHigh="1.020"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="180.0" PowerLow="1.020" PowerHigh="1.020"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="180.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="120.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="180.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="300.0" PowerLow="0.980" PowerHigh="0.980"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="240.0" PowerLow="1.000" PowerHigh="1.000"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="180.0" PowerLow="1.000" PowerHigh="1.000"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="180.0" PowerLow="1.020" PowerHigh="1.020"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="180.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="60.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="120.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="120.0" PowerLow="0.450" PowerHigh="0.450"/>
+    </workout>
+</workout_file>

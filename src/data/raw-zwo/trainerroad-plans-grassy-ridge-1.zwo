@@ -1,0 +1,69 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Grassy Ridge +1 is 3 sets of 9x30-second VO2 Max repeats at 120% FTP. The "floats" between repeats are 30 seconds long at 60% FTP and the recoveries between sets are 4 minutes long.</description>
+    <name>Grassy Ridge +1</name>
+    <workout>
+        <SteadyState Duration="360.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="390.0" PowerLow="0.720" PowerHigh="0.720"/>
+        <SteadyState Duration="30.0" PowerLow="1.150" PowerHigh="1.150"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.170" PowerHigh="1.170"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="300.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <SteadyState Duration="30.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="30.0" PowerLow="1.200" PowerHigh="1.200"/>
+        <Cooldown Duration="390.0" PowerLow="0.400" PowerHigh="0.300"/>
+    </workout>
+</workout_file>

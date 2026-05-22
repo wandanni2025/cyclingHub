@@ -1,0 +1,26 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Myrtle&amp;nbsp;is 80 total minutes of Tempo work broken into 9 and a half minute segments ranging from 70-80% FTP.</description>
+    <name>Myrtle</name>
+    <workout>
+        <SteadyState Duration="150.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="150.0" PowerLow="0.650" PowerHigh="0.650"/>
+        <Warmup Duration="30.0" PowerLow="0.650" PowerHigh="0.750"/>
+        <SteadyState Duration="570.0" PowerLow="0.750" PowerHigh="0.750"/>
+        <Warmup Duration="30.0" PowerLow="0.750" PowerHigh="0.780"/>
+        <SteadyState Duration="570.0" PowerLow="0.780" PowerHigh="0.780"/>
+        <Cooldown Duration="30.0" PowerLow="0.780" PowerHigh="0.700"/>
+        <SteadyState Duration="570.0" PowerLow="0.700" PowerHigh="0.700"/>
+        <Warmup Duration="30.0" PowerLow="0.700" PowerHigh="0.750"/>
+        <SteadyState Duration="570.0" PowerLow="0.750" PowerHigh="0.750"/>
+        <Warmup Duration="30.0" PowerLow="0.750" PowerHigh="0.770"/>
+        <SteadyState Duration="570.0" PowerLow="0.770" PowerHigh="0.770"/>
+        <Cooldown Duration="30.0" PowerLow="0.780" PowerHigh="0.700"/>
+        <SteadyState Duration="570.0" PowerLow="0.700" PowerHigh="0.700"/>
+        <Warmup Duration="30.0" PowerLow="0.700" PowerHigh="0.750"/>
+        <SteadyState Duration="570.0" PowerLow="0.750" PowerHigh="0.750"/>
+        <Warmup Duration="30.0" PowerLow="0.750" PowerHigh="0.770"/>
+        <SteadyState Duration="570.0" PowerLow="0.770" PowerHigh="0.770"/>
+        <Cooldown Duration="300.0" PowerLow="0.500" PowerHigh="0.400"/>
+    </workout>
+</workout_file>

@@ -1,0 +1,22 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Chani&amp;nbsp;is 2x34.5-minutes of continuous progression from 65-85% FTP and then 80% all the way up to 100% FTP via 10% increases every 11.5-minutes.</description>
+    <name>Chani</name>
+    <workout>
+        <SteadyState Duration="420.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <Warmup Duration="30.0" PowerLow="0.550" PowerHigh="0.650"/>
+        <SteadyState Duration="690.0" PowerLow="0.650" PowerHigh="0.650"/>
+        <Warmup Duration="30.0" PowerLow="0.650" PowerHigh="0.750"/>
+        <SteadyState Duration="690.0" PowerLow="0.750" PowerHigh="0.750"/>
+        <Warmup Duration="30.0" PowerLow="0.750" PowerHigh="0.850"/>
+        <SteadyState Duration="690.0" PowerLow="0.850" PowerHigh="0.850"/>
+        <SteadyState Duration="300.0" PowerLow="0.650" PowerHigh="0.650"/>
+        <Warmup Duration="30.0" PowerLow="0.650" PowerHigh="0.800"/>
+        <SteadyState Duration="690.0" PowerLow="0.800" PowerHigh="0.800"/>
+        <Warmup Duration="30.0" PowerLow="0.800" PowerHigh="0.900"/>
+        <SteadyState Duration="690.0" PowerLow="0.900" PowerHigh="0.900"/>
+        <Warmup Duration="30.0" PowerLow="0.900" PowerHigh="1.000"/>
+        <SteadyState Duration="690.0" PowerLow="1.000" PowerHigh="1.000"/>
+        <Cooldown Duration="360.0" PowerLow="0.400" PowerHigh="0.300"/>
+    </workout>
+</workout_file>

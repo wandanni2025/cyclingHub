@@ -1,0 +1,29 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Gealcharn is 3x10-minute over-under intervals alternating between 2 minutes at 94% FTP and 2 minutes at 110% FTP with just 3-minute recoveries between intervals.</description>
+    <name>Gealcharn</name>
+    <workout>
+        <SteadyState Duration="60.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="60.0" PowerLow="0.750" PowerHigh="0.750"/>
+        <SteadyState Duration="60.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="180.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="120.0" PowerLow="0.940" PowerHigh="0.940"/>
+        <SteadyState Duration="120.0" PowerLow="1.100" PowerHigh="1.100"/>
+        <SteadyState Duration="120.0" PowerLow="0.940" PowerHigh="0.940"/>
+        <SteadyState Duration="120.0" PowerLow="1.100" PowerHigh="1.100"/>
+        <SteadyState Duration="120.0" PowerLow="0.940" PowerHigh="0.940"/>
+        <SteadyState Duration="180.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="120.0" PowerLow="0.940" PowerHigh="0.940"/>
+        <SteadyState Duration="120.0" PowerLow="1.100" PowerHigh="1.100"/>
+        <SteadyState Duration="120.0" PowerLow="0.940" PowerHigh="0.940"/>
+        <SteadyState Duration="120.0" PowerLow="1.100" PowerHigh="1.100"/>
+        <SteadyState Duration="120.0" PowerLow="0.940" PowerHigh="0.940"/>
+        <SteadyState Duration="180.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="120.0" PowerLow="0.940" PowerHigh="0.940"/>
+        <SteadyState Duration="120.0" PowerLow="1.100" PowerHigh="1.100"/>
+        <SteadyState Duration="120.0" PowerLow="0.940" PowerHigh="0.940"/>
+        <SteadyState Duration="120.0" PowerLow="1.100" PowerHigh="1.100"/>
+        <SteadyState Duration="120.0" PowerLow="0.940" PowerHigh="0.940"/>
+        <Cooldown Duration="180.0" PowerLow="0.400" PowerHigh="0.300"/>
+    </workout>
+</workout_file>

@@ -1,0 +1,338 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Red Slate consists of 3x10-minute over-under-type intervals where each minute's first 45 seconds are spent within 5% of FTP, above or below.The remaining 15 seconds in every minute are spent at increasingly suprathreshold intensities between 110-140% FTP.Recoveries between intervals are roughly 5 minutes in duration.</description>
+    <name>Red Slate</name>
+    <workout>
+        <SteadyState Duration="120.0" PowerLow="0.450" PowerHigh="0.450">
+            <textevent message="If you've ever ridden in a paceline or team time trial..." timeoffset="1"/>
+            <textevent message="a profile like the one in front of you should look familiar" timeoffset="10"/>
+            <textevent message="When on the road..." timeoffset="20"/>
+            <textevent message="drafting with others requires a strong effort..." timeoffset="30"/>
+            <textevent message="with periodic surges" timeoffset="40"/>
+            <textevent message="Since we have 3 sets of these intervals..." timeoffset="50"/>
+            <textevent message="we'll look at 3 different scenarios with efforts like these" timeoffset="60"/>
+            <textevent message="But first, let's get warmed up" timeoffset="70"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.600" PowerHigh="0.600">
+            <textevent message="Try to spin above 85rpm but leave room to speed up" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.750" PowerHigh="0.750">
+            <textevent message="Spend this 2 minutes at 90rpm or higher, still leaving room to speed up" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.870" PowerHigh="0.870">
+            <textevent message="Next 2 minutes, 95rpm or higher as long as you don't bounce around" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="1.010" PowerHigh="1.010">
+            <textevent message="Last 2 minutes, even more leg speed as long as you don't bounce around" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="270.0" PowerLow="0.430" PowerHigh="0.430">
+            <textevent message="Ease off the gas but keep your legs turning" timeoffset="0"/>
+            <textevent message="Now that you're somewhat warmed up, let's look at the first set" timeoffset="10"/>
+            <textevent message="Each set lasts 10 minutes and has 1 surge per minute" timeoffset="20"/>
+            <textevent message="The intensity will increase as the interval progresses..." timeoffset="30"/>
+            <textevent message="just like when you near the end of a race or group ride" timeoffset="40"/>
+            <textevent message="During this first set, let's adopt the scenario of a paceline" timeoffset="120"/>
+            <textevent message="We'll talk about how a paceline works most effectively..." timeoffset="130"/>
+            <textevent message="and what you can do to be the most effective in a paceline" timeoffset="140"/>
+            <textevent message="Pacelines are a windy day's antidote..." timeoffset="150"/>
+            <textevent message="and riders in an effective paceline..." timeoffset="160"/>
+            <textevent message="form a line shielding themselves from the wind" timeoffset="170"/>
+            <textevent message="Ideally, each person takes a short turn at the front..." timeoffset="180"/>
+            <textevent message="before pulling to the side and falling to the back of the line" timeoffset="190"/>
+            <textevent message="This process repeats for as long as possible..." timeoffset="200"/>
+            <textevent message="and the group maintains a steady, strong pace" timeoffset="210"/>
+            <textevent message="By allowing the rider to rest as he drifts to the back of the line..." timeoffset="220"/>
+            <textevent message="each rider gets a chance to recover briefly..." timeoffset="230"/>
+            <textevent message="before reaching the back of the group &amp; falling back in line" timeoffset="240"/>
+            <textevent message="So let's work on your paceline skills!" timeoffset="250"/>
+            <textevent message="Bring your spin up to at least 85rpm" timeoffset="260"/>
+        </SteadyState>
+        <Warmup Duration="30.0" PowerLow="0.400" PowerHigh="0.950">
+            <textevent message="Build into this one slowly &amp; breathe fully as you ramp up" timeoffset="0"/>
+        </Warmup>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Alright, you're at the back of the paceline now" timeoffset="0"/>
+            <textevent message="Just hold the wheel that's in front of you" timeoffset="10"/>
+            <textevent message="As you get to the front, don't speed up, just maintain pace" timeoffset="20"/>
+            <textevent message="It'll be harder because you won't have a draft, but maintain cadence" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.100" PowerHigh="1.100">
+            <textevent message="You're turn at the front! Pick a bigger gear, stay smooth" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Good! Now fall back into line" timeoffset="0"/>
+            <textevent message="It's tough to match the pack's pace if you haven't recovered..." timeoffset="10"/>
+            <textevent message="but suffer through any pain necessary to catch the draft" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.100" PowerHigh="1.100">
+            <textevent message="On the front again! Same spin, bigger gear, more power" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Nice! Back of the line" timeoffset="0"/>
+            <textevent message="Remember, you aren't trying to pick up the pace on the front..." timeoffset="10"/>
+            <textevent message="you're just maintaining the same speed but with more effort/wind" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.100" PowerHigh="1.100">
+            <textevent message="Your turn at the front! Don't drop your mates" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Nice work! Catch your breath while you work" timeoffset="0"/>
+            <textevent message="Fall back in line &amp; do your best to recover" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.100" PowerHigh="1.100">
+            <textevent message="On the front! Find your bigger gear" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="You know the drill ;-)" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.100" PowerHigh="1.100"/>
+        <SteadyState Duration="45.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="Looks like the pack has picked up the pace..." timeoffset="0"/>
+            <textevent message="go a little harder now" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.200" PowerHigh="1.200">
+            <textevent message="Good strong pace at the front!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="When the pace picks up like this..." timeoffset="0"/>
+            <textevent message="make sure you're pedaling technique isn't suffering" timeoffset="10"/>
+            <textevent message="This will make things sketchy for everybody else in the paceline" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.200" PowerHigh="1.200">
+            <textevent message="At the front now, hold a steady speed/cadence" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="To smooth your pedal stroke when pushing hard..." timeoffset="0"/>
+            <textevent message="relax your upper body &amp; pedal smooth circles" timeoffset="10"/>
+            <textevent message="No mashing a big gear, no tension in the arms - just smooth" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.200" PowerHigh="1.200">
+            <textevent message="Your turn, make it seamless" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.050" PowerHigh="1.050">
+            <textevent message="Almost there, pace is even harder now" timeoffset="0"/>
+            <textevent message="Remember to keep a steady pace while in line, don't disrupt the flow" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300">
+            <textevent message="You're up! Smooth &amp; powerful" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.050" PowerHigh="1.050">
+            <textevent message="Keep it up &amp; don't back off too far" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300">
+            <textevent message="Last one! Smooooooth power" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="270.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Very nicely done!" timeoffset="0"/>
+            <textevent message="Get to recovering and if you need to, take a second to backpedal" timeoffset="10"/>
+            <textevent message="Let's look at what efforts like this do for your fitness" timeoffset="20"/>
+            <textevent message="These over-under intervals train you to handle changes in pace..." timeoffset="30"/>
+            <textevent message="even when that place is at or above your FTP" timeoffset="40"/>
+            <textevent message="In the process, these efforts flood your muscles..." timeoffset="50"/>
+            <textevent message="with metabolic byproduct" timeoffset="60"/>
+            <textevent message="Just think of metabolic byproduct as the exhaust from your muscles" timeoffset="70"/>
+            <textevent message="Along with them comes the desire to ease up..." timeoffset="80"/>
+            <textevent message="but you have to fight that urge &amp; power through" timeoffset="90"/>
+            <textevent message="Push through the burn!" timeoffset="100"/>
+            <textevent message="This will train your muscles to better process lactate..." timeoffset="110"/>
+            <textevent message="while still working at a high level" timeoffset="120"/>
+            <textevent message="This can not only raise your FTP..." timeoffset="130"/>
+            <textevent message="but extend how long you are able to work above it" timeoffset="140"/>
+            <textevent message="This time we will simulate a team time trial" timeoffset="240"/>
+            <textevent message="Similar to a paceline but different at the same time" timeoffset="250"/>
+            <textevent message="10 more seconds until you roll off the start ramp!" timeoffset="260"/>
+        </SteadyState>
+        <Warmup Duration="30.0" PowerLow="0.400" PowerHigh="0.950">
+            <textevent message="Off you go! Steadily ramp up your power &amp; cadence" timeoffset="0"/>
+        </Warmup>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Alright, you're starting at the back of the line..." timeoffset="0"/>
+            <textevent message="so hold this pace until your turn at the front is done" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.150" PowerHigh="1.150">
+            <textevent message="On the front, fight the wind &amp; hold pace!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Now fall back to the end of the line" timeoffset="0"/>
+            <textevent message="After your next turn at the front we'll talk about some TTT tactics" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.150" PowerHigh="1.150">
+            <textevent message="Your turn, face full of wind" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Good! Now as you drop back into line..." timeoffset="0"/>
+            <textevent message="imagine staying as close as possible to your teammates" timeoffset="10"/>
+            <textevent message="This allows you to share some of their slipstream as you slide back" timeoffset="20"/>
+            <textevent message="Every little bit helps!" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.150" PowerHigh="1.150">
+            <textevent message="Back at it!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Stay close enough to almost rub elbows with your teammates" timeoffset="0"/>
+            <textevent message="No sudden movements - smooth, powerful, clean, fast" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.150" PowerHigh="1.150">
+            <textevent message="Time to lead!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="TTTs are all about smoothness &amp; consistency..." timeoffset="0"/>
+            <textevent message="so avoid any surges in pace, sudden moves or too-long pulls" timeoffset="10"/>
+            <textevent message="The team's goal should be unity above all else" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.150" PowerHigh="1.150">
+            <textevent message="Time to forge the draft for your team" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="Pace is coming up a bit, anchor your sit bones &amp; hang in there" timeoffset="0"/>
+            <textevent message="When TTT's hit a climb, remember unity" timeoffset="10"/>
+            <textevent message="If one rider is a great climber, it doesn't matter" timeoffset="20"/>
+            <textevent message="Think of the TEAM'S climbing speed, not your own" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.250" PowerHigh="1.250">
+            <textevent message="At the front again, smooth &amp; powerful" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="When climbs like this are on the course..." timeoffset="0"/>
+            <textevent message="make sure you've communicated with your team..." timeoffset="10"/>
+            <textevent message="when to put in standing efforts and when to stay seated" timeoffset="20"/>
+            <textevent message="This will smooth things out &amp; make them safer" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.250" PowerHigh="1.250">
+            <textevent message="Your turn, push through the wind!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="Good, now the climb is just finishing but don't ease up" timeoffset="0"/>
+            <textevent message="The top of a climb and a less intense descent are great opportunities..." timeoffset="10"/>
+            <textevent message="to gain an advantage over less vigilant or cohesive teams" timeoffset="20"/>
+            <textevent message="Ignore the speed increase and just focus on maintaining power" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.250" PowerHigh="1.250">
+            <textevent message="Ignore the wind and hit your Target Power!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.050" PowerHigh="1.050">
+            <textevent message="Good, now we are getting close to the finish..." timeoffset="0"/>
+            <textevent message="which means increased pace &amp; maybe the loss of a teammate or two" timeoffset="10"/>
+            <textevent message="Make sure you know how many riders need to finish together..." timeoffset="20"/>
+            <textevent message="in order to avoid disqualification but maximize speed" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.350" PowerHigh="1.350">
+            <textevent message="Spite the wind, strong pull!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.050" PowerHigh="1.050">
+            <textevent message="Good, now treat this like a sprint train" timeoffset="0"/>
+            <textevent message="Get your big engines in line and work together" timeoffset="10"/>
+            <textevent message="Continue to stay smooth and avoid sudden movements!" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.350" PowerHigh="1.350">
+            <textevent message="Almost there, everybody sprints!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="270.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Well done! Keep spinning, forward or backward" timeoffset="0"/>
+            <textevent message="Take the next couple of minutes to flush your muscles out" timeoffset="10"/>
+            <textevent message="All better? Good!" timeoffset="120"/>
+            <textevent message="Now let's focus on the always popular &quot;breakaway&quot;" timeoffset="130"/>
+            <textevent message="Establishing a breakaway is hard, but we won't get into that here" timeoffset="140"/>
+            <textevent message="Instead, we'll focus on maintaining a breakaway after it's established" timeoffset="150"/>
+            <textevent message="While it does heavily depend on fitness..." timeoffset="160"/>
+            <textevent message="it's extremely important to not ignore the mental aspect" timeoffset="170"/>
+            <textevent message="So that's what we'll work on" timeoffset="180"/>
+            <textevent message="When in the middle of this set..." timeoffset="190"/>
+            <textevent message="don't you dare think about how much it hurts..." timeoffset="200"/>
+            <textevent message="or how hard it is or that you can't make it" timeoffset="210"/>
+            <textevent message="For a breakaway to succeed..." timeoffset="220"/>
+            <textevent message="there's no point in looking back or questioning yourself" timeoffset="230"/>
+            <textevent message="JUST GO!" timeoffset="240"/>
+            <textevent message="So imagine you've established a gap &amp; now you have to maintain or grow it" timeoffset="250"/>
+        </SteadyState>
+        <Warmup Duration="30.0" PowerLow="0.400" PowerHigh="0.950">
+            <textevent message="Build into this one, cadence &amp; power" timeoffset="0"/>
+        </Warmup>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Good! Now you're in the break with three other riders" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.200" PowerHigh="1.200">
+            <textevent message="Just like in a paceline, it's your turn!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="The only difference is that now you are racing to get away" timeoffset="0"/>
+            <textevent message="So the &quot;rest&quot; is hard and the pulls are harder" timeoffset="10"/>
+            <textevent message="But the biggest difference is in your head" timeoffset="20"/>
+            <textevent message="You have a chance at winning, so don't sell yourself short!" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.200" PowerHigh="1.200">
+            <textevent message="See if you can stretch the gap a bit" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Good! When on your breakmate's wheel..." timeoffset="0"/>
+            <textevent message="focus everything you have on maximizing effort &amp; recovering" timeoffset="10"/>
+            <textevent message="And don't drift from that wheel!" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.200" PowerHigh="1.200">
+            <textevent message="Another opportunity to build your lead!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Well done, don't think of your pulls as a burden..." timeoffset="0"/>
+            <textevent message="rather, see them as an opportunity to build your lead" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.200" PowerHigh="1.200">
+            <textevent message="Pull hard, but don't blow up your group!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Getting closer to the end now, you can smell the victory!" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.200" PowerHigh="1.200">
+            <textevent message="Put in a hard one but be smooth" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="Looks like your breakmates are inspired, they picked it up!" timeoffset="0"/>
+            <textevent message="This is hard but nothing you can't handle" timeoffset="10"/>
+            <textevent message="You've pushed harder..." timeoffset="20"/>
+            <textevent message="and now there's the potential prestige of a victory" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300">
+            <textevent message="Strong pull but don't disrupt your break" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="While you recover..." timeoffset="0"/>
+            <textevent message="don't be afraid to encourage or advise your breakmates" timeoffset="10"/>
+            <textevent message="Working well together usually requires a fair amount of communication" timeoffset="20"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300">
+            <textevent message="Build your lead, strong but smooth pull" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.000" PowerHigh="1.000">
+            <textevent message="This pace is starting to take its toll on your breakmates..." timeoffset="0"/>
+            <textevent message="so don't be surprised if they skip a pull or drop off" timeoffset="10"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.300" PowerHigh="1.300">
+            <textevent message="Go hard but stay relaxed" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.050" PowerHigh="1.050">
+            <textevent message="That pull spit off one of your breakmates, but that's OK" timeoffset="0"/>
+            <textevent message="As the finish approaches you have to thin the herd" timeoffset="10"/>
+            <textevent message="Continue working together so you don't get caught..." timeoffset="20"/>
+            <textevent message="but don't put yourself in a bad position at the finish" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.400" PowerHigh="1.400">
+            <textevent message="Test out your breakmate's legs with a hard pull of your own" timeoffset="0"/>
+        </SteadyState>
+        <SteadyState Duration="45.0" PowerLow="1.050" PowerHigh="1.050">
+            <textevent message="Now turn the tables by pulling quickly to the side..." timeoffset="0"/>
+            <textevent message="and grabbing your opponent's wheel" timeoffset="10"/>
+            <textevent message="Don't let the yelling, heckling or tactics pressure you" timeoffset="20"/>
+            <textevent message="Stick in that draft until the very end &amp; then make your move!" timeoffset="30"/>
+        </SteadyState>
+        <SteadyState Duration="15.0" PowerLow="1.400" PowerHigh="1.400">
+            <textevent message="100 meters to go, HAMMER!" timeoffset="0"/>
+        </SteadyState>
+        <Cooldown Duration="300.0" PowerLow="0.400" PowerHigh="0.300">
+            <textevent message="Very nicely done! Spin lightly &amp; bring your breathing &amp; HR back down" timeoffset="0"/>
+            <textevent message="Take what we've talked about today..." timeoffset="10"/>
+            <textevent message="and apply during your next race or group ride" timeoffset="20"/>
+            <textevent message="It's not enough to be strong, you have to be smart too" timeoffset="30"/>
+            <textevent message="Practice both the next time you have an opportunity..." timeoffset="40"/>
+            <textevent message="and we'll see you next time!" timeoffset="50"/>
+        </Cooldown>
+    </workout>
+</workout_file>

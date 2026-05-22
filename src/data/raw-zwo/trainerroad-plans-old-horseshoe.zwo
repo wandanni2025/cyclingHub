@@ -1,0 +1,14 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>4 hours and 45 minutes split into 5x55 minute intervals alternating between 55 and 56% FTP with a 5 minute warmup and 5 minute cooldown.</description>
+    <name>Old Horseshoe</name>
+    <workout>
+        <Warmup Duration="300.0" PowerLow="0.420" PowerHigh="0.550"/>
+        <SteadyState Duration="3300.0" PowerLow="0.560" PowerHigh="0.560"/>
+        <SteadyState Duration="3300.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="3300.0" PowerLow="0.560" PowerHigh="0.560"/>
+        <SteadyState Duration="3300.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="3300.0" PowerLow="0.560" PowerHigh="0.560"/>
+        <Cooldown Duration="300.0" PowerLow="0.550" PowerHigh="0.420"/>
+    </workout>
+</workout_file>

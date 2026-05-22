@@ -1,0 +1,285 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>4 sets of 2x4-minute Force intervals at 90 or 95% FTP. Recoveries between both the intervals and interval sets are 2 minutes long.</description>
+    <name>Newcomb</name>
+    <workout>
+        <SteadyState Duration="240.0" PowerLow="0.500" PowerHigh="0.500">
+            <textevent message="Keep things easy for a few minutes..." timeoffset="10"/>
+            <textevent message="and get your legs moving quickly but comfortably" timeoffset="20"/>
+            <textevent message="And we'll blow the cobwebs out in a few minutes" timeoffset="30"/>
+            <textevent message="Newcomb can be an excellent climbing workout, so..." timeoffset="90"/>
+            <textevent message="if you want to immerse yourself in the fantasy, elevate your front wheel" timeoffset="100"/>
+            <textevent message="Wood blocks, phone books, fancy wheel holders..." timeoffset="110"/>
+            <textevent message="anything that's stable &amp; elevates your front wheel a few inches will work" timeoffset="120"/>
+            <textevent message="While this might not further simulate climbing's stress on your body..." timeoffset="140"/>
+            <textevent message="gravity + movement do that..." timeoffset="150"/>
+            <textevent message="it could provide an extra bit of inspiration ;)" timeoffset="160"/>
+            <textevent message="3-minute clearing effort coming up so keep that spin quick" timeoffset="190"/>
+            <textevent message="Shoot for 90rpm to start..." timeoffset="200"/>
+            <textevent message="then we'll reduce your pedal speed over the 3 minutes" timeoffset="210"/>
+            <textevent message="This will give you an opportunity to see how slowly you can pedal..." timeoffset="220"/>
+            <textevent message="and still hold your watts and keep your knees happy" timeoffset="230"/>
+        </SteadyState>
+        <SteadyState Duration="180.0" PowerLow="0.900" PowerHigh="0.900">
+            <textevent message="Settle into a spin right around 90rpm" timeoffset="-1"/>
+            <textevent message="Slow your spin a little bit, 5-10rpm, but keep your watts on target" timeoffset="30"/>
+            <textevent message="This almost definitely means shifting into a bigger gear..." timeoffset="40"/>
+            <textevent message="even if you're on a CompuTrainer, KICKR or PowerBeam Pro" timeoffset="50"/>
+            <textevent message="If you can keep your watts at a slower spin..." timeoffset="60"/>
+            <textevent message="go ahead and reduce your pedal speed some more" timeoffset="70"/>
+            <textevent message="Knees OK? Watts steady and on target? In that case...." timeoffset="90"/>
+            <textevent message="see if you can turn the cranks even more slowly..." timeoffset="100"/>
+            <textevent message="without losing your Target Power..." timeoffset="110"/>
+            <textevent message="and definitely without aggravating your joints" timeoffset="120"/>
+            <textevent message="Still steady with pain-free joints? Go slower, keep your power" timeoffset="130"/>
+            <textevent message="One more chance to slow things down" timeoffset="150"/>
+            <textevent message="It doesn't count if your watts are way off target though" timeoffset="160"/>
+            <textevent message="Check your RPM, keep it in mind for later on" timeoffset="170"/>
+        </SteadyState>
+        <SteadyState Duration="300.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Excellent, take it easy for a full 5 minutes" timeoffset="-1"/>
+            <textevent message="Everything today falls in the 90-95% FTP range so muscular endurance is clearly one goal" timeoffset="60"/>
+            <textevent message="The other goal is to focus on slow force production" timeoffset="70"/>
+            <textevent message="Doing both at once is a tall order but completely possible, BUT..." timeoffset="80"/>
+            <textevent message="decide right now which is more important" timeoffset="90"/>
+            <textevent message="Then you can shift focus to one goal rather than both at once" timeoffset="100"/>
+            <textevent message="Often, force work is done at lower effort levels but we want to keep these specific..." timeoffset="110"/>
+            <textevent message="specific to what you're likely to encounter out on the road..." timeoffset="120"/>
+            <textevent message="and slow cadences usually come with high power... like climbing" timeoffset="130"/>
+            <textevent message="So we'll target high-ish power with the intent of making these practical" timeoffset="150"/>
+            <textevent message="This assumes you can effectively split your focus between force &amp; power..." timeoffset="160"/>
+            <textevent message="if not, skip the force work and simply maintain Target Power" timeoffset="170"/>
+            <textevent message="OK, 2 minutes to consider your cadence during the earlier warming effort" timeoffset="180"/>
+            <textevent message="Did you hit a cadence where you couldn't hold your watts steady?" timeoffset="190"/>
+            <textevent message="Perhaps your form felt sloppy? Maybe your knees ached a little?" timeoffset="200"/>
+            <textevent message="Those cases put you BELOW your breaking point - spin slightly quicker" timeoffset="210"/>
+            <textevent message="Lets make 50rpm the floor, no need to go any slower than that" timeoffset="220"/>
+            <textevent message="For now, keep your spin quick &amp; light" timeoffset="230"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.900" PowerHigh="0.900">
+            <textevent message="Here we go! Settle in to a spin that feels comfortable for now" timeoffset="-1"/>
+            <textevent message="OK, hold Target Power and slow your spin a little at a time" timeoffset="60"/>
+            <textevent message="Take your time and watch your power closely" timeoffset="70"/>
+            <textevent message="If it starts to fall or becomes erratic, bring your spin back up a bit..." timeoffset="80"/>
+            <textevent message="and get back to your Target Power" timeoffset="90"/>
+            <textevent message="Slow things down even more IF you can keep your Target Power" timeoffset="120"/>
+            <textevent message="It's increasingly important that your knees track well..." timeoffset="130"/>
+            <textevent message="so really control any side-to-side knee movement..." timeoffset="140"/>
+            <textevent message="especially at the top of each knee's pedalstroke" timeoffset="150"/>
+            <textevent message="If they waver or jerk, think about pistons in an engine..." timeoffset="160"/>
+            <textevent message="straight up, straight down" timeoffset="170"/>
+            <textevent message="Lateral movement is both wasteful and potentially dangerous..." timeoffset="180"/>
+            <textevent message="especially as the force increases" timeoffset="200"/>
+            <textevent message="30 seconds to go, keep your power smooooooooth" timeoffset="210"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Excellent, time for a quick break." timeoffset="-1"/>
+            <textevent message="Pick up your spin and relax for a couple minutes" timeoffset="10"/>
+            <textevent message="Let's quickly cover a couple terms: speed &amp; force" timeoffset="20"/>
+            <textevent message="Speed reflects how quickly you turn the pedals, force is how hard you press down" timeoffset="30"/>
+            <textevent message="Today, we're looking for low speed, high force" timeoffset="40"/>
+            <textevent message="Your cadence will be low, but your force will be high, BUT..." timeoffset="50"/>
+            <textevent message="we NEVER work through joint pain" timeoffset="60"/>
+            <textevent message="Knees, hips, low back, ankles... any joints hurt, something has to change right away" timeoffset="70"/>
+            <textevent message="Often, it's a matter hip issues which lead to of knee issues..." timeoffset="80"/>
+            <textevent message="which is why one of today's goals is to improve hip &amp; knee control" timeoffset="90"/>
+            <textevent message="So use these low speed intervals to watch your knees, often" timeoffset="100"/>
+            <textevent message="OK, let's go again" timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Take 30 seconds to adjust to a slightly higher power output" timeoffset="-1"/>
+            <textevent message="Start to slow your spin but keep your watts on target" timeoffset="30"/>
+            <textevent message="Are your knees moving vertically with no side-to-side wobble?" timeoffset="60"/>
+            <textevent message="Even so, frequently watch your knees to confirm their control" timeoffset="70"/>
+            <textevent message="Lower your cadence a bit more IF you can maintain smooth Target Power" timeoffset="90"/>
+            <textevent message="If you start to drift, check the top &amp; bottom of your pedalstroke" timeoffset="100"/>
+            <textevent message="Mashing your feet down makes for inconsistent power, so kick &amp; pull too" timeoffset="110"/>
+            <textevent message="Kick your toes over the top of the pedalstroke..." timeoffset="120"/>
+            <textevent message="pull your heels across the bottom - kick &amp; pull" timeoffset="130"/>
+            <textevent message="Most of your power comes from the downstroke, but not all of it" timeoffset="150"/>
+            <textevent message="Learn to eke a little more power from the rest of your spin..." timeoffset="160"/>
+            <textevent message="and in the process, improve the smoothness of your power output" timeoffset="170"/>
+            <textevent message="1 more minute! Relax" timeoffset="180"/>
+            <textevent message="Drop your shoulders, soften your elbows, loosen your grip on the bars" timeoffset="190"/>
+            <textevent message="30 seconds, make the work look effortless" timeoffset="210"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="2 down! Take it easy for a bit" timeoffset="-1"/>
+            <textevent message="drop the Workout Intensity 5% and keep the slow-force work" timeoffset="0"/>
+            <textevent message="Time to make an informed decision..." timeoffset="30"/>
+            <textevent message="Continue to work on slow-force spinning or just target muscle endurance?" timeoffset="40"/>
+            <textevent message="To focus on one over the other, decide which needs the attention" timeoffset="50"/>
+            <textevent message="You can still continue to target both with a small reduction in Workout Intensity, start with 5%" timeoffset="60"/>
+            <textevent message="If your muscle control or leg strength are limiters..." timeoffset="70"/>
+            <textevent message="drop the Workout Intensity 5-10% and keep the slow-force work" timeoffset="80"/>
+            <textevent message="If your knees wobble or you have a hard time turning big gears..." timeoffset="90"/>
+            <textevent message="same thing, drop the Workout Intensity 5-10%, keep the slow RPM" timeoffset="100"/>
+            <textevent message="Get ready!" timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.900" PowerHigh="0.900">
+            <textevent message="Settle into your Target Power and cadence right away" timeoffset="-1"/>
+            <textevent message="By now, you've probably noticed the lack of RPM suggestions..." timeoffset="30"/>
+            <textevent message="force work &amp; natural cadence differences are highly subjective" timeoffset="40"/>
+            <textevent message="Same with high-cadence training since 'fast' for one rider may be slow for another" timeoffset="50"/>
+            <textevent message="So rather than get too specific, make your changes small, consistent &amp; specific to YOU" timeoffset="60"/>
+            <textevent message="Maintaining Target Power? Good" timeoffset="70"/>
+            <textevent message="Slow-force work is typically done at 50-60rpm..." timeoffset="80"/>
+            <textevent message="but that's a GOAL cadence and can take time to achieve" timeoffset="90"/>
+            <textevent message="It can also wreak havoc on joints and connective tissue if done improperly" timeoffset="100"/>
+            <textevent message="So again, make changes that work for YOU, not the local hero" timeoffset="110"/>
+            <textevent message="Let's spend the remaining 2 minutes steadying that upper body" timeoffset="120"/>
+            <textevent message="These intervals are  just as much about upper body control as lower" timeoffset="130"/>
+            <textevent message="The most talented, practiced riders can make any spin look smooth &amp; controlled" timeoffset="140"/>
+            <textevent message="There's nothing to be gained by wrestling with your bike" timeoffset="150"/>
+            <textevent message="This ain't no rodeo, son" timeoffset="160"/>
+            <textevent message="We're riding bikes and every movement costs energy" timeoffset="170"/>
+            <textevent message="Don't spend yours flailing around on the saddle" timeoffset="180"/>
+            <textevent message="Use that energy to rider longer, farther, faster" timeoffset="190"/>
+            <textevent message="Do it by relaxing..." timeoffset="200"/>
+            <textevent message="and making it look easy, no matter how high the effort" timeoffset="210"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Great job, spin away the fatigue..." timeoffset="0"/>
+            <textevent message="grab a drink, get good &amp; relaxed" timeoffset="10"/>
+            <textevent message="We'll spend the entirety of the next interval focused on form..." timeoffset="60"/>
+            <textevent message="upper and lower body" timeoffset="70"/>
+            <textevent message="Settle on your cadence now &amp; reduce the Workout Intensity if necessary" timeoffset="80"/>
+            <textevent message="Get ready!" timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Quickly find that cadence while holding your Target Power" timeoffset="-1"/>
+            <textevent message="Before the fatigue ramps up, get relaxed &amp; comfortable" timeoffset="20"/>
+            <textevent message="Start with your hands..." timeoffset="30"/>
+            <textevent message="a death grip on the bars means wasted energy &amp; poor bike handling" timeoffset="40"/>
+            <textevent message="No matter how hard you work, staying relaxed is crucial to riding well" timeoffset="50"/>
+            <textevent message="Too often, nervous riders overgrip the handlebars setting off a chain of ill effects" timeoffset="60"/>
+            <textevent message="A light grip on the bars sets the tone for the rest of your upper body, so lighten up" timeoffset="70"/>
+            <textevent message="Let that light grip carry up through your elbows, shoulders, neck &amp; jaw" timeoffset="80"/>
+            <textevent message="Relax the rest of your face while you're at it..." timeoffset="90"/>
+            <textevent message="a slack expression or a smile are your best bets" timeoffset="100"/>
+            <textevent message="Let's revisit the knees briefly - tracking like pistons?" timeoffset="120"/>
+            <textevent message="How about your hips? Are you wobbling from one side to the other?" timeoffset="130"/>
+            <textevent message="A common tendency during slow-cadence efforts but one you want to correct" timeoffset="140"/>
+            <textevent message="It takes a lot of concentration to pedal slowly and forcefully..." timeoffset="150"/>
+            <textevent message="and a lot of concentration to keep that upper body steady &amp; relaxed" timeoffset="160"/>
+            <textevent message="Keep that power on target and stay smooth &amp; relaxed, no matter how slowly your spinning" timeoffset="180"/>
+            <textevent message="30 seconds of slow, pretty pedalstrokes" timeoffset="210"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Great job!" timeoffset="-1"/>
+            <textevent message="Take inventory over the next minute" timeoffset="60"/>
+            <textevent message="If your knees are aching, the rest of your workout is 90rpm or higher" timeoffset="70"/>
+            <textevent message="Any sharp knee pain, your workout ends here unless you've corrected the matter" timeoffset="80"/>
+            <textevent message="High fatigue &amp; degrading form? Drop the Workout Intensity another 5%..." timeoffset="90"/>
+            <textevent message="or bring your cadence up a bit and see if that improves your stamina" timeoffset="100"/>
+            <textevent message="OK, back at it!" timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.900" PowerHigh="0.900">
+            <textevent message="Find your spin, keep your power and let's talk purpose" timeoffset="-1"/>
+            <textevent message="Different coaches advocate slow-force efforts for different reasons" timeoffset="10"/>
+            <textevent message="Some believe it's how you transition gym strength to bike strength" timeoffset="20"/>
+            <textevent message="Some say it innervates fast-twitch fibers &amp; increases neuromuscular communication" timeoffset="30"/>
+            <textevent message="We'll use it to improve muscle control &amp; strengthen connective tissue" timeoffset="40"/>
+            <textevent message="Plenty of holes to poke in the many theories, but no arguing with..." timeoffset="50"/>
+            <textevent message="improvements in control and stronger tendons &amp; ligaments" timeoffset="60"/>
+            <textevent message="It's much easier to learn a movement when it's done slowly..." timeoffset="70"/>
+            <textevent message="you can really pick it apart" timeoffset="80"/>
+            <textevent message="As your technique improves, you can further the challenge..." timeoffset="90"/>
+            <textevent message="(and your capabilities) with increases in speed" timeoffset="100"/>
+            <textevent message="So spend 30 seconds watching your left knee" timeoffset="110"/>
+            <textevent message="Now spend 30 watching your right knee" timeoffset="120"/>
+            <textevent message="Chances are, you saw a hitch in one or the other, probably at the top of your pedalstroke" timeoffset="130"/>
+            <textevent message="Now you've recognized it and just knowing it's there is a step in the right direction" timeoffset="140"/>
+            <textevent message="And you can start to retrain your movement patterns" timeoffset="150"/>
+            <textevent message="This is a long process though, and the more herky-jerky your pedalstroke..." timeoffset="160"/>
+            <textevent message="the longer this process promises to be" timeoffset="170"/>
+            <textevent message="But as long as you aren't in pain, there's no big hurry" timeoffset="180"/>
+            <textevent message="If there is pain though, use a quicker spin &amp;/or drop the Workout Intensity" timeoffset="190"/>
+            <textevent message="Connective tissues take much longer to strengthen than muscles" timeoffset="200"/>
+            <textevent message="And they take even longer to heal should you damage them" timeoffset="210"/>
+            <textevent message="But now you have a better chance of catching injuries in their early stages" timeoffset="220"/>
+            <textevent message="One way to do this is by refusing to work through joint pain" timeoffset="230"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Alright! Another one down" timeoffset="-1"/>
+            <textevent message="Spin easy &amp; quickly for a couple minutes..." timeoffset="10"/>
+            <textevent message="stretch lightly if you're especially tight" timeoffset="20"/>
+            <textevent message="Time to reassess again, determine how best to keep things productive" timeoffset="60"/>
+            <textevent message="Chances are, you're doing just fine..." timeoffset="70"/>
+            <textevent message="but if you're falling apart in any way then modify the workout" timeoffset="80"/>
+            <textevent message="A 5% reduction in Workout Intensity..." timeoffset="90"/>
+            <textevent message="can make a bigger difference than you might think..." timeoffset="100"/>
+            <textevent message="and it doesn't change the workout's intended benefit much at all" timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Round 6!" timeoffset="-1"/>
+            <textevent message="You know the drill, slow it down, hold the power" timeoffset="10"/>
+            <textevent message="Let's spend this interval with added focus on your power output" timeoffset="30"/>
+            <textevent message="Specifically, let's make it as smooth as possible" timeoffset="40"/>
+            <textevent message="How much does your power fluctuate up &amp; down? 10, 20...30 watts?" timeoffset="60"/>
+            <textevent message="Try to cut that in half by &quot;rounding out&quot; your pedal stroke" timeoffset="70"/>
+            <textevent message="Pedaling slowly makes it easy to break your pedal stroke into its 4 quadrants" timeoffset="80"/>
+            <textevent message="For 30 seconds, think of how well you're kicking over the top - 10 o'clock to 2 o'clock" timeoffset="90"/>
+            <textevent message="30 seconds, think of pulling across the bottom a little more actively - 4 o'clock to 8 o'clock" timeoffset="120"/>
+            <textevent message="Now target your upstroke for 30 seconds - knees to the sky, heels to the butt" timeoffset="150"/>
+            <textevent message="Now let's get the &quot;full pull&quot;..." timeoffset="180"/>
+            <textevent message="pull each heel across the bottom then pull it toward your butt" timeoffset="190"/>
+            <textevent message="Put it all together for 30 seconds and make it look effortless" timeoffset="210"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Nice! Break time" timeoffset="-1"/>
+            <textevent message="2 intervals left and it's all about damage control" timeoffset="60"/>
+            <textevent message="Heavily fatigued riders have 2 options: reduce power or increase cadence" timeoffset="70"/>
+            <textevent message="Decide which is more in line with your goals, limiters or weaknesses" timeoffset="80"/>
+            <textevent message="Fresher riders simply maintain consistency, both in power &amp; form" timeoffset="90"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.900" PowerHigh="0.900">
+            <textevent message="OK, get to where ya need to be" timeoffset="-1"/>
+            <textevent message="A slower pedal stroke really targets the muscular system..." timeoffset="30"/>
+            <textevent message="so heavy muscle fatigue is normal even at subthreshold power outputs" timeoffset="40"/>
+            <textevent message="This is why high-cadence spinning lends better to endurance than low-rpm grinding" timeoffset="50"/>
+            <textevent message="Just consider the difference in muscle contractions..." timeoffset="60"/>
+            <textevent message="quick, short contractions vs slow, forceful contractions" timeoffset="70"/>
+            <textevent message="In terms of preserving your muscles, shorter, lighter, more aerobic contractions are key" timeoffset="80"/>
+            <textevent message="Just like lifting weights, really" timeoffset="90"/>
+            <textevent message="Consider the muscle toll curling a weight you can barely move 3 times" timeoffset="100"/>
+            <textevent message="Now compare that to the toll a far lighter, 25-30 repetition weight would exact" timeoffset="110"/>
+            <textevent message="Apples and oranges, right?" timeoffset="120"/>
+            <textevent message="So slow-force work isn't the best way to ride in competition..." timeoffset="130"/>
+            <textevent message="and it's a downright risky endeavor when you're 40 miles from home" timeoffset="140"/>
+            <textevent message="So when you work on force outdoors, keep this &quot;toll concept&quot; in mind..." timeoffset="150"/>
+            <textevent message="very costly in terms of muscle stress" timeoffset="160"/>
+            <textevent message="1 more minute in this one!" timeoffset="180"/>
+            <textevent message="Try to smooth out your power over this final 45 seconds..." timeoffset="190"/>
+            <textevent message="by kicking forward, pulling back, lifting up" timeoffset="200"/>
+            <textevent message="Kick, pull, lift... pretty!" timeoffset="210"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Nicely done, only 1 to go after a quick break" timeoffset="-1"/>
+            <textevent message="If you've already dropped your Workout Intensity 10%..." timeoffset="60"/>
+            <textevent message="utilize a quicker cadence instead of losing another 5%" timeoffset="70"/>
+            <textevent message="And be honest about any dull aching in your knees or hips..." timeoffset="80"/>
+            <textevent message="low back too!" timeoffset="90"/>
+            <textevent message="Force work puts a different type of stress on the body..." timeoffset="100"/>
+            <textevent message="so listen to those aches &amp; pains" timeoffset="110"/>
+        </SteadyState>
+        <SteadyState Duration="240.0" PowerLow="0.950" PowerHigh="0.950">
+            <textevent message="Last one! Settle in" timeoffset="-1"/>
+            <textevent message="I've talked you to death, so just remember a few things..." timeoffset="10"/>
+            <textevent message="Knees track like pistons..." timeoffset="20"/>
+            <textevent message="upper body is still and relaxed..." timeoffset="30"/>
+            <textevent message="and power is on target regardless of cadence" timeoffset="40"/>
+            <textevent message="2 minutes in the workout!" timeoffset="120"/>
+            <textevent message="Again, knees like pistons, calm upper body..." timeoffset="130"/>
+            <textevent message="and steady &amp; on-target power" timeoffset="140"/>
+            <textevent message="Final minute!" timeoffset="180"/>
+            <textevent message="Watch those knees &amp; steady that power" timeoffset="190"/>
+            <textevent message="30!" timeoffset="210"/>
+            <textevent message="So pretty that it looks effortless!" timeoffset="220"/>
+        </SteadyState>
+        <SteadyState Duration="120.0" PowerLow="0.400" PowerHigh="0.400">
+            <textevent message="Excellent job!" timeoffset="-1"/>
+            <textevent message="Spin out the heaviness &amp; we'll see you next time!" timeoffset="10"/>
+        </SteadyState>
+    </workout>
+</workout_file>

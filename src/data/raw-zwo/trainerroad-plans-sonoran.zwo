@@ -1,0 +1,28 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Sonoran&amp;nbsp;is 3 over-under intervals alternating between 2 to 4 minutes at 95% FTP and 2 minutes at 105% FTP with 12-minute recoveries between intervals. The second interval is 6:30 minutes with a longer duration spent at 105% FTP.The set of over-unders is sandwiched by 2x24-25-minute Endurance intervals spent at 50 and 65% FTP.</description>
+    <name>Sonoran</name>
+    <workout>
+        <SteadyState Duration="180.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="180.0" PowerLow="0.630" PowerHigh="0.630"/>
+        <SteadyState Duration="180.0" PowerLow="0.770" PowerHigh="0.770"/>
+        <SteadyState Duration="180.0" PowerLow="0.900" PowerHigh="0.900"/>
+        <SteadyState Duration="1500.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="120.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="120.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="240.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="120.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="120.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="720.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="180.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="210.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="720.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="120.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="120.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="240.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="120.0" PowerLow="1.050" PowerHigh="1.050"/>
+        <SteadyState Duration="120.0" PowerLow="0.950" PowerHigh="0.950"/>
+        <SteadyState Duration="1440.0" PowerLow="0.650" PowerHigh="0.650"/>
+        <Cooldown Duration="270.0" PowerLow="0.400" PowerHigh="0.300"/>
+    </workout>
+</workout_file>

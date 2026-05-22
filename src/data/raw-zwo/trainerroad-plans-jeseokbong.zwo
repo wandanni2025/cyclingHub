@@ -1,0 +1,22 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>Jeseokbong&amp;nbsp;begins with 9 minutes of gradual, low-intensity spinning, followed by a 2-minute effort at 90% FTP.&amp;nbsp;The main set consists of four 35 second efforts at 145-150% of FTP. Recovery between efforts lasts 1.5 to 4 minutes.&amp;nbsp;This warmup works well for sustained workouts at/near FTP and can also be used for more varied workouts including VO2max and Anaerobic efforts.</description>
+    <name>Jeseokbong</name>
+    <workout>
+        <SteadyState Duration="120.0" PowerLow="0.500" PowerHigh="0.500"/>
+        <SteadyState Duration="120.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="120.0" PowerLow="0.580" PowerHigh="0.580"/>
+        <SteadyState Duration="120.0" PowerLow="0.600" PowerHigh="0.600"/>
+        <SteadyState Duration="60.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="120.0" PowerLow="0.900" PowerHigh="0.900"/>
+        <SteadyState Duration="60.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="35.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="90.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="35.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="90.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="35.0" PowerLow="1.500" PowerHigh="1.500"/>
+        <SteadyState Duration="240.0" PowerLow="0.400" PowerHigh="0.400"/>
+        <SteadyState Duration="35.0" PowerLow="1.450" PowerHigh="1.450"/>
+        <SteadyState Duration="520.0" PowerLow="0.400" PowerHigh="0.400"/>
+    </workout>
+</workout_file>

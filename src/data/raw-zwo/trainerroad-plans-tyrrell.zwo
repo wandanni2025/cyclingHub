@@ -1,0 +1,14 @@
+<?xml version="1.0" ?>
+<workout_file>
+    <description>2 hours split into 5x22 minute intervals alternating between 55 and 62% FTP with a 5 minute warmup and 5 minute cooldown.</description>
+    <name>Tyrrell</name>
+    <workout>
+        <Warmup Duration="300.0" PowerLow="0.420" PowerHigh="0.550"/>
+        <SteadyState Duration="1320.0" PowerLow="0.620" PowerHigh="0.620"/>
+        <SteadyState Duration="1320.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="1320.0" PowerLow="0.620" PowerHigh="0.620"/>
+        <SteadyState Duration="1320.0" PowerLow="0.550" PowerHigh="0.550"/>
+        <SteadyState Duration="1320.0" PowerLow="0.620" PowerHigh="0.620"/>
+        <Cooldown Duration="300.0" PowerLow="0.550" PowerHigh="0.420"/>
+    </workout>
+</workout_file>
