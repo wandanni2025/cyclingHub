@@ -12,6 +12,7 @@ import { CustomWorkoutForm } from './components/CustomWorkoutForm';
 import { OAuthCallback } from './components/OAuthCallback';
 import { IntervalsConnect } from './components/IntervalsConnect';
 import workoutsData from './data/workouts.json';
+import { shimenMountainWorkouts } from './data/shimenMountainWorkouts';
 
 function App() {
   const { ftp, setFtp } = useFTP();
@@ -36,7 +37,7 @@ function App() {
     }
   }, [isOAuthCallback]);
 
-  const baseWorkouts = workoutsData as Workout[];
+  const baseWorkouts = [...shimenMountainWorkouts, ...(workoutsData as Workout[])];
 
   // Merge system + custom workouts, then apply favorites
   const workouts = useMemo(() => {
