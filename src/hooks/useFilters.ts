@@ -76,6 +76,15 @@ export const TAG_DISPLAY_LABELS: Record<string, string> = {
   specialty: '专项',
   polarized: '两极化',
   training_plan: '训练计划',
+  'training-plan': '训练计划',
+  'shimen-mountain': '石门山专项',
+  '石门山': '石门山',
+  '爬坡': '爬坡',
+  '专项': '专项',
+  '低踏频': '低踏频',
+  '比赛模拟': '比赛模拟',
+  'over-under': 'Over-Under',
+  '重复': '重复间歇',
   sufferfest: 'Sufferfest',
   zwift: 'Zwift',
   general: '综合',
@@ -142,9 +151,9 @@ export function useFilters(workouts: Workout[]) {
     const hasMinInt = minInt !== null;
     const hasMaxInt = maxInt !== null;
 
-    // Single-pass filter for all conditions + remove workouts with zero-blocks
+    // Single-pass filter for all conditions + remove invalid zero-block workouts (allow lazy-indexed workouts with preview_bars)
     let result = workouts.filter(w => {
-      if (w.blocks.some(block => block.duration === 0 || (block.power !== undefined ? block.power === 0 : false) || (block.powerLow !== undefined && block.powerLow === 0) || (block.powerHigh !== undefined && block.powerHigh === 0))) {
+      if (w.blocks.length > 0 && w.blocks.some(block => block.duration === 0 || (block.type !== 'FreeRide' && ((block.power !== undefined && block.power === 0) || (block.powerLow !== undefined && block.powerLow === 0) || (block.powerHigh !== undefined && block.powerHigh === 0))))) {
         return false;
       }
       if (hasDuration && !selectedDurations.has(getDurationFilter(w.duration_seconds))) return false;

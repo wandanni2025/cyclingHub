@@ -1,8 +1,11 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Workout, formatDuration, getIntensityLevel, expandBlocks } from '../types';
 import { WorkoutBarChart, ZoneDistribution } from './WorkoutBarChart';
 import { BlockList } from './BlockList';
 import { syncToIntervals } from '../services/intervalsSync';
+import { hydrateWorkoutDetail } from '../services/workoutCatalog';
+import { downloadWorkoutFit, downloadWorkoutZwo } from '../services/workoutExport';
+import { ConfirmDialog } from './ConfirmDialog';
 
 function toLocalDateString(d: Date): string {
   const year = d.getFullYear();
@@ -14,39 +17,88 @@ function toLocalDateString(d: Date): string {
 interface WorkoutModalProps {
   workout: Workout;
   ftp: number;
+  icuConnected?: boolean;
   onClose: () => void;
   isFavorite: boolean;
   onToggleFavorite: (id: string) => void;
   onCopyAndEdit?: (workout: Workout) => void;
+  onGoConnect?: () => void;
 }
 
-export function WorkoutModal({ workout, ftp, onClose, isFavorite, onToggleFavorite, onCopyAndEdit }: WorkoutModalProps) {
-  const expandedBlocks = useMemo(() => expandBlocks(workout.blocks), [workout.blocks]);
+export function WorkoutModal({
+  workout,
+  ftp,
+  icuConnected = false,
+  onClose,
+  isFavorite,
+  onToggleFavorite,
+  onCopyAndEdit,
+  onGoConnect,
+}: WorkoutModalProps) {
+  const [hydrated, setHydrated] = useState<Workout>(workout);
+  const [loadingDetail, setLoadingDetail] = useState(workout.blocks.length === 0);
   const [syncing, setSyncing] = useState(false);
   const [syncDate, setSyncDate] = useState(toLocalDateString(new Date()));
-  const [showDatePicker, setShowDatePicker] = useState(false);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const [confirmDate, setConfirmDate] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error'; details?: string[] } | null>(null);
 
-  const intensity = getIntensityLevel(workout.normalized_power_pct);
-  const intensityLabel = intensity === 'easy' ? <><span className="inline-block w-2 h-2 rounded-full bg-green-500 mr-1" />Easy</> : intensity === 'medium' ? <><span className="inline-block w-2 h-2 rounded-full bg-yellow-500 mr-1" />Medium</> : <><span className="inline-block w-2 h-2 rounded-full bg-red-500 mr-1" />Hard</>;
-  const npWatts = Math.round(workout.normalized_power_pct * ftp);
-
-  const handleSync = async (date: string) => {
-    // Check if auth is configured (either OAuth token or API key)
-    const accessToken = localStorage.getItem('intervals_icu_access_token');
-    const apiKey = localStorage.getItem('intervals_icu_api_key');
-    if (!accessToken && !apiKey) {
-      setToast({ message: '请先连接 Intervals.icu 账户或输入 API Key', type: 'error' });
-      return;
+  useEffect(() => {
+    let active = true;
+    setHydrated(workout);
+    if (workout.blocks.length === 0) {
+      setLoadingDetail(true);
+      hydrateWorkoutDetail(workout)
+        .then((full) => {
+          if (active) setHydrated(full);
+        })
+        .finally(() => {
+          if (active) setLoadingDetail(false);
+        });
+    } else {
+      setLoadingDetail(false);
     }
+    return () => {
+      active = false;
+    };
+  }, [workout]);
 
+  const expandedBlocks = useMemo(() => expandBlocks(hydrated.blocks), [hydrated.blocks]);
+  const intensity = getIntensityLevel(hydrated.normalized_power_pct);
+  const intensityLabel =
+    intensity === 'easy' ? (
+      <>
+        <span className="inline-block w-2 h-2 rounded-full bg-green-500 mr-1" />Easy
+      </>
+    ) : intensity === 'medium' ? (
+      <>
+        <span className="inline-block w-2 h-2 rounded-full bg-yellow-500 mr-1" />Medium
+      </>
+    ) : (
+      <>
+        <span className="inline-block w-2 h-2 rounded-full bg-red-500 mr-1" />Hard
+      </>
+    );
+  const npWatts = Math.round(hydrated.normalized_power_pct * ftp);
+
+  const executeConfirmedSync = async () => {
+    if (!confirmDate) return;
     setSyncing(true);
     setToast(null);
     try {
-      await syncToIntervals(workout, ftp, date);
-      setToast({ message: `"${workout.name}" 已同步到 Intervals.icu (${date})`, type: 'success' });
+      const res = await syncToIntervals(hydrated, ftp, confirmDate, true);
+      const v = res.verification;
+      setToast({
+        message: `已按原生 %FTP 写入 Intervals.icu（${confirmDate}）`,
+        type: 'success',
+        details: [
+          `回读校验：${v.allStepsUsePctFtp ? '✅ %FTP 单位完整保留' : '⚠️ 单位待查'} · ${v.movingTimeMatches ? '✅ 时长一致' : '⚠️ 时长偏差'} · ${v.zoneTimesPopulated ? '✅ 功率图已解析' : 'ℹ️ 请在 ICU 刷新确认图形'}`,
+          ...(v.warnings || []),
+        ],
+      });
+      setConfirmDate(null);
     } catch (err: any) {
       setToast({ message: `同步失败: ${err.message}`, type: 'error' });
+      setConfirmDate(null);
     } finally {
       setSyncing(false);
     }
@@ -54,161 +106,187 @@ export function WorkoutModal({ workout, ftp, onClose, isFavorite, onToggleFavori
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={onClose}>
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
+      <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" />
 
-      {/* Modal */}
       <div
-        className="relative w-full max-w-2xl max-h-[90vh] bg-gray-900 border border-gray-700 rounded-xl shadow-2xl overflow-hidden flex flex-col"
-        onClick={e => e.stopPropagation()}
+        className="relative w-full max-w-2xl max-h-[90vh] bg-gray-900 border border-gray-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-6 pt-5 pb-4 border-b border-gray-800">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h2 className="text-xl font-bold text-white truncate">{workout.name}</h2>
-              <div className="flex items-center gap-3 mt-1 text-sm text-gray-400">
-                <span className="inline-flex items-center gap-1">
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="w-3.5 h-3.5"><path fillRule="evenodd" d="M8 1a.75.75 0 01.75.75v6.5a.75.75 0 01-1.5 0v-6.5A.75.75 0 018 1zM8 11a1 1 0 100 2 1 1 0 000-2z" clipRule="evenodd" /><path fillRule="evenodd" d="M8 15A7 7 0 108 1a7 7 0 000 14zm0-1.5a5.5 5.5 0 100-11 5.5 5.5 0 000 11z" clipRule="evenodd" /></svg>
-                  {formatDuration(workout.duration_seconds)}
-                </span>
+              <h2 className="text-xl font-bold text-white truncate">{hydrated.name}</h2>
+              <div className="flex items-center gap-3 mt-1 text-sm text-gray-400 flex-wrap">
+                <span>{formatDuration(hydrated.duration_seconds)}</span>
                 <span>{intensityLabel}</span>
-                <span>NP: {Math.round(workout.normalized_power_pct * 100)}% ({npWatts}W)</span>
+                <span>
+                  NP {Math.round(hydrated.normalized_power_pct * 100)}% ({npWatts}W)
+                </span>
+                <span className="px-1.5 py-0.5 bg-emerald-950/60 border border-emerald-700/40 text-emerald-300 text-[11px] rounded">
+                  原生 %FTP 下发
+                </span>
               </div>
             </div>
-            <div className="flex items-center gap-5 shrink-0">
+            <div className="flex items-center gap-3 shrink-0">
               <button
-                onClick={() => onToggleFavorite(workout.id)}
+                onClick={() => onToggleFavorite(hydrated.id)}
                 className={`w-8 h-8 flex items-center justify-center rounded-lg transition-colors ${
                   isFavorite
-                    ? 'text-yellow-400 hover:text-yellow-300 hover:bg-gray-700'
-                    : 'text-gray-400 hover:text-yellow-400 hover:bg-gray-700'
+                    ? 'text-yellow-400 hover:text-yellow-300 hover:bg-gray-800'
+                    : 'text-gray-400 hover:text-yellow-400 hover:bg-gray-800'
                 }`}
                 title={isFavorite ? '取消收藏' : '收藏'}
               >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox="0 0 24 24"
-                  fill={isFavorite ? 'currentColor' : 'none'}
-                  stroke="currentColor"
-                  strokeWidth={2}
-                  className="w-5 h-5"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"
-                  />
-                </svg>
+                ★
               </button>
               <button
                 onClick={onClose}
-                className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-gray-700 text-gray-400 hover:text-white transition-colors"
+                className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-gray-800 text-gray-400 hover:text-white transition-colors"
+                aria-label="关闭"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-5 h-5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                ✕
               </button>
             </div>
           </div>
 
-          {workout.description && (
-            <p className="mt-3 text-sm text-gray-400 leading-relaxed">{workout.description}</p>
+          {hydrated.description && (
+            <p className="mt-3 text-sm text-gray-400 leading-relaxed">{hydrated.description}</p>
           )}
-
-          <div className="flex items-center gap-2 mt-3">
-            <span className="px-2 py-0.5 bg-gray-800 text-gray-400 text-xs rounded">{workout.category}</span>
-          </div>
         </div>
 
-        {/* Body - scrollable */}
+        {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-4 space-y-5">
-          {/* Bar chart */}
           <div>
             <h4 className="text-sm font-semibold text-gray-300 mb-2">训练概览</h4>
-            <WorkoutBarChart workout={workout} ftp={ftp} showDuration />
+            <WorkoutBarChart workout={hydrated} ftp={ftp} showDuration />
           </div>
 
-          {/* Zone distribution */}
-          <ZoneDistribution workout={workout} ftp={ftp} />
+          {loadingDetail ? (
+            <div className="py-6 text-center text-sm text-gray-400">正在按需加载完整功率段详情...</div>
+          ) : (
+            <>
+              <ZoneDistribution workout={hydrated} ftp={ftp} />
+              <BlockList workout={hydrated} ftp={ftp} />
+            </>
+          )}
 
-          {/* Block details */}
-          <BlockList workout={workout} ftp={ftp} />
+          {toast && (
+            <div
+              className={`p-3 rounded-xl text-xs space-y-1 ${
+                toast.type === 'success'
+                  ? 'bg-emerald-950/70 text-emerald-200 border border-emerald-700/50'
+                  : 'bg-red-950/70 text-red-200 border border-red-700/50'
+              }`}
+            >
+              <div className="font-medium">{toast.message}</div>
+              {toast.details?.map((line, idx) => (
+                <div key={idx} className="text-[11px] opacity-85">
+                  {line}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-800 flex items-center justify-between">
-          <div className="text-xs text-gray-500">
-            {expandedBlocks.length} 段 · {workout.source}
+        <div className="px-6 py-4 border-t border-gray-800 flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={loadingDetail}
+              onClick={() => downloadWorkoutZwo(hydrated)}
+              className="px-2.5 py-1.5 bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 text-xs rounded-lg transition-colors"
+              title="下载 Zwift 通用 .zwo 课表（%FTP）"
+            >
+              导出 .zwo
+            </button>
+            <button
+              type="button"
+              disabled={loadingDetail}
+              onClick={() => downloadWorkoutFit(hydrated, ftp)}
+              className="px-2.5 py-1.5 bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 text-xs rounded-lg transition-colors"
+              title="导出 Garmin 国行 / 高驰 / 迈金 / iGPSPORT 通用 .fit 课表"
+            >
+              导出 .fit
+            </button>
+            <span className="text-[11px] text-gray-500 ml-1">
+              {expandedBlocks.length} 段
+            </span>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-2 flex-wrap">
             {onCopyAndEdit && (
               <button
-                onClick={() => onCopyAndEdit(workout)}
-                className="px-3 py-2 bg-purple-600 hover:bg-purple-500 text-white text-sm font-medium rounded-lg transition-colors flex items-center gap-1.5"
+                type="button"
+                disabled={loadingDetail}
+                onClick={() => onCopyAndEdit(hydrated)}
+                className="px-3 py-1.5 bg-purple-600/80 hover:bg-purple-500 text-white text-xs font-medium rounded-lg transition-colors"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
-                  <path d="M7 3.5A1.5 1.5 0 018.5 2h3.879a1.5 1.5 0 011.06.44l3.122 3.12A1.5 1.5 0 0117 6.622V12.5a1.5 1.5 0 01-1.5 1.5h-1v-3.379a3 3 0 00-.879-2.121L10.5 5.379A3 3 0 008.379 4.5H7v-1z" />
-                  <path d="M4.5 6A1.5 1.5 0 003 7.5v9A1.5 1.5 0 004.5 18h7a1.5 1.5 0 001.5-1.5v-5.879a1.5 1.5 0 00-.44-1.06L9.44 6.439A1.5 1.5 0 008.378 6H4.5z" />
-                </svg>
                 复制并编辑
               </button>
             )}
-            {showDatePicker && (
-              <div className="flex items-center gap-2">
-                <input
-                  type="date"
-                  value={syncDate}
-                  onChange={e => setSyncDate(e.target.value)}
-                  className="px-2 py-1.5 bg-gray-800 border border-gray-600 text-white text-sm rounded-lg focus:outline-none focus:border-blue-500"
-                />
-                <button
-                  onClick={() => handleSync(syncDate)}
-                  disabled={syncing}
-                  className="px-3 py-2 bg-green-600 hover:bg-green-500 disabled:bg-gray-600 disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors"
-                >
-                  {syncing ? '同步中...' : '确认同步'}
-                </button>
-              </div>
+            <input
+              type="date"
+              value={syncDate}
+              onChange={(e) => setSyncDate(e.target.value)}
+              className="px-2 py-1.5 bg-gray-800 border border-gray-700 text-white text-xs rounded-lg focus:outline-none focus:border-cyan-500"
+            />
+            {icuConnected ? (
+              <button
+                type="button"
+                disabled={loadingDetail || syncing}
+                onClick={() => setConfirmDate(syncDate)}
+                className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-gray-950 text-xs font-semibold rounded-lg transition-colors disabled:opacity-50"
+              >
+                推送至 ICU / 码表
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onGoConnect?.();
+                }}
+                className="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium rounded-lg transition-colors"
+              >
+                连接 ICU 一键下发
+              </button>
             )}
-            <button
-              onClick={() => { setShowDatePicker(false); handleSync(toLocalDateString(new Date())); }}
-              disabled={syncing}
-              className="px-3 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-gray-600 disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors flex items-center gap-1.5"
-            >
-              {syncing ? (
-                <>
-                  <span className="inline-block w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  同步中...
-                </>
-              ) : (
-                <>同步到今天</>
-              )}
-            </button>
-            <button
-              onClick={() => setShowDatePicker(prev => !prev)}
-              disabled={syncing}
-              className="px-3 py-2 bg-gray-700 hover:bg-gray-600 disabled:bg-gray-600 disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors flex items-center gap-1.5"
-            >
-              选择日期同步
-            </button>
           </div>
         </div>
-
-        {/* Toast */}
-        {toast && (
-          <div
-            className={`absolute bottom-20 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg text-sm font-medium shadow-lg transition-all ${
-              toast.type === 'success'
-                ? 'bg-green-900/90 text-green-200 border border-green-700'
-                : 'bg-red-900/90 text-red-200 border border-red-700'
-            }`}
-            onClick={() => setToast(null)}
-          >
-            {toast.message}
-          </div>
-        )}
       </div>
+
+      {/* Pre-write confirmation dialog (strictly follows cycling-coach-icu guardrail) */}
+      <ConfirmDialog
+        open={confirmDate !== null}
+        title="确认写入 Intervals.icu 日历"
+        confirmLabel="确认写入 (%FTP)"
+        busy={syncing}
+        onCancel={() => setConfirmDate(null)}
+        onConfirm={executeConfirmedSync}
+      >
+        <p className="text-gray-300">
+          将以下结构化课表以原生 <code className="text-emerald-300">workout_doc (%ftp)</code> 写入你的 Intervals.icu 日历（同步至 Zwift / Garmin / 高驰 / Wahoo 时自动匹配设备 FTP，绝不使用绝对瓦数 `.erg`）：
+        </p>
+        <div className="p-3 rounded-xl bg-gray-800/70 border border-gray-700 text-xs space-y-1">
+          <div>
+            <span className="text-gray-400">目标日期：</span>
+            <strong className="text-white">{confirmDate}</strong>
+          </div>
+          <div>
+            <span className="text-gray-400">课程名称：</span>
+            <strong className="text-white">{hydrated.name}</strong>
+          </div>
+          <div>
+            <span className="text-gray-400">时长与强度：</span>
+            <span className="text-cyan-300">
+              {formatDuration(hydrated.duration_seconds)} · NP {Math.round(hydrated.normalized_power_pct * 100)}% FTP
+            </span>
+          </div>
+        </div>
+        <p className="text-xs text-gray-400">写入后系统将自动回读该日期日历，验证 `%ftp` 单位、时长及 `zoneTimes` 解析状态。</p>
+      </ConfirmDialog>
     </div>
   );
 }

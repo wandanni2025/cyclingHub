@@ -11,6 +11,9 @@ export interface WorkoutBlock {
   groupId?: string; // blocks with same groupId form a repeat group
 }
 
+/** Compact preview bar tuple: [duration_s, powerLow, powerHigh, isFreeRide(0|1)] */
+export type PreviewBarTuple = [number, number, number, number];
+
 export interface Workout {
   id: string;
   name: string;
@@ -19,12 +22,15 @@ export interface Workout {
   source: string;
   sportType: string;
   tags: string[];
+  intensity_tags?: string[];
   author: string;
   duration_seconds: number;
   normalized_power_pct: number;
   blocks: WorkoutBlock[];
   raw_zwo_file: string;
   favoriteAt?: string | null; // ISO timestamp when favorited, null = not favorited
+  chunk?: string; // lazy-loaded detail chunk key
+  preview_bars?: PreviewBarTuple[]; // compact bars for instant grid thumbnail rendering
 }
 
 export type Zone = 'Z1' | 'Z2' | 'Z3' | 'Z4' | 'Z5' | 'Z6' | 'Z7';
@@ -123,4 +129,229 @@ export function getBlockPower(block: WorkoutBlock): number {
     return (block.powerLow + block.powerHigh) / 2;
   }
   return 0;
+}
+
+/** Convert compact preview bars to WorkoutBlock[] for zero-cost thumbnail rendering */
+export function previewBarsToBlocks(bars: PreviewBarTuple[]): WorkoutBlock[] {
+  return bars.map(([duration, powerLow, powerHigh, isFree]) => {
+    if (isFree) return { type: 'FreeRide', duration, power: powerLow };
+    if (Math.abs(powerHigh - powerLow) > 0.005) {
+      return { type: powerHigh > powerLow ? 'Warmup' : 'Cooldown', duration, powerLow, powerHigh };
+    }
+    return { type: 'SteadyState', duration, power: powerLow };
+  });
+}
+
+// ── CyclingHub × AI Coach 领域模型 ─────────────────────────
+
+export type AppRoute = 'dashboard' | 'library' | 'radar' | 'plan' | 'connections';
+
+export type MembershipTier = 'free' | 'pro_race' | 'pro';
+
+export type OriginProvider =
+  | 'icu_garmin'
+  | 'icu_coros'
+  | 'icu_wahoo'
+  | 'icu_zwift'
+  | 'fit_upload'
+  | 'direct_api'
+  | 'strava'
+  | 'demo_seed';
+
+export interface AthleteProfile {
+  id: string;
+  nickname: string;
+  gender: 'M' | 'F';
+  ageGroup: '18-29' | '30-39' | '40-49' | '50+';
+  weightKg: number;
+  province: string;
+  ftp: number;
+  membership: MembershipTier;
+  proExpiresAt?: string | null;
+}
+
+export interface CpWindowResult {
+  durationSec: number;
+  watts: number;
+  wKg?: number;
+  startSec: number;
+  endSec: number;
+  activityId: string;
+  activityDate: string;
+  activityName: string;
+}
+
+export interface OutdoorWorkBlock {
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  avgWatts: number;
+  pctFtp?: number;
+  weightedWatts?: number | null;
+  avgHr?: number | null;
+  maxHr?: number | null;
+  avgCadence?: number | null;
+  elevationGainM?: number | null;
+  avgGradePct?: number | null;
+  kind: string;
+  score: number;
+  placement: 'fresh' | 'mid' | 'late';
+}
+
+export interface ActivityRecord {
+  id: string;
+  name: string;
+  date: string; // YYYY-MM-DD
+  sportType: 'Ride' | 'VirtualRide';
+  originProvider: OriginProvider;
+  /** Strava 合规隔离锁：为 true 时严禁进入全国百分位对比池与模型训练 */
+  isStravaDerived: boolean;
+  stravaActivityId?: string;
+  movingSec: number;
+  distanceKm: number;
+  elevationM: number;
+  avgWatts: number;
+  npWatts: number;
+  intensityFactor: number;
+  tss: number;
+  workKj: number;
+  avgHr?: number | null;
+  decouplingPct?: number | null;
+  cpWindows: Record<string, CpWindowResult | null>;
+  workBlocks: OutdoorWorkBlock[];
+  stimulusClass: 'recovery' | 'endurance' | 'tempo_threshold' | 'vo2_climb' | 'race_stochastic' | 'mixed_quality';
+  countsAsQuality: boolean;
+  writebackStatus?: 'idle' | 'written' | 'skipped' | 'failed';
+  writebackHash?: string;
+}
+
+export type HexagonDimensionKey =
+  | 'sprint'
+  | 'anaerobic'
+  | 'vo2max'
+  | 'threshold'
+  | 'durability'
+  | 'climbing';
+
+export interface HexagonDimensionScore {
+  key: HexagonDimensionKey;
+  label: string;
+  shortLabel: string;
+  score: number; // 0-100
+  rawValue: number;
+  rawUnit: string;
+  percentile: number; // 1-99.9
+  confidence: 'high' | 'medium' | 'low';
+  note?: string;
+  recommendedTags: string[];
+}
+
+export interface HexagonReport {
+  overallScore: number;
+  overallPercentile: number;
+  riderType: string;
+  riderTypeEn: string;
+  riderSummary: string;
+  limiter: HexagonDimensionScore;
+  strength: HexagonDimensionScore;
+  dimensions: HexagonDimensionScore[];
+  cohortLabel: string;
+  benchmarkMeta: {
+    priorWeightPct: number;
+    empiricalSampleN: number;
+    stravaExcludedCount: number;
+    eligibleActivityCount: number;
+    transparencyNote: string;
+  };
+  lockedForFree: boolean;
+}
+
+export type DayType = 'rest' | 'easy' | 'quality' | 'long';
+
+export interface NutritionDayPlan {
+  date: string;
+  dayType: DayType;
+  nonTrainingLowKcal: number;
+  nonTrainingHighKcal: number;
+  trainingKj: number;
+  workSource: string;
+  totalLowKcal: number;
+  totalHighKcal: number;
+  proteinLowG: number;
+  proteinHighG: number;
+  fatLowG: number;
+  fatHighG: number;
+  carbLowG: number;
+  carbHighG: number;
+  carbLowGPerKg: number;
+  carbHighGPerKg: number;
+  longRideRuleApplied: boolean;
+  fuellingSummary: string | null;
+  icuNoteTitle: string;
+  icuNoteBody: string;
+}
+
+export type RaceType = 'climb' | 'gran_fondo' | 'lake_endurance' | 'criterium' | 'shimen_pr';
+
+export type PlanPhase = 'Capacity' | 'Specificity' | 'Simulation' | 'Taper';
+
+export interface RacePlanInput {
+  raceName: string;
+  raceDate: string; // YYYY-MM-DD
+  raceType: RaceType;
+  distanceKm: number;
+  elevationM: number;
+  weeklyHours: number;
+  availableDays: number[]; // 1=Mon ... 7=Sun
+  strengthDays: number[];
+  weekendHardRide: boolean;
+  weightKg: number;
+  ftp: number;
+  startDate?: string;
+}
+
+export interface PlanDayItem {
+  date: string; // YYYY-MM-DD
+  weekday: number; // 1-7
+  weekIndex: number;
+  phase: PlanPhase;
+  dayType: DayType;
+  title: string;
+  purpose: string;
+  stimulusTag: string;
+  workoutId?: string;
+  workout?: Workout;
+  nutrition: NutritionDayPlan;
+  replacedByActivityId?: string;
+  replacementReason?: string;
+  icuSyncedWorkoutId?: string;
+  icuSyncedNoteId?: string;
+}
+
+export interface TrainingPlan {
+  id: string;
+  createdAt: string;
+  input: RacePlanInput;
+  totalWeeks: number;
+  phases: { phase: PlanPhase; label: string; weeks: number; focus: string }[];
+  days: PlanDayItem[];
+  aiCoachBrief?: string;
+  aiModelUsed?: string;
+  dynamicAdjustmentAlert?: {
+    activityId: string;
+    activityName: string;
+    activityDate: string;
+    clusterSummary: string;
+    suggestedAction: string;
+    targetReplaceDate: string;
+  } | null;
+}
+
+export interface StravaWritebackSettings {
+  enabled: boolean;
+  template: 'compact' | 'detailed';
+  position: 'append' | 'prepend';
+  onlyCycling: boolean;
+  includeSignature: boolean;
+  includeShareLink: boolean;
 }

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useIntervalsOAuth } from '../hooks/useIntervalsOAuth';
 
 interface IntervalsConnectProps {
@@ -13,13 +14,13 @@ interface IntervalsConnectProps {
  * Shows athlete name + FTP info when connected.
  */
 export function IntervalsConnect({ oauth, onFtpFetched }: IntervalsConnectProps) {
+  const athleteFtp = oauth.athlete?.ftp;
 
-  // Notify parent when athlete info has FTP
-  const { athlete } = oauth;
-  if (athlete?.ftp && onFtpFetched) {
-    // Call on next tick to avoid setState during render
-    Promise.resolve().then(() => onFtpFetched(athlete.ftp!));
-  }
+  useEffect(() => {
+    if (athleteFtp && onFtpFetched) {
+      onFtpFetched(athleteFtp);
+    }
+  }, [athleteFtp, onFtpFetched]);
 
   // OAuth connected — show connected state (with or without athlete info)
   if (oauth.connected) {

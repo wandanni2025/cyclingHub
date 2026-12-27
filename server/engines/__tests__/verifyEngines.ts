@@ -1,0 +1,226 @@
+/**
+ * Deterministic verification suite for CyclingHub training science engines.
+ * Run with: npx tsx server/engines/__tests__/verifyEngines.ts
+ */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { bestContinuousWindow, computeCpCurve } from '../cpWindows.ts';
+import { analyzeOutdoorWorkBlocks } from '../outdoorBlocks.ts';
+import { buildIcuWorkoutPayload, verifyIcuWorkoutReadback } from '../icuWorkoutDoc.ts';
+import { calculateDailyNutrition } from '../nutrition.ts';
+import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } from '../hexagonBenchmark.ts';
+import { mergeStravaDescription, renderRiduckBlock, MARKER_START } from '../stravaWriteback.ts';
+import { generateRacePlan } from '../racePlanEngine.ts';
+import { shimenMountainWorkouts } from '../../../src/data/shimenMountainWorkouts.ts';
+import type { ActivityRecord, AthleteProfile } from '../../../src/types.ts';
+
+// 1. Cross-check cpWindows.ts against Python cp_windows.py on synthetic 1Hz ride
+const streamLen = 2400; // 40 min
+const time = Array.from({ length: streamLen }, (_, i) => i);
+const watts = time.map((t) => {
+  if (t >= 300 && t < 315) return 520; // 15s sprint
+  if (t >= 600 && t < 900) return 260; // 5m VO2 climb
+  if (t >= 1100 && t < 2300) return 215; // 20m threshold
+  return 145;
+});
+const altitude = time.map((t) => (t >= 600 && t < 900 ? 100 + (t - 600) * 0.25 : 100));
+const heartrate = time.map((t) => (t >= 600 && t < 900 ? 174 : t >= 1100 && t < 2300 ? 164 : 138));
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chub-test-'));
+const cpInputPath = path.join(tmpDir, 'cp_in.json');
+fs.writeFileSync(cpInputPath, JSON.stringify([{ id: 'r1', date: '2026-12-20', name: 'Test Ride', time, watts }]));
+
+const pyCpRaw = execFileSync('python3', [
+  '/Users/danni/.codex/skills/cycling-coach-icu/scripts/cp_windows.py',
+  cpInputPath,
+  '--durations',
+  '15,60,300,1200,3600',
+], { encoding: 'utf-8' });
+const pyCp = JSON.parse(pyCpRaw).best_windows;
+const tsCp = computeCpCurve([{ id: 'r1', date: '2026-12-20', name: 'Test Ride', time, watts }], [15, 60, 300, 1200, 3600]);
+
+for (const d of ['15', '60', '300', '1200']) {
+  assert.ok(pyCp[d] && tsCp[d], `Duration ${d}s should be found`);
+  const diff = Math.abs(pyCp[d].watts - tsCp[d]!.watts);
+  assert.ok(diff < 0.2, `CP${d} mismatch: py=${pyCp[d].watts}, ts=${tsCp[d]!.watts}`);
+}
+// 40-min ride MUST NOT produce CP60 (3600s)
+assert.equal(pyCp['3600'], null);
+assert.equal(tsCp['3600'], null);
+
+// Gap test: 10s pause breaks strict stitching across pause
+const gappedTime = [...Array.from({ length: 100 }, (_, i) => i), ...Array.from({ length: 100 }, (_, i) => 115 + i)];
+const gappedWatts = gappedTime.map(() => 300);
+assert.equal(bestContinuousWindow(gappedTime, gappedWatts, 150), null, 'Must never stitch across 15s pause');
+assert.ok(bestContinuousWindow(gappedTime, gappedWatts, 60)?.watts === 300, 'Contiguous 60s inside segment valid');
+
+// 2. Cross-check outdoorBlocks.ts against Python outdoor_blocks.py
+const obInputPath = path.join(tmpDir, 'ob_in.json');
+fs.writeFileSync(obInputPath, JSON.stringify({ time, watts, altitude, heartrate }));
+const pyObRaw = execFileSync('python3', [
+  '/Users/danni/.codex/skills/cycling-coach-icu/scripts/outdoor_blocks.py',
+  obInputPath,
+  '--ftp',
+  '205',
+], { encoding: 'utf-8' });
+const pyOb = JSON.parse(pyObRaw);
+const tsOb = analyzeOutdoorWorkBlocks({ time, watts, altitude, heartrate }, { ftp: 205 });
+
+assert.equal(tsOb.workBlocks.length, pyOb.detected_work_blocks.length, 'Outdoor block count should match Python');
+assert.equal(tsOb.countsAsQuality, true, 'Ride with 5m@260W + 20m@215W must count as quality');
+for (let i = 0; i < tsOb.workBlocks.length; i++) {
+  const diffW = Math.abs(tsOb.workBlocks[i].avgWatts - pyOb.detected_work_blocks[i].avg_watts);
+  assert.ok(diffW < 1.5, `Block ${i} avgWatts mismatch: ts=${tsOb.workBlocks[i].avgWatts} vs py=${pyOb.detected_work_blocks[i].avg_watts}`);
+}
+
+// 3. Native ICU workout_doc %ftp + nested reps + readback verification
+const shimenPayload = buildIcuWorkoutPayload(shimenMountainWorkouts[0], '2026-12-28');
+assert.equal(shimenPayload.category, 'WORKOUT');
+// Actual summed block duration: 900 + 360 + 3*(600+300+420) + 900 = 6120s
+assert.equal(shimenPayload.moving_time, 6120);
+const hasNestedReps = shimenPayload.workout_doc.steps.some((s) => s.reps === 3);
+assert.ok(hasNestedReps, 'Shimen workout should preserve reps=3 natively');
+const verifyRes = verifyIcuWorkoutReadback([shimenPayload], shimenPayload.name, shimenPayload.moving_time);
+assert.equal(verifyRes.ok, true);
+assert.equal(verifyRes.allStepsUsePctFtp, true);
+assert.equal(verifyRes.zoneTimesPopulated, false); // honest: not populated until ICU parses
+
+// 4. Nutrition >=3h long-ride rule (exact worked example from nutrition-planning.md: 50kg, 3.5h @ 156W => ~3650-3750 kcal)
+const nutLong = calculateDailyNutrition({
+  date: '2026-12-28',
+  weightKg: 50,
+  gender: 'F',
+  movingSec: 12600,
+  avgWatts: 156,
+  workSourceLabel: '计划 156W × 3小时30分',
+});
+assert.equal(nutLong.dayType, 'long');
+assert.equal(nutLong.longRideRuleApplied, true);
+assert.ok(nutLong.totalLowKcal >= 3600 && nutLong.totalHighKcal <= 3800, `Expected ~3650-3750, got ${nutLong.totalLowKcal}-${nutLong.totalHighKcal}`);
+assert.ok(nutLong.icuNoteTitle.startsWith('营养｜'));
+
+// 5. Strava Compliance Wall in Hexagon Benchmark
+const stravaSample: BenchmarkSample = {
+  userId: 'bad',
+  gender: 'M',
+  weightKg: 70,
+  ageGroup: '30-39',
+  province: '浙江',
+  isStravaDerived: true as any,
+  metrics: { sprint: 14, anaerobic: 7, vo2max: 4.5, threshold: 3.8, durability: 82, climbing: 4.0 },
+};
+assert.equal(isPlausibleBenchmarkSample(stravaSample), false, 'Strava-derived sample MUST be blocked from benchmark pool');
+
+const profile: AthleteProfile = {
+  id: 'u1',
+  nickname: '测试车手',
+  gender: 'F',
+  ageGroup: '30-39',
+  weightKg: 52,
+  province: '浙江',
+  ftp: 205,
+  membership: 'pro',
+};
+const sampleActivity: ActivityRecord = {
+  id: 'act1',
+  name: '石门山周末爬坡',
+  date: '2026-12-26',
+  sportType: 'Ride',
+  originProvider: 'icu_garmin',
+  isStravaDerived: false,
+  movingSec: 7200,
+  distanceKm: 52,
+  elevationM: 1180,
+  avgWatts: 168,
+  npWatts: 192,
+  intensityFactor: 0.94,
+  tss: 175,
+  workKj: 1210,
+  decouplingPct: 3.4,
+  cpWindows: tsCp,
+  workBlocks: tsOb.workBlocks,
+  stimulusClass: tsOb.stimulusClass,
+  countsAsQuality: tsOb.countsAsQuality,
+};
+const hex = buildHexagonReport({
+  profile,
+  activities: [sampleActivity],
+  cohort: { gender: 'F', weightBand: '<55', ageGroup: 'ALL', province: '全国' },
+  empiricalPool: [],
+  isPro: true,
+});
+assert.equal(hex.dimensions.length, 6);
+assert.equal(hex.benchmarkMeta.priorWeightPct, 100);
+
+// 6. Riduck Strava Writeback idempotency & non-overwrite guarantee
+const settings = {
+  enabled: true,
+  template: 'detailed' as const,
+  position: 'append' as const,
+  onlyCycling: true,
+  includeSignature: true,
+  includeShareLink: true,
+};
+const { blockText, payloadHash } = renderRiduckBlock(sampleActivity, settings, { aiOneLiner: '爬坡输出扎实，明日轻松 Z1 排酸。' });
+const m1 = mergeStravaDescription({
+  existingDescription: '今天和车友拉石门山，风景超绝！',
+  blockText,
+  payloadHash,
+  position: 'append',
+});
+assert.equal(m1.changed, true);
+assert.ok(m1.mergedDescription.includes('今天和车友拉石门山，风景超绝！'));
+assert.ok(m1.mergedDescription.includes(MARKER_START));
+
+// Re-running with same hash MUST skip (no webhook loop!)
+const m2 = mergeStravaDescription({
+  existingDescription: m1.mergedDescription,
+  blockText,
+  payloadHash,
+  position: 'append',
+  previouslyWrittenHash: m1.payloadHash,
+});
+assert.equal(m2.changed, false);
+assert.equal(m2.skippedReason, 'idempotent_same_hash');
+
+// User manually deleting CyclingHub block MUST be respected (opt-out)
+const m3 = mergeStravaDescription({
+  existingDescription: '我只要自己的日记',
+  blockText,
+  payloadHash,
+  position: 'append',
+  previouslyWrittenHash: m1.payloadHash,
+});
+assert.equal(m3.changed, false);
+assert.equal(m3.skippedReason, 'user_removed_block');
+
+// 7. Periodized Race Plan + Dynamic Re-plan alert
+const plan = generateRacePlan({
+  input: {
+    raceName: '石门山春季爬坡 PR 挑战',
+    raceDate: '2027-02-28',
+    raceType: 'shimen_pr',
+    distanceKm: 24.7,
+    elevationM: 1143,
+    weeklyHours: 10,
+    availableDays: [2, 4, 6, 7],
+    strengthDays: [3],
+    weekendHardRide: true,
+    weightKg: 52,
+    ftp: 205,
+    startDate: '2026-12-28',
+  },
+  catalog: shimenMountainWorkouts,
+  recentActivities: [sampleActivity],
+  gender: 'F',
+});
+assert.ok(plan.totalWeeks >= 8);
+assert.ok(plan.phases.some((p) => p.phase === 'Taper'));
+assert.ok(plan.dynamicAdjustmentAlert !== null, 'Recent hard outdoor ride should trigger dynamic re-plan suggestion');
+assert.ok(plan.days.some((d) => d.nutrition.longRideRuleApplied), '10h/wk plan should include >=3h long ride triggering formula rule');
+
+fs.rmSync(tmpDir, { recursive: true, force: true });
+console.log('✅ ALL 7 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including Python cp_windows.py & outdoor_blocks.py parity)!');

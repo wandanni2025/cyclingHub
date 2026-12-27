@@ -264,7 +264,8 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
       author: 'me',
       duration_seconds: totalDuration,
       normalized_power_pct: normalizedPowerPct,
-      blocks: expandBlocks(workoutBlocks),
+      // 保留 repeat / groupId 结构，便于同步至 Intervals.icu 原生 workout_doc 嵌套 reps
+      blocks: workoutBlocks,
       raw_zwo_file: '',
       favoriteAt: new Date().toISOString(), // auto-favorite
     };

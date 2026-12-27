@@ -1,5 +1,5 @@
 import { useState, useCallback, memo, useMemo } from 'react';
-import { Workout, Zone, getZone, ZONE_COLORS, getBlockPower, expandBlocks } from '../types';
+import { Workout, Zone, getZone, ZONE_COLORS, getBlockPower, expandBlocks, previewBarsToBlocks } from '../types';
 
 interface WorkoutBarChartProps {
   workout: Workout;
@@ -18,8 +18,16 @@ interface TooltipInfo {
 export const WorkoutBarChart = memo(function WorkoutBarChart({ workout, compact = false, ftp, showDuration = false }: WorkoutBarChartProps) {
   const [tooltip, setTooltip] = useState<TooltipInfo | null>(null);
 
-  // Expand blocks to handle any groupId/repeat metadata (safety for legacy data)
-  const expandedBlocks = useMemo(() => expandBlocks(workout.blocks), [workout.blocks]);
+  // Support both full blocks and lazy-indexed compact preview_bars
+  const expandedBlocks = useMemo(() => {
+    if (workout.blocks && workout.blocks.length > 0) {
+      return expandBlocks(workout.blocks);
+    }
+    if (workout.preview_bars && workout.preview_bars.length > 0) {
+      return previewBarsToBlocks(workout.preview_bars);
+    }
+    return [];
+  }, [workout.blocks, workout.preview_bars]);
 
   const handleMouseMove = useCallback((
     e: React.MouseEvent<HTMLDivElement>,

@@ -1,0 +1,112 @@
+/**
+ * Safe runtime environment loader for CyclingHub BFF.
+ * - Loads repo .env without overwriting already-exported process.env values.
+ * - For local dev convenience, optionally resolves StepFun key in-memory from
+ *   LOCALAGENT_ENV_PATH (/Users/danni/Documents/localagent/data/.env) when
+ *   STEPFUN_API_KEY is not explicitly provided.
+ * - NEVER logs or prints any secret value.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..', '..');
+
+function parseDotEnvFile(filePath: string): Record<string, string> {
+  if (!fs.existsSync(filePath)) return {};
+  const map: Record<string, string> = {};
+  const lines = fs.readFileSync(filePath, 'utf-8').split(/\r?\n/);
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const k = line.slice(0, eq).trim();
+    let v = line.slice(eq + 1).trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+      v = v.slice(1, -1);
+    }
+    map[k] = v;
+  }
+  return map;
+}
+
+const repoEnv = parseDotEnvFile(path.join(repoRoot, '.env'));
+for (const [k, v] of Object.entries(repoEnv)) {
+  if (!process.env[k]) process.env[k] = v;
+}
+
+const localAgentEnvPath =
+  process.env.LOCALAGENT_ENV_PATH || '/Users/danni/Documents/localagent/data/.env';
+const localAgentEnv =
+  process.env.NODE_ENV === 'production' ? {} : parseDotEnvFile(localAgentEnvPath);
+
+export interface ServerConfig {
+  port: number;
+  allowedOrigin: string;
+  deployRegion: string;
+  tokenVaultSecret: string;
+  stepfunBaseUrl: string;
+  stepfunModel: string;
+  stepfunApiKey: string;
+  stepfunSource: 'env' | 'localagent_dev' | 'unconfigured';
+  icuClientId: string;
+  icuClientSecret: string;
+  stravaClientId: string;
+  stravaClientSecret: string;
+  stravaWebhookVerifyToken: string;
+  overseasRelayUrl: string;
+  overseasRelaySecret: string;
+}
+
+export function getServerConfig(): ServerConfig {
+  const directStepKey = process.env.STEPFUN_API_KEY || '';
+  const fallbackStepKey = !directStepKey ? localAgentEnv.STEP_AUDIO_API_KEY || '' : '';
+  const stepfunApiKey = directStepKey || fallbackStepKey;
+  const stepfunSource: ServerConfig['stepfunSource'] = directStepKey
+    ? 'env'
+    : fallbackStepKey
+      ? 'localagent_dev'
+      : 'unconfigured';
+
+  const rawBase =
+    process.env.STEPFUN_BASE_URL ||
+    localAgentEnv.STEP_AUDIO_BASE_URL ||
+    'https://api.stepfun.com';
+  const stepfunBaseUrl = rawBase.replace(/\/+$/, '').endsWith('/v1')
+    ? rawBase.replace(/\/+$/, '')
+    : `${rawBase.replace(/\/+$/, '')}/v1`;
+
+  return {
+    port: Number(process.env.API_PORT || process.env.PORT || 3001),
+    allowedOrigin: process.env.ALLOWED_ORIGIN || 'http://localhost:5173',
+    deployRegion: process.env.DEPLOY_REGION || 'cn-domestic',
+    tokenVaultSecret:
+      process.env.TOKEN_VAULT_SECRET || 'cyclinghub-local-dev-vault-key-do-not-use-in-prod',
+    stepfunBaseUrl,
+    stepfunModel: process.env.STEPFUN_MODEL || 'step-3.7-flash',
+    stepfunApiKey,
+    stepfunSource,
+    icuClientId:
+      process.env.INTERVALS_ICU_CLIENT_ID ||
+      process.env.VITE_INTERVALS_ICU_CLIENT_ID ||
+      localAgentEnv.INTERVALS_ICU_OAUTH_CLIENT_ID ||
+      '',
+    icuClientSecret:
+      process.env.INTERVALS_ICU_CLIENT_SECRET ||
+      localAgentEnv.INTERVALS_ICU_OAUTH_CLIENT_SECRET ||
+      '',
+    stravaClientId:
+      process.env.STRAVA_CLIENT_ID ||
+      process.env.VITE_STRAVA_CLIENT_ID ||
+      localAgentEnv.STRAVA_CLIENT_ID ||
+      '',
+    stravaClientSecret:
+      process.env.STRAVA_CLIENT_SECRET || localAgentEnv.STRAVA_CLIENT_SECRET || '',
+    stravaWebhookVerifyToken:
+      process.env.STRAVA_WEBHOOK_VERIFY_TOKEN || 'cyclinghub-verify-token',
+    overseasRelayUrl: (process.env.OVERSEAS_RELAY_URL || '').replace(/\/+$/, ''),
+    overseasRelaySecret: process.env.OVERSEAS_RELAY_SECRET || '',
+  };
+}
