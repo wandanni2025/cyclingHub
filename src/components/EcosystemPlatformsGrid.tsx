@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import type { ActivityRecord } from '../types';
 
 export type EcosystemId =
   | 'garmin_global'
@@ -17,124 +16,94 @@ interface EcosystemSpec {
   subtitle: string;
   accentBg: string;
   accentColor: string;
-  viaIcu: boolean;
-  viaStrava: boolean;
+  directStatus: string;
   supportsZwo?: boolean;
-  steps: string[];
-  externalLink?: { label: string; href: string };
+  note: string;
+  fitGuide: string;
 }
 
 const ECOSYSTEMS: EcosystemSpec[] = [
   {
     id: 'garmin_global',
     name: 'Garmin 国际',
-    subtitle: '活动同步 · 课表下发',
+    subtitle: '官方直连申请中 · 支持 .FIT',
     accentBg: 'bg-[#007CC3]/10',
     accentColor: '#007CC3',
-    viaIcu: true,
-    viaStrava: true,
-    steps: [
-      '连接 Intervals.icu 或 Strava 后自动同步骑行活动与功率数据；',
-      '在 Intervals.icu → Settings → Connections 勾选 Garmin 计划课表上传，课表自动出现在佳明码表训练日历；',
-      '也可直接上传原始 .fit 文件无损解析 1Hz 功率流。',
-    ],
-    externalLink: { label: '去 Intervals.icu 勾选 Garmin ↗', href: 'https://intervals.icu/settings' },
+    directStatus: '未连接',
+    note: 'Garmin Connect 官方直连（Developer Program）接入审核中；审核通过后支持独立 OAuth 一键授权。',
+    fitGuide: '当前可直接从 connect.garmin.com 导出原始 .fit 文件拖入下方解析，或导出 .fit 课表放入码表 Garmin/NewFiles。',
   },
   {
     id: 'garmin_cn',
     name: 'Garmin 国行',
-    subtitle: '.FIT 导入 · 课表导出',
+    subtitle: '支持 .FIT 原文件解析',
     accentBg: 'bg-[#111214]/8',
     accentColor: '#111214',
-    viaIcu: false,
-    viaStrava: false,
-    steps: [
-      '国行服务器（connect.garmin.cn）独立运行，点击下方按钮即可直接拖入或上传导出的原始 .fit 文件，实时计算功率曲线与做功块；',
-      '在课表库导出 .fit 课表后，USB 连接码表放入 Garmin/NewFiles 文件夹即可骑行。',
-    ],
-    externalLink: { label: '打开 Garmin Connect 国行 ↗', href: 'https://connect.garmin.cn/modern/activities' },
+    directStatus: '未连接',
+    note: 'Garmin 中国区（connect.garmin.cn）暂未开放第三方直连 OAuth 接口。',
+    fitGuide: '在 connect.garmin.cn 活动页点击「导出原始文件 (.fit)」直接拖入下方即可无损分析 1Hz 功率流。',
   },
   {
     id: 'coros',
     name: 'COROS 高驰',
-    subtitle: '双向同步 · 码表课表',
+    subtitle: '官方直连申请中 · 支持 .FIT',
     accentBg: 'bg-[#D94E1F]/10',
     accentColor: '#D94E1F',
-    viaIcu: true,
-    viaStrava: true,
-    steps: [
-      '连接 Intervals.icu 并在其 Connections 页面绑定 COROS 高驰，开启“上传计划训练”即可双向同步活动与结构化课表；',
-      '也可直接从高驰 App 导出 .fit 上传解析。',
-    ],
-    externalLink: { label: '去 Intervals.icu 绑定高驰 ↗', href: 'https://intervals.icu/settings' },
+    directStatus: '未连接',
+    note: 'COROS Partner API 独立直连正在申请中；开通后可在本页直接 OAuth 授权高驰账号。',
+    fitGuide: '当前可从高驰 App / Training Hub 导出 .fit 文件直接上传解析。',
   },
   {
     id: 'zwift',
     name: 'Zwift',
-    subtitle: '骑行台同步 · %FTP 课表',
+    subtitle: '支持 .FIT 导入 · .ZWO 导出',
     accentBg: 'bg-[#FC6719]/10',
     accentColor: '#FC6719',
-    viaIcu: true,
-    viaStrava: true,
+    directStatus: '未连接',
+    note: 'Zwift 暂未对外开放个人第三方直连 API。',
     supportsZwo: true,
-    steps: [
-      '骑完的活动经 Strava 或 Zwift 直连 Intervals.icu 自动同步全部 1Hz 功率流；',
-      '在 Intervals.icu 勾选 Zwift 计划课表同步后，CyclingHub 推送的逐段 %FTP 课表会自动出现在 Zwift → Custom Workouts；也支持在课表库一键导出 .zwo。',
-    ],
-    externalLink: { label: '管理 Zwift 平台连接 ↗', href: 'https://www.zwift.com/settings/connections' },
+    fitGuide: '可上传本地 Zwift/Activities 下的 .fit 原文件分析；课表库支持一键导出 .zwo 放入 Zwift Custom Workouts 骑行。',
   },
   {
     id: 'wahoo',
     name: 'Wahoo',
-    subtitle: 'ELEMNT 双向同步',
+    subtitle: 'Cloud API 接入中 · 支持 .FIT',
     accentBg: 'bg-[#0090DA]/10',
     accentColor: '#0090DA',
-    viaIcu: true,
-    viaStrava: true,
-    steps: [
-      '连接 Intervals.icu 并授权 Wahoo，骑行记录自动回传，结构化课表直接同步至 BOLT / ROAM 码表；',
-      '也支持直接上传 Wahoo .fit 文件。',
-    ],
-    externalLink: { label: '去 Intervals.icu 绑定 Wahoo ↗', href: 'https://intervals.icu/settings' },
+    directStatus: '未连接',
+    note: 'Wahoo Cloud API 独立 OAuth 直连正在接入中；开通后可直接同步 ELEMNT BOLT / ROAM 活动与课表。',
+    fitGuide: '当前可从 Wahoo ELEMNT App 导出 .fit 文件直接拖入下方解析。',
   },
   {
     id: 'magene',
     name: '迈金 / 顽鹿',
-    subtitle: '.FIT 解析 · .ZWO 课表',
+    subtitle: '支持 .FIT 解析 · .ZWO 课表',
     accentBg: 'bg-[#111214]/8',
     accentColor: '#111214',
-    viaIcu: false,
-    viaStrava: true,
+    directStatus: '未连接',
+    note: '迈金 / 顽鹿开放平台独立直连接入筹备中。',
     supportsZwo: true,
-    steps: [
-      '在顽鹿运动 / Onelap App 绑定 Strava 自动同步，或直接导出 .fit 拖入下方实时解析 1Hz 功率流；',
-      '在课表库导出 .zwo 文件可直接导入顽鹿竞技骑行台执行。',
-    ],
+    fitGuide: '在顽鹿运动 App 导出 .fit 拖入下方即可分析；课表库导出的 .zwo 文件可直接导入顽鹿骑行台。',
   },
   {
     id: 'igpsport',
     name: 'iGPSPORT',
-    subtitle: '.FIT 导入 · 码表同步',
+    subtitle: '支持 .FIT 导入与导出',
     accentBg: 'bg-[#DC2626]/10',
     accentColor: '#DC2626',
-    viaIcu: false,
-    viaStrava: true,
-    steps: [
-      '在 iGPSPORT App 关联 Strava 可自动同步活动，或直接导出 .fit 拖入下方解析功率曲线；',
-      '课表库导出的 .fit 文件可直接同步至 iGS / BSC 系列码表。',
-    ],
+    directStatus: '未连接',
+    note: 'iGPSPORT 开放平台独立直连接入筹备中。',
+    fitGuide: '在 iGPSPORT App 导出原始 .fit 拖入下方解析功率曲线；课表库支持导出 .fit 同步至码表。',
   },
   {
     id: 'xingzhe',
     name: '行者 / 黑鸟',
-    subtitle: '.FIT 功率文件解析',
+    subtitle: '支持 .FIT 功率文件解析',
     accentBg: 'bg-[#15803D]/10',
     accentColor: '#15803D',
-    viaIcu: false,
-    viaStrava: false,
-    steps: [
-      '在行者或黑鸟单车 App 活动详情页导出原始 .fit 文件，点击下方按钮或直接拖拽上传即可完成功率曲线与室外做功块分析。',
-    ],
+    directStatus: '未连接',
+    note: '行者 / 黑鸟单车独立直连接入筹备中。',
+    fitGuide: '在 App 活动详情页导出原始 .fit 文件，直接点击下方按钮或拖入上传即可完成功率曲线与做功块分析。',
   },
 ];
 
@@ -197,28 +166,14 @@ function BrandIcon({ id, color }: { id: EcosystemId; color: string }) {
 }
 
 interface EcosystemPlatformsGridProps {
-  icuConnected: boolean;
-  stravaConnected: boolean;
-  activities: ActivityRecord[];
   uploadingFit: boolean;
-  syncingIcu: boolean;
   onUploadFit: (file: File | undefined) => void;
-  onConnectIcu: () => void;
-  onSyncIcu: () => void;
-  onConnectStrava: () => void;
   onGoLibrary?: () => void;
 }
 
 export function EcosystemPlatformsGrid({
-  icuConnected,
-  stravaConnected,
-  activities,
   uploadingFit,
-  syncingIcu,
   onUploadFit,
-  onConnectIcu,
-  onSyncIcu,
-  onConnectStrava,
   onGoLibrary,
 }: EcosystemPlatformsGridProps) {
   const [selectedId, setSelectedId] = useState<EcosystemId | null>(null);
@@ -226,44 +181,15 @@ export function EcosystemPlatformsGrid({
 
   const selected = ECOSYSTEMS.find((e) => e.id === selectedId) || null;
 
-  const getStatus = (item: EcosystemSpec): { active: boolean; label: string } => {
-    const hasZwiftRides = activities.some((a) => a.originProvider === 'icu_zwift' || /zwift/i.test(a.name));
-    const hasWahooRides = activities.some((a) => a.originProvider === 'icu_wahoo');
-    const hasGarminRides = activities.some((a) => a.originProvider === 'icu_garmin');
-    const hasCorosRides = activities.some((a) => a.originProvider === 'icu_coros');
-    const hasFitRides = activities.some((a) => a.originProvider === 'fit_upload');
-
-    if (item.id === 'zwift' && (hasZwiftRides || icuConnected || stravaConnected)) {
-      return { active: true, label: hasZwiftRides ? '已同步' : '已连通' };
-    }
-    if (item.id === 'wahoo' && (hasWahooRides || icuConnected)) {
-      return { active: true, label: hasWahooRides ? '已同步' : '已连通' };
-    }
-    if (item.id === 'garmin_global' && (hasGarminRides || icuConnected || stravaConnected)) {
-      return { active: true, label: hasGarminRides ? '已同步' : '已连通' };
-    }
-    if (item.id === 'coros' && (hasCorosRides || icuConnected || stravaConnected)) {
-      return { active: true, label: hasCorosRides ? '已同步' : '已连通' };
-    }
-    if (item.viaStrava && stravaConnected) {
-      return { active: true, label: '已连通' };
-    }
-    if (!item.viaIcu && !item.viaStrava && hasFitRides) {
-      return { active: true, label: '已导入' };
-    }
-    return { active: false, label: item.viaIcu ? '去连接' : '导入 .FIT' };
-  };
-
   return (
     <section className="space-y-3.5">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <h3 className="text-base font-bold text-[#111214] tracking-tight">码表与骑行台生态</h3>
-        <span className="text-[11px] text-[#8C9099]">点击任意图标查看连接方式或直接导入 .FIT</span>
+        <h3 className="text-base font-bold text-[#111214] tracking-tight">更多码表与骑行台</h3>
+        <span className="text-[11px] text-[#8C9099]">各平台独立连接状态 · 未开通直连前均支持导入 .FIT 原文件</span>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {ECOSYSTEMS.map((item) => {
-          const st = getStatus(item);
           const isSelected = selectedId === item.id;
           return (
             <button
@@ -282,15 +208,8 @@ export function EcosystemPlatformsGrid({
                 >
                   <BrandIcon id={item.id} color={item.accentColor} />
                 </div>
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                    st.active
-                      ? 'bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0]'
-                      : 'bg-[#F6F6F3] text-[#5E626B] border border-[#E5E4DF]'
-                  }`}
-                >
-                  {st.active && <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />}
-                  {st.label}
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F6F6F3] text-[#8C9099] border border-[#E5E4DF]">
+                  {item.directStatus}
                 </span>
               </div>
 
@@ -303,7 +222,6 @@ export function EcosystemPlatformsGrid({
         })}
       </div>
 
-      {/* Interactive Device Setup & Instant .FIT Dropzone Panel */}
       {selected && (
         <div
           onDragOver={(e) => {
@@ -317,7 +235,7 @@ export function EcosystemPlatformsGrid({
             const file = e.dataTransfer.files?.[0];
             if (file) onUploadFit(file);
           }}
-          className={`p-5 rounded-2xl bg-white border transition-colors space-y-4 ${
+          className={`p-5 rounded-2xl bg-white border transition-colors space-y-3.5 ${
             dragging ? 'border-[#D94E1F] bg-[#FFF9F7]' : 'border-[#111214]/20'
           }`}
         >
@@ -327,8 +245,13 @@ export function EcosystemPlatformsGrid({
                 <BrandIcon id={selected.id} color={selected.accentColor} />
               </div>
               <div>
-                <h4 className="text-sm font-bold text-[#111214]">{selected.name}</h4>
-                <p className="text-[11px] text-[#8C9099]">{selected.subtitle}</p>
+                <div className="flex items-center gap-2">
+                  <h4 className="text-sm font-bold text-[#111214]">{selected.name}</h4>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-[#F6F6F3] text-[#8C9099] border border-[#E5E4DF]">
+                    未连接
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#8C9099] mt-0.5">{selected.note}</p>
               </div>
             </div>
             <button
@@ -341,46 +264,11 @@ export function EcosystemPlatformsGrid({
             </button>
           </div>
 
-          <ul className="space-y-1.5 text-xs text-[#5E626B] list-disc pl-4 leading-relaxed">
-            {selected.steps.map((s, idx) => (
-              <li key={idx}>{s}</li>
-            ))}
-          </ul>
+          <p className="text-xs text-[#5E626B] leading-relaxed">{selected.fitGuide}</p>
 
           <div className="flex items-center gap-2 flex-wrap pt-1">
-            {selected.viaIcu && (
-              icuConnected ? (
-                <button
-                  type="button"
-                  disabled={syncingIcu}
-                  onClick={onSyncIcu}
-                  className="px-3.5 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50"
-                >
-                  {syncingIcu ? '正在同步…' : '立即经 Intervals.icu 同步'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onConnectIcu}
-                  className="px-3.5 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
-                >
-                  连接 Intervals.icu 开启自动同步
-                </button>
-              )
-            )}
-
-            {selected.viaStrava && !stravaConnected && (
-              <button
-                type="button"
-                onClick={onConnectStrava}
-                className="px-3.5 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium"
-              >
-                连接 Strava 同步
-              </button>
-            )}
-
-            <label className="px-3.5 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#D0CEC7] text-[#111214] text-xs font-medium cursor-pointer">
-              {uploadingFit ? '正在解析功率流…' : '上传 / 拖入 .FIT 原文件'}
+            <label className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium cursor-pointer">
+              {uploadingFit ? '正在解析功率流…' : '选择 / 拖入 .FIT 原文件'}
               <input
                 type="file"
                 accept=".fit,.FIT"
@@ -394,21 +282,10 @@ export function EcosystemPlatformsGrid({
               <button
                 type="button"
                 onClick={onGoLibrary}
-                className="px-3.5 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#5E626B] hover:text-[#111214] text-xs font-medium"
+                className="px-3.5 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium"
               >
                 去课表库导出 .ZWO →
               </button>
-            )}
-
-            {selected.externalLink && (
-              <a
-                href={selected.externalLink.href}
-                target="_blank"
-                rel="noreferrer"
-                className="px-3 py-2 text-xs text-[#D94E1F] hover:underline font-medium"
-              >
-                {selected.externalLink.label}
-              </a>
             )}
           </div>
         </div>

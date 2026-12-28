@@ -379,17 +379,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         </div>
       </section>
 
-      {/* Ecosystem Icon Grid (Interactive & Actionable) */}
+      {/* Ecosystem Icon Grid (Strictly Independent Status) */}
       <EcosystemPlatformsGrid
-        icuConnected={icuOauth.connected || appState.connections.icu.connected}
-        stravaConnected={appState.connections.strava.connected}
-        activities={appState.activities}
         uploadingFit={uploadingFit}
-        syncingIcu={syncingIcu}
         onUploadFit={handleFitUpload}
-        onConnectIcu={icuOauth.connect}
-        onSyncIcu={handleSyncIcu}
-        onConnectStrava={handleStravaConnect}
         onGoLibrary={onGoLibrary}
       />
 
