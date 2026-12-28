@@ -433,7 +433,7 @@ export function RacePlanView({
                 升级 Pro 解锁第 {selectedWeek}–{activePlan.totalWeeks} 周完整计划
               </h3>
               <p className="text-xs text-[#5E626B] max-w-md mx-auto leading-relaxed">
-                免费试算开放第 1 周完整结构化课表与营养计算；升级 Pro（或 ¥39 单场备赛包）解锁全周期、动态调课与一键推送码表。
+                免费试算开放第 1 周完整结构化课表与营养计算；升级 Pro（单场 ¥9.9 / 年卡 ¥68）解锁全周期、动态调课与一键推送码表。
               </p>
               <button
                 type="button"

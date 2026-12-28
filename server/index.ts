@@ -79,10 +79,10 @@ const REDEEM_CODES: Record<string, { tier: 'pro' | 'pro_race'; days: number; lab
 };
 
 const DOMESTIC_SKUS = {
-  pro_race: { price: 39, days: 90, tier: 'pro_race' as const, label: '单场备赛计划包（最多12周）' },
-  pro_month: { price: 29, days: 30, tier: 'pro' as const, label: 'Pro 月卡（30天）' },
-  pro_quarter: { price: 69, days: 90, tier: 'pro' as const, label: 'Pro 季卡（90天）' },
-  pro_year: { price: 199, days: 365, tier: 'pro' as const, label: 'Pro 年卡（365天）' },
+  pro_race: { price: 9.9, days: 90, tier: 'pro_race' as const, label: '单场备赛计划包（最多12周）' },
+  pro_month: { price: 9.9, days: 30, tier: 'pro' as const, label: 'Pro 月卡（30天）' },
+  pro_quarter: { price: 25, days: 90, tier: 'pro' as const, label: 'Pro 季卡（90天）' },
+  pro_year: { price: 68, days: 365, tier: 'pro' as const, label: 'Pro 年卡（365天）' },
 };
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown, origin: string) {

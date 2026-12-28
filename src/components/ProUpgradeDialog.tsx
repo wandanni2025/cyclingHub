@@ -10,10 +10,10 @@ interface ProUpgradeDialogProps {
 }
 
 const PLANS = [
-  { sku: 'pro_race' as const, name: '单场赛事包', price: 39, unit: '/场', badge: '赛前尝鲜', desc: '单场完整备赛计划 + 六边形全国对比' },
-  { sku: 'pro_month' as const, name: 'Pro 月卡', price: 29, unit: '/月', badge: '', desc: '不自动续费 · 随用随开' },
-  { sku: 'pro_quarter' as const, name: 'Pro 季卡', price: 69, unit: '/季', badge: '省 21%', desc: '折合 ¥23/月 · 覆盖完整备赛期' },
-  { sku: 'pro_year' as const, name: 'Pro 年卡', price: 199, unit: '/年', badge: '推荐', desc: '折合 ¥16.6/月 · 全年 AI 私教' },
+  { sku: 'pro_race' as const, name: '单场赛事包', price: 9.9, unit: '/场', badge: '能量胶价', desc: '单场完整备赛计划 + 六边形全国对比' },
+  { sku: 'pro_month' as const, name: 'Pro 月卡', price: 9.9, unit: '/月', badge: '', desc: '不自动续费 · 随用随开' },
+  { sku: 'pro_quarter' as const, name: 'Pro 季卡', price: 25, unit: '/季', badge: '省 16%', desc: '折合 ¥8.3/月 · 覆盖完整备赛期' },
+  { sku: 'pro_year' as const, name: 'Pro 年卡', price: 68, unit: '/年', badge: '最划算', desc: '折合 ¥5.7/月 · 全年 AI 私教' },
 ];
 
 export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: ProUpgradeDialogProps) {
