@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import { apiClient } from '../services/apiClient';
 import type { AthleteProfile, HexagonDimensionKey, HexagonReport } from '../types';
@@ -197,7 +197,18 @@ export function HexagonRadarView({
   const [posterTheme, setPosterTheme] = useState<'light' | 'dark'>('light');
   const [quoteIdx, setQuoteIdx] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'fallback'>('idle');
+  const [posterDataUrl, setPosterDataUrl] = useState<string | null>(null);
+  const [renderingImg, setRenderingImg] = useState(false);
   const posterRef = useRef<HTMLDivElement>(null);
+
+  const isTouchDevice = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(pointer: coarse)').matches ||
+      /MicroMessenger|iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent || '')
+    );
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -230,6 +241,83 @@ export function HexagonRadarView({
     }
   };
 
+  const renderPosterDataUrl = async (): Promise<string | null> => {
+    if (!posterRef.current) return null;
+    if ((document as any).fonts?.ready) {
+      try {
+        await (document as any).fonts.ready;
+      } catch {
+        // ignore
+      }
+    }
+    return toPng(posterRef.current, {
+      pixelRatio: 2,
+      cacheBust: true,
+      backgroundColor: posterTheme === 'dark' ? '#131417' : '#F8F7F3',
+    });
+  };
+
+  // Pre-render a real PNG <img> overlay whenever unlocked card changes so mobile/WeChat users
+  // can directly long-press the card to save to Photos, and desktop users can right-click copy!
+  useEffect(() => {
+    if (!report || report.lockedForFree) {
+      setPosterDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    setPosterDataUrl(null);
+    setRenderingImg(true);
+    const timer = window.setTimeout(() => {
+      renderPosterDataUrl()
+        .then((url) => {
+          if (!cancelled && url) setPosterDataUrl(url);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setRenderingImg(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [report, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
+
+  const handleCopyPoster = async () => {
+    if (report?.lockedForFree) {
+      onOpenPro();
+      return;
+    }
+    if (!posterRef.current) return;
+    setCopyState('copying');
+    try {
+      const getPngBlob = async (): Promise<Blob> => {
+        const url = posterDataUrl || (await renderPosterDataUrl());
+        if (!url) throw new Error('无法生成卡片图片');
+        if (!posterDataUrl) setPosterDataUrl(url);
+        const resp = await fetch(url);
+        return resp.blob();
+      };
+
+      const ClipboardItemCtor = (window as any).ClipboardItem;
+      if (navigator.clipboard?.write && ClipboardItemCtor) {
+        // Pass Promise<Blob> directly inside click handler so Safari preserves user gesture!
+        const item = new ClipboardItemCtor({ 'image/png': getPngBlob() });
+        await navigator.clipboard.write([item]);
+        setCopyState('copied');
+        window.setTimeout(() => setCopyState('idle'), 2600);
+        return;
+      }
+      throw new Error('clipboard_unsupported');
+    } catch {
+      // Fallback: download PNG so the user still gets the image cleanly
+      setCopyState('fallback');
+      await handleExportPoster();
+      window.setTimeout(() => setCopyState('idle'), 3000);
+    }
+  };
+
   const handleExportPoster = async () => {
     if (report?.lockedForFree) {
       onOpenPro();
@@ -238,10 +326,9 @@ export function HexagonRadarView({
     if (!posterRef.current) return;
     setExporting(true);
     try {
-      const dataUrl = await toPng(posterRef.current, {
-        pixelRatio: 2,
-        backgroundColor: posterTheme === 'dark' ? '#131417' : '#F8F7F3',
-      });
+      const dataUrl = posterDataUrl || (await renderPosterDataUrl());
+      if (!dataUrl) return;
+      if (!posterDataUrl) setPosterDataUrl(dataUrl);
       const a = document.createElement('a');
       a.href = dataUrl;
       a.download = `CyclingHub_能力雷达_${posterFormat}_${posterTheme}.png`;
@@ -525,26 +612,49 @@ export function HexagonRadarView({
                 {label}
               </button>
             ))}
+            {!isTouchDevice && (
+              <button
+                type="button"
+                disabled={copyState === 'copying'}
+                onClick={handleCopyPoster}
+                className="px-4 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50 transition-colors"
+              >
+                {copyState === 'copying'
+                  ? '复制中…'
+                  : copyState === 'copied'
+                    ? '已复制图片 ✓'
+                    : copyState === 'fallback'
+                      ? '已自动下载 PNG'
+                      : isLocked
+                        ? 'Pro 复制成就卡'
+                        : '复制图片'}
+              </button>
+            )}
             <button
               type="button"
               disabled={exporting}
               onClick={handleExportPoster}
-              className="px-4 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium disabled:opacity-50 transition-colors ${
+                isTouchDevice
+                  ? 'bg-[#D94E1F] hover:bg-[#BF4117] text-white'
+                  : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214]'
+              }`}
             >
-              {exporting ? '导出中…' : isLocked ? 'Pro 导出高清 PNG' : '导出高清 PNG'}
+              {exporting ? '生成中…' : isLocked ? 'Pro 保存 PNG' : '下载 PNG'}
             </button>
           </div>
         </div>
 
-        <div className="flex justify-center py-3">
-          <div
-            ref={posterRef}
-            className={`relative w-full ${posterAspectClass} rounded-xl border p-6 flex flex-col justify-between overflow-hidden shadow-[0_12px_36px_rgba(17,18,20,0.08)] ${
-              isDarkPoster
-                ? 'bg-[#131417] border-[#2A2D33] text-[#F3F4F6]'
-                : 'bg-[#F8F7F3] border-[#DFDDD4] text-[#111214]'
-            }`}
-          >
+        <div className="flex flex-col items-center py-3 gap-3">
+          <div className={`relative w-full flex ${posterAspectClass}`}>
+            <div
+              ref={posterRef}
+              className={`relative w-full flex-1 rounded-xl border p-6 flex flex-col justify-between overflow-hidden shadow-[0_12px_36px_rgba(17,18,20,0.08)] ${
+                isDarkPoster
+                  ? 'bg-[#131417] border-[#2A2D33] text-[#F3F4F6]'
+                  : 'bg-[#F8F7F3] border-[#DFDDD4] text-[#111214]'
+              }`}
+            >
             {/* Subtle Swiss precision corner registration ticks (+) */}
             <div
               aria-hidden="true"
@@ -707,6 +817,28 @@ export function HexagonRadarView({
                 <span>hub.cycline.top</span>
               </div>
             </div>
+            </div>
+
+            {/* Real PNG <img> overlay outside posterRef: enables native mobile/WeChat long-press save & desktop right-click copy */}
+            {!isLocked && posterDataUrl && (
+              <img
+                src={posterDataUrl}
+                alt={`${profile.nickname} 骑行成就卡`}
+                draggable={false}
+                style={{ WebkitTouchCallout: 'default', WebkitUserSelect: 'none' }}
+                className="absolute inset-0 w-full h-full object-contain rounded-xl z-20"
+              />
+            )}
+          </div>
+
+          <div className="text-[11px] text-[#8C9099] text-center">
+            {isLocked
+              ? '升级 Pro 后解锁高清成就卡：手机端长按直接保存相册，电脑端一键复制图片粘贴分享'
+              : isTouchDevice
+                ? renderingImg && !posterDataUrl
+                  ? '正在生成高清卡片，稍候即可长按保存…'
+                  : '长按上方成就卡即可保存到相册或直接转发给车友'
+                : '点击右上角「复制图片」可直接 ⌘V / Ctrl+V 粘贴到微信，或右键卡片复制 · 手机打开支持长按保存'}
           </div>
         </div>
       </section>
