@@ -165,7 +165,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       onStateRefresh();
       setStatusMsg({
         type: 'ok',
-        text: `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），已同步 ${res.sync.fetched} 场近 90 天骑行（解析 ${res.sync.streamFetched} 场 1Hz 功率流）`,
+        text: `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），已同步 ${res.sync.fetched} 场近 1 年骑行（解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流）`,
       });
     } catch (e: any) {
       setStatusMsg({ type: 'err', text: e.message });
@@ -178,11 +178,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     setSyncingIcu(true);
     setStatusMsg(null);
     try {
-      const res = await apiClient.syncIcuActivities(90);
+      const res = await apiClient.syncIcuActivities(365);
       onStateRefresh();
       setStatusMsg({
         type: 'ok',
-        text: `Intervals.icu 同步完成：拉取 ${res.sync.fetched} 场骑行（解析 ${res.sync.streamFetched} 场 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
+        text: `Intervals.icu 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
       });
     } catch (e: any) {
       setStatusMsg({ type: 'err', text: e.message });
@@ -195,11 +195,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     setSyncingStrava(true);
     setStatusMsg(null);
     try {
-      const res = await apiClient.syncStravaActivities(90);
+      const res = await apiClient.syncStravaActivities(365);
       onStateRefresh();
       setStatusMsg({
         type: 'ok',
-        text: `Strava 同步完成：拉取 ${res.sync.fetched} 场骑行（解析 ${res.sync.streamFetched} 场 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
+        text: `Strava 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
       });
     } catch (e: any) {
       setStatusMsg({ type: 'err', text: e.message });
@@ -240,7 +240,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           <div>
             <h2 className="text-sm font-bold text-[#111214]">检测到本机已配置的 Intervals.icu / Strava 凭据</h2>
             <p className="text-xs text-[#5E626B] mt-0.5">
-              可一键在服务端安全读取并拉取你最近 90 天真实骑行活动与 1Hz 功率流（自动替换所有示例数据，凭据绝不暴露到浏览器）。
+              可一键在服务端安全读取并拉取你最近 1 年真实骑行活动与多维度峰值 1Hz 功率流（凭据绝不暴露到浏览器）。
             </p>
           </div>
           <button
@@ -249,7 +249,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             onClick={handleLocalDevSync}
             className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium shrink-0 disabled:opacity-50"
           >
-            {syncingLocal ? '正在同步 90 天真实数据…' : '一键同步我的真实数据'}
+            {syncingLocal ? '正在同步近 1 年真实数据…' : '一键同步近 1 年真实数据'}
           </button>
         </section>
       )}
@@ -284,7 +284,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   onClick={handleSyncIcu}
                   className="px-3 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50"
                 >
-                  {syncingIcu ? '同步中…' : '同步 90 天骑行'}
+                  {syncingIcu ? '同步中…' : '同步近 1 年骑行'}
                 </button>
                 <button
                   type="button"
@@ -377,7 +377,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   onClick={handleSyncStrava}
                   className="px-3 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
                 >
-                  {syncingStrava ? '同步中…' : '同步 90 天骑行'}
+                  {syncingStrava ? '同步中…' : '同步近 1 年骑行'}
                 </button>
                 <button
                   type="button"

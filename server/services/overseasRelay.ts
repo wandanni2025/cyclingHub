@@ -151,10 +151,10 @@ export async function exchangeIcuOAuthCode(
   }
   saveUserState(userId, st);
 
-  // Pull initial 90-day rides automatically on login/connect
+  // Pull initial 365-day (1 year) rides automatically on login/connect
   let sync: any = null;
   try {
-    sync = await syncRealIcuActivities(userId, 90);
+    sync = await syncRealIcuActivities(userId, 365);
   } catch {
     // non-fatal; user can retry sync anytime
   }
@@ -213,7 +213,7 @@ export async function loginWithIcuApiKey(apiKey: string, athleteIdInput?: string
   if (gender) st.profile.gender = gender;
   saveUserState(user.id, st);
 
-  const sync = await syncRealIcuActivities(user.id, 90);
+  const sync = await syncRealIcuActivities(user.id, 365);
   return { user: findUserById(user.id)!, isNewUser, athleteId: resolvedId, athleteName, sync };
 }
 
@@ -256,7 +256,7 @@ export async function loginWithLocalDevCredentials() {
           scopes: 'activity:read_all,activity:write',
         });
       }
-      const sync = await syncRealStravaActivities(userId, 90);
+      const sync = await syncRealStravaActivities(userId, 365);
       results.strava = { connected: true, ...sync };
     } catch (e: any) {
       results.strava = { connected: false, error: e.message };
@@ -366,7 +366,74 @@ export function refreshEmpiricalBenchmarkForUser(userId: string) {
   }
 }
 
-export async function syncRealIcuActivities(userId: string, days = 90) {
+/**
+ * Peak-Aware 1-Year Stream Selector:
+ * Instead of only pulling streams for the N most recent winter Z2 rides, picks the highest-leverage
+ * uncached rides across ALL 5 physiological axes of the full year:
+ *   1) Most recent rides (latest form, 30d audit, current eFTP)
+ *   2) Highest peak watts rides (true 5s/15s sprint & 30s/1m anaerobic capacity)
+ *   3) Highest NP / intensity rides (true 5m VO2max & 20m threshold capacity)
+ *   4) Highest elevation gain rides (true climbing work-blocks & VAM)
+ *   5) Longest moving duration rides (true 60m CP & aerobic decoupling durability)
+ */
+function selectPriorityStreamIds<T>(
+  rides: T[],
+  opts: {
+    getId: (r: T) => string;
+    hasPower: (r: T) => boolean;
+    alreadyCached: (id: string) => boolean;
+    getPeakWatts: (r: T) => number;
+    getNpWatts: (r: T) => number;
+    getElevationM: (r: T) => number;
+    getMovingSec: (r: T) => number;
+    maxToFetch: number;
+  }
+): Set<string> {
+  const uncached = rides.filter((r) => opts.hasPower(r) && !opts.alreadyCached(opts.getId(r)));
+  const chosen = new Set<string>();
+  const addFrom = (list: T[], quota: number) => {
+    let added = 0;
+    for (const r of list) {
+      if (chosen.size >= opts.maxToFetch || added >= quota) break;
+      const id = opts.getId(r);
+      if (!chosen.has(id)) {
+        chosen.add(id);
+        added++;
+      }
+    }
+  };
+
+  // 1) Most recent power rides (already sorted newest-first)
+  addFrom(uncached, 6);
+  // 2) Peak sprint / anaerobic rides of the year
+  addFrom([...uncached].sort((a, b) => opts.getPeakWatts(b) - opts.getPeakWatts(a)), 5);
+  // 3) Peak sustained NP rides (>= 20m) for VO2 & Threshold
+  addFrom(
+    uncached
+      .filter((r) => opts.getMovingSec(r) >= 1200)
+      .sort((a, b) => opts.getNpWatts(b) - opts.getNpWatts(a)),
+    5
+  );
+  // 4) Biggest climbing rides of the year
+  addFrom(
+    uncached
+      .filter((r) => opts.getElevationM(r) >= 200)
+      .sort((a, b) => opts.getElevationM(b) - opts.getElevationM(a)),
+    4
+  );
+  // 5) Longest endurance rides (>= 75m) for CP60 & aerobic durability
+  addFrom(
+    uncached
+      .filter((r) => opts.getMovingSec(r) >= 4500)
+      .sort((a, b) => opts.getMovingSec(b) - opts.getMovingSec(a)),
+    4
+  );
+  // Fill any remaining budget with next most recent rides
+  addFrom(uncached, opts.maxToFetch - chosen.size);
+  return chosen;
+}
+
+export async function syncRealIcuActivities(userId: string, days = 365) {
   const { headers, athleteId } = getIcuAuthContext(userId);
   const nowChinaMs = Date.now() + 8 * 3600_000;
   const newest = new Date(nowChinaMs).toISOString().slice(0, 10);
@@ -414,7 +481,22 @@ export async function syncRealIcuActivities(userId: string, days = 90) {
   let streamFetched = 0;
   const skippedStravaStubs = rawList.filter((a) => String(a.source || '').toUpperCase() === 'STRAVA' && !a.moving_time).length;
 
-  for (const a of eligible.slice(0, 90)) {
+  const yearRides = eligible.slice(0, 450);
+  const priorityStreamIds = selectPriorityStreamIds(yearRides, {
+    getId: (a) => `icu_${a.id}`,
+    hasPower: (a) => Number(a.icu_average_watts || a.average_watts || 0) > 20,
+    alreadyCached: (id) => {
+      const p = existingById.get(id);
+      return Boolean(p && Object.keys(p.cpWindows || {}).length >= 4 && p.streamPreview?.length);
+    },
+    getPeakWatts: (a) => Number(a.max_watts || a.icu_pm_p_max || a.icu_weighted_avg_watts || 0),
+    getNpWatts: (a) => Number(a.icu_weighted_avg_watts || a.weighted_average_watts || a.icu_average_watts || 0),
+    getElevationM: (a) => Number(a.total_elevation_gain || 0),
+    getMovingSec: (a) => Number(a.moving_time || 0),
+    maxToFetch: 24,
+  });
+
+  for (const a of yearRides) {
     const { origin, isStrava } = mapIcuOrigin(a.source);
     const actId = `icu_${a.id}`;
     const prev = existingById.get(actId);
@@ -437,8 +519,7 @@ export async function syncRealIcuActivities(userId: string, days = 90) {
     let stimulusClass: ActivityRecord['stimulusClass'] = prev?.stimulusClass || 'endurance';
     let countsAsQuality = prev?.countsAsQuality || false;
 
-    const alreadyHasStreams = Object.keys(cpWindows).length >= 4 && Boolean(streamPreview?.length);
-    if (avgWatts > 20 && !alreadyHasStreams && streamFetched < 12) {
+    if (priorityStreamIds.has(actId)) {
       try {
         const sResp = await relayFetch(
           `${ICU_BASE}/activity/${a.id}/streams.json?types=time,watts,heartrate,cadence,altitude,grade_smooth`,
@@ -554,7 +635,7 @@ export async function syncRealIcuActivities(userId: string, days = 90) {
   };
 }
 
-export async function syncRealStravaActivities(userId: string, days = 90) {
+export async function syncRealStravaActivities(userId: string, days = 365) {
   if (isStravaRateThrottled(userId)) {
     throw new Error('Strava API 15 分钟或日配额已达 80% 安全线，请稍后再试');
   }
@@ -609,10 +690,10 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
   }
 
   // IMPORTANT: Omit `after=` so Strava returns activities DESCENDING (newest first)!
-  // Passing `after=` makes Strava sort ASCENDING (oldest first), which silently truncates recent rides!
+  // Paginate up to 6 pages (600 activities) covering a full 365 days in 2-6 calls.
   const cutoffYmd = new Date(Date.now() + 8 * 3600_000 - days * 86400000).toISOString().slice(0, 10);
   const rawList: any[] = [];
-  for (let page = 1; page <= 2; page++) {
+  for (let page = 1; page <= 6; page++) {
     if (isStravaRateThrottled(userId)) break;
     const resp = await relayFetch(
       `${STRAVA_BASE}/athlete/activities?per_page=100&page=${page}`,
@@ -645,7 +726,22 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
   const synced: ActivityRecord[] = [];
   let streamFetched = 0;
 
-  for (const a of bikeRides.slice(0, 90)) {
+  const yearRides = bikeRides.slice(0, 450);
+  const priorityStreamIds = selectPriorityStreamIds(yearRides, {
+    getId: (a) => `strava_${a.id}`,
+    hasPower: (a) => Boolean(a.device_watts) && Number(a.average_watts || 0) > 20,
+    alreadyCached: (id) => {
+      const p = existingById.get(id);
+      return Boolean(p && Object.keys(p.cpWindows || {}).length >= 4 && p.streamPreview?.length);
+    },
+    getPeakWatts: (a) => Number(a.max_watts || a.weighted_average_watts || a.average_watts || 0),
+    getNpWatts: (a) => Number(a.weighted_average_watts || a.average_watts || 0),
+    getElevationM: (a) => Number(a.total_elevation_gain || 0),
+    getMovingSec: (a) => Number(a.moving_time || 0),
+    maxToFetch: 22,
+  });
+
+  for (const a of yearRides) {
     const actId = `strava_${a.id}`;
     const prev = existingById.get(actId);
     const dateYmd = String(a.start_date_local || '').slice(0, 10);
@@ -664,8 +760,7 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
     let stimulusClass: ActivityRecord['stimulusClass'] = prev?.stimulusClass || 'endurance';
     let countsAsQuality = prev?.countsAsQuality || false;
 
-    const alreadyHasStreams = Object.keys(cpWindows).length >= 4 && Boolean(streamPreview?.length);
-    if (a.device_watts && avgWatts > 20 && !alreadyHasStreams && streamFetched < 12 && !isStravaRateThrottled(userId)) {
+    if (priorityStreamIds.has(actId) && !isStravaRateThrottled(userId)) {
       try {
         const sResp = await relayFetch(
           `${STRAVA_BASE}/activities/${a.id}/streams?keys=time,watts,heartrate,cadence,altitude,grade_smooth&key_by_type=true`,
@@ -913,7 +1008,7 @@ export async function connectAndSyncFromLocalDevEnv(userId: string) {
   if (cfg.localDevIcuApiKey) {
     try {
       const conn = await connectIcuWithApiKey(userId, cfg.localDevIcuApiKey, cfg.localDevIcuAthleteId || '0');
-      const sync = await syncRealIcuActivities(userId, 90);
+      const sync = await syncRealIcuActivities(userId, 365);
       results.icu = { connected: true, athleteName: conn.athleteName, ...sync };
     } catch (e: any) {
       results.icu = { connected: false, error: e.message };
@@ -930,7 +1025,7 @@ export async function connectAndSyncFromLocalDevEnv(userId: string) {
           scopes: 'activity:read_all,activity:write',
         });
       }
-      const sync = await syncRealStravaActivities(userId, 90);
+      const sync = await syncRealStravaActivities(userId, 365);
       results.strava = { connected: true, ...sync };
     } catch (e: any) {
       results.strava = { connected: false, error: e.message };
@@ -1140,7 +1235,7 @@ export async function exchangeStravaOAuthCode(existingUserId: string | null, cod
 
   let sync: any = null;
   try {
-    sync = await syncRealStravaActivities(userId, 90);
+    sync = await syncRealStravaActivities(userId, 365);
   } catch {
     // non-fatal
   }

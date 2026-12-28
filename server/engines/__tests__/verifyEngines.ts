@@ -362,5 +362,128 @@ const raceCarb = buildRaceCarbLoadPlan({ weightKg: 50, raceDurationMin: 95, gelC
 assert.equal(raceCarb.days.length, 4);
 assert.ok(raceCarb.gelPlan.recommendedGels >= 2);
 
+// 11. 9-Archetype Diversity Test (ensure Sprinter, Puncheur, TT, Rouleur, Climber, Randonneur, All-Rounder DO NOT collapse into Climber!)
+const mkAct = (opts: {
+  id: string;
+  distKm: number;
+  elevM: number;
+  movingSec: number;
+  decoupling?: number | null;
+  cp: Record<string, number>;
+  climbBlocks?: number;
+}): ActivityRecord => ({
+  id: opts.id,
+  name: opts.id,
+  date: '2026-11-20',
+  sportType: 'Ride',
+  originProvider: 'icu_garmin',
+  isStravaDerived: false,
+  movingSec: opts.movingSec,
+  distanceKm: opts.distKm,
+  elevationM: opts.elevM,
+  avgWatts: 200,
+  npWatts: 215,
+  intensityFactor: 0.85,
+  tss: 120,
+  workKj: 900,
+  decouplingPct: opts.decoupling ?? 4.0,
+  cpWindows: Object.fromEntries(
+    Object.entries(opts.cp).map(([k, watts]) => [
+      k,
+      { durationSec: Number(k), watts, startSec: 0, endSec: Number(k), activityId: opts.id, activityDate: '2026-11-20', activityName: opts.id },
+    ])
+  ),
+  workBlocks: Array.from({ length: opts.climbBlocks || 0 }, () => ({
+    startSec: 0,
+    endSec: 600,
+    durationSec: 600,
+    avgWatts: 240,
+    pctFtp: 105,
+    kind: '爬坡阈值',
+    score: 80,
+    placement: 'mid' as const,
+  })),
+  stimulusClass: 'tempo_threshold',
+  countsAsQuality: true,
+});
+
+const baseCohort = { gender: 'M' as const, weightBand: 'ALL' as const, ageGroup: 'ALL' as const, province: '全国' };
+const mkProfile = (weightKg: number, ftp: number): AthleteProfile => ({
+  id: 'u_arch',
+  nickname: '测试',
+  gender: 'M',
+  ageGroup: '30-39',
+  weightKg,
+  province: '全国',
+  ftp,
+  membership: 'pro',
+});
+
+const sprinterRep = buildHexagonReport({
+  profile: mkProfile(76, 250),
+  activities: [mkAct({ id: 's1', distKm: 60, elevM: 120, movingSec: 5400, cp: { '5': 1280, '15': 1100, '30': 680, '60': 510, '300': 305, '1200': 260 } })],
+  cohort: baseCohort,
+  empiricalPool: [],
+  isPro: true,
+});
+assert.equal(sprinterRep.riderTypeEn, 'Sprinter', `Expected Sprinter, got ${sprinterRep.riderTypeEn}`);
+
+const puncheurRep = buildHexagonReport({
+  profile: mkProfile(68, 235),
+  activities: [mkAct({ id: 'p1', distKm: 65, elevM: 420, movingSec: 5400, cp: { '5': 880, '15': 760, '30': 620, '60': 520, '300': 345, '1200': 248 } })],
+  cohort: baseCohort,
+  empiricalPool: [],
+  isPro: true,
+});
+assert.equal(puncheurRep.riderTypeEn, 'Puncheur', `Expected Puncheur, got ${puncheurRep.riderTypeEn}`);
+
+const ttRep = buildHexagonReport({
+  profile: mkProfile(74, 305),
+  activities: [
+    mkAct({ id: 't1', distKm: 90, elevM: 180, movingSec: 7200, decoupling: 6.5, cp: { '5': 820, '15': 720, '30': 460, '60': 390, '300': 330, '1200': 320, '3600': 275 } }),
+    mkAct({ id: 't2', distKm: 80, elevM: 150, movingSec: 6000, decoupling: 6.2, cp: { '1200': 315 } }),
+    mkAct({ id: 't3', distKm: 70, elevM: 120, movingSec: 5400, decoupling: 6.0, cp: { '1200': 310 } }),
+  ],
+  cohort: baseCohort,
+  empiricalPool: [],
+  isPro: true,
+});
+assert.ok(ttRep.riderTypeEn === 'TT Specialist' || ttRep.riderTypeEn === 'Rouleur / Diesel', `Expected TT/Rouleur, got ${ttRep.riderTypeEn}`);
+
+const climberRep = buildHexagonReport({
+  profile: mkProfile(56, 250),
+  activities: [
+    mkAct({ id: 'c1', distKm: 75, elevM: 1600, movingSec: 9000, decoupling: 4.5, cp: { '5': 620, '15': 540, '30': 370, '60': 330, '300': 305, '1200': 265, '3600': 235 }, climbBlocks: 3 }),
+    mkAct({ id: 'c2', distKm: 70, elevM: 1400, movingSec: 8400, decoupling: 4.8, cp: { '300': 298, '1200': 260 }, climbBlocks: 3 }),
+    mkAct({ id: 'c3', distKm: 65, elevM: 1300, movingSec: 7800, decoupling: 4.9, cp: { '300': 295, '1200': 255 }, climbBlocks: 2 }),
+  ],
+  cohort: baseCohort,
+  empiricalPool: [],
+  isPro: true,
+});
+assert.ok(climberRep.riderTypeEn === 'Pure Climber' || climberRep.riderTypeEn === 'GC Contender', `Expected Pure Climber/GC, got ${climberRep.riderTypeEn}`);
+
+const randonneurRep = buildHexagonReport({
+  profile: mkProfile(70, 215),
+  activities: Array.from({ length: 6 }, (_, i) =>
+    mkAct({ id: `r${i}`, distKm: 130, elevM: 450, movingSec: 14400, decoupling: 1.4, cp: { '5': 720, '15': 630, '30': 400, '60': 350, '300': 250, '1200': 220, '3600': 212 } })
+  ),
+  cohort: baseCohort,
+  empiricalPool: [],
+  isPro: true,
+});
+assert.equal(randonneurRep.riderTypeEn, 'Endurance Randonneur', `Expected Endurance Randonneur, got ${randonneurRep.riderTypeEn}`);
+
+const allRounderRep = buildHexagonReport({
+  profile: mkProfile(68, 232),
+  activities: [
+    mkAct({ id: 'a1', distKm: 80, elevM: 600, movingSec: 7200, decoupling: 5.5, cp: { '5': 810, '15': 720, '30': 450, '60': 380, '300': 278, '1200': 244, '3600': 212 } }),
+  ],
+  cohort: baseCohort,
+  empiricalPool: [],
+  isPro: true,
+});
+assert.equal(allRounderRep.riderTypeEn, 'All-Rounder', `Expected All-Rounder, got ${allRounderRep.riderTypeEn}`);
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 10 TRAINING SCIENCE ENGINE ASSERTIONS PASSED!');
+console.log('✅ ALL 11 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including 9-archetype diversity verification)!');

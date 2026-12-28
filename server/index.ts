@@ -1353,19 +1353,19 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/icu/connect-key') {
       const { apiKey, athleteId } = await readJsonBody<{ apiKey?: string; athleteId?: string }>(req);
       const info = await connectIcuWithApiKey(uid, apiKey || '', athleteId);
-      const sync = await syncRealIcuActivities(uid, 90);
+      const sync = await syncRealIcuActivities(uid, 365);
       return sendJson(res, 200, { ok: true, ...info, sync }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/sync/icu') {
       const { days } = await readJsonBody<{ days?: number }>(req);
-      const sync = await syncRealIcuActivities(uid, days || 90);
+      const sync = await syncRealIcuActivities(uid, days || 365);
       return sendJson(res, 200, { ok: true, sync }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/sync/strava') {
       const { days } = await readJsonBody<{ days?: number }>(req);
-      const sync = await syncRealStravaActivities(uid, days || 90);
+      const sync = await syncRealStravaActivities(uid, days || 365);
       return sendJson(res, 200, { ok: true, sync }, allowOrigin);
     }
 

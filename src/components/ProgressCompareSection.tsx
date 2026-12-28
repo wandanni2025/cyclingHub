@@ -3,15 +3,16 @@ import { apiClient } from '../services/apiClient';
 import type { ProgressCompareReport } from '../types';
 
 export function ProgressCompareSection() {
-  const [recentDays, setRecentDays] = useState<30 | 42>(30);
+  const [mode, setMode] = useState<'30v60' | '42v60' | '90v180'>('30v60');
   const [loading, setLoading] = useState(true);
   const [report, setReport] = useState<ProgressCompareReport | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    const [rec, base] = mode === '90v180' ? [90, 180] : mode === '42v60' ? [42, 60] : [30, 60];
     apiClient
-      .getProgressCompare(recentDays, 60)
+      .getProgressCompare(rec, base)
       .then((res) => {
         if (!cancelled) setReport(res.report);
       })
@@ -22,7 +23,7 @@ export function ProgressCompareSection() {
     return () => {
       cancelled = true;
     };
-  }, [recentDays]);
+  }, [mode]);
 
   if (loading && !report) {
     return (
@@ -55,18 +56,24 @@ export function ProgressCompareSection() {
         </div>
 
         <div className="flex items-center rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] p-0.5 text-[11px] shrink-0">
-          {([30, 42] as const).map((d) => (
+          {(
+            [
+              ['30v60', '近 30 天 vs 前 60 天'],
+              ['42v60', '近 42 天 vs 前 60 天'],
+              ['90v180', '近 90 天 vs 更早半年'],
+            ] as const
+          ).map(([id, label]) => (
             <button
-              key={d}
+              key={id}
               type="button"
-              onClick={() => setRecentDays(d)}
+              onClick={() => setMode(id)}
               className={`px-2.5 py-1 rounded-md transition-colors ${
-                recentDays === d
+                mode === id
                   ? 'bg-[#111214] text-white font-medium'
                   : 'text-[#5E626B] hover:text-[#111214]'
               }`}
             >
-              近 {d} 天 vs 前 60 天
+              {label}
             </button>
           ))}
         </div>

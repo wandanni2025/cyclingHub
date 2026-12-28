@@ -6,6 +6,10 @@ import { ProgressCompareSection } from './ProgressCompareSection';
 
 interface HexagonRadarViewProps {
   profile: AthleteProfile;
+  activityCount?: number;
+  hasConnectedSource?: boolean;
+  syncingReal?: boolean;
+  onSyncYearData?: () => Promise<void>;
   onJumpToWorkoutsByTags: (tags: string[]) => void;
   onOpenPro: () => void;
 }
@@ -172,7 +176,15 @@ function EditorialRadarSvg({
   );
 }
 
-export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }: HexagonRadarViewProps) {
+export function HexagonRadarView({
+  profile,
+  activityCount = 0,
+  hasConnectedSource = false,
+  syncingReal = false,
+  onSyncYearData,
+  onJumpToWorkoutsByTags,
+  onOpenPro,
+}: HexagonRadarViewProps) {
   const [gender, setGender] = useState<'ALL' | 'M' | 'F'>(profile.gender);
   const [weightBand, setWeightBand] = useState<'ALL' | '<55' | '55-65' | '65-75' | '75+'>('ALL');
   const [ageGroup, setAgeGroup] = useState<'ALL' | '18-29' | '30-39' | '40-49' | '50+'>('ALL');
@@ -201,7 +213,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
     return () => {
       active = false;
     };
-  }, [gender, weightBand, ageGroup, province, profile.membership, profile.ftp, profile.weightKg]);
+  }, [gender, weightBand, ageGroup, province, profile.membership, profile.ftp, profile.weightKg, activityCount]);
 
   const handleAskAiDiagnosis = async () => {
     if (report?.lockedForFree) {
@@ -307,15 +319,27 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
           </select>
         </div>
 
-        {isLocked && (
-          <button
-            type="button"
-            onClick={onOpenPro}
-            className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors shrink-0"
-          >
-            升级 Pro 解锁全部 6 维与精准分位
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          {hasConnectedSource && onSyncYearData && (
+            <button
+              type="button"
+              disabled={syncingReal}
+              onClick={onSyncYearData}
+              className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors disabled:opacity-50"
+            >
+              {syncingReal ? '正在同步近 1 年数据…' : '同步近 1 年峰值数据'}
+            </button>
+          )}
+          {isLocked && (
+            <button
+              type="button"
+              onClick={onOpenPro}
+              className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
+            >
+              升级 Pro 解锁全部 6 维与精准分位
+            </button>
+          )}
+        </div>
       </section>
 
       {/* Main 2-Column Swiss Editorial Layout (matching Scheme B mockup) */}
@@ -324,7 +348,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
         <div className="lg:col-span-6 bg-white border border-[#E5E4DF] rounded-2xl p-6 flex flex-col justify-between space-y-5">
           <div className="flex items-baseline justify-between gap-4 flex-wrap">
             <h1 className="font-editorial text-2xl sm:text-[26px] font-bold text-[#111214]">
-              {isLocked ? '山地 / 耐力潜力型' : report.riderType}
+              {report.riderType}
             </h1>
             <div className="flex items-baseline gap-1.5 text-right">
               <span className="text-xs text-[#5E626B]">超越{province}</span>

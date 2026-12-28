@@ -358,8 +358,8 @@ function App() {
     setSyncingReal(true);
     try {
       const jobs: Promise<any>[] = [];
-      if (appState.connections.strava.connected) jobs.push(apiClient.syncStravaActivities(90).catch(() => null));
-      if (oauth.connected || appState.connections.icu.connected) jobs.push(apiClient.syncIcuActivities(90).catch(() => null));
+      if (appState.connections.strava.connected) jobs.push(apiClient.syncStravaActivities(365).catch(() => null));
+      if (oauth.connected || appState.connections.icu.connected) jobs.push(apiClient.syncIcuActivities(365).catch(() => null));
       await Promise.all(jobs);
       await refreshBackendState();
     } finally {
@@ -752,6 +752,13 @@ function App() {
             ) : isAuthenticated && profile ? (
               <HexagonRadarView
                 profile={profile}
+                activityCount={appState?.activities.length || 0}
+                hasConnectedSource={
+                  oauth.connected ||
+                  Boolean(appState?.connections.icu.connected || appState?.connections.strava.connected)
+                }
+                syncingReal={syncingReal}
+                onSyncYearData={handleQuickSyncConnected}
                 onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
                 onOpenPro={() => setShowProDialog(true)}
               />

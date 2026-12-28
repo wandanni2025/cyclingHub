@@ -92,7 +92,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
     if (!icuApiKey.trim()) return;
     setError(null);
     setBusy(true);
-    setBusyLabel('正在验证 Intervals.icu 并同步近 90 天骑行…');
+    setBusyLabel('正在验证 Intervals.icu 并同步近 1 年骑行…');
     try {
       const res = await apiClient.loginWithIcuKey(icuApiKey.trim(), icuAthleteId.trim() || undefined);
       setIcuApiKey('');
@@ -109,7 +109,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
   const handleLocalDevLogin = async () => {
     setError(null);
     setBusy(true);
-    setBusyLabel('正在一键登录并同步 90 天真实数据…');
+    setBusyLabel('正在一键登录并同步近 1 年真实数据…');
     try {
       const res = await apiClient.loginWithLocalDev();
       onAuthenticated(res.user, res.state);
@@ -166,7 +166,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
           <div>
             <h2 className="font-editorial text-xl font-bold text-[#111214]">登录 CyclingHub</h2>
             <p className="text-xs text-[#8C9099] mt-1">
-              一键授权自动读取邮箱、FTP 与近 90 天骑行数据，或使用邮箱密码登录
+              一键授权自动读取邮箱、FTP 与近 1 年骑行数据，或使用邮箱密码登录
             </p>
           </div>
           <button

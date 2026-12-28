@@ -379,13 +379,13 @@ export const apiClient = {
       { method: 'POST', body: JSON.stringify({ apiKey, athleteId }) }
     ),
 
-  syncIcuActivities: (days = 90) =>
+  syncIcuActivities: (days = 365) =>
     apiFetch<{ ok: boolean; sync: any }>('/api/sync/icu', {
       method: 'POST',
       body: JSON.stringify({ days }),
     }),
 
-  syncStravaActivities: (days = 90) =>
+  syncStravaActivities: (days = 365) =>
     apiFetch<{ ok: boolean; sync: any }>('/api/sync/strava', {
       method: 'POST',
       body: JSON.stringify({ days }),
