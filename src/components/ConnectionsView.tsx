@@ -248,9 +248,6 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     }
   };
 
-  const rate = appState.stravaRateLimit;
-  const ratePct = Math.min(100, Math.round((rate.shortUsage / Math.max(1, rate.shortLimit)) * 100));
-
   return (
     <div className="space-y-6">
       {localDevAvailable && (appState.isDemoData || !appState.connections.icu.connected || !appState.connections.strava.connected) && (
@@ -287,17 +284,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       {/* Primary Hubs: ICU + Strava */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-[#111214] tracking-tight">Intervals.icu</h2>
-                <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
-                  双向核心枢纽 · 免费
-                </span>
-              </div>
-              <p className="text-xs text-[#5E626B] mt-1 leading-relaxed">
-                一次授权即可覆盖 Garmin 国际、COROS 高驰、Wahoo、Zwift 双向同步，原生 `%FTP` 课表与独立营养 `NOTE`。
-              </p>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold text-[#111214] tracking-tight">Intervals.icu</h2>
+              <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
+                双向核心枢纽 · 免费
+              </span>
             </div>
             {icuOauth.connected || appState.connections.icu.connected ? (
               <div className="flex items-center gap-1.5 shrink-0">
@@ -385,17 +377,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         </div>
 
         <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-[#111214] tracking-tight">Strava</h2>
-                <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
-                  骑行数据源 · 免费
-                </span>
-              </div>
-              <p className="text-xs text-[#5E626B] mt-1 leading-relaxed">
-                拉取骑行活动与 1Hz 功率流；如需骑完自动生成 Riduck 风格活动简介，在下方设置中选好模板开启即可。
-              </p>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold text-[#111214] tracking-tight">Strava</h2>
+              <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
+                骑行数据源 · 免费
+              </span>
             </div>
             {appState.connections.strava.connected ? (
               <div className="flex items-center gap-1.5 shrink-0">
@@ -428,21 +415,15 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               </button>
             )}
           </div>
-          <div className="pt-2 border-t border-[#F1F0EB] space-y-1.5">
-            {appState.connections.strava.connected && (
-              <div className="text-xs text-[#111214] font-medium">
-                已连接：{appState.connections.strava.athleteName || 'Strava 骑友'}
-              </div>
-            )}
-            <div className="flex items-center justify-between text-[11px] text-[#8C9099] num-tabular">
-              <span>
-                限流配额 {rate.shortUsage}/{rate.shortLimit} (15m) · {rate.dailyUsage}/{rate.dailyLimit} (日)
+          <div className="text-xs text-[#8C9099] pt-2 border-t border-[#F1F0EB]">
+            状态：
+            {appState.connections.strava.connected ? (
+              <span className="text-[#111214] font-medium">
+                已连接 {appState.connections.strava.athleteName || 'Strava 骑友'}
               </span>
-              <span>Strava 来源严禁进入全国榜单池</span>
-            </div>
-            <div className="h-1 rounded-full bg-[#EFECE6] overflow-hidden">
-              <div className="h-full bg-[#111214]" style={{ width: `${ratePct}%` }} />
-            </div>
+            ) : (
+              <span>未连接</span>
+            )}
           </div>
         </div>
       </section>
