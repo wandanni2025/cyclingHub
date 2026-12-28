@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useIntervalsOAuth } from '../hooks/useIntervalsOAuth';
 
+const processedOAuthCodes = new Set<string>();
+
 /**
  * Unified OAuth callback page for Intervals.icu (/oauth/callback) & Strava (/oauth/strava/callback).
  */
@@ -13,10 +15,11 @@ export function OAuthCallback() {
 
   useEffect(() => {
     if (hasProcessed.current) return;
-    hasProcessed.current = true;
-
     const params = new URLSearchParams(window.location.search);
     const code = params.get('code');
+    if (code && processedOAuthCodes.has(code)) return;
+    hasProcessed.current = true;
+    if (code) processedOAuthCodes.add(code);
     const state = params.get('state');
     const oauthError = params.get('error');
 
@@ -89,11 +92,13 @@ export function OAuthCallback() {
             <button
               type="button"
               onClick={() => {
-                window.location.href = '/connections';
+                const returnTo = sessionStorage.getItem('chub_oauth_return_to') || '/';
+                sessionStorage.removeItem('chub_oauth_return_to');
+                window.location.href = returnTo;
               }}
               className="mt-2 px-4 py-2 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg"
             >
-              返回连接中心
+              返回重新登录
             </button>
           </>
         ) : (

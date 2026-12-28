@@ -57,17 +57,25 @@ async function relayFetch(url: string, init: RequestInit): Promise<Response> {
 
 // ── Intervals.icu OAuth & Sync ────────────────────────────
 
-export async function exchangeIcuOAuthCode(existingUserId: string | null, code: string) {
+export async function exchangeIcuOAuthCode(
+  existingUserId: string | null,
+  code: string,
+  redirectUri?: string
+) {
   const cfg = getServerConfig();
   if (!cfg.icuClientId || !cfg.icuClientSecret) {
     throw new Error('服务端未配置 INTERVALS_ICU_CLIENT_ID / INTERVALS_ICU_CLIENT_SECRET');
   }
 
-  const form = new URLSearchParams({
+  const params: Record<string, string> = {
     client_id: cfg.icuClientId,
     client_secret: cfg.icuClientSecret,
     code,
-  });
+  };
+  if (redirectUri) {
+    params.redirect_uri = redirectUri;
+  }
+  const form = new URLSearchParams(params);
 
   const resp = await relayFetch('https://intervals.icu/api/oauth/token', {
     method: 'POST',

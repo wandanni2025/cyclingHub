@@ -94,12 +94,13 @@ export function useIntervalsOAuth() {
 
     setConnecting(true);
     setError(null);
+    const redirectUri = `${window.location.origin}/oauth/callback`;
     try {
       const resp = await fetch('/api/icu/oauth/token', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code, redirect_uri: redirectUri }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || `Token 交换失败 (${resp.status})`);

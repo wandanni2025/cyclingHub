@@ -372,10 +372,10 @@ const server = http.createServer(async (req, res) => {
 
     // ── 1-Click Cycling Platform Login (ICU OAuth / Strava OAuth / ICU API Key / Local Dev) ─
     if (req.method === 'POST' && (pathname === '/api/icu/oauth/token' || pathname === '/api/oauth-token')) {
-      const { code } = await readJsonBody<{ code?: string }>(req);
+      const { code, redirect_uri } = await readJsonBody<{ code?: string; redirect_uri?: string }>(req);
       if (!code) return sendJson(res, 400, { error: '缺少 authorization code' }, allowOrigin);
       const currentUser = getAuthUser(req);
-      const info = await exchangeIcuOAuthCode(currentUser?.id || null, code);
+      const info = await exchangeIcuOAuthCode(currentUser?.id || null, code, redirect_uri);
       const targetUser = findUserById(info.userId)!;
       const extraHeaders: Record<string, string> = {};
       if (!currentUser) {

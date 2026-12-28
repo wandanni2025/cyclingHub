@@ -62,7 +62,7 @@ export async function main_handler(event: APIGatewayEvent): Promise<APIGatewayRe
     };
   }
 
-  const { code } = parsed || {};
+  const { code, redirect_uri } = parsed || {};
 
   if (!code) {
     return {
@@ -85,14 +85,15 @@ export async function main_handler(event: APIGatewayEvent): Promise<APIGatewayRe
   }
 
   try {
-    // Intervals.icu OAuth token exchange only requires client_id, client_secret, and code.
-    // Do NOT send redirect_uri or grant_type — they are not in the official spec.
-    // See: https://forum.intervals.icu/t/intervals-icu-oauth-support/2759
-    const formData = new URLSearchParams({
+    const params: Record<string, string> = {
       client_id: clientId,
       client_secret: clientSecret,
       code: code as string,
-    });
+    };
+    if (redirect_uri) {
+      params.redirect_uri = String(redirect_uri);
+    }
+    const formData = new URLSearchParams(params);
 
     const tokenResp = await fetch(TOKEN_URL, {
       method: 'POST',
