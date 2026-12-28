@@ -874,8 +874,9 @@ const server = http.createServer(async (req, res) => {
         gender: st.profile.gender,
       });
 
-      plan.days = plan.days.map((d, idx) =>
-        d.workout && idx < 21 ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
+      // Hydrate all workout blocks across every week so colorful WorkoutBarChart & ICU sync work on every day
+      plan.days = plan.days.map((d) =>
+        d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
       );
 
       if (body.withAiBrief !== false) {
@@ -897,29 +898,39 @@ const server = http.createServer(async (req, res) => {
       }
       const target = st.activePlan.days.find((d) => d.date === alert.targetReplaceDate);
       if (target) {
+        const catalog = loadServerWorkoutCatalog();
+        const libRecovery = catalog.find(
+          (w) =>
+            (w.tags.includes('recovery') || w.tags.includes('endurance')) &&
+            w.duration_seconds >= 2700 &&
+            w.duration_seconds <= 4200 &&
+            w.normalized_power_pct <= 0.65
+        );
         target.dayType = 'easy';
-        target.title = '动态调课｜轻松有氧恢复 60m';
-        target.purpose = `原质量课已由 ${alert.activityDate} 外骑「${alert.activityName}」(${alert.clusterSummary}) 替代，今日仅做轻松排酸不叠加负荷。`;
+        target.title = libRecovery ? `动态调课｜${libRecovery.name}` : '动态调课｜轻松有氧恢复 60m';
+        target.purpose = `原质量课已由 ${alert.activityDate} 外骑「${alert.activityName}」(${alert.clusterSummary}) 替代，今日优先选用课表库轻松恢复课排酸，不叠加负荷。`;
         target.replacedByActivityId = alert.activityId;
         target.replacementReason = alert.suggestedAction;
-        target.workout = {
-          id: `dynamic_easy_${target.date}`,
-          name: target.title,
-          description: target.purpose,
-          category: 'recovery',
-          source: 'CyclingHub AI 动态调课',
-          sportType: 'bike',
-          tags: ['recovery', 'endurance'],
-          author: 'CyclingHub AI',
-          duration_seconds: 3600,
-          normalized_power_pct: 0.58,
-          blocks: [
-            { type: 'Warmup', duration: 600, powerLow: 0.48, powerHigh: 0.58 },
-            { type: 'SteadyState', duration: 2400, power: 0.6, cadence: 90 },
-            { type: 'Cooldown', duration: 600, powerLow: 0.58, powerHigh: 0.45 },
-          ],
-          raw_zwo_file: '',
-        };
+        target.workout = libRecovery
+          ? hydrateWorkoutServerSide(libRecovery)
+          : {
+              id: `dynamic_easy_${target.date}`,
+              name: target.title,
+              description: target.purpose,
+              category: 'recovery',
+              source: 'CyclingHub AI 动态调课',
+              sportType: 'bike',
+              tags: ['recovery', 'endurance'],
+              author: 'CyclingHub AI',
+              duration_seconds: 3600,
+              normalized_power_pct: 0.58,
+              blocks: [
+                { type: 'Warmup', duration: 600, powerLow: 0.48, powerHigh: 0.58 },
+                { type: 'SteadyState', duration: 2400, power: 0.6, cadence: 90 },
+                { type: 'Cooldown', duration: 600, powerLow: 0.58, powerHigh: 0.45 },
+              ],
+              raw_zwo_file: '',
+            };
       }
       st.activePlan.dynamicAdjustmentAlert = null;
       saveUserState(uid, st);

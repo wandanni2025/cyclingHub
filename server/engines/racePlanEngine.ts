@@ -132,13 +132,16 @@ function matchWorkoutFromCatalog(
   catalog: Workout[],
   targetDurationSec: number,
   slot: { searchTags: string[]; minNp: number; maxNp: number },
-  usedIds: Set<string>
+  usedIds: Set<string>,
+  options?: { minDurationSec?: number; maxDurationSec?: number; fallback?: () => Workout }
 ): Workout {
+  const minDur = options?.minDurationSec ?? 1800;
+  const maxDur = options?.maxDurationSec ?? 21600;
   let best: Workout | null = null;
   let bestScore = -Infinity;
 
   for (const w of catalog) {
-    if (w.duration_seconds < 1800 || w.duration_seconds > 18000) continue;
+    if (w.duration_seconds < minDur || w.duration_seconds > maxDur) continue;
     const tagSet = new Set([...(w.tags || []), w.category]);
     const tagHits = slot.searchTags.filter((t) => tagSet.has(t)).length;
     if (tagHits === 0) continue;
@@ -146,10 +149,10 @@ function matchWorkoutFromCatalog(
     const durDiffMin = Math.abs(w.duration_seconds - targetDurationSec) / 60;
     const npFit =
       w.normalized_power_pct >= slot.minNp && w.normalized_power_pct <= slot.maxNp
-        ? 25
-        : -Math.abs(w.normalized_power_pct - (slot.minNp + slot.maxNp) / 2) * 100;
-    const repeatPenalty = usedIds.has(w.id) ? -18 : 0;
-    const score = tagHits * 20 + npFit - durDiffMin * 0.6 + repeatPenalty;
+        ? 30
+        : -Math.abs(w.normalized_power_pct - (slot.minNp + slot.maxNp) / 2) * 110;
+    const repeatPenalty = usedIds.has(w.id) ? -22 : 0;
+    const score = tagHits * 20 + npFit - durDiffMin * 0.55 + repeatPenalty;
 
     if (score > bestScore) {
       bestScore = score;
@@ -160,6 +163,10 @@ function matchWorkoutFromCatalog(
   if (best) {
     usedIds.add(best.id);
     return best;
+  }
+
+  if (options?.fallback) {
+    return options.fallback();
   }
 
   // Fallback synthetic clean %FTP workout if catalog subset misses
@@ -357,19 +364,46 @@ export function generateRacePlan(params: {
     let stimulusTag: string;
 
     if (weekday === longDay) {
-      // Long ride ~38% of weekly volume (can exceed 3h for high weekly hours -> triggers >=3h long-ride nutrition rule!)
+      // Long ride ~38% of weekly volume — prioritize matching real long endurance/tempo workouts from the 1,392 catalog!
       const longSec = Math.max(5400, Math.min(18000, Math.round((targetWeekSec * 0.38) / 600) * 600));
       if (input.weekendHardRide && phase !== 'Taper') {
-        workout = buildLongEnduranceWorkout(longSec, 'Simulation');
-        workout.name = `周末团练 / 外骑质量拉练｜${(longSec / 3600).toFixed(1)}h`;
-        purpose = '周末高强度团练计入本周第 2 次质量刺激（自动减少周中质量课，绝不叠加）';
+        workout = matchWorkoutFromCatalog(
+          catalog,
+          longSec,
+          { searchTags: ['tempo', 'sweetspot', 'endurance'], minNp: 0.72, maxNp: 0.85 },
+          usedIds,
+          {
+            minDurationSec: Math.max(5400, Math.round(longSec * 0.72)),
+            maxDurationSec: Math.round(longSec * 1.35),
+            fallback: () => {
+              const fb = buildLongEnduranceWorkout(longSec, 'Simulation');
+              fb.name = `周末团练 / 外骑质量拉练｜${(longSec / 3600).toFixed(1)}h`;
+              return fb;
+            },
+          }
+        );
+        purpose = '周末高强度团练 / 长距离质量拉练（已从课表库匹配结构化替代方案，并计入本周第 2 次质量刺激不叠加）';
         stimulusTag = 'weekend_hard';
-        dayType = longSec >= 10800 ? 'long' : 'quality';
+        dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
       } else {
-        workout = buildLongEnduranceWorkout(longSec, phase);
+        workout = matchWorkoutFromCatalog(
+          catalog,
+          longSec,
+          {
+            searchTags: ['endurance', 'tempo'],
+            minNp: phase === 'Taper' ? 0.56 : 0.62,
+            maxNp: phase === 'Taper' ? 0.68 : 0.75,
+          },
+          usedIds,
+          {
+            minDurationSec: Math.max(5400, Math.round(longSec * 0.72)),
+            maxDurationSec: Math.round(longSec * 1.35),
+            fallback: () => buildLongEnduranceWorkout(longSec, phase),
+          }
+        );
         purpose = phase === 'Taper' ? '赛前轻量耐力巡航，严控强度不透支' : '有氧长骑打底与比赛补给胃肠适应';
         stimulusTag = 'long_endurance';
-        dayType = longSec >= 10800 ? 'long' : 'easy';
+        dayType = workout.duration_seconds >= 10800 ? 'long' : 'easy';
       }
     } else if (qualityDays.includes(weekday)) {
       const slotList = STIMULUS_ROTATION[input.raceType][phase];
@@ -388,7 +422,17 @@ export function generateRacePlan(params: {
       dayType = 'quality';
     } else {
       const easySec = Math.max(2700, Math.min(4800, Math.round((targetWeekSec * 0.16) / 300) * 300));
-      workout = buildEasyRecoveryWorkout(easySec);
+      workout = matchWorkoutFromCatalog(
+        catalog,
+        easySec,
+        { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: 0.68 },
+        usedIds,
+        {
+          minDurationSec: 2100,
+          maxDurationSec: 5400,
+          fallback: () => buildEasyRecoveryWorkout(easySec),
+        }
+      );
       purpose = '轻松 Z1–Z2 填充有氧容量，服务两次质量课之间的恢复';
       stimulusTag = 'easy_aerobic';
       dayType = 'easy';

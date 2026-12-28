@@ -450,6 +450,11 @@ export function RacePlanView({
                         {day.date} · {WEEKDAY_LABELS[day.weekday - 1]?.[1]}
                       </span>
                       <div className="flex items-center gap-2">
+                        {day.workout && day.workout.source !== 'CyclingHub AI' && day.workout.source !== 'CyclingHub AI 动态调课' && (
+                          <span className="px-1.5 py-0.5 text-[10px] rounded bg-[#FAF9F6] border border-[#E5E4DF] text-[#5E626B]">
+                            课表库
+                          </span>
+                        )}
                         {day.workout && (
                           <span className="text-xs text-[#5E626B] num-tabular">
                             {formatDuration(day.workout.duration_seconds)} · NP {Math.round(day.workout.normalized_power_pct * 100)}%
