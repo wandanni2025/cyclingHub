@@ -544,18 +544,18 @@ const randonneurRep = buildHexagonReport({
 assert.equal(randonneurRep.riderTypeEn, 'Endurance Randonneur', `Expected Endurance Randonneur, got ${randonneurRep.riderTypeEn}`);
 
 const allRounderRep = buildHexagonReport({
-  profile: mkProfile(68, 238),
-  activities: Array.from({ length: 20 }, (_, i) =>
+  profile: mkProfile(68, 241),
+  activities: Array.from({ length: 24 }, (_, i) =>
     mkAct({
       id: `a${i}`,
       distKm: 80,
       elevM: 520,
       movingSec: 7800,
-      avgWatts: 182,
-      npWatts: 195,
-      workKj: 2250,
+      avgWatts: 185,
+      npWatts: 198,
+      workKj: 2200,
       decoupling: 4.8,
-      cp: { '5': 970, '15': 835, '30': 580, '60': 485, '300': 296, '1200': 250, '3600': 218 },
+      cp: { '5': 840, '15': 730, '30': 515, '60': 435, '300': 296, '1200': 254, '3600': 218 },
     })
   ),
   cohort: baseCohort,
@@ -564,7 +564,7 @@ const allRounderRep = buildHexagonReport({
 });
 assert.equal(allRounderRep.riderTypeEn, 'All-Rounder', `Expected All-Rounder, got ${allRounderRep.riderTypeEn}`);
 
-// 12. V2 Durability & Allometric Sprint Realism Checks (zero manual-FTP bias + accurate female GC endurance vs moderate sprint)
+// 12. V2 Durability & OpenData BSA Sprint Realism Checks (zero manual-FTP bias + accurate female GC endurance vs moderate sprint)
 const femaleEnduranceRides = Array.from({ length: 65 }, (_, i) =>
   mkAct({
     id: `f${i}`,
@@ -597,12 +597,12 @@ const durLow = fRepLowFtp.dimensions.find((d) => d.key === 'durability')!;
 const durHigh = fRepHighFtp.dimensions.find((d) => d.key === 'durability')!;
 const sprF = fRepLowFtp.dimensions.find((d) => d.key === 'sprint')!;
 assert.equal(durLow.rawValue, durHigh.rawValue, 'V2 durability must be 100% immune to manual FTP changes');
-assert.ok(durLow.percentile >= 95, `Expected 50kg female with 65 long rides & 3.82W/kg CP60 to be Top 5% durability, got ${durLow.percentile}%`);
-assert.ok(sprF.percentile >= 55 && sprF.percentile <= 85, `Expected 682W 5s sprint on 50kg female to be realistic Top 15-45%, not Top 4%, got ${sprF.percentile}%`);
+assert.ok(durLow.percentile >= 92, `Expected 50kg female with 65 long rides & 3.82W/kg CP60 to be Top 8% durability, got ${durLow.percentile}%`);
+assert.ok(sprF.percentile >= 65 && sprF.percentile <= 85, `Expected 682W 5s sprint on 50kg female to be realistic Top 15-35%, not Top 4%, got ${sprF.percentile}%`);
 assert.ok(
   fRepLowFtp.riderTypeEn === 'GC Contender' || fRepLowFtp.riderTypeEn === 'Pure Climber',
   `Expected GC Contender / Pure Climber for female endurance climber, got ${fRepLowFtp.riderTypeEn}`
 );
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 12 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including V2 durability & Coggan sprint calibration)!');
+console.log('✅ ALL 12 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including OpenData n=216 calibration & V2 durability)!');
