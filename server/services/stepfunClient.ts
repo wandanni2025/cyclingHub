@@ -4,8 +4,8 @@
  * Design rules:
  * - Deterministic training engines produce all power targets, CP windows, percentiles, and kJ math.
  * - StepFun LLM synthesizes natural Chinese coaching briefings, limiter prescriptions, and ride takeaways.
- * - Reasoning models (step-3.7-flash / step-5) require max_tokens >= 1536 so reasoning_content never
- *   starves final content output.
+ * - Reasoning models (step-5 / step-3.7-flash) require generous max_tokens (>= 2400) so
+ *   reasoning_content never starves final content output.
  * - Never sends raw Strava streams to any LLM endpoint.
  */
 import { getServerConfig } from '../config/env.ts';
@@ -42,7 +42,7 @@ export async function callStepFunChat(params: {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 20000);
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 30000);
 
   try {
     const resp = await fetch(`${cfg.stepfunBaseUrl}/chat/completions`, {
@@ -57,7 +57,7 @@ export async function callStepFunChat(params: {
           { role: 'system', content: params.system },
           { role: 'user', content: params.user },
         ],
-        max_tokens: params.maxTokens ?? 1800,
+        max_tokens: params.maxTokens ?? 3200,
         temperature: 0.4,
       }),
       signal: controller.signal,
@@ -150,8 +150,8 @@ export async function generateRiduckOneLiner(summary: {
   const res = await callStepFunChat({
     system: '你是专业骑行教练，写一句不超过 28 字的中文骑行点评，简洁有质感，不带引号和表情。',
     user: `骑行「${summary.name}」：NP ${summary.npWatts}W，IF ${summary.intensityFactor}，TSS ${summary.tss}，做功 ${summary.workKj}kJ，刺激类型 ${summary.stimulusClass}，做功块 ${summary.blockSummary || '匀速耐力'}。`,
-    maxTokens: 1200,
-    timeoutMs: 10000,
+    maxTokens: 2400,
+    timeoutMs: 20000,
   });
 
   if (res.live && res.text) return res;
@@ -182,8 +182,8 @@ export async function parseMealWithAi(
     system:
       '你是精准的中国营养成分估算师（熟悉中餐、外卖、便利店及骑行运动补给）。只输出严格合法的 JSON 对象，不要输出任何额外解释或 markdown 代码块。格式：{"items":[{"name":"食物名","portion":"份量","kcal":整数,"carbG":整数,"proteinG":整数,"fatG":整数}],"note":"一句不超过22字的简短饮食评价"}。估算务必贴近中国常见份量（如1碗熟米饭约230kcal/50g碳水，1条能量胶约100kcal/25g碳水，1个水煮蛋约78kcal/6g蛋白）。',
     user: `餐次：${SLOT_ZH[slot]}\n用户记录：${rawText.trim()}`,
-    maxTokens: 1800,
-    timeoutMs: 14000,
+    maxTokens: 2800,
+    timeoutMs: 24000,
   });
 
   if (res.live && res.text) {
@@ -263,8 +263,8 @@ export async function generateNutritionAiAdvice(params: {
     system:
       '你是 CyclingHub 资深运动营养师与骑行私教。熟悉骑行减脂期「骑中补足碳水、骑外控缺口、保蛋白护脂肪」原则与长骑按实做功 kJ 补给逻辑。回答专业、温暖、接地气、直接可执行，不提及任何底层模型或厂商名，不编造未提供的数据。',
     user: userPrompt,
-    maxTokens: 1800,
-    timeoutMs: 18000,
+    maxTokens: 3200,
+    timeoutMs: 30000,
   });
 
   if (res.live && res.text) return { text: res.text };

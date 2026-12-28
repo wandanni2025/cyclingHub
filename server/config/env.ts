@@ -94,7 +94,7 @@ export function getServerConfig(): ServerConfig {
     tokenVaultSecret:
       process.env.TOKEN_VAULT_SECRET || 'cyclinghub-local-dev-vault-key-do-not-use-in-prod',
     stepfunBaseUrl,
-    stepfunModel: process.env.STEPFUN_MODEL || 'step-3.7-flash',
+    stepfunModel: process.env.STEPFUN_MODEL || 'step-5',
     stepfunApiKey,
     stepfunSource,
     icuClientId:
