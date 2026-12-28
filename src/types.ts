@@ -291,7 +291,7 @@ export interface NutritionDayPlan {
   icuNoteBody: string;
 }
 
-export type RaceType = 'climb' | 'gran_fondo' | 'lake_endurance' | 'criterium' | 'shimen_pr';
+export type RaceType = 'climb' | 'gran_fondo' | 'lake_endurance' | 'criterium';
 
 export type PlanPhase = 'Capacity' | 'Specificity' | 'Simulation' | 'Taper';
 

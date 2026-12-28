@@ -77,8 +77,6 @@ export const TAG_DISPLAY_LABELS: Record<string, string> = {
   polarized: '两极化',
   training_plan: '训练计划',
   'training-plan': '训练计划',
-  'shimen-mountain': '石门山专项',
-  '石门山': '石门山',
   '爬坡': '爬坡',
   '专项': '专项',
   '低踏频': '低踏频',

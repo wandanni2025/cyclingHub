@@ -13,7 +13,6 @@ import { FilterBar } from './components/FilterBar';
 import { OAuthCallback } from './components/OAuthCallback';
 import { DashboardView } from './components/DashboardView';
 import { ProUpgradeDialog } from './components/ProUpgradeDialog';
-import { shimenMountainWorkouts } from './data/shimenMountainWorkouts';
 
 const CustomWorkoutForm = lazy(() =>
   import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }))
@@ -76,7 +75,7 @@ function App() {
     localStorage.setItem('chub_font_style', fontStyle);
   }, [fontStyle]);
 
-  const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>(shimenMountainWorkouts);
+  const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [appState, setAppState] = useState<ClientAppState | null>(null);
 
@@ -121,7 +120,7 @@ function App() {
     loadWorkoutCatalogIndex()
       .then((list) => setCatalogWorkouts(list))
       .catch(() => {
-        setCatalogWorkouts(shimenMountainWorkouts);
+        setCatalogWorkouts([]);
       })
       .finally(() => setCatalogLoading(false));
   }, [isOAuthCallback]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -229,6 +228,17 @@ function App() {
     membership: 'free',
   };
 
+  const featuredWorkout = useMemo(() => {
+    return (
+      catalogWorkouts.find(
+        (w) =>
+          (w.tags.includes('sweetspot') || w.tags.includes('threshold')) &&
+          w.duration_seconds >= 3600 &&
+          w.duration_seconds <= 5400
+      ) || catalogWorkouts[0]
+    );
+  }, [catalogWorkouts]);
+
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
 
   return (
@@ -330,6 +340,8 @@ function App() {
             onNavigate={navigate}
             onOpenPro={() => setShowProDialog(true)}
             onSelectWorkout={setSelectedWorkout}
+            featuredWorkout={featuredWorkout}
+            totalCatalogCount={catalogWorkouts.length}
           />
         )}
 
@@ -339,7 +351,7 @@ function App() {
               <div className="flex-1 min-w-[240px] max-w-md">
                 <input
                   type="text"
-                  placeholder="搜索 1,396+ 课表名称、石门山、阈值、VO2max…"
+                  placeholder="搜索 1,390+ 课表名称、阈值、甜区、VO2max…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   className="w-full px-4 py-2 bg-white border border-[#E5E4DF] rounded-xl text-sm text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214]"
@@ -378,7 +390,7 @@ function App() {
               onSetShowFavoritesOnly={setShowFavoritesOnly}
             />
 
-            {catalogLoading && workouts.length <= 4 ? (
+            {catalogLoading && workouts.length === 0 ? (
               <div className="text-center py-16 text-[#8C9099] text-sm">正在加载课表索引…</div>
             ) : filtered.length === 0 ? (
               <div className="text-center py-20 text-[#8C9099] text-sm">没有匹配的训练课程，请调整筛选条件</div>

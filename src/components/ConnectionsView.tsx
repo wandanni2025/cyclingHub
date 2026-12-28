@@ -68,7 +68,7 @@ const PLATFORM_MATRIX = [
 
 export function ConnectionsView({ appState, icuOauth, onStateRefresh, onOpenPro }: ConnectionsViewProps) {
   const [settings, setSettings] = useState<StravaWritebackSettings>(appState.stravaWritebackSettings);
-  const [sampleUserNote, setSampleUserNote] = useState('今天和车友一起拉石门山，后半程顶住了。');
+  const [sampleUserNote, setSampleUserNote] = useState('今天和车友一起拉了一趟周末长坡，后半程顶住了。');
   const [selectedActivityId, setSelectedActivityId] = useState(appState.activities[0]?.id || '');
   const [previewText, setPreviewText] = useState('');
   const [previewHash, setPreviewHash] = useState('');

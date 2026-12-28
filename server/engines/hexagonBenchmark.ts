@@ -123,7 +123,7 @@ const DIMENSION_PRIORS: Record<HexagonDimensionKey, PriorSpec> = {
     unit: 'W/kg',
     label: '爬坡功体比',
     shortLabel: '爬坡',
-    recommendedTags: ['shimen-mountain', 'threshold', 'vo2max'],
+    recommendedTags: ['threshold', 'vo2max', 'sweetspot'],
   },
 };
 
@@ -329,7 +329,7 @@ function classifyRiderArchetype(dims: HexagonDimensionScore[]): {
     return {
       riderType: '山地爬坡手',
       riderTypeEn: 'Climber',
-      riderSummary: '功体比与持续爬坡表现突出，适合长坡爬坡赛与石门山类路线刷 PR；补强短时拉扯可提升跟攻容错。',
+      riderSummary: '功体比与持续爬坡表现突出，适合长坡爬坡赛与山路刷 PR；补强短时拉扯可提升跟攻容错。',
     };
   }
   if (map.sprint >= map.threshold + 14 && map.anaerobic >= map.threshold + 10) {

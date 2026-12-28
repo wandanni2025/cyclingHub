@@ -1,5 +1,4 @@
 import { Workout, WorkoutBlock, previewBarsToBlocks } from '../types';
-import { shimenMountainWorkouts } from '../data/shimenMountainWorkouts';
 
 interface IndexedWorkoutRaw {
   id: string;
@@ -26,8 +25,7 @@ let cachedIndex: Workout[] | null = null;
 const chunkCache = new Map<string, Record<string, ChunkDetailEntry>>();
 
 /**
- * Load lightweight catalog index (~150KB gzipped) instead of 3.24MB monolithic JSON.
- * Shimen Mountain workouts are prepended with full blocks immediately.
+ * Load lightweight catalog index (~83KB gzipped) instead of 3.24MB monolithic JSON.
  */
 export async function loadWorkoutCatalogIndex(): Promise<Workout[]> {
   if (cachedIndex) return cachedIndex;
@@ -36,7 +34,7 @@ export async function loadWorkoutCatalogIndex(): Promise<Workout[]> {
     throw new Error(`加载课表索引失败 (${resp.status})`);
   }
   const rawList: IndexedWorkoutRaw[] = await resp.json();
-  const indexed: Workout[] = rawList.map((item) => ({
+  cachedIndex = rawList.map((item) => ({
     id: item.id,
     name: item.name,
     description: item.description,
@@ -48,12 +46,11 @@ export async function loadWorkoutCatalogIndex(): Promise<Workout[]> {
     author: item.author,
     duration_seconds: item.duration_seconds,
     normalized_power_pct: item.normalized_power_pct,
-    blocks: [], // loaded lazily on modal/sync/edit
+    blocks: [],
     raw_zwo_file: '',
     chunk: item.chunk,
     preview_bars: item.preview_bars,
   }));
-  cachedIndex = [...shimenMountainWorkouts, ...indexed];
   return cachedIndex;
 }
 

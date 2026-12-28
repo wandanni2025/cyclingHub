@@ -1,7 +1,6 @@
 import type { ActivityRecord, AppRoute, AthleteProfile, Workout } from '../types';
 import { formatDuration } from '../types';
 import { WorkoutBarChart } from './WorkoutBarChart';
-import { shimenMountainWorkouts } from '../data/shimenMountainWorkouts';
 
 interface DashboardViewProps {
   profile: AthleteProfile;
@@ -9,6 +8,8 @@ interface DashboardViewProps {
   icuConnected: boolean;
   stravaConnected: boolean;
   writebackEnabled: boolean;
+  featuredWorkout?: Workout;
+  totalCatalogCount?: number;
   onNavigate: (route: AppRoute) => void;
   onOpenPro: () => void;
   onSelectWorkout?: (w: Workout) => void;
@@ -40,6 +41,8 @@ export function DashboardView({
   icuConnected,
   stravaConnected,
   writebackEnabled,
+  featuredWorkout,
+  totalCatalogCount = 1392,
   onNavigate,
   onOpenPro,
   onSelectWorkout,
@@ -51,7 +54,6 @@ export function DashboardView({
   const qualityCount = activities.filter((a) => a.countsAsQuality).length;
   const wKg = (profile.ftp / Math.max(40, profile.weightKg)).toFixed(2);
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
-  const featuredWorkout = shimenMountainWorkouts[0];
 
   return (
     <div className="space-y-6">
@@ -121,7 +123,7 @@ export function DashboardView({
         </div>
 
         <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 flex flex-col justify-between">
-          <div className="text-xs text-[#8C9099]">平台同步与回写</div>
+          <div className="text-xs text-[#8C9099]">平台同步</div>
           <div className="mt-2 space-y-1 text-xs">
             <div className="flex items-center justify-between">
               <span className="text-[#5E626B]">Intervals.icu</span>
@@ -130,9 +132,9 @@ export function DashboardView({
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#5E626B]">Strava 回写</span>
+              <span className="text-[#5E626B]">Strava 简介同步</span>
               <span className={stravaConnected && writebackEnabled ? 'text-[#D94E1F] font-semibold' : 'text-[#8C9099]'}>
-                {stravaConnected ? (writebackEnabled ? '已启用' : '已暂停') : '可免费预览'}
+                {stravaConnected ? (writebackEnabled ? '已启用' : '已暂停') : '未连接'}
               </span>
             </div>
           </div>
@@ -141,7 +143,7 @@ export function DashboardView({
             onClick={() => onNavigate('connections')}
             className="text-left text-[11px] text-[#D94E1F] hover:underline mt-2 font-medium"
           >
-            管理连接与回写 →
+            管理平台连接 →
           </button>
         </div>
       </section>
@@ -189,9 +191,19 @@ export function DashboardView({
                         <span>{act.workKj} kJ</span>
                       </div>
                     </div>
-                    <span className="text-[11px] text-[#8C9099]">
-                      {act.writebackStatus === 'written' ? 'Strava 已回写' : '可回写'}
-                    </span>
+                    {stravaConnected && (
+                      act.writebackStatus === 'written' ? (
+                        <span className="text-[11px] text-[#5E626B]">已同步到 Strava</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('connections')}
+                          className="text-[11px] text-[#D94E1F] hover:underline font-medium"
+                        >
+                          未同步到 Strava →
+                        </button>
+                      )
+                    )}
                   </div>
 
                   {act.workBlocks.length > 0 && (
@@ -216,42 +228,46 @@ export function DashboardView({
 
         {/* Right: Featured Colorful Workout + Quiet Feature Entry */}
         <div className="lg:col-span-4 space-y-4">
-          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[#8C9099] uppercase tracking-wider">推荐专项课表</span>
-              <span className="text-[11px] text-[#5E626B] num-tabular">
-                {formatDuration(featuredWorkout.duration_seconds)} · {Math.round(featuredWorkout.normalized_power_pct * 100)}% FTP
-              </span>
-            </div>
-            <div>
-              <h3 className="font-editorial text-lg font-semibold text-[#111214]">{featuredWorkout.name}</h3>
-              <p className="text-xs text-[#5E626B] mt-1 leading-relaxed line-clamp-2">
-                {featuredWorkout.description}
-              </p>
-            </div>
+          {featuredWorkout && (
+            <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-[#8C9099] uppercase tracking-wider">推荐训练课</span>
+                <span className="text-[11px] text-[#5E626B] num-tabular">
+                  {formatDuration(featuredWorkout.duration_seconds)} · {Math.round(featuredWorkout.normalized_power_pct * 100)}% FTP
+                </span>
+              </div>
+              <div>
+                <h3 className="font-editorial text-lg font-semibold text-[#111214]">{featuredWorkout.name}</h3>
+                {featuredWorkout.description && (
+                  <p className="text-xs text-[#5E626B] mt-1 leading-relaxed line-clamp-2">
+                    {featuredWorkout.description}
+                  </p>
+                )}
+              </div>
 
-            {/* Colorful Z1-Z7 WorkoutBarChart */}
-            <div className="pt-1">
-              <WorkoutBarChart workout={featuredWorkout} compact ftp={profile.ftp} />
-            </div>
+              {/* Colorful Z1-Z7 WorkoutBarChart */}
+              <div className="pt-1">
+                <WorkoutBarChart workout={featuredWorkout} compact ftp={profile.ftp} />
+              </div>
 
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
-                className="flex-1 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
-              >
-                查看详情 / 写入码表
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('library')}
-                className="px-3 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium"
-              >
-                1,396 节库
-              </button>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
+                  className="flex-1 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+                >
+                  查看详情 / 写入码表
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('library')}
+                  className="px-3 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium num-tabular"
+                >
+                  {totalCatalogCount.toLocaleString()} 节库
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
             <div className="text-xs font-semibold text-[#111214]">免费 vs Pro 核心功能导览</div>

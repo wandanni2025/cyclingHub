@@ -35,7 +35,6 @@ import {
   syncNativeWorkoutToIcu,
   syncNutritionNoteToIcu,
 } from './services/overseasRelay.ts';
-import { shimenMountainWorkouts } from '../src/data/shimenMountainWorkouts.ts';
 import type { RacePlanInput, Workout } from '../src/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -53,7 +52,7 @@ function loadServerWorkoutCatalog(): Workout[] {
   } else if (fs.existsSync(fullPath)) {
     list = JSON.parse(fs.readFileSync(fullPath, 'utf-8'));
   }
-  catalogCache = [...shimenMountainWorkouts, ...list];
+  catalogCache = list;
   return catalogCache;
 }
 
@@ -74,7 +73,7 @@ function hydrateWorkoutServerSide(workout: Workout): Workout {
 
 const REDEEM_CODES: Record<string, { tier: 'pro' | 'pro_race'; days: number; label: string }> = {
   CYCLINGPRO2026: { tier: 'pro', days: 365, label: 'Pro 创始年卡' },
-  SHIMEN2026: { tier: 'pro_race', days: 90, label: '单场赛事备赛包（90天）' },
+  RACE2026: { tier: 'pro_race', days: 90, label: '单场赛事备赛包（90天）' },
   VIP7DAYS: { tier: 'pro', days: 7, label: 'Pro 7 天体验卡' },
 };
 
@@ -182,7 +181,7 @@ const server = http.createServer(async (req, res) => {
       const normalized = String(code || '').trim().toUpperCase();
       const spec = REDEEM_CODES[normalized];
       if (!spec) {
-        return sendJson(res, 400, { error: '无效兑换码（测试可用：CYCLINGPRO2026 / SHIMEN2026 / VIP7DAYS）' }, allowOrigin);
+        return sendJson(res, 400, { error: '无效兑换码（测试可用：CYCLINGPRO2026 / RACE2026 / VIP7DAYS）' }, allowOrigin);
       }
       const db = loadDb();
       const exp = new Date(Date.now() + spec.days * 86400000).toISOString();

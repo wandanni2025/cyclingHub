@@ -29,10 +29,9 @@ const RACE_PRESETS: Array<{
   distanceKm: number;
   elevationM: number;
 }> = [
-  { type: 'shimen_pr', label: '石门山刷 PR', name: '石门山爬坡 PR 挑战', distanceKm: 24.7, elevationM: 1143 },
-  { type: 'climb', label: '国内爬坡赛', name: '经典长爬坡赛', distanceKm: 42, elevationM: 1350 },
+  { type: 'climb', label: '爬坡赛 / 刷 PR', name: '经典长爬坡赛', distanceKm: 35, elevationM: 1150 },
   { type: 'gran_fondo', label: '格兰芬多', name: '格兰芬多大众耐力赛', distanceKm: 120, elevationM: 1650 },
-  { type: 'lake_endurance', label: '环湖耐力赛', name: '千岛湖环湖耐力挑战', distanceKm: 138, elevationM: 980 },
+  { type: 'lake_endurance', label: '环湖耐力赛', name: '环湖长距离耐力挑战', distanceKm: 138, elevationM: 980 },
   { type: 'criterium', label: '城市绕圈赛', name: '城市绕圈拉扯赛', distanceKm: 48, elevationM: 220 },
 ];
 
@@ -60,11 +59,11 @@ export function RacePlanView({
   onOpenPro,
   onGoConnect,
 }: RacePlanViewProps) {
-  const [raceType, setRaceType] = useState<RaceType>(activePlan?.input.raceType || 'shimen_pr');
-  const [raceName, setRaceName] = useState(activePlan?.input.raceName || '石门山爬坡 PR 挑战');
+  const [raceType, setRaceType] = useState<RaceType>(activePlan?.input.raceType || 'climb');
+  const [raceName, setRaceName] = useState(activePlan?.input.raceName || '经典长爬坡赛');
   const [raceDate, setRaceDate] = useState(activePlan?.input.raceDate || defaultFutureDate(56));
-  const [distanceKm, setDistanceKm] = useState(activePlan?.input.distanceKm || 24.7);
-  const [elevationM, setElevationM] = useState(activePlan?.input.elevationM || 1143);
+  const [distanceKm, setDistanceKm] = useState(activePlan?.input.distanceKm || 35);
+  const [elevationM, setElevationM] = useState(activePlan?.input.elevationM || 1150);
   const [weeklyHours, setWeeklyHours] = useState(activePlan?.input.weeklyHours || 9.5);
   const [availableDays, setAvailableDays] = useState<number[]>(activePlan?.input.availableDays || [2, 4, 6, 7]);
   const [strengthDays, setStrengthDays] = useState<number[]>(activePlan?.input.strengthDays || [3]);

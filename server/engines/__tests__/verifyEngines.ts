@@ -14,8 +14,28 @@ import { calculateDailyNutrition } from '../nutrition.ts';
 import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } from '../hexagonBenchmark.ts';
 import { mergeStravaDescription, renderRiduckBlock, MARKER_START } from '../stravaWriteback.ts';
 import { generateRacePlan } from '../racePlanEngine.ts';
-import { shimenMountainWorkouts } from '../../../src/data/shimenMountainWorkouts.ts';
-import type { ActivityRecord, AthleteProfile } from '../../../src/types.ts';
+import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
+
+const repeatFixtureWorkout: Workout = {
+  id: 'fixture-climb-threshold',
+  name: '爬坡阈值 3×15m',
+  description: '3×15 分钟阈值间歇测试样例',
+  category: 'threshold',
+  source: 'test',
+  sportType: 'bike',
+  tags: ['threshold', 'sweetspot'],
+  author: 'test',
+  duration_seconds: 5760,
+  normalized_power_pct: 0.80,
+  blocks: [
+    { type: 'Warmup', duration: 900, powerLow: 0.50, powerHigh: 0.70 },
+    { type: 'SteadyState', duration: 600, power: 0.90, cadence: 85, groupId: 'thr-grp', repeat: 3 },
+    { type: 'SteadyState', duration: 300, power: 0.95, cadence: 75, groupId: 'thr-grp', repeat: 3 },
+    { type: 'SteadyState', duration: 420, power: 0.55, groupId: 'thr-grp', repeat: 3 },
+    { type: 'Cooldown', duration: 900, powerLow: 0.70, powerHigh: 0.50 },
+  ],
+  raw_zwo_file: '',
+};
 
 // 1. Cross-check cpWindows.ts against Python cp_windows.py on synthetic 1Hz ride
 const streamLen = 2400; // 40 min
@@ -77,13 +97,13 @@ for (let i = 0; i < tsOb.workBlocks.length; i++) {
 }
 
 // 3. Native ICU workout_doc %ftp + nested reps + readback verification
-const shimenPayload = buildIcuWorkoutPayload(shimenMountainWorkouts[0], '2026-12-28');
-assert.equal(shimenPayload.category, 'WORKOUT');
-// Actual summed block duration: 900 + 360 + 3*(600+300+420) + 900 = 6120s
-assert.equal(shimenPayload.moving_time, 6120);
-const hasNestedReps = shimenPayload.workout_doc.steps.some((s) => s.reps === 3);
-assert.ok(hasNestedReps, 'Shimen workout should preserve reps=3 natively');
-const verifyRes = verifyIcuWorkoutReadback([shimenPayload], shimenPayload.name, shimenPayload.moving_time);
+const icuPayload = buildIcuWorkoutPayload(repeatFixtureWorkout, '2026-12-28');
+assert.equal(icuPayload.category, 'WORKOUT');
+// Actual summed block duration: 900 + 3*(600+300+420) + 900 = 5760s
+assert.equal(icuPayload.moving_time, 5760);
+const hasNestedReps = icuPayload.workout_doc.steps.some((s) => s.reps === 3);
+assert.ok(hasNestedReps, 'Workout should preserve reps=3 natively');
+const verifyRes = verifyIcuWorkoutReadback([icuPayload], icuPayload.name, icuPayload.moving_time);
 assert.equal(verifyRes.ok, true);
 assert.equal(verifyRes.allStepsUsePctFtp, true);
 assert.equal(verifyRes.zoneTimesPopulated, false); // honest: not populated until ICU parses
@@ -126,7 +146,7 @@ const profile: AthleteProfile = {
 };
 const sampleActivity: ActivityRecord = {
   id: 'act1',
-  name: '石门山周末爬坡',
+  name: '周末长坡爬坡拉练',
   date: '2026-12-26',
   sportType: 'Ride',
   originProvider: 'icu_garmin',
@@ -166,13 +186,13 @@ const settings = {
 };
 const { blockText, payloadHash } = renderRiduckBlock(sampleActivity, settings, { aiOneLiner: '爬坡输出扎实，明日轻松 Z1 排酸。' });
 const m1 = mergeStravaDescription({
-  existingDescription: '今天和车友拉石门山，风景超绝！',
+  existingDescription: '今天和车友一起拉长坡，风景超绝！',
   blockText,
   payloadHash,
   position: 'append',
 });
 assert.equal(m1.changed, true);
-assert.ok(m1.mergedDescription.includes('今天和车友拉石门山，风景超绝！'));
+assert.ok(m1.mergedDescription.includes('今天和车友一起拉长坡，风景超绝！'));
 assert.ok(m1.mergedDescription.includes(MARKER_START));
 
 // Re-running with same hash MUST skip (no webhook loop!)
@@ -200,11 +220,11 @@ assert.equal(m3.skippedReason, 'user_removed_block');
 // 7. Periodized Race Plan + Dynamic Re-plan alert
 const plan = generateRacePlan({
   input: {
-    raceName: '石门山春季爬坡 PR 挑战',
+    raceName: '春季长爬坡赛',
     raceDate: '2027-02-28',
-    raceType: 'shimen_pr',
-    distanceKm: 24.7,
-    elevationM: 1143,
+    raceType: 'climb',
+    distanceKm: 35,
+    elevationM: 1150,
     weeklyHours: 10,
     availableDays: [2, 4, 6, 7],
     strengthDays: [3],
@@ -213,7 +233,7 @@ const plan = generateRacePlan({
     ftp: 205,
     startDate: '2026-12-28',
   },
-  catalog: shimenMountainWorkouts,
+  catalog: [repeatFixtureWorkout],
   recentActivities: [sampleActivity],
   gender: 'F',
 });

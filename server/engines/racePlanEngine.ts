@@ -19,7 +19,6 @@ import type {
   TrainingPlan,
   Workout,
 } from '../../src/types.ts';
-import { shimenMountainWorkouts } from '../../src/data/shimenMountainWorkouts.ts';
 import { calculateDailyNutrition } from './nutrition.ts';
 
 function toYmd(d: Date): string {
@@ -56,38 +55,20 @@ interface StimulusSlot {
   searchTags: string[];
   minNp: number;
   maxNp: number;
-  preferShimenId?: string;
 }
 
 const STIMULUS_ROTATION: Record<RaceType, Record<PlanPhase, StimulusSlot[]>> = {
-  shimen_pr: {
-    Capacity: [
-      { tag: 'sweetspot', label: '甜区爬坡容量', purpose: '拉长次阈值有氧做功时间，夯实 25km 爬坡底子', searchTags: ['sweetspot', 'tempo'], minNp: 0.76, maxNp: 0.88 },
-      { tag: 'threshold_low_cad', label: '爬坡阈值 + 低踏频扭矩', purpose: '模拟石门山 6–8% 坡段扭矩输出', searchTags: ['threshold', '爬坡'], minNp: 0.76, maxNp: 0.90, preferShimenId: 'shimen-climb-threshold-low-cadence' },
-    ],
-    Specificity: [
-      { tag: 'over_under', label: '石门山 Over-Under 爬坡', purpose: '练习在稳态爬坡中反复越过阈值并迅速清除乳酸', searchTags: ['threshold', 'over-under'], minNp: 0.78, maxNp: 0.92, preferShimenId: 'shimen-over-under-climb' },
-      { tag: 'vo2_climb', label: '6 分钟爬坡重复 (VO2)', purpose: '强化主爬坡陡段跟攻与最大摄氧上限', searchTags: ['vo2max', '爬坡'], minNp: 0.78, maxNp: 0.95, preferShimenId: 'shimen-six-minute-climb-repeats' },
-    ],
-    Simulation: [
-      { tag: 'race_sim', label: '石门山 100 分钟比赛模拟', purpose: '前克制、中稳态+短陡坡、末段加压，演练补给与配速', searchTags: ['比赛模拟', 'threshold'], minNp: 0.78, maxNp: 0.90, preferShimenId: 'shimen-race-simulation-100' },
-      { tag: 'threshold_low_cad', label: '阈值巩固 + 低踏频', purpose: '维持爬坡经济性与高功率稳态感觉', searchTags: ['threshold'], minNp: 0.76, maxNp: 0.88, preferShimenId: 'shimen-climb-threshold-low-cadence' },
-    ],
-    Taper: [
-      { tag: 'openers', label: '赛前神经激活 Openers', purpose: '减量不丢锋芒：短时阈值/VO2 唤醒双腿，不累积深疲劳', searchTags: ['interval', 'tempo'], minNp: 0.65, maxNp: 0.80 },
-    ],
-  },
   climb: {
     Capacity: [
       { tag: 'sweetspot', label: '甜区有氧容量', purpose: '提升持续稳态功率与脂肪氧化效率', searchTags: ['sweetspot', 'tempo'], minNp: 0.76, maxNp: 0.87 },
-      { tag: 'threshold_climb', label: '爬坡阈值间歇', purpose: '建立 15–20 分钟持续爬坡耐受', searchTags: ['threshold'], minNp: 0.78, maxNp: 0.90, preferShimenId: 'shimen-climb-threshold-low-cadence' },
+      { tag: 'threshold_climb', label: '爬坡阈值间歇', purpose: '建立 15–20 分钟持续爬坡耐受', searchTags: ['threshold'], minNp: 0.78, maxNp: 0.90 },
     ],
     Specificity: [
-      { tag: 'over_under', label: '阈值上下波动 Over-Under', purpose: '应对坡度突变与集团加速拉扯', searchTags: ['threshold', 'sweetspot'], minNp: 0.78, maxNp: 0.92, preferShimenId: 'shimen-over-under-climb' },
-      { tag: 'vo2', label: '爬坡 VO2max 重复', purpose: '抬高有氧天花板，提升陡坡上限', searchTags: ['vo2max'], minNp: 0.78, maxNp: 0.95, preferShimenId: 'shimen-six-minute-climb-repeats' },
+      { tag: 'over_under', label: '阈值上下波动 Over-Under', purpose: '应对坡度突变与集团加速拉扯', searchTags: ['threshold', 'sweetspot'], minNp: 0.78, maxNp: 0.92 },
+      { tag: 'vo2', label: '爬坡 VO2max 重复', purpose: '抬高有氧天花板，提升陡坡上限', searchTags: ['vo2max'], minNp: 0.78, maxNp: 0.95 },
     ],
     Simulation: [
-      { tag: 'climb_sim', label: '长爬坡比赛模拟', purpose: '按目标配速演练补给与后程控心率', searchTags: ['threshold', 'endurance'], minNp: 0.76, maxNp: 0.88, preferShimenId: 'shimen-race-simulation-100' },
+      { tag: 'climb_sim', label: '长爬坡比赛模拟', purpose: '按目标配速演练补给与后程控心率', searchTags: ['threshold', 'endurance'], minNp: 0.76, maxNp: 0.88 },
       { tag: 'vo2_sharp', label: '短陡坡爆发保持', purpose: '保持高强度响应度', searchTags: ['vo2max', 'anaerobic'], minNp: 0.76, maxNp: 0.92 },
     ],
     Taper: [
@@ -150,14 +131,9 @@ const STIMULUS_ROTATION: Record<RaceType, Record<PlanPhase, StimulusSlot[]>> = {
 function matchWorkoutFromCatalog(
   catalog: Workout[],
   targetDurationSec: number,
-  slot: { searchTags: string[]; minNp: number; maxNp: number; preferShimenId?: string },
+  slot: { searchTags: string[]; minNp: number; maxNp: number },
   usedIds: Set<string>
 ): Workout {
-  if (slot.preferShimenId) {
-    const shimen = shimenMountainWorkouts.find((w) => w.id === slot.preferShimenId);
-    if (shimen) return shimen;
-  }
-
   let best: Workout | null = null;
   let bestScore = -Infinity;
 
@@ -308,7 +284,7 @@ export function generateRacePlan(params: {
     const targetWeekSec = input.weeklyHours * 3600 * weekScale;
 
     if (isRaceDay) {
-      const estRaceHours = Math.max(1.2, input.distanceKm / (input.raceType === 'climb' || input.raceType === 'shimen_pr' ? 18 : 30));
+      const estRaceHours = Math.max(1.2, input.distanceKm / (input.raceType === 'climb' ? 18 : 30));
       const raceSec = Math.round(estRaceHours * 3600);
       const raceAvgW = Math.round(input.ftp * (estRaceHours >= 3 ? 0.76 : 0.86));
       const nutrition = calculateDailyNutrition({

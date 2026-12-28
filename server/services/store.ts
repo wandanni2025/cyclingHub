@@ -84,8 +84,8 @@ function buildSeedActivities(): ActivityRecord[] {
 
   return [
     {
-      id: 'seed_shimen_climb_01',
-      name: '周末石门山爬坡拉练（示例 · Garmin 经 ICU 同步）',
+      id: 'seed_climb_01',
+      name: '周末长坡爬坡拉练（示例 · Garmin 经 ICU 同步）',
       date: fmt(2),
       sportType: 'Ride',
       originProvider: 'icu_garmin',
@@ -102,14 +102,14 @@ function buildSeedActivities(): ActivityRecord[] {
       avgHr: 158,
       decouplingPct: 3.6,
       cpWindows: {
-        '5': { durationSec: 5, watts: 645, startSec: 1820, endSec: 1825, activityId: 'seed_shimen_climb_01', activityDate: fmt(2), activityName: '周末石门山爬坡拉练' },
-        '15': { durationSec: 15, watts: 560, startSec: 1820, endSec: 1835, activityId: 'seed_shimen_climb_01', activityDate: fmt(2), activityName: '周末石门山爬坡拉练' },
-        '30': { durationSec: 30, watts: 445, startSec: 2210, endSec: 2240, activityId: 'seed_shimen_climb_01', activityDate: fmt(2), activityName: '周末石门山爬坡拉练' },
-        '60': { durationSec: 60, watts: 358, startSec: 2210, endSec: 2270, activityId: 'seed_shimen_climb_01', activityDate: fmt(2), activityName: '周末石门山爬坡拉练' },
-        '300': { durationSec: 300, watts: 268, startSec: 3200, endSec: 3500, activityId: 'seed_shimen_climb_01', activityDate: fmt(2), activityName: '周末石门山爬坡拉练' },
-        '1200': { durationSec: 1200, watts: 226, startSec: 3100, endSec: 4300, activityId: 'seed_shimen_climb_01', activityDate: fmt(2), activityName: '周末石门山爬坡拉练' },
-        '2700': { durationSec: 2700, watts: 204, startSec: 2800, endSec: 5500, activityId: 'seed_shimen_climb_01', activityDate: fmt(2), activityName: '周末石门山爬坡拉练' },
-        '3600': { durationSec: 3600, watts: 196, startSec: 2400, endSec: 6000, activityId: 'seed_shimen_climb_01', activityDate: fmt(2), activityName: '周末石门山爬坡拉练' },
+        '5': { durationSec: 5, watts: 645, startSec: 1820, endSec: 1825, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
+        '15': { durationSec: 15, watts: 560, startSec: 1820, endSec: 1835, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
+        '30': { durationSec: 30, watts: 445, startSec: 2210, endSec: 2240, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
+        '60': { durationSec: 60, watts: 358, startSec: 2210, endSec: 2270, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
+        '300': { durationSec: 300, watts: 268, startSec: 3200, endSec: 3500, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
+        '1200': { durationSec: 1200, watts: 226, startSec: 3100, endSec: 4300, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
+        '2700': { durationSec: 2700, watts: 204, startSec: 2800, endSec: 5500, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
+        '3600': { durationSec: 3600, watts: 196, startSec: 2400, endSec: 6000, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
       },
       workBlocks: [
         {

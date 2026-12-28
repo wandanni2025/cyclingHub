@@ -382,7 +382,7 @@ export async function executeRiduckWriteback(params: {
 
   if (params.dryRun || !db.connections.strava.connected || !params.activity.stravaActivityId || params.activity.stravaActivityId.startsWith('demo_')) {
     const merge = mergeStravaDescription({
-      existingDescription: params.existingDescription ?? '今天和车友一起拉石门山，天气太舒服了！',
+      existingDescription: params.existingDescription ?? '今天和车友一起拉了一趟周末长坡，天气太舒服了！',
       blockText,
       payloadHash,
       position: settings.position,
