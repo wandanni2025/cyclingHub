@@ -22,14 +22,16 @@ export interface ServerHealth {
     icuConfigured: boolean;
     stravaConfigured: boolean;
     overseasRelayEnabled: boolean;
+    localDevCredentialsAvailable?: boolean;
   };
 }
 
 export interface ClientAppState {
   profile: AthleteProfile;
+  isDemoData?: boolean;
   connections: {
-    icu: { connected: boolean; athleteId?: string; athleteName?: string; connectedAt?: string };
-    strava: { connected: boolean; athleteId?: string; athleteName?: string; scopes?: string; connectedAt?: string };
+    icu: { connected: boolean; authType?: 'oauth' | 'api_key'; athleteId?: string; athleteName?: string; connectedAt?: string; lastSyncAt?: string };
+    strava: { connected: boolean; athleteId?: string; athleteName?: string; scopes?: string; connectedAt?: string; lastSyncAt?: string };
   };
   stravaWritebackSettings: StravaWritebackSettings;
   stravaRateLimit: {
@@ -155,6 +157,30 @@ export const apiClient = {
       body: JSON.stringify({ note, confirmed }),
     });
   },
+
+  connectIcuKey: (apiKey: string, athleteId?: string) =>
+    apiFetch<{ ok: boolean; athleteId: string; athleteName: string; ftp: number; weightKg: number; sync: any }>(
+      '/api/icu/connect-key',
+      { method: 'POST', body: JSON.stringify({ apiKey, athleteId }) }
+    ),
+
+  syncIcuActivities: (days = 90) =>
+    apiFetch<{ ok: boolean; sync: any }>('/api/sync/icu', {
+      method: 'POST',
+      body: JSON.stringify({ days }),
+    }),
+
+  syncStravaActivities: (days = 90) =>
+    apiFetch<{ ok: boolean; sync: any }>('/api/sync/strava', {
+      method: 'POST',
+      body: JSON.stringify({ days }),
+    }),
+
+  syncLocalDevCredentials: () =>
+    apiFetch<{ ok: boolean; results: any }>('/api/sync/local-dev', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 
   disconnectIcu: () => apiFetch<{ ok: boolean }>('/api/icu/disconnect', { method: 'POST' }),
   disconnectStrava: () => apiFetch<{ ok: boolean }>('/api/strava/disconnect', { method: 'POST' }),

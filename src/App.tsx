@@ -6,7 +6,7 @@ import { useIntervalsOAuth } from './hooks/useIntervalsOAuth';
 import { useFavorites } from './hooks/useFavorites';
 import { useCustomWorkouts } from './hooks/useCustomWorkouts';
 import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
-import { apiClient, type ClientAppState } from './services/apiClient';
+import { apiClient, type ClientAppState, type ServerHealth } from './services/apiClient';
 import { WorkoutCard } from './components/WorkoutCard';
 import { WorkoutModal } from './components/WorkoutModal';
 import { FilterBar } from './components/FilterBar';
@@ -78,6 +78,8 @@ function App() {
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [appState, setAppState] = useState<ClientAppState | null>(null);
+  const [health, setHealth] = useState<ServerHealth | null>(null);
+  const [syncingReal, setSyncingReal] = useState(false);
 
   const isOAuthCallback =
     window.location.pathname === '/oauth/callback' ||
@@ -116,6 +118,7 @@ function App() {
     if (isOAuthCallback) return;
     oauth.syncFromStorage();
     refreshBackendState();
+    apiClient.getHealth().then(setHealth).catch(() => {});
 
     loadWorkoutCatalogIndex()
       .then((list) => setCatalogWorkouts(list))
@@ -239,6 +242,16 @@ function App() {
     );
   }, [catalogWorkouts]);
 
+  const handleQuickSyncLocalDev = useCallback(async () => {
+    setSyncingReal(true);
+    try {
+      await apiClient.syncLocalDevCredentials();
+      refreshBackendState();
+    } finally {
+      setSyncingReal(false);
+    }
+  }, [refreshBackendState]);
+
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
 
   return (
@@ -334,6 +347,8 @@ function App() {
           <DashboardView
             profile={profile}
             activities={appState?.activities || []}
+            isDemoData={Boolean(appState?.isDemoData)}
+            localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
             icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
             stravaConnected={Boolean(appState?.connections.strava.connected)}
             writebackEnabled={Boolean(appState?.stravaWritebackSettings.enabled)}
@@ -342,6 +357,8 @@ function App() {
             onSelectWorkout={setSelectedWorkout}
             featuredWorkout={featuredWorkout}
             totalCatalogCount={catalogWorkouts.length}
+            onQuickSyncLocalDev={handleQuickSyncLocalDev}
+            syncingReal={syncingReal}
           />
         )}
 
@@ -438,6 +455,7 @@ function App() {
           {route === 'connections' && appState && (
             <ConnectionsView
               appState={appState}
+              localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
               icuOauth={oauth}
               onStateRefresh={refreshBackendState}
               onOpenPro={() => setShowProDialog(true)}

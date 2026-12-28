@@ -25,6 +25,7 @@ const dbFile = path.join(dataDir, 'db.json');
 export interface StoredConnection {
   provider: 'icu' | 'strava';
   connected: boolean;
+  authType?: 'oauth' | 'api_key';
   athleteId?: string;
   athleteName?: string;
   scopes?: string;
@@ -32,6 +33,7 @@ export interface StoredConnection {
   encryptedRefreshToken?: string;
   expiresAt?: number; // epoch seconds
   connectedAt?: string;
+  lastSyncAt?: string;
 }
 
 export interface WritebackLogEntry {
@@ -332,19 +334,22 @@ export function saveConnectionTokens(
     athleteId?: string;
     athleteName?: string;
     scopes?: string;
+    authType?: 'oauth' | 'api_key';
   }
 ) {
   const db = loadDb();
   db.connections[provider] = {
     provider,
     connected: true,
-    athleteId: tokens.athleteId,
-    athleteName: tokens.athleteName,
-    scopes: tokens.scopes,
+    authType: tokens.authType || db.connections[provider]?.authType || 'oauth',
+    athleteId: tokens.athleteId || db.connections[provider]?.athleteId,
+    athleteName: tokens.athleteName || db.connections[provider]?.athleteName,
+    scopes: tokens.scopes || db.connections[provider]?.scopes,
     encryptedAccessToken: encryptSecret(tokens.accessToken),
     encryptedRefreshToken: tokens.refreshToken ? encryptSecret(tokens.refreshToken) : db.connections[provider]?.encryptedRefreshToken,
-    expiresAt: tokens.expiresAt,
-    connectedAt: new Date().toISOString(),
+    expiresAt: tokens.expiresAt ?? db.connections[provider]?.expiresAt,
+    connectedAt: db.connections[provider]?.connectedAt || new Date().toISOString(),
+    lastSyncAt: db.connections[provider]?.lastSyncAt,
   };
   saveDb(db);
 }
@@ -354,6 +359,7 @@ export function readConnectionTokens(provider: 'icu' | 'strava'): {
   refreshToken: string;
   expiresAt: number;
   athleteId?: string;
+  authType: 'oauth' | 'api_key';
 } | null {
   const db = loadDb();
   const conn = db.connections[provider];
@@ -363,7 +369,79 @@ export function readConnectionTokens(provider: 'icu' | 'strava'): {
     refreshToken: conn.encryptedRefreshToken ? decryptSecret(conn.encryptedRefreshToken) : '',
     expiresAt: conn.expiresAt || 0,
     athleteId: conn.athleteId,
+    authType: conn.authType || 'oauth',
   };
+}
+
+/**
+ * Merge newly synced real activities into DB:
+ * - Automatically strips demo seed activities (`seed_*`) on first real activity.
+ * - Deduplicates overlapping rides across ICU & Strava by (date + movingSec ±8% + distanceKm ±5%),
+ *   always prioritizing non-Strava source (icu or fit_upload) for benchmark eligibility while
+ *   keeping stravaActivityId attached for Riduck writeback!
+ */
+export function upsertRealActivities(incoming: ActivityRecord[]): { added: number; updated: number; totalReal: number } {
+  const db = loadDb();
+  const existingReal = db.activities.filter((a) => !a.id.startsWith('seed_'));
+  let added = 0;
+  let updated = 0;
+
+  for (const act of incoming) {
+    const byId = existingReal.findIndex((e) => e.id === act.id);
+    if (byId >= 0) {
+      existingReal[byId] = {
+        ...existingReal[byId],
+        ...act,
+        writebackStatus: existingReal[byId].writebackStatus || act.writebackStatus,
+        writebackHash: existingReal[byId].writebackHash || act.writebackHash,
+      };
+      updated++;
+      continue;
+    }
+
+    // Cross-platform dedup fingerprint: same date, similar moving time & distance
+    const dupIdx = existingReal.findIndex((e) => {
+      if (e.date !== act.date) return false;
+      const durDiff = Math.abs(e.movingSec - act.movingSec) / Math.max(60, Math.min(e.movingSec, act.movingSec));
+      const distDiff =
+        e.distanceKm > 1 && act.distanceKm > 1
+          ? Math.abs(e.distanceKm - act.distanceKm) / Math.max(1, Math.min(e.distanceKm, act.distanceKm))
+          : 0;
+      return durDiff <= 0.08 && distDiff <= 0.06;
+    });
+
+    if (dupIdx >= 0) {
+      const prev = existingReal[dupIdx];
+      // Prefer richer stream / non-Strava source while retaining stravaActivityId link for writeback
+      const incomingHasRicherStreams = Object.keys(act.cpWindows || {}).length > Object.keys(prev.cpWindows || {}).length;
+      if (prev.isStravaDerived && !act.isStravaDerived) {
+        existingReal[dupIdx] = {
+          ...act,
+          stravaActivityId: prev.stravaActivityId || act.stravaActivityId,
+          cpWindows: incomingHasRicherStreams ? act.cpWindows : prev.cpWindows,
+          workBlocks: act.workBlocks.length > 0 ? act.workBlocks : prev.workBlocks,
+        };
+      } else {
+        existingReal[dupIdx] = {
+          ...prev,
+          stravaActivityId: prev.stravaActivityId || act.stravaActivityId,
+          cpWindows: incomingHasRicherStreams ? act.cpWindows : prev.cpWindows,
+          workBlocks: prev.workBlocks.length > 0 ? prev.workBlocks : act.workBlocks,
+        };
+      }
+      updated++;
+    } else {
+      existingReal.push(act);
+      added++;
+    }
+  }
+
+  existingReal.sort((a, b) => b.date.localeCompare(a.date));
+  if (existingReal.length > 0) {
+    db.activities = existingReal;
+  }
+  saveDb(db);
+  return { added, updated, totalReal: existingReal.length };
 }
 
 export function disconnectProvider(provider: 'icu' | 'strava') {
@@ -377,15 +455,19 @@ export function disconnectProvider(provider: 'icu' | 'strava') {
  */
 export function getSafeClientState() {
   const db = loadDb();
+  const hasRealActivities = db.activities.some((a) => !a.id.startsWith('seed_'));
   return {
     profile: db.profile,
+    isDemoData: !hasRealActivities,
     connections: {
       icu: {
         provider: 'icu',
         connected: db.connections.icu.connected,
+        authType: db.connections.icu.authType,
         athleteId: db.connections.icu.athleteId,
         athleteName: db.connections.icu.athleteName,
         connectedAt: db.connections.icu.connectedAt,
+        lastSyncAt: db.connections.icu.lastSyncAt,
       },
       strava: {
         provider: 'strava',
@@ -394,6 +476,7 @@ export function getSafeClientState() {
         athleteName: db.connections.strava.athleteName,
         scopes: db.connections.strava.scopes,
         connectedAt: db.connections.strava.connectedAt,
+        lastSyncAt: db.connections.strava.lastSyncAt,
       },
     },
     stravaWritebackSettings: db.stravaWritebackSettings,

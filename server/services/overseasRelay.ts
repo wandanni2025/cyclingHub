@@ -12,16 +12,20 @@ import {
   readConnectionTokens,
   saveConnectionTokens,
   saveDb,
+  upsertRealActivities,
 } from './store.ts';
 import {
   buildIcuWorkoutPayload,
   verifyIcuWorkoutReadback,
   type IcuReadbackVerification,
 } from '../engines/icuWorkoutDoc.ts';
+import { computeCpCurve } from '../engines/cpWindows.ts';
+import { analyzeOutdoorWorkBlocks } from '../engines/outdoorBlocks.ts';
+import { extractRawHexMetrics, isPlausibleBenchmarkSample } from '../engines/hexagonBenchmark.ts';
 import { buildIcuNutritionNotePayload } from '../engines/nutrition.ts';
 import { mergeStravaDescription, renderRiduckBlock } from '../engines/stravaWriteback.ts';
 import { generateRiduckOneLiner } from './stepfunClient.ts';
-import type { ActivityRecord, NutritionDayPlan, Workout } from '../../src/types.ts';
+import type { ActivityRecord, NutritionDayPlan, OriginProvider, Workout } from '../../src/types.ts';
 
 const ICU_BASE = 'https://intervals.icu/api/v1';
 const STRAVA_BASE = 'https://www.strava.com/api/v3';
@@ -117,12 +121,490 @@ function getIcuAuthContext(overrideBearer?: string): { headers: Record<string, s
   }
   const stored = readConnectionTokens('icu');
   if (stored?.accessToken) {
+    if (stored.authType === 'api_key') {
+      const basic = Buffer.from(`API_KEY:${stored.accessToken}`).toString('base64');
+      return {
+        headers: { Authorization: `Basic ${basic}` },
+        athleteId: stored.athleteId || '0',
+      };
+    }
     return {
       headers: { Authorization: `Bearer ${stored.accessToken}` },
       athleteId: stored.athleteId || '0',
     };
   }
-  throw new Error('尚未连接 Intervals.icu，请先前往「连接中心」完成 OAuth 授权');
+  throw new Error('尚未连接 Intervals.icu，请先前往「连接中心」完成授权或配置 API Key');
+}
+
+/**
+ * Connect Intervals.icu via Personal API Key (Basic auth `API_KEY:<key>`).
+ * Validates against /athlete/{athleteId||0} and stores encrypted in TokenVault.
+ */
+export async function connectIcuWithApiKey(apiKey: string, athleteIdInput?: string) {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) throw new Error('请输入有效的 Intervals.icu API Key');
+  const slug = (athleteIdInput || '0').trim() || '0';
+  const basic = Buffer.from(`API_KEY:${cleanKey}`).toString('base64');
+
+  const resp = await relayFetch(`${ICU_BASE}/athlete/${slug}`, {
+    headers: { Authorization: `Basic ${basic}`, Accept: 'application/json' },
+  });
+  if (!resp.ok) {
+    throw new Error(`Intervals.icu 验证失败 (${resp.status})，请检查 API Key 或 Athlete ID`);
+  }
+  const profile: any = await resp.json();
+  const resolvedId = String(profile.id || slug);
+  const athleteName = String(profile.name || 'Intervals 骑友');
+  const rideSettings = Array.isArray(profile.sportSettings)
+    ? profile.sportSettings.find((s: any) => Array.isArray(s.types) && s.types.includes('Ride'))
+    : null;
+  const ftp = Math.round(Number(rideSettings?.ftp || profile.ftp || profile.threshold_power || 0));
+  const weight = Number(profile.icu_weight || profile.weight || 0);
+  const sex = String(profile.sex || '').toUpperCase();
+
+  saveConnectionTokens('icu', {
+    accessToken: cleanKey,
+    authType: 'api_key',
+    athleteId: resolvedId,
+    athleteName,
+    scopes: 'API_KEY',
+  });
+
+  const db = loadDb();
+  if (athleteName && athleteName !== 'Intervals 骑友') db.profile.nickname = athleteName;
+  if (ftp >= 80 && ftp <= 600) db.profile.ftp = ftp;
+  if (weight >= 35 && weight <= 150) db.profile.weightKg = Math.round(weight * 10) / 10;
+  if (sex === 'M' || sex === 'F') db.profile.gender = sex;
+  saveDb(db);
+
+  return { athleteId: resolvedId, athleteName, ftp: db.profile.ftp, weightKg: db.profile.weightKg };
+}
+
+function mapIcuOrigin(sourceRaw: string): { origin: OriginProvider; isStrava: boolean } {
+  const s = String(sourceRaw || '').toUpperCase();
+  if (s.includes('GARMIN')) return { origin: 'icu_garmin', isStrava: false };
+  if (s.includes('COROS')) return { origin: 'icu_coros', isStrava: false };
+  if (s.includes('WAHOO')) return { origin: 'icu_wahoo', isStrava: false };
+  if (s.includes('ZWIFT')) return { origin: 'icu_zwift', isStrava: false };
+  if (s.includes('STRAVA')) return { origin: 'strava', isStrava: true };
+  return { origin: 'fit_upload', isStrava: false };
+}
+
+function refreshEmpiricalBenchmarkFromDb() {
+  const db = loadDb();
+  const nonStrava = db.activities.filter((a) => !a.isStravaDerived && !a.id.startsWith('seed_'));
+  if (nonStrava.length === 0) return;
+  const { values } = extractRawHexMetrics(nonStrava, db.profile.weightKg, db.profile.ftp);
+  const candidate = {
+    userId: db.profile.id,
+    gender: db.profile.gender,
+    weightKg: db.profile.weightKg,
+    ageGroup: db.profile.ageGroup,
+    province: db.profile.province,
+    isStravaDerived: false as const,
+    metrics: values,
+  };
+  if (isPlausibleBenchmarkSample(candidate)) {
+    const idx = db.empiricalPool.findIndex((s) => s.userId === db.profile.id);
+    if (idx >= 0) db.empiricalPool[idx] = candidate;
+    else db.empiricalPool.push(candidate);
+    saveDb(db);
+  }
+}
+
+/**
+ * Sync real completed cycling rides + 1Hz power streams from Intervals.icu (last N days).
+ */
+export async function syncRealIcuActivities(days = 90) {
+  const { headers, athleteId } = getIcuAuthContext();
+  const newest = new Date().toISOString().slice(0, 10);
+  const oldest = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+
+  // Pull latest wellness weight if available
+  const db = loadDb();
+  try {
+    const wResp = await relayFetch(
+      `${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)}&newest=${newest}`,
+      { headers }
+    );
+    if (wResp.ok) {
+      const wList: any[] = await wResp.json();
+      const latestW = [...wList].reverse().find((x) => Number(x.weight) > 35);
+      if (latestW) {
+        db.profile.weightKg = Math.round(Number(latestW.weight) * 10) / 10;
+        saveDb(db);
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+
+  const resp = await relayFetch(
+    `${ICU_BASE}/athlete/${athleteId}/activities?oldest=${oldest}&newest=${newest}`,
+    { headers }
+  );
+  if (!resp.ok) {
+    throw new Error(`拉取 Intervals.icu 活动列表失败 (${resp.status})`);
+  }
+  const rawList: any[] = await resp.json();
+  const safeFtp = db.profile.ftp || 200;
+
+  const eligible = rawList.filter((a) => {
+    const t = String(a.type || '');
+    const isBike = t === 'Ride' || t === 'VirtualRide' || t === 'GravelRide' || t === 'MountainBikeRide';
+    const isStub = Boolean(a._note) || (!a.moving_time && !a.distance);
+    return isBike && !isStub;
+  });
+
+  const existingById = new Map(loadDb().activities.map((x) => [x.id, x]));
+  const synced: ActivityRecord[] = [];
+  let streamFetched = 0;
+  let skippedStravaStubs = rawList.filter((a) => String(a.source || '').toUpperCase() === 'STRAVA' && !a.moving_time).length;
+
+  for (const a of eligible.slice(0, 45)) {
+    const { origin, isStrava } = mapIcuOrigin(a.source);
+    const actId = `icu_${a.id}`;
+    const prev = existingById.get(actId);
+    const dateYmd = String(a.start_date_local || '').slice(0, 10) || newest;
+    const movingSec = Math.round(Number(a.moving_time || 0));
+    const distanceKm = Math.round((Number(a.distance || 0) / 1000) * 10) / 10;
+    const elevationM = Math.round(Number(a.total_elevation_gain || 0));
+    let avgWatts = Math.round(Number(a.icu_average_watts || a.average_watts || 0));
+    let npWatts = Math.round(Number(a.icu_weighted_avg_watts || a.weighted_average_watts || avgWatts));
+    let workKj = Math.round(Number(a.icu_joules || 0) / 1000) || Math.round((avgWatts * movingSec) / 1000);
+    let decouplingPct: number | null =
+      a.decoupling !== null && a.decoupling !== undefined && Number.isFinite(Number(a.decoupling))
+        ? Math.round(Number(a.decoupling) * 10) / 10
+        : prev?.decouplingPct ?? null;
+
+    let cpWindows: ActivityRecord['cpWindows'] = prev?.cpWindows || {};
+    let workBlocks: ActivityRecord['workBlocks'] = prev?.workBlocks || [];
+    let stimulusClass: ActivityRecord['stimulusClass'] = prev?.stimulusClass || 'endurance';
+    let countsAsQuality = prev?.countsAsQuality || false;
+
+    const alreadyHasStreams = Object.keys(cpWindows).length >= 4;
+    // Fetch 1Hz streams for top 12 rides that have power data and aren't cached yet
+    if (avgWatts > 20 && !alreadyHasStreams && streamFetched < 12) {
+      try {
+        const sResp = await relayFetch(
+          `${ICU_BASE}/activity/${a.id}/streams.json?types=time,watts,heartrate,cadence,altitude,grade_smooth`,
+          { headers }
+        );
+        if (sResp.ok) {
+          const sRaw: any = await sResp.json();
+          const byType: Record<string, any[]> = {};
+          if (Array.isArray(sRaw)) {
+            for (const item of sRaw) {
+              if (item?.type && Array.isArray(item.data)) byType[item.type] = item.data;
+            }
+          } else if (sRaw && typeof sRaw === 'object') {
+            for (const [k, v] of Object.entries(sRaw)) {
+              if (Array.isArray(v)) byType[k] = v;
+              else if (v && Array.isArray((v as any).data)) byType[k] = (v as any).data;
+            }
+          }
+          if (byType.time?.length >= 30 && byType.watts?.length === byType.time.length) {
+            streamFetched++;
+            cpWindows = computeCpCurve([
+              { id: actId, date: dateYmd, name: String(a.name || '骑行'), time: byType.time, watts: byType.watts },
+            ]);
+            const ob = analyzeOutdoorWorkBlocks(
+              {
+                time: byType.time,
+                watts: byType.watts,
+                heartrate: byType.heartrate,
+                cadence: byType.cadence,
+                altitude: byType.altitude,
+                grade_smooth: byType.grade_smooth,
+              },
+              { ftp: safeFtp }
+            );
+            avgWatts = Math.round(ob.avgWatts);
+            npWatts = Math.round(ob.npWatts);
+            workKj = ob.workKj;
+            if (ob.decouplingPct !== null) decouplingPct = ob.decouplingPct;
+            workBlocks = ob.workBlocks;
+            stimulusClass = ob.stimulusClass;
+            countsAsQuality = ob.countsAsQuality;
+          }
+        }
+      } catch {
+        // graceful fallback to summary metrics
+      }
+    }
+
+    const rawIf = Number(a.icu_intensity || 0);
+    const intensityFactor =
+      rawIf > 2
+        ? Math.round(rawIf) / 100
+        : rawIf > 0
+          ? Math.round(rawIf * 100) / 100
+          : safeFtp > 0 && npWatts > 0
+            ? Math.round((npWatts / safeFtp) * 100) / 100
+            : 0.65;
+    const tss = Math.round(
+      Number(a.icu_training_load || 0) ||
+        (npWatts > 0 ? ((movingSec * npWatts * intensityFactor) / (safeFtp * 3600)) * 100 : 0)
+    );
+
+    if (workBlocks.length === 0) {
+      if (intensityFactor < 0.62) stimulusClass = 'recovery';
+      else if (intensityFactor >= 0.85) {
+        stimulusClass = 'tempo_threshold';
+        countsAsQuality = true;
+      }
+    }
+
+    synced.push({
+      id: actId,
+      name: String(a.name || `骑行 (${dateYmd})`),
+      date: dateYmd,
+      sportType: String(a.type) === 'VirtualRide' ? 'VirtualRide' : 'Ride',
+      originProvider: origin,
+      isStravaDerived: isStrava,
+      stravaActivityId: a.strava_id ? String(a.strava_id) : undefined,
+      movingSec,
+      distanceKm,
+      elevationM,
+      avgWatts,
+      npWatts,
+      intensityFactor,
+      tss,
+      workKj,
+      avgHr: a.average_heartrate ? Math.round(Number(a.average_heartrate)) : null,
+      decouplingPct,
+      cpWindows,
+      workBlocks,
+      stimulusClass,
+      countsAsQuality,
+      writebackStatus: 'idle',
+    });
+  }
+
+  const mergeStats = upsertRealActivities(synced);
+  const freshDb = loadDb();
+  freshDb.connections.icu.lastSyncAt = new Date().toISOString();
+  saveDb(freshDb);
+  refreshEmpiricalBenchmarkFromDb();
+
+  return {
+    provider: 'icu' as const,
+    fetched: synced.length,
+    streamFetched,
+    skippedStravaStubs,
+    ...mergeStats,
+  };
+}
+
+/**
+ * Sync real completed cycling rides + 1Hz streams from Strava (last N days).
+ * Respects Strava API rate limits (caps stream fetches per sync) and strictly sets
+ * `isStravaDerived: true` so Strava data NEVER enters cross-user national benchmarks.
+ */
+export async function syncRealStravaActivities(days = 90) {
+  if (isStravaRateThrottled()) {
+    throw new Error('Strava API 15 分钟或日配额已达 80% 安全线，请稍后再试');
+  }
+  const token = await getValidStravaAccessToken();
+  const db = loadDb();
+
+  // Sync athlete profile (name, weight, sex)
+  try {
+    const pResp = await relayFetch(`${STRAVA_BASE}/athlete`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    updateStravaRateHeaders(pResp);
+    if (pResp.ok) {
+      const ath: any = await pResp.json();
+      const fullName = [ath.firstname, ath.lastname].filter(Boolean).join(' ').trim();
+      if (fullName) {
+        db.connections.strava.athleteName = fullName;
+        if (db.profile.nickname === '骑行者') db.profile.nickname = fullName;
+      }
+      if (ath.id) db.connections.strava.athleteId = String(ath.id);
+      if (Number(ath.weight) >= 35 && Number(ath.weight) <= 150) {
+        db.profile.weightKg = Math.round(Number(ath.weight) * 10) / 10;
+      }
+      if (ath.sex === 'M' || ath.sex === 'F') db.profile.gender = ath.sex;
+      saveDb(db);
+    }
+  } catch {
+    // non-fatal
+  }
+
+  const afterEpoch = Math.floor((Date.now() - days * 86400000) / 1000);
+  const resp = await relayFetch(
+    `${STRAVA_BASE}/athlete/activities?after=${afterEpoch}&per_page=60&page=1`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  updateStravaRateHeaders(resp);
+  if (!resp.ok) {
+    throw new Error(`拉取 Strava 活动列表失败 (${resp.status})`);
+  }
+  const rawList: any[] = await resp.json();
+  const safeFtp = loadDb().profile.ftp || 200;
+
+  const bikeRides = rawList.filter((a) =>
+    ['Ride', 'VirtualRide', 'GravelRide', 'MountainBikeRide'].includes(String(a.sport_type || a.type || ''))
+  );
+
+  const existingById = new Map(loadDb().activities.map((x) => [x.id, x]));
+  const synced: ActivityRecord[] = [];
+  let streamFetched = 0;
+
+  for (const a of bikeRides.slice(0, 45)) {
+    const actId = `strava_${a.id}`;
+    const prev = existingById.get(actId);
+    const dateYmd = String(a.start_date_local || '').slice(0, 10);
+    const movingSec = Math.round(Number(a.moving_time || 0));
+    const distanceKm = Math.round((Number(a.distance || 0) / 1000) * 10) / 10;
+    const elevationM = Math.round(Number(a.total_elevation_gain || 0));
+    let avgWatts = Math.round(Number(a.average_watts || 0));
+    let npWatts = Math.round(Number(a.weighted_average_watts || avgWatts));
+    let workKj = Math.round(Number(a.kilojoules || 0)) || Math.round((avgWatts * movingSec) / 1000);
+    let decouplingPct: number | null = prev?.decouplingPct ?? null;
+
+    let cpWindows: ActivityRecord['cpWindows'] = prev?.cpWindows || {};
+    let workBlocks: ActivityRecord['workBlocks'] = prev?.workBlocks || [];
+    let stimulusClass: ActivityRecord['stimulusClass'] = prev?.stimulusClass || 'endurance';
+    let countsAsQuality = prev?.countsAsQuality || false;
+
+    const alreadyHasStreams = Object.keys(cpWindows).length >= 4;
+    if (a.device_watts && avgWatts > 20 && !alreadyHasStreams && streamFetched < 12 && !isStravaRateThrottled()) {
+      try {
+        const sResp = await relayFetch(
+          `${STRAVA_BASE}/activities/${a.id}/streams?keys=time,watts,heartrate,cadence,altitude,grade_smooth&key_by_type=true`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        updateStravaRateHeaders(sResp);
+        if (sResp.ok) {
+          const streams: any = await sResp.json();
+          const tArr: number[] = streams?.time?.data || [];
+          const wArr: number[] = streams?.watts?.data || [];
+          if (tArr.length >= 30 && wArr.length === tArr.length) {
+            streamFetched++;
+            cpWindows = computeCpCurve([
+              { id: actId, date: dateYmd, name: String(a.name || 'Strava 骑行'), time: tArr, watts: wArr },
+            ]);
+            const ob = analyzeOutdoorWorkBlocks(
+              {
+                time: tArr,
+                watts: wArr,
+                heartrate: streams?.heartrate?.data,
+                cadence: streams?.cadence?.data,
+                altitude: streams?.altitude?.data,
+                grade_smooth: streams?.grade_smooth?.data,
+              },
+              { ftp: safeFtp }
+            );
+            avgWatts = Math.round(ob.avgWatts);
+            npWatts = Math.round(ob.npWatts);
+            workKj = ob.workKj;
+            decouplingPct = ob.decouplingPct;
+            workBlocks = ob.workBlocks;
+            stimulusClass = ob.stimulusClass;
+            countsAsQuality = ob.countsAsQuality;
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const intensityFactor =
+      safeFtp > 0 && npWatts > 0 ? Math.round((npWatts / safeFtp) * 100) / 100 : 0.65;
+    const tss =
+      npWatts > 0
+        ? Math.round(((movingSec * npWatts * intensityFactor) / (safeFtp * 3600)) * 100)
+        : Math.round((movingSec / 3600) * 45);
+
+    if (workBlocks.length === 0) {
+      if (intensityFactor < 0.62) stimulusClass = 'recovery';
+      else if (intensityFactor >= 0.85) {
+        stimulusClass = 'tempo_threshold';
+        countsAsQuality = true;
+      }
+    }
+
+    synced.push({
+      id: actId,
+      name: String(a.name || `Strava 骑行 (${dateYmd})`),
+      date: dateYmd,
+      sportType: String(a.sport_type || a.type) === 'VirtualRide' ? 'VirtualRide' : 'Ride',
+      originProvider: 'strava',
+      isStravaDerived: true, // Strictly barred from national empirical benchmark pool
+      stravaActivityId: String(a.id),
+      movingSec,
+      distanceKm,
+      elevationM,
+      avgWatts,
+      npWatts,
+      intensityFactor,
+      tss,
+      workKj,
+      avgHr: a.average_heartrate ? Math.round(Number(a.average_heartrate)) : null,
+      decouplingPct,
+      cpWindows,
+      workBlocks,
+      stimulusClass,
+      countsAsQuality,
+      writebackStatus: prev?.writebackStatus || 'idle',
+      writebackHash: prev?.writebackHash,
+    });
+  }
+
+  const mergeStats = upsertRealActivities(synced);
+  const freshDb = loadDb();
+  freshDb.connections.strava.lastSyncAt = new Date().toISOString();
+  saveDb(freshDb);
+
+  return {
+    provider: 'strava' as const,
+    fetched: synced.length,
+    streamFetched,
+    ...mergeStats,
+  };
+}
+
+/**
+ * Local dev convenience: connect & sync using in-memory credentials already present in
+ * local dev .env / localagent without ever returning or logging any token.
+ */
+export async function connectAndSyncFromLocalDevEnv() {
+  const cfg = getServerConfig();
+  const results: any = { icu: null, strava: null };
+
+  if (cfg.localDevIcuApiKey) {
+    try {
+      const conn = await connectIcuWithApiKey(cfg.localDevIcuApiKey, cfg.localDevIcuAthleteId || '0');
+      const sync = await syncRealIcuActivities(90);
+      results.icu = { connected: true, athleteName: conn.athleteName, ...sync };
+    } catch (e: any) {
+      results.icu = { connected: false, error: e.message };
+    }
+  }
+
+  if (readConnectionTokens('strava') || cfg.localDevStravaRefreshToken || cfg.localDevStravaAccessToken) {
+    try {
+      if (!readConnectionTokens('strava')) {
+        saveConnectionTokens('strava', {
+          accessToken: cfg.localDevStravaAccessToken || 'expired',
+          refreshToken: cfg.localDevStravaRefreshToken,
+          expiresAt: cfg.localDevStravaRefreshToken ? 0 : Math.floor(Date.now() / 1000) + 3600,
+          scopes: 'activity:read_all,activity:write',
+        });
+      }
+      const sync = await syncRealStravaActivities(90);
+      results.strava = { connected: true, ...sync };
+    } catch (e: any) {
+      results.strava = { connected: false, error: e.message };
+    }
+  }
+
+  if (!results.icu && !results.strava) {
+    throw new Error('未检测到本机开发凭据，请通过 OAuth 或 Intervals.icu API Key 连接');
+  }
+  return results;
 }
 
 /**

@@ -42,6 +42,11 @@ const localAgentEnvPath =
 const localAgentEnv =
   process.env.NODE_ENV === 'production' ? {} : parseDotEnvFile(localAgentEnvPath);
 
+const localMcpEnvPath =
+  process.env.LOCAL_MCP_ENV_PATH || '/Users/danni/Developer/cycling-coach-cloud-mcp/.env';
+const localMcpEnv =
+  process.env.NODE_ENV === 'production' ? {} : parseDotEnvFile(localMcpEnvPath);
+
 export interface ServerConfig {
   port: number;
   allowedOrigin: string;
@@ -53,8 +58,12 @@ export interface ServerConfig {
   stepfunSource: 'env' | 'localagent_dev' | 'unconfigured';
   icuClientId: string;
   icuClientSecret: string;
+  localDevIcuApiKey: string;
+  localDevIcuAthleteId: string;
   stravaClientId: string;
   stravaClientSecret: string;
+  localDevStravaAccessToken: string;
+  localDevStravaRefreshToken: string;
   stravaWebhookVerifyToken: string;
   overseasRelayUrl: string;
   overseasRelaySecret: string;
@@ -97,13 +106,43 @@ export function getServerConfig(): ServerConfig {
       process.env.INTERVALS_ICU_CLIENT_SECRET ||
       localAgentEnv.INTERVALS_ICU_OAUTH_CLIENT_SECRET ||
       '',
+    localDevIcuApiKey:
+      process.env.NODE_ENV === 'production'
+        ? ''
+        : process.env.INTERVALS_ICU_API_KEY ||
+          localMcpEnv.INTERVALS_API_KEY ||
+          localAgentEnv.INTERVALS_ICU_API_KEY ||
+          localAgentEnv.INTERVAL_KEY ||
+          '',
+    localDevIcuAthleteId:
+      process.env.NODE_ENV === 'production'
+        ? '0'
+        : process.env.INTERVALS_ATHLETE_ID || localMcpEnv.INTERVALS_ATHLETE_ID || '0',
     stravaClientId:
       process.env.STRAVA_CLIENT_ID ||
       process.env.VITE_STRAVA_CLIENT_ID ||
+      localMcpEnv.STRAVA_CLIENT_ID ||
       localAgentEnv.STRAVA_CLIENT_ID ||
       '',
     stravaClientSecret:
-      process.env.STRAVA_CLIENT_SECRET || localAgentEnv.STRAVA_CLIENT_SECRET || '',
+      process.env.STRAVA_CLIENT_SECRET ||
+      localMcpEnv.STRAVA_CLIENT_SECRET ||
+      localAgentEnv.STRAVA_CLIENT_SECRET ||
+      '',
+    localDevStravaAccessToken:
+      process.env.NODE_ENV === 'production'
+        ? ''
+        : process.env.STRAVA_ACCESS_TOKEN ||
+          localMcpEnv.STRAVA_ACCESS_TOKEN ||
+          localAgentEnv.STRAVA_ACCESS_TOKEN ||
+          '',
+    localDevStravaRefreshToken:
+      process.env.NODE_ENV === 'production'
+        ? ''
+        : process.env.STRAVA_REFRESH_TOKEN ||
+          localMcpEnv.STRAVA_REFRESH_TOKEN ||
+          localAgentEnv.STRAVA_REFRESH_TOKEN ||
+          '',
     stravaWebhookVerifyToken:
       process.env.STRAVA_WEBHOOK_VERIFY_TOKEN || 'cyclinghub-verify-token',
     overseasRelayUrl: (process.env.OVERSEAS_RELAY_URL || '').replace(/\/+$/, ''),

@@ -29,11 +29,15 @@ import {
   generateRaceCoachBrief,
 } from './services/stepfunClient.ts';
 import {
+  connectAndSyncFromLocalDevEnv,
+  connectIcuWithApiKey,
   exchangeIcuOAuthCode,
   exchangeStravaOAuthCode,
   executeRiduckWriteback,
   syncNativeWorkoutToIcu,
   syncNutritionNoteToIcu,
+  syncRealIcuActivities,
+  syncRealStravaActivities,
 } from './services/overseasRelay.ts';
 import type { RacePlanInput, Workout } from '../src/types.ts';
 
@@ -153,6 +157,9 @@ const server = http.createServer(async (req, res) => {
             icuConfigured: Boolean(cfg.icuClientId && cfg.icuClientSecret),
             stravaConfigured: Boolean(cfg.stravaClientId && cfg.stravaClientSecret),
             overseasRelayEnabled: Boolean(cfg.overseasRelayUrl),
+            localDevCredentialsAvailable: Boolean(
+              cfg.localDevIcuApiKey || cfg.localDevStravaRefreshToken || cfg.localDevStravaAccessToken
+            ),
           },
         },
         allowOrigin
@@ -390,6 +397,30 @@ const server = http.createServer(async (req, res) => {
       if (!code) return sendJson(res, 400, { error: '缺少 authorization code' }, allowOrigin);
       const info = await exchangeIcuOAuthCode(code);
       return sendJson(res, 200, { ok: true, ...info }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/icu/connect-key') {
+      const { apiKey, athleteId } = await readJsonBody<{ apiKey?: string; athleteId?: string }>(req);
+      const info = await connectIcuWithApiKey(apiKey || '', athleteId);
+      const sync = await syncRealIcuActivities(90);
+      return sendJson(res, 200, { ok: true, ...info, sync }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/sync/icu') {
+      const { days } = await readJsonBody<{ days?: number }>(req);
+      const sync = await syncRealIcuActivities(days || 90);
+      return sendJson(res, 200, { ok: true, sync }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/sync/strava') {
+      const { days } = await readJsonBody<{ days?: number }>(req);
+      const sync = await syncRealStravaActivities(days || 90);
+      return sendJson(res, 200, { ok: true, sync }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/sync/local-dev') {
+      const results = await connectAndSyncFromLocalDevEnv();
+      return sendJson(res, 200, { ok: true, results }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/icu/disconnect') {

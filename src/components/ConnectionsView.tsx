@@ -4,6 +4,7 @@ import type { StravaWritebackSettings } from '../types';
 
 interface ConnectionsViewProps {
   appState: ClientAppState;
+  localDevAvailable?: boolean;
   icuOauth: {
     connected: boolean;
     athlete: { id: string; name: string; ftp?: number } | null;
@@ -66,7 +67,7 @@ const PLATFORM_MATRIX = [
   },
 ];
 
-export function ConnectionsView({ appState, icuOauth, onStateRefresh, onOpenPro }: ConnectionsViewProps) {
+export function ConnectionsView({ appState, localDevAvailable = false, icuOauth, onStateRefresh, onOpenPro }: ConnectionsViewProps) {
   const [settings, setSettings] = useState<StravaWritebackSettings>(appState.stravaWritebackSettings);
   const [sampleUserNote, setSampleUserNote] = useState('今天和车友一起拉了一趟周末长坡，后半程顶住了。');
   const [selectedActivityId, setSelectedActivityId] = useState(appState.activities[0]?.id || '');
@@ -74,6 +75,12 @@ export function ConnectionsView({ appState, icuOauth, onStateRefresh, onOpenPro 
   const [previewHash, setPreviewHash] = useState('');
   const [previewBusy, setPreviewBusy] = useState(false);
   const [uploadingFit, setUploadingFit] = useState(false);
+  const [syncingIcu, setSyncingIcu] = useState(false);
+  const [syncingStrava, setSyncingStrava] = useState(false);
+  const [syncingLocal, setSyncingLocal] = useState(false);
+  const [showApiKeyBox, setShowApiKeyBox] = useState(false);
+  const [icuApiKeyInput, setIcuApiKeyInput] = useState('');
+  const [icuAthleteIdInput, setIcuAthleteIdInput] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const isPro = appState.profile.membership === 'pro' || appState.profile.membership === 'pro_race';
@@ -81,6 +88,12 @@ export function ConnectionsView({ appState, icuOauth, onStateRefresh, onOpenPro 
   useEffect(() => {
     setSettings(appState.stravaWritebackSettings);
   }, [appState.stravaWritebackSettings]);
+
+  useEffect(() => {
+    if (appState.activities.length > 0 && !appState.activities.some((a) => a.id === selectedActivityId)) {
+      setSelectedActivityId(appState.activities[0].id);
+    }
+  }, [appState.activities, selectedActivityId]);
 
   const saveWritebackSetting = async (patch: Partial<StravaWritebackSettings>) => {
     const next = { ...settings, ...patch };
@@ -146,11 +159,109 @@ export function ConnectionsView({ appState, icuOauth, onStateRefresh, onOpenPro 
     }
   };
 
+  const handleConnectIcuKey = async () => {
+    if (!icuApiKeyInput.trim()) return;
+    setSyncingIcu(true);
+    setStatusMsg(null);
+    try {
+      const res = await apiClient.connectIcuKey(icuApiKeyInput.trim(), icuAthleteIdInput.trim() || undefined);
+      setIcuApiKeyInput('');
+      setShowApiKeyBox(false);
+      onStateRefresh();
+      setStatusMsg({
+        type: 'ok',
+        text: `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），已同步 ${res.sync.fetched} 场近 90 天骑行（解析 ${res.sync.streamFetched} 场 1Hz 功率流）`,
+      });
+    } catch (e: any) {
+      setStatusMsg({ type: 'err', text: e.message });
+    } finally {
+      setSyncingIcu(false);
+    }
+  };
+
+  const handleSyncIcu = async () => {
+    setSyncingIcu(true);
+    setStatusMsg(null);
+    try {
+      const res = await apiClient.syncIcuActivities(90);
+      onStateRefresh();
+      setStatusMsg({
+        type: 'ok',
+        text: `Intervals.icu 同步完成：拉取 ${res.sync.fetched} 场骑行（解析 ${res.sync.streamFetched} 场 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
+      });
+    } catch (e: any) {
+      setStatusMsg({ type: 'err', text: e.message });
+    } finally {
+      setSyncingIcu(false);
+    }
+  };
+
+  const handleSyncStrava = async () => {
+    setSyncingStrava(true);
+    setStatusMsg(null);
+    try {
+      const res = await apiClient.syncStravaActivities(90);
+      onStateRefresh();
+      setStatusMsg({
+        type: 'ok',
+        text: `Strava 同步完成：拉取 ${res.sync.fetched} 场骑行（解析 ${res.sync.streamFetched} 场 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
+      });
+    } catch (e: any) {
+      setStatusMsg({ type: 'err', text: e.message });
+    } finally {
+      setSyncingStrava(false);
+    }
+  };
+
+  const handleLocalDevSync = async () => {
+    setSyncingLocal(true);
+    setStatusMsg(null);
+    try {
+      const res = await apiClient.syncLocalDevCredentials();
+      onStateRefresh();
+      const parts: string[] = [];
+      if (res.results.icu?.connected) {
+        parts.push(`ICU 已同步 ${res.results.icu.fetched} 场（${res.results.icu.streamFetched} 场功率流）`);
+      } else if (res.results.icu?.error) {
+        parts.push(`ICU：${res.results.icu.error}`);
+      }
+      if (res.results.strava?.connected) {
+        parts.push(`Strava 已同步 ${res.results.strava.fetched} 场（${res.results.strava.streamFetched} 场功率流）`);
+      } else if (res.results.strava?.error) {
+        parts.push(`Strava：${res.results.strava.error}`);
+      }
+      setStatusMsg({ type: 'ok', text: `真实数据同步完成：${parts.join(' ｜ ')}` });
+    } catch (e: any) {
+      setStatusMsg({ type: 'err', text: e.message });
+    } finally {
+      setSyncingLocal(false);
+    }
+  };
+
   const rate = appState.stravaRateLimit;
   const ratePct = Math.min(100, Math.round((rate.shortUsage / Math.max(1, rate.shortLimit)) * 100));
 
   return (
     <div className="space-y-6">
+      {localDevAvailable && (appState.isDemoData || !appState.connections.icu.connected || !appState.connections.strava.connected) && (
+        <section className="bg-white border border-[#D94E1F]/35 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-[#111214]">检测到本机已配置的 Intervals.icu / Strava 凭据</h2>
+            <p className="text-xs text-[#5E626B] mt-0.5">
+              可一键在服务端安全读取并拉取你最近 90 天真实骑行活动与 1Hz 功率流（自动替换所有示例数据，凭据绝不暴露到浏览器）。
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={syncingLocal}
+            onClick={handleLocalDevSync}
+            className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium shrink-0 disabled:opacity-50"
+          >
+            {syncingLocal ? '正在同步 90 天真实数据…' : '一键同步我的真实数据'}
+          </button>
+        </section>
+      )}
+
       {statusMsg && (
         <div
           className={`p-3.5 rounded-xl text-xs border ${
@@ -178,32 +289,86 @@ export function ConnectionsView({ appState, icuOauth, onStateRefresh, onOpenPro 
                 一次授权即可覆盖 Garmin 国际、COROS 高驰、Wahoo、Zwift 双向同步，原生 `%FTP` 课表与独立营养 `NOTE`。
               </p>
             </div>
-            {icuOauth.connected ? (
-              <button
-                type="button"
-                onClick={icuOauth.disconnect}
-                className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B] shrink-0"
-              >
-                断开连接
-              </button>
+            {icuOauth.connected || appState.connections.icu.connected ? (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={syncingIcu}
+                  onClick={handleSyncIcu}
+                  className="px-3 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50"
+                >
+                  {syncingIcu ? '同步中…' : '同步 90 天骑行'}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await icuOauth.disconnect();
+                    onStateRefresh();
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B]"
+                >
+                  断开
+                </button>
+              </div>
             ) : (
-              <button
-                type="button"
-                onClick={icuOauth.connect}
-                className="px-4 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium shrink-0"
-              >
-                OAuth 连接
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowApiKeyBox((v) => !v)}
+                  className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#111214] font-medium"
+                >
+                  API Key 连接
+                </button>
+                <button
+                  type="button"
+                  onClick={icuOauth.connect}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
+                >
+                  OAuth 连接
+                </button>
+              </div>
             )}
           </div>
+          {showApiKeyBox && !(icuOauth.connected || appState.connections.icu.connected) && (
+            <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2 text-xs">
+              <div className="text-[#5E626B]">
+                在 Intervals.icu → Settings → Developer Settings 复制个人 API Key（加密存入后端 TokenVault）：
+              </div>
+              <div className="flex gap-2 flex-wrap">
+                <input
+                  type="password"
+                  value={icuApiKeyInput}
+                  onChange={(e) => setIcuApiKeyInput(e.target.value)}
+                  placeholder="输入 Intervals.icu API Key"
+                  className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214]"
+                />
+                <input
+                  type="text"
+                  value={icuAthleteIdInput}
+                  onChange={(e) => setIcuAthleteIdInput(e.target.value)}
+                  placeholder="Athlete ID（选填，如 i78108）"
+                  className="w-40 px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214]"
+                />
+                <button
+                  type="button"
+                  disabled={syncingIcu || !icuApiKeyInput.trim()}
+                  onClick={handleConnectIcuKey}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#111214] text-white font-medium disabled:opacity-50"
+                >
+                  {syncingIcu ? '验证同步中…' : '验证并同步'}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="text-xs text-[#8C9099] pt-2 border-t border-[#F1F0EB]">
             状态：
-            {icuOauth.connected ? (
+            {icuOauth.connected || appState.connections.icu.connected ? (
               <span className="text-[#111214] font-medium">
-                已连接 {icuOauth.athlete?.name || appState.connections.icu.athleteName}（服务端 TokenVault 加密托管）
+                已连接 {icuOauth.athlete?.name || appState.connections.icu.athleteName}
+                {appState.connections.icu.authType === 'api_key' ? '（API Key · 服务端加密托管）' : '（OAuth · 服务端加密托管）'}
               </span>
             ) : (
-              <span>未连接 · scope: ACTIVITY:READ, CALENDAR:WRITE, WELLNESS:READ</span>
+              <span>未连接 · 支持 OAuth 或个人 API Key</span>
             )}
           </div>
           {icuOauth.error && <div className="text-xs text-[#D94E1F]">{icuOauth.error}</div>}
@@ -223,16 +388,26 @@ export function ConnectionsView({ appState, icuOauth, onStateRefresh, onOpenPro 
               </p>
             </div>
             {appState.connections.strava.connected ? (
-              <button
-                type="button"
-                onClick={async () => {
-                  await apiClient.disconnectStrava();
-                  onStateRefresh();
-                }}
-                className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B] shrink-0"
-              >
-                断开连接
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={syncingStrava}
+                  onClick={handleSyncStrava}
+                  className="px-3 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
+                >
+                  {syncingStrava ? '同步中…' : '同步 90 天骑行'}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiClient.disconnectStrava();
+                    onStateRefresh();
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B]"
+                >
+                  断开
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -244,6 +419,11 @@ export function ConnectionsView({ appState, icuOauth, onStateRefresh, onOpenPro 
             )}
           </div>
           <div className="pt-2 border-t border-[#F1F0EB] space-y-1.5">
+            {appState.connections.strava.connected && (
+              <div className="text-xs text-[#111214] font-medium">
+                已连接：{appState.connections.strava.athleteName || 'Strava 骑友'}
+              </div>
+            )}
             <div className="flex items-center justify-between text-[11px] text-[#8C9099] num-tabular">
               <span>
                 限流配额 {rate.shortUsage}/{rate.shortLimit} (15m) · {rate.dailyUsage}/{rate.dailyLimit} (日)

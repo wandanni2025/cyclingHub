@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ActivityRecord, AppRoute, AthleteProfile, Workout } from '../types';
 import { formatDuration } from '../types';
 import { WorkoutBarChart } from './WorkoutBarChart';
@@ -5,6 +6,8 @@ import { WorkoutBarChart } from './WorkoutBarChart';
 interface DashboardViewProps {
   profile: AthleteProfile;
   activities: ActivityRecord[];
+  isDemoData?: boolean;
+  localDevAvailable?: boolean;
   icuConnected: boolean;
   stravaConnected: boolean;
   writebackEnabled: boolean;
@@ -13,6 +16,8 @@ interface DashboardViewProps {
   onNavigate: (route: AppRoute) => void;
   onOpenPro: () => void;
   onSelectWorkout?: (w: Workout) => void;
+  onQuickSyncLocalDev?: () => Promise<void>;
+  syncingReal?: boolean;
 }
 
 const ORIGIN_LABEL: Record<ActivityRecord['originProvider'], string> = {
@@ -38,6 +43,8 @@ const STIMULUS_ZH: Record<ActivityRecord['stimulusClass'], string> = {
 export function DashboardView({
   profile,
   activities,
+  isDemoData = false,
+  localDevAvailable = false,
   icuConnected,
   stravaConnected,
   writebackEnabled,
@@ -46,7 +53,10 @@ export function DashboardView({
   onNavigate,
   onOpenPro,
   onSelectWorkout,
+  onQuickSyncLocalDev,
+  syncingReal = false,
 }: DashboardViewProps) {
+  const [showAllActivities, setShowAllActivities] = useState(false);
   const totalSec = activities.reduce((s, a) => s + a.movingSec, 0);
   const totalDist = activities.reduce((s, a) => s + a.distanceKm, 0);
   const totalElev = activities.reduce((s, a) => s + a.elevationM, 0);
@@ -54,9 +64,38 @@ export function DashboardView({
   const qualityCount = activities.filter((a) => a.countsAsQuality).length;
   const wKg = (profile.ftp / Math.max(40, profile.weightKg)).toFixed(2);
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
+  const visibleActivities = showAllActivities ? activities : activities.slice(0, 8);
 
   return (
     <div className="space-y-6">
+      {/* Demo Data Notice -> One-Click Real Data Sync */}
+      {isDemoData && (
+        <div className="p-4 rounded-2xl bg-white border border-[#D94E1F]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-[#5E626B]">
+            <strong className="text-[#111214]">当前展示的是示例骑行数据</strong> · 连接 Intervals.icu / Strava 或上传 `.fit` 文件即可自动替换为你的真实功率曲线与活动记录。
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {localDevAvailable && onQuickSyncLocalDev && (
+              <button
+                type="button"
+                disabled={syncingReal}
+                onClick={onQuickSyncLocalDev}
+                className="px-3.5 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
+              >
+                {syncingReal ? '正在拉取真实数据…' : '一键同步我的真实数据'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('connections')}
+              className="px-3.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
+            >
+              前往连接中心
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Editorial Greeting + Primary CTA */}
       <section className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2">
         <div>
@@ -165,7 +204,7 @@ export function DashboardView({
             </div>
 
             <div className="divide-y divide-[#F1F0EB]">
-              {activities.map((act) => (
+              {visibleActivities.map((act) => (
                 <div key={act.id} className="py-4 space-y-2.5">
                   <div className="flex items-start justify-between gap-3 flex-wrap">
                     <div>
@@ -185,10 +224,19 @@ export function DashboardView({
                         <span>{formatDuration(act.movingSec)}</span>
                         <span>{act.distanceKm} km</span>
                         <span>↗ {act.elevationM} m</span>
-                        <span className="text-[#111214] font-semibold">NP {Math.round(act.npWatts)}W</span>
-                        <span>IF {act.intensityFactor.toFixed(2)}</span>
-                        <span>TSS {Math.round(act.tss)}</span>
-                        <span>{act.workKj} kJ</span>
+                        {act.npWatts > 0 ? (
+                          <>
+                            <span className="text-[#111214] font-semibold">NP {Math.round(act.npWatts)}W</span>
+                            <span>IF {act.intensityFactor.toFixed(2)}</span>
+                            <span>TSS {Math.round(act.tss)}</span>
+                            <span>{act.workKj} kJ</span>
+                          </>
+                        ) : (
+                          <>
+                            {act.avgHr ? <span>均心率 {act.avgHr} bpm</span> : null}
+                            <span className="text-[#8C9099]">无功率数据</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     {stravaConnected && (
@@ -223,6 +271,17 @@ export function DashboardView({
                 </div>
               ))}
             </div>
+            {activities.length > 8 && (
+              <div className="pt-3 border-t border-[#F1F0EB] text-center">
+                <button
+                  type="button"
+                  onClick={() => setShowAllActivities((v) => !v)}
+                  className="px-4 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B] font-medium"
+                >
+                  {showAllActivities ? '收起列表' : `展开其余 ${activities.length - 8} 场活动（共 ${activities.length} 场）`}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
