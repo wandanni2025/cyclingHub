@@ -129,7 +129,7 @@ export function renderRiduckBlock(
 
   if (settings.includeSignature) {
     const linkPart = settings.includeShareLink
-      ? ` → cyclinghub.cn/r/${options?.shareSlug || activity.id.slice(0, 8)}`
+      ? ` → hub.cycline.top`
       : '';
     lines.push(`📊 六边形能力图 & 功率课表 by CyclingHub${linkPart}`);
   }

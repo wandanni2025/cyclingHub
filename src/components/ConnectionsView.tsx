@@ -26,6 +26,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const [previewText, setPreviewText] = useState('');
   const [previewHash, setPreviewHash] = useState('');
   const [previewBusy, setPreviewBusy] = useState(false);
+  const [writingStrava, setWritingStrava] = useState(false);
+  const [writebackToast, setWritebackToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [uploadingFit, setUploadingFit] = useState(false);
   const [syncingIcu, setSyncingIcu] = useState(false);
   const [syncingStrava, setSyncingStrava] = useState(false);
@@ -53,33 +55,65 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const saveWritebackSetting = async (patch: Partial<StravaWritebackSettings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
-    await apiClient.updateWritebackSettings(patch);
-    onStateRefresh();
+    try {
+      await apiClient.updateWritebackSettings(patch);
+      onStateRefresh();
+      if (selectedActivityId && appState.activities.length > 0) {
+        await runPreview(selectedActivityId, sampleUserNote);
+      }
+    } catch (e: any) {
+      setWritebackToast({ type: 'err', text: e.message });
+    }
   };
 
-  const runPreview = async () => {
-    if (!selectedActivityId || appState.activities.length === 0) {
+  const runPreview = async (actId = selectedActivityId, note = sampleUserNote) => {
+    if (!actId || appState.activities.length === 0) {
       setPreviewText('');
       setPreviewHash('');
       return;
     }
     setPreviewBusy(true);
-    setStatusMsg(null);
     try {
-      const res = await apiClient.previewStravaWriteback(selectedActivityId, sampleUserNote);
+      const res = await apiClient.previewStravaWriteback(actId, note);
       setPreviewText(res.mergedDescription);
       setPreviewHash(res.payloadHash);
     } catch (e: any) {
-      setStatusMsg({ type: 'err', text: e.message });
+      setWritebackToast({ type: 'err', text: e.message });
     } finally {
       setPreviewBusy(false);
     }
   };
 
   useEffect(() => {
-    if (selectedActivityId) runPreview();
+    if (!selectedActivityId) return;
+    const timer = setTimeout(() => {
+      runPreview(selectedActivityId, sampleUserNote);
+    }, 220);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedActivityId, settings.template, settings.position, settings.includeSignature, settings.includeShareLink]);
+  }, [selectedActivityId, sampleUserNote]);
+
+  const selectedActivity = appState.activities.find((a) => a.id === selectedActivityId) || null;
+
+  const handleWriteToStrava = async () => {
+    if (!selectedActivity?.stravaActivityId) return;
+    setWritingStrava(true);
+    setWritebackToast(null);
+    try {
+      const res = await apiClient.executeStravaWriteback(selectedActivity.id, undefined, true);
+      onStateRefresh();
+      setWritebackToast({
+        type: 'ok',
+        text: res.changed
+          ? `已成功写入 Strava 活动「${selectedActivity.name}」的简介（原手写日记完整保留）`
+          : `该 Strava 活动简介已是当前版本，无需重复写入`,
+      });
+    } catch (e: any) {
+      setWritebackToast({ type: 'err', text: e.message });
+    } finally {
+      setWritingStrava(false);
+    }
+  };
 
   const handleStravaConnect = () => {
     const clientId = stravaClientId || (import.meta as any).env?.VITE_STRAVA_CLIENT_ID;
@@ -483,39 +517,60 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               />
             </div>
 
-            <div className="flex items-center gap-2">
-              <select
-                value={selectedActivityId}
-                onChange={(e) => setSelectedActivityId(e.target.value)}
-                className="flex-1 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214]"
-              >
-                {appState.activities.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.date} · {a.name.slice(0, 24)}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={previewBusy}
-                onClick={runPreview}
-                className="px-3.5 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white font-medium shrink-0"
-              >
-                {previewBusy ? '生成中…' : '刷新预览'}
-              </button>
+            <div>
+              <label className="block text-[#8C9099] mb-1">选择一条骑行预览或手动立即写入 Strava</label>
+              <div className="flex items-center gap-2">
+                <select
+                  value={selectedActivityId}
+                  onChange={(e) => {
+                    setSelectedActivityId(e.target.value);
+                    setWritebackToast(null);
+                  }}
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214]"
+                >
+                  {appState.activities.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.date} · {a.name.slice(0, 24)}
+                    </option>
+                  ))}
+                </select>
+                {appState.connections.strava.connected && selectedActivity?.stravaActivityId && (
+                  <button
+                    type="button"
+                    disabled={writingStrava}
+                    onClick={handleWriteToStrava}
+                    className="px-3.5 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white font-medium shrink-0 disabled:opacity-50"
+                  >
+                    {writingStrava ? '写入中…' : '立即写入 Strava'}
+                  </button>
+                )}
+              </div>
+              {writebackToast && (
+                <div
+                  className={`mt-2 p-2.5 rounded-xl text-[11px] border ${
+                    writebackToast.type === 'ok'
+                      ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                      : 'bg-[#FEF2F0] border-[#F5C2B3] text-[#B42318]'
+                  }`}
+                >
+                  {writebackToast.text}
+                </div>
+              )}
             </div>
           </div>
 
           <div className="lg:col-span-7 flex flex-col">
             <div className="flex items-center justify-between text-xs mb-1.5">
-              <span className="text-[#8C9099]">Strava 简介实时预览（原手写日记完整保留）</span>
+              <span className="text-[#8C9099]">
+                Strava 简介实时预览（原手写日记完整保留）{previewBusy ? ' · 更新中…' : ''}
+              </span>
               {previewHash && <span className="num-tabular text-[11px] text-[#5E626B]">v.{previewHash.slice(0, 8)}</span>}
             </div>
             <pre className="flex-1 p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] whitespace-pre-wrap leading-relaxed font-sans">
               {previewText ||
                 (appState.activities.length === 0
                   ? '连接 Intervals.icu / Strava 或上传至少 1 场 .FIT 骑行后，即可在此实时预览所选模板效果。'
-                  : '点击「刷新预览」查看效果…')}
+                  : '正在生成预览…')}
             </pre>
           </div>
         </div>
