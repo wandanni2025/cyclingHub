@@ -18,6 +18,7 @@ interface DashboardViewProps {
   onOpenPro: () => void;
   onSelectWorkout?: (w: Workout) => void;
   onSelectActivity?: (a: ActivityRecord) => void;
+  onQuickSyncConnected?: () => Promise<void>;
   onQuickSyncLocalDev?: () => Promise<void>;
   syncingReal?: boolean;
 }
@@ -57,6 +58,7 @@ export function DashboardView({
   onOpenPro,
   onSelectWorkout,
   onSelectActivity,
+  onQuickSyncConnected,
   onQuickSyncLocalDev,
   syncingReal = false,
 }: DashboardViewProps) {
@@ -284,13 +286,25 @@ export function DashboardView({
           <div>
             <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#F1F0EB]">
               <h2 className="font-editorial text-lg font-semibold text-[#111214]">最近活动</h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('connections')}
-                className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#111214] font-medium shrink-0"
-              >
-                + 同步 / 上传 .FIT
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {(icuConnected || stravaConnected) && onQuickSyncConnected && (
+                  <button
+                    type="button"
+                    disabled={syncingReal}
+                    onClick={onQuickSyncConnected}
+                    className="px-3 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50"
+                  >
+                    {syncingReal ? '同步中…' : '同步最新'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('connections')}
+                  className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#111214] font-medium"
+                >
+                  + 上传 .FIT
+                </button>
+              </div>
             </div>
 
             {activities.length === 0 ? (

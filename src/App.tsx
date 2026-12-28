@@ -345,6 +345,20 @@ function App() {
     }
   }, [isAuthenticated, refreshBackendState, oauth]);
 
+  const handleQuickSyncConnected = useCallback(async () => {
+    if (!isAuthenticated || !appState) return;
+    setSyncingReal(true);
+    try {
+      const jobs: Promise<any>[] = [];
+      if (appState.connections.strava.connected) jobs.push(apiClient.syncStravaActivities(90).catch(() => null));
+      if (oauth.connected || appState.connections.icu.connected) jobs.push(apiClient.syncIcuActivities(90).catch(() => null));
+      await Promise.all(jobs);
+      await refreshBackendState();
+    } finally {
+      setSyncingReal(false);
+    }
+  }, [isAuthenticated, appState, oauth.connected, refreshBackendState]);
+
   if (isOAuthCallback) {
     return <OAuthCallback />;
   }
@@ -615,6 +629,7 @@ function App() {
             onSelectActivity={setSelectedActivity}
             featuredWorkout={featuredWorkout}
             totalCatalogCount={catalogWorkouts.length}
+            onQuickSyncConnected={handleQuickSyncConnected}
             onQuickSyncLocalDev={handleQuickSyncLocalDev}
             syncingReal={syncingReal}
           />

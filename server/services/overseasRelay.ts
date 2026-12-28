@@ -367,8 +367,9 @@ export function refreshEmpiricalBenchmarkForUser(userId: string) {
 
 export async function syncRealIcuActivities(userId: string, days = 90) {
   const { headers, athleteId } = getIcuAuthContext(userId);
-  const newest = new Date().toISOString().slice(0, 10);
-  const oldest = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  const nowChinaMs = Date.now() + 8 * 3600_000;
+  const newest = new Date(nowChinaMs).toISOString().slice(0, 10);
+  const oldest = new Date(nowChinaMs - days * 86400000).toISOString().slice(0, 10);
 
   const st = getUserState(userId);
   try {
@@ -398,19 +399,21 @@ export async function syncRealIcuActivities(userId: string, days = 90) {
   const rawList: any[] = await resp.json();
   const safeFtp = getUserState(userId).profile.ftp || 200;
 
-  const eligible = rawList.filter((a) => {
-    const t = String(a.type || '');
-    const isBike = t === 'Ride' || t === 'VirtualRide' || t === 'GravelRide' || t === 'MountainBikeRide';
-    const isStub = Boolean(a._note) || (!a.moving_time && !a.distance);
-    return isBike && !isStub;
-  });
+  const eligible = rawList
+    .filter((a) => {
+      const t = String(a.type || '');
+      const isBike = t === 'Ride' || t === 'VirtualRide' || t === 'GravelRide' || t === 'MountainBikeRide';
+      const isStub = Boolean(a._note) || (!a.moving_time && !a.distance);
+      return isBike && !isStub;
+    })
+    .sort((a, b) => String(b.start_date_local || '').localeCompare(String(a.start_date_local || '')));
 
   const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
   const synced: ActivityRecord[] = [];
   let streamFetched = 0;
   const skippedStravaStubs = rawList.filter((a) => String(a.source || '').toUpperCase() === 'STRAVA' && !a.moving_time).length;
 
-  for (const a of eligible.slice(0, 45)) {
+  for (const a of eligible.slice(0, 90)) {
     const { origin, isStrava } = mapIcuOrigin(a.source);
     const actId = `icu_${a.id}`;
     const prev = existingById.get(actId);
@@ -604,27 +607,44 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
     // non-fatal
   }
 
-  const afterEpoch = Math.floor((Date.now() - days * 86400000) / 1000);
-  const resp = await relayFetch(
-    `${STRAVA_BASE}/athlete/activities?after=${afterEpoch}&per_page=60&page=1`,
-    { headers: { Authorization: `Bearer ${token}` } }
-  );
-  updateStravaRateHeaders(userId, resp);
-  if (!resp.ok) {
-    throw new Error(`拉取 Strava 活动列表失败 (${resp.status})`);
+  // IMPORTANT: Omit `after=` so Strava returns activities DESCENDING (newest first)!
+  // Passing `after=` makes Strava sort ASCENDING (oldest first), which silently truncates recent rides!
+  const cutoffYmd = new Date(Date.now() + 8 * 3600_000 - days * 86400000).toISOString().slice(0, 10);
+  const rawList: any[] = [];
+  for (let page = 1; page <= 2; page++) {
+    if (isStravaRateThrottled(userId)) break;
+    const resp = await relayFetch(
+      `${STRAVA_BASE}/athlete/activities?per_page=100&page=${page}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    updateStravaRateHeaders(userId, resp);
+    if (!resp.ok) {
+      if (page === 1) throw new Error(`拉取 Strava 活动列表失败 (${resp.status})`);
+      break;
+    }
+    const pageItems: any[] = await resp.json();
+    if (!Array.isArray(pageItems) || pageItems.length === 0) break;
+    rawList.push(...pageItems);
+    const oldestOnPage = String(pageItems[pageItems.length - 1]?.start_date_local || '').slice(0, 10);
+    if (pageItems.length < 100 || (oldestOnPage && oldestOnPage < cutoffYmd)) break;
   }
-  const rawList: any[] = await resp.json();
+
   const safeFtp = getUserState(userId).profile.ftp || 200;
 
-  const bikeRides = rawList.filter((a) =>
-    ['Ride', 'VirtualRide', 'GravelRide', 'MountainBikeRide'].includes(String(a.sport_type || a.type || ''))
-  );
+  const bikeRides = rawList
+    .filter((a) => {
+      const sport = String(a.sport_type || a.type || '');
+      const dateYmd = String(a.start_date_local || '').slice(0, 10);
+      const isBike = ['Ride', 'VirtualRide', 'GravelRide', 'MountainBikeRide', 'EBikeRide'].includes(sport);
+      return isBike && (!dateYmd || dateYmd >= cutoffYmd);
+    })
+    .sort((a, b) => String(b.start_date_local || '').localeCompare(String(a.start_date_local || '')));
 
   const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
   const synced: ActivityRecord[] = [];
   let streamFetched = 0;
 
-  for (const a of bikeRides.slice(0, 45)) {
+  for (const a of bikeRides.slice(0, 90)) {
     const actId = `strava_${a.id}`;
     const prev = existingById.get(actId);
     const dateYmd = String(a.start_date_local || '').slice(0, 10);
