@@ -464,13 +464,6 @@ export function HexagonRadarView({
               {aiAdvice || '点击「生成深度诊断」，结合你的 6 维连续窗数据输出未来 4 周补强方案。'}
             </p>
           </div>
-
-          {/* Benchmark Transparency Footer */}
-          <div className="px-4 py-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[11px] text-[#5E626B] leading-relaxed">
-            <strong className="text-[#111214]">透明基准与合规隔离：</strong>
-            先验权重 {report.benchmarkMeta.priorWeightPct}% / 真实非 Strava 样本 {report.benchmarkMeta.empiricalSampleN} 人。
-            {report.benchmarkMeta.transparencyNote}
-          </div>
         </div>
       </div>
 
