@@ -257,22 +257,18 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left: Pure White Hexagon Radar Card */}
         <div className="lg:col-span-6 bg-white border border-[#E5E4DF] rounded-2xl p-6 flex flex-col justify-between space-y-5">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h1 className="font-editorial text-2xl sm:text-[26px] font-bold text-[#111214]">
-                {isLocked ? '山地 / 耐力潜力型' : report.riderType}
-              </h1>
-              <p className="text-xs text-[#8C9099] mt-1">
-                超越 {report.cohortLabel} 同组骑友
-              </p>
-            </div>
-            <div className="text-right">
-              <div className="text-4xl font-bold text-[#111214] num-tabular leading-none">
+          <div className="flex items-baseline justify-between gap-4 flex-wrap">
+            <h1 className="font-editorial text-2xl sm:text-[26px] font-bold text-[#111214]">
+              {isLocked ? '山地 / 耐力潜力型' : report.riderType}
+            </h1>
+            <div className="flex items-baseline gap-1.5 text-right">
+              <span className="text-xs text-[#5E626B]">超越{province}</span>
+              <span className="text-3xl sm:text-4xl font-bold text-[#111214] num-tabular leading-none">
                 {isLocked
                   ? `${Math.max(10, Math.floor(report.overallPercentile / 10) * 10)}–${Math.min(95, Math.ceil(report.overallPercentile / 10) * 10)}%`
                   : `${report.overallPercentile}%`}
-              </div>
-              <div className="text-[11px] text-[#8C9099] mt-1.5">虚线 = 分群中位数</div>
+              </span>
+              <span className="text-xs text-[#5E626B]">的人</span>
             </div>
           </div>
 
@@ -467,9 +463,10 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
                 </div>
               </div>
               <div className="text-right">
-                <div className="text-[10px] opacity-60">{report.cohortLabel}</div>
-                <div className="text-xl font-bold num-tabular">
-                  {isLocked ? 'Top XX%' : `${report.overallPercentile}%`}
+                <div className="text-[10px] opacity-60">超越{province}</div>
+                <div className="text-xl font-bold num-tabular leading-tight">
+                  {isLocked ? 'XX%' : `${report.overallPercentile}%`}
+                  <span className="text-[10px] font-normal opacity-70 ml-0.5">的人</span>
                 </div>
               </div>
             </div>
