@@ -9,7 +9,6 @@ interface DashboardViewProps {
   icuConnected: boolean;
   stravaConnected: boolean;
   writebackEnabled: boolean;
-  llmStatus: string;
   onNavigate: (route: AppRoute) => void;
   onOpenPro: () => void;
   onSelectWorkout?: (w: Workout) => void;
@@ -41,7 +40,6 @@ export function DashboardView({
   icuConnected,
   stravaConnected,
   writebackEnabled,
-  llmStatus,
   onNavigate,
   onOpenPro,
   onSelectWorkout,
@@ -60,17 +58,6 @@ export function DashboardView({
       {/* Editorial Greeting + Primary CTA */}
       <section className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2">
         <div>
-          <div className="flex items-center gap-2 text-xs text-[#8C9099] mb-1.5">
-            <span>国内直连</span>
-            <span>·</span>
-            <span>{llmStatus}</span>
-            {isPro && (
-              <>
-                <span>·</span>
-                <span className="text-[#111214] font-medium">Pro 会员</span>
-              </>
-            )}
-          </div>
           <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#111214]">
             {profile.nickname}，欢迎回到训练实验室
           </h1>
@@ -165,12 +152,7 @@ export function DashboardView({
         <div className="lg:col-span-8 bg-white border border-[#E5E4DF] rounded-2xl p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#F1F0EB]">
-              <div>
-                <h2 className="font-editorial text-lg font-semibold text-[#111214]">近期骑行与室外真实做功块</h2>
-                <p className="text-xs text-[#8C9099] mt-0.5">
-                  跳过整场均瓦干扰，直接拆解真实连续做功段与刺激归类
-                </p>
-              </div>
+              <h2 className="font-editorial text-lg font-semibold text-[#111214]">最近活动</h2>
               <button
                 type="button"
                 onClick={() => onNavigate('connections')}

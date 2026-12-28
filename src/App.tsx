@@ -6,7 +6,7 @@ import { useIntervalsOAuth } from './hooks/useIntervalsOAuth';
 import { useFavorites } from './hooks/useFavorites';
 import { useCustomWorkouts } from './hooks/useCustomWorkouts';
 import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
-import { apiClient, type ClientAppState, type ServerHealth } from './services/apiClient';
+import { apiClient, type ClientAppState } from './services/apiClient';
 import { WorkoutCard } from './components/WorkoutCard';
 import { WorkoutModal } from './components/WorkoutModal';
 import { FilterBar } from './components/FilterBar';
@@ -79,7 +79,6 @@ function App() {
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>(shimenMountainWorkouts);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [appState, setAppState] = useState<ClientAppState | null>(null);
-  const [health, setHealth] = useState<ServerHealth | null>(null);
 
   const isOAuthCallback =
     window.location.pathname === '/oauth/callback' ||
@@ -118,7 +117,6 @@ function App() {
     if (isOAuthCallback) return;
     oauth.syncFromStorage();
     refreshBackendState();
-    apiClient.getHealth().then(setHealth).catch(() => {});
 
     loadWorkoutCatalogIndex()
       .then((list) => setCatalogWorkouts(list))
@@ -232,9 +230,6 @@ function App() {
   };
 
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
-  const llmStatus = health?.llm.configured
-    ? `${health.llm.provider} · ${health.llm.model}`
-    : '规则教练引擎';
 
   return (
     <div className="min-h-screen bg-[#F6F6F3] text-[#111214]">
@@ -332,7 +327,6 @@ function App() {
             icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
             stravaConnected={Boolean(appState?.connections.strava.connected)}
             writebackEnabled={Boolean(appState?.stravaWritebackSettings.enabled)}
-            llmStatus={llmStatus}
             onNavigate={navigate}
             onOpenPro={() => setShowProDialog(true)}
             onSelectWorkout={setSelectedWorkout}
