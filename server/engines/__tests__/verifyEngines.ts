@@ -172,9 +172,18 @@ const stravaSample: BenchmarkSample = {
   ageGroup: '30-39',
   province: '浙江',
   isStravaDerived: true as any,
-  metrics: { sprint: 14, anaerobic: 7, vo2max: 4.5, threshold: 3.8, durability: 82, climbing: 4.0 },
+  metrics: { sprint: 14, anaerobic: 8.0, vo2max: 4.5, threshold: 3.8, durability: 3.5, climbing: 4.0 },
 };
 assert.equal(isPlausibleBenchmarkSample(stravaSample), false, 'Strava-derived sample MUST be blocked from benchmark pool');
+assert.equal(
+  isPlausibleBenchmarkSample({
+    ...stravaSample,
+    isStravaDerived: false,
+    metrics: { ...stravaSample.metrics, durability: 82 },
+  }),
+  false,
+  'Legacy 0-100 scale durability samples must be rejected from empirical pool'
+);
 
 const profile: AthleteProfile = {
   id: 'u1',
@@ -410,50 +419,58 @@ const mkAct = (opts: {
   distKm: number;
   elevM: number;
   movingSec: number;
+  avgWatts?: number;
+  npWatts?: number;
+  workKj?: number;
   decoupling?: number | null;
   cp: Record<string, number>;
   climbBlocks?: number;
-}): ActivityRecord => ({
-  id: opts.id,
-  name: opts.id,
-  date: '2026-11-20',
-  sportType: 'Ride',
-  originProvider: 'icu_garmin',
-  isStravaDerived: false,
-  movingSec: opts.movingSec,
-  distanceKm: opts.distKm,
-  elevationM: opts.elevM,
-  avgWatts: 200,
-  npWatts: 215,
-  intensityFactor: 0.85,
-  tss: 120,
-  workKj: 900,
-  decouplingPct: opts.decoupling ?? 4.0,
-  cpWindows: Object.fromEntries(
-    Object.entries(opts.cp).map(([k, watts]) => [
-      k,
-      { durationSec: Number(k), watts, startSec: 0, endSec: Number(k), activityId: opts.id, activityDate: '2026-11-20', activityName: opts.id },
-    ])
-  ),
-  workBlocks: Array.from({ length: opts.climbBlocks || 0 }, () => ({
-    startSec: 0,
-    endSec: 600,
-    durationSec: 600,
-    avgWatts: 240,
-    pctFtp: 105,
-    kind: '爬坡阈值',
-    score: 80,
-    placement: 'mid' as const,
-  })),
-  stimulusClass: 'tempo_threshold',
-  countsAsQuality: true,
-});
+}): ActivityRecord => {
+  const avgW = opts.avgWatts ?? 200;
+  const npW = opts.npWatts ?? Math.round(avgW * 1.06);
+  const kj = opts.workKj ?? Math.round((avgW * opts.movingSec) / 1000);
+  return {
+    id: opts.id,
+    name: opts.id,
+    date: '2026-11-20',
+    sportType: 'Ride',
+    originProvider: 'icu_garmin',
+    isStravaDerived: false,
+    movingSec: opts.movingSec,
+    distanceKm: opts.distKm,
+    elevationM: opts.elevM,
+    avgWatts: avgW,
+    npWatts: npW,
+    intensityFactor: 0.85,
+    tss: 120,
+    workKj: kj,
+    decouplingPct: opts.decoupling ?? 4.5,
+    cpWindows: Object.fromEntries(
+      Object.entries(opts.cp).map(([k, watts]) => [
+        k,
+        { durationSec: Number(k), watts, startSec: 0, endSec: Number(k), activityId: opts.id, activityDate: '2026-11-20', activityName: opts.id },
+      ])
+    ),
+    workBlocks: Array.from({ length: opts.climbBlocks || 0 }, () => ({
+      startSec: 0,
+      endSec: 600,
+      durationSec: 600,
+      avgWatts: 240,
+      pctFtp: 105,
+      kind: '爬坡阈值',
+      score: 80,
+      placement: 'mid' as const,
+    })),
+    stimulusClass: 'tempo_threshold',
+    countsAsQuality: true,
+  };
+};
 
 const baseCohort = { gender: 'M' as const, weightBand: 'ALL' as const, ageGroup: 'ALL' as const, province: '全国' };
-const mkProfile = (weightKg: number, ftp: number): AthleteProfile => ({
+const mkProfile = (weightKg: number, ftp: number, gender: 'M' | 'F' = 'M'): AthleteProfile => ({
   id: 'u_arch',
   nickname: '测试',
-  gender: 'M',
+  gender,
   ageGroup: '30-39',
   weightKg,
   province: '全国',
@@ -463,7 +480,7 @@ const mkProfile = (weightKg: number, ftp: number): AthleteProfile => ({
 
 const sprinterRep = buildHexagonReport({
   profile: mkProfile(76, 250),
-  activities: [mkAct({ id: 's1', distKm: 60, elevM: 120, movingSec: 5400, cp: { '5': 1280, '15': 1100, '30': 680, '60': 510, '300': 305, '1200': 260 } })],
+  activities: [mkAct({ id: 's1', distKm: 60, elevM: 120, movingSec: 5400, cp: { '5': 1320, '15': 1140, '30': 680, '60': 510, '300': 305, '1200': 260 } })],
   cohort: baseCohort,
   empiricalPool: [],
   isPro: true,
@@ -472,7 +489,7 @@ assert.equal(sprinterRep.riderTypeEn, 'Sprinter', `Expected Sprinter, got ${spri
 
 const puncheurRep = buildHexagonReport({
   profile: mkProfile(68, 235),
-  activities: [mkAct({ id: 'p1', distKm: 65, elevM: 420, movingSec: 5400, cp: { '5': 880, '15': 760, '30': 620, '60': 520, '300': 345, '1200': 248 } })],
+  activities: [mkAct({ id: 'p1', distKm: 65, elevM: 420, movingSec: 5400, cp: { '5': 920, '15': 780, '30': 700, '60': 590, '300': 365, '1200': 248 } })],
   cohort: baseCohort,
   empiricalPool: [],
   isPro: true,
@@ -482,9 +499,9 @@ assert.equal(puncheurRep.riderTypeEn, 'Puncheur', `Expected Puncheur, got ${punc
 const ttRep = buildHexagonReport({
   profile: mkProfile(74, 305),
   activities: [
-    mkAct({ id: 't1', distKm: 90, elevM: 180, movingSec: 7200, decoupling: 6.5, cp: { '5': 820, '15': 720, '30': 460, '60': 390, '300': 330, '1200': 320, '3600': 275 } }),
-    mkAct({ id: 't2', distKm: 80, elevM: 150, movingSec: 6000, decoupling: 6.2, cp: { '1200': 315 } }),
-    mkAct({ id: 't3', distKm: 70, elevM: 120, movingSec: 5400, decoupling: 6.0, cp: { '1200': 310 } }),
+    mkAct({ id: 't1', distKm: 90, elevM: 180, movingSec: 7200, avgWatts: 225, npWatts: 238, decoupling: 6.5, cp: { '5': 940, '15': 810, '30': 550, '60': 460, '300': 330, '1200': 320, '3600': 250 } }),
+    mkAct({ id: 't2', distKm: 80, elevM: 150, movingSec: 6000, avgWatts: 220, npWatts: 230, decoupling: 6.2, cp: { '1200': 315 } }),
+    mkAct({ id: 't3', distKm: 70, elevM: 120, movingSec: 5400, avgWatts: 215, npWatts: 225, decoupling: 6.0, cp: { '1200': 310 } }),
   ],
   cohort: baseCohort,
   empiricalPool: [],
@@ -495,9 +512,9 @@ assert.ok(ttRep.riderTypeEn === 'TT Specialist' || ttRep.riderTypeEn === 'Rouleu
 const climberRep = buildHexagonReport({
   profile: mkProfile(56, 250),
   activities: [
-    mkAct({ id: 'c1', distKm: 75, elevM: 1600, movingSec: 9000, decoupling: 4.5, cp: { '5': 620, '15': 540, '30': 370, '60': 330, '300': 305, '1200': 265, '3600': 235 }, climbBlocks: 3 }),
-    mkAct({ id: 'c2', distKm: 70, elevM: 1400, movingSec: 8400, decoupling: 4.8, cp: { '300': 298, '1200': 260 }, climbBlocks: 3 }),
-    mkAct({ id: 'c3', distKm: 65, elevM: 1300, movingSec: 7800, decoupling: 4.9, cp: { '300': 295, '1200': 255 }, climbBlocks: 2 }),
+    mkAct({ id: 'c1', distKm: 75, elevM: 1600, movingSec: 9000, avgWatts: 185, npWatts: 200, decoupling: 4.5, cp: { '5': 680, '15': 580, '30': 420, '60': 360, '300': 315, '1200': 265, '3600': 225 }, climbBlocks: 3 }),
+    mkAct({ id: 'c2', distKm: 70, elevM: 1400, movingSec: 8400, avgWatts: 180, npWatts: 196, decoupling: 4.8, cp: { '300': 305, '1200': 260 }, climbBlocks: 3 }),
+    mkAct({ id: 'c3', distKm: 65, elevM: 1300, movingSec: 7800, avgWatts: 175, npWatts: 192, decoupling: 4.9, cp: { '300': 298, '1200': 255 }, climbBlocks: 2 }),
   ],
   cohort: baseCohort,
   empiricalPool: [],
@@ -507,8 +524,18 @@ assert.ok(climberRep.riderTypeEn === 'Pure Climber' || climberRep.riderTypeEn ==
 
 const randonneurRep = buildHexagonReport({
   profile: mkProfile(70, 215),
-  activities: Array.from({ length: 6 }, (_, i) =>
-    mkAct({ id: `r${i}`, distKm: 130, elevM: 450, movingSec: 14400, decoupling: 1.4, cp: { '5': 720, '15': 630, '30': 400, '60': 350, '300': 250, '1200': 220, '3600': 212 } })
+  activities: Array.from({ length: 24 }, (_, i) =>
+    mkAct({
+      id: `r${i}`,
+      distKm: 130,
+      elevM: 450,
+      movingSec: 14400,
+      avgWatts: 192,
+      npWatts: 205,
+      workKj: 2800,
+      decoupling: 1.8,
+      cp: { '5': 820, '15': 710, '30': 490, '60': 420, '300': 265, '1200': 225, '3600': 214 },
+    })
   ),
   cohort: baseCohort,
   empiricalPool: [],
@@ -517,15 +544,65 @@ const randonneurRep = buildHexagonReport({
 assert.equal(randonneurRep.riderTypeEn, 'Endurance Randonneur', `Expected Endurance Randonneur, got ${randonneurRep.riderTypeEn}`);
 
 const allRounderRep = buildHexagonReport({
-  profile: mkProfile(68, 232),
-  activities: [
-    mkAct({ id: 'a1', distKm: 80, elevM: 600, movingSec: 7200, decoupling: 5.5, cp: { '5': 810, '15': 720, '30': 450, '60': 380, '300': 278, '1200': 244, '3600': 212 } }),
-  ],
+  profile: mkProfile(68, 238),
+  activities: Array.from({ length: 20 }, (_, i) =>
+    mkAct({
+      id: `a${i}`,
+      distKm: 80,
+      elevM: 520,
+      movingSec: 7800,
+      avgWatts: 182,
+      npWatts: 195,
+      workKj: 2250,
+      decoupling: 4.8,
+      cp: { '5': 970, '15': 835, '30': 580, '60': 485, '300': 296, '1200': 250, '3600': 218 },
+    })
+  ),
   cohort: baseCohort,
   empiricalPool: [],
   isPro: true,
 });
 assert.equal(allRounderRep.riderTypeEn, 'All-Rounder', `Expected All-Rounder, got ${allRounderRep.riderTypeEn}`);
 
+// 12. V2 Durability & Allometric Sprint Realism Checks (zero manual-FTP bias + accurate female GC endurance vs moderate sprint)
+const femaleEnduranceRides = Array.from({ length: 65 }, (_, i) =>
+  mkAct({
+    id: `f${i}`,
+    distKm: 95,
+    elevM: 600,
+    movingSec: i < 40 ? 11400 : 7800,
+    avgWatts: 162,
+    npWatts: 175,
+    workKj: i < 10 ? 2750 : 1850,
+    decoupling: 4.2,
+    cp: { '5': 682, '15': 638, '30': 496, '60': 374, '300': 242, '1200': 220, '3600': 191 },
+    climbBlocks: i < 4 ? 2 : 0,
+  })
+);
+const fRepLowFtp = buildHexagonReport({
+  profile: mkProfile(50, 190, 'F'),
+  activities: femaleEnduranceRides,
+  cohort: { gender: 'F', weightBand: 'ALL', ageGroup: 'ALL', province: '全国' },
+  empiricalPool: [],
+  isPro: true,
+});
+const fRepHighFtp = buildHexagonReport({
+  profile: mkProfile(50, 240, 'F'),
+  activities: femaleEnduranceRides,
+  cohort: { gender: 'F', weightBand: 'ALL', ageGroup: 'ALL', province: '全国' },
+  empiricalPool: [],
+  isPro: true,
+});
+const durLow = fRepLowFtp.dimensions.find((d) => d.key === 'durability')!;
+const durHigh = fRepHighFtp.dimensions.find((d) => d.key === 'durability')!;
+const sprF = fRepLowFtp.dimensions.find((d) => d.key === 'sprint')!;
+assert.equal(durLow.rawValue, durHigh.rawValue, 'V2 durability must be 100% immune to manual FTP changes');
+assert.ok(durLow.percentile >= 95, `Expected 50kg female with 65 long rides & 3.82W/kg CP60 to be Top 5% durability, got ${durLow.percentile}%`);
+assert.ok(sprF.percentile >= 55 && sprF.percentile <= 85, `Expected 682W 5s sprint on 50kg female to be realistic Top 15-45%, not Top 4%, got ${sprF.percentile}%`);
+assert.ok(
+  fRepLowFtp.riderTypeEn === 'GC Contender' || fRepLowFtp.riderTypeEn === 'Pure Climber',
+  `Expected GC Contender / Pure Climber for female endurance climber, got ${fRepLowFtp.riderTypeEn}`
+);
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 11 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including 9-archetype diversity verification)!');
+console.log('✅ ALL 12 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including V2 durability & Coggan sprint calibration)!');

@@ -61,26 +61,26 @@ interface PriorSpec {
 }
 
 /**
- * Co-calibrated Log-Normal priors (domestic power-meter cyclists across 365d annual peaks).
- * Every dimension's median is mutually aligned around a neutral 3.40 W/kg (M) / 2.85 W/kg (F) baseline
- * so no single dimension systematically inflates or suppresses rider archetype assignment.
+ * Co-calibrated Log-Normal priors (Coggan power-profile aligned across domestic power-meter cyclists, 365d peaks).
+ * Every dimension's median is mutually aligned around a neutral 3.50 W/kg (M) / 2.95 W/kg (F) amateur power-meter baseline
+ * so neither sprint/anaerobic nor durability/climbing systematically inflates or suppresses rider archetype assignment.
  */
 const DIMENSION_PRIORS: Record<HexagonDimensionKey, PriorSpec> = {
   sprint: {
-    // Weighted 0.6 * P5s/kg + 0.4 * P15s/kg
-    medianM: 11.4,
-    medianF: 9.0,
-    sigma: 0.22,
+    // Allometric-scaled flat sprint index: (0.6 * P5s + 0.4 * P15s) / (w^0.72 * refW^0.28)
+    medianM: 13.6,
+    medianF: 11.2,
+    sigma: 0.21,
     unit: 'W/kg',
     label: '冲刺爆发 (≤15s)',
     shortLabel: '冲刺',
     recommendedTags: ['sprint', 'anaerobic'],
   },
   anaerobic: {
-    // Weighted 0.6 * P1m/kg + 0.4 * P30s/kg
-    medianM: 5.95,
-    medianF: 4.85,
-    sigma: 0.20,
+    // Weighted 0.6 * P1m/kg + 0.4 * P30s/kg (Coggan 1m ~7.1 / 30s ~8.6 M; ~5.9 / ~7.1 F)
+    medianM: 7.70,
+    medianF: 6.40,
+    sigma: 0.19,
     unit: 'W/kg',
     label: '无氧能力 (30s–1m)',
     shortLabel: '无氧',
@@ -88,8 +88,8 @@ const DIMENSION_PRIORS: Record<HexagonDimensionKey, PriorSpec> = {
   },
   vo2max: {
     // Continuous 5m W/kg
-    medianM: 4.08,
-    medianF: 3.40,
+    medianM: 4.35,
+    medianF: 3.65,
     sigma: 0.19,
     unit: 'W/kg',
     label: '最大摄氧 (5m VO2)',
@@ -98,8 +98,8 @@ const DIMENSION_PRIORS: Record<HexagonDimensionKey, PriorSpec> = {
   },
   threshold: {
     // Continuous 20m * 0.95 / kg (or eFTP/kg)
-    medianM: 3.40,
-    medianF: 2.85,
+    medianM: 3.50,
+    medianF: 2.95,
     sigma: 0.20,
     unit: 'W/kg',
     label: '乳酸阈值 (FTP)',
@@ -107,19 +107,19 @@ const DIMENSION_PRIORS: Record<HexagonDimensionKey, PriorSpec> = {
     recommendedTags: ['threshold', 'sweetspot'],
   },
   durability: {
-    // Composite aerobic durability index (0-100)
-    medianM: 75,
-    medianF: 74,
-    sigma: 0.14,
-    unit: '指数',
+    // Fatigue-resistant endurance power equivalent (W/kg): sustained CP60 & >=2h NP/kg × real fatigue resistance × kJ/kg endurance base
+    medianM: 3.20,
+    medianF: 2.70,
+    sigma: 0.20,
+    unit: 'W/kg',
     label: '有氧耐久 (抗衰减)',
     shortLabel: '耐久',
     recommendedTags: ['endurance', 'tempo'],
   },
   climbing: {
     // Terrain-calibrated climbing W/kg index (sustained W/kg * real elevation terrain & gravity factor)
-    medianM: 3.58,
-    medianF: 3.00,
+    medianM: 3.68,
+    medianF: 3.10,
     sigma: 0.19,
     unit: 'W/kg',
     label: '爬坡能力',
@@ -189,6 +189,8 @@ export function isPlausibleBenchmarkSample(sample: BenchmarkSample): boolean {
   if (sample.metrics.sprint > 28 || sample.metrics.sprint < 3) return false;
   if (sample.metrics.threshold > 6.8 || sample.metrics.threshold < 1.0) return false;
   if (sample.metrics.vo2max > 8.5 || sample.metrics.vo2max < 1.2) return false;
+  // Reject legacy 0-100 durability scale samples automatically after W/kg durability upgrade
+  if (sample.metrics.durability > 8.5 || sample.metrics.durability < 0.8) return false;
   return true;
 }
 
@@ -211,7 +213,8 @@ function filterAnnualActivities(activities: ActivityRecord[]): ActivityRecord[] 
 export function extractRawHexMetrics(
   activities: ActivityRecord[],
   weightKg: number,
-  ftp: number
+  ftp: number,
+  gender: 'M' | 'F' = 'M'
 ): {
   values: Record<HexagonDimensionKey, number>;
   confidence: Record<HexagonDimensionKey, 'high' | 'medium' | 'low'>;
@@ -242,15 +245,19 @@ export function extractRawHexMetrics(
     Object.values(a.cpWindows || {}).some((v) => v && v.watts > 0)
   ).length;
 
-  // Neutral fallback multipliers calibrated directly to DIMENSION_PRIORS ratios (zero artificial skew)
+  // Allometric sprint scaling: flat road sprinting fights aerodynamic drag (CdA) as well as mass,
+  // so dividing by w^0.72 * refW^0.28 prevents ultra-light riders from artificially inflating sprint W/kg
+  // while rewarding true raw sprint wattage fairly.
+  const refWeight = gender === 'F' ? 57 : 70;
+  const sprintDenom = Math.pow(w, 0.72) * Math.pow(refWeight, 0.28);
   const sprintVal =
     p5 && p15
-      ? (0.6 * p5 + 0.4 * p15) / w
+      ? (0.6 * p5 + 0.4 * p15) / sprintDenom
       : p5
-        ? (p5 * 0.93) / w
+        ? (p5 * 0.93) / sprintDenom
         : p15
-          ? (p15 * 1.07) / w
-          : (safeFtp * 3.35) / w;
+          ? (p15 * 1.07) / sprintDenom
+          : (safeFtp * 3.85) / w;
 
   const anaerobicVal =
     p60 && p30
@@ -259,55 +266,131 @@ export function extractRawHexMetrics(
         ? (p60 * 1.08) / w
         : p30
           ? (p30 * 0.86) / w
-          : (safeFtp * 1.75) / w;
+          : (safeFtp * 2.20) / w;
 
   const vo2Val = p300
     ? p300 / w
     : p180
       ? (p180 * 0.91) / w
-      : (safeFtp * 1.20) / w;
+      : (safeFtp * 1.24) / w;
 
   const thresholdVal = p1200
     ? Math.max(safeFtp, p1200 * 0.95) / w
     : safeFtp / w;
 
-  // Aerobic durability index (0-100): CP45-60 retention + >=90m decoupling + annual long-ride consistency
-  const longRides = annual.filter((a) => a.movingSec >= 5400);
-  const validDecouplings = longRides
-    .map((a) => a.decouplingPct)
-    .filter(
-      (v): v is number =>
-        v !== null && v !== undefined && Number.isFinite(v) && v >= -15 && v <= 20
-    );
-  const avgDecoupling =
-    validDecouplings.length > 0
-      ? validDecouplings.reduce((acc, v) => acc + v, 0) / validDecouplings.length
+  // ── V2 Aerobic Durability & Fatigue Resistance (W/kg equivalent, ZERO manual FTP bias) ──
+  // Pillar A: Sustained long-duration output (CP60/kg blended with Top-3 >=2h ride NP/kg)
+  const longRides90 = annual.filter((a) => a.movingSec >= 5400);
+  const longRides2hPower = annual.filter((a) => a.movingSec >= 7200 && a.npWatts > 20);
+  const longRides90Power = annual.filter((a) => a.movingSec >= 5400 && a.npWatts > 20);
+  const refLongPower = longRides2hPower.length >= 2 ? longRides2hPower : longRides90Power;
+  const top3LongNpWkg =
+    refLongPower.length > 0
+      ? (() => {
+          const top = refLongPower
+            .map((a) => a.npWatts / w)
+            .sort((a, b) => b - a)
+            .slice(0, 3);
+          return top.reduce((s, v) => s + v, 0) / top.length;
+        })()
       : null;
 
-  const cpLong = p3600 ?? (p2700 ? p2700 * 0.97 : null);
-  let durabilityVal = 73;
+  const cpLong = p3600 ?? (p2700 ? p2700 * 0.965 : null);
+  const cpLongWkg = cpLong ? cpLong / w : null;
+
+  let sustainedWkg: number;
   let durConf: 'high' | 'medium' | 'low' = 'low';
   let durNote: string | undefined;
 
-  if (cpLong && avgDecoupling !== null) {
-    const retention = Math.min(1.03, cpLong / safeFtp);
-    const decoupScore = Math.max(42, Math.min(96, 90 - Math.max(0, avgDecoupling - 2) * 3.5));
-    const volumeBonus = Math.min(5, longRides.length * 0.4);
-    durabilityVal = Math.round((retention * 44 + decoupScore * 0.43 + volumeBonus) * 10) / 10;
+  if (cpLongWkg && top3LongNpWkg) {
+    // 2h Top-3 NP typically runs ~90% of CP60; cap at 1.04×CP60 so choppy mountain NP cannot over-inflate
+    const npEquiv = Math.min(cpLongWkg * 1.04, top3LongNpWkg / 0.90);
+    sustainedWkg = 0.65 * cpLongWkg + 0.35 * npEquiv;
     durConf = 'high';
-  } else if (cpLong) {
-    const retention = Math.min(1.03, cpLong / safeFtp);
-    durabilityVal = Math.round((35 + retention * 42 + Math.min(5, longRides.length * 0.4)) * 10) / 10;
+  } else if (cpLongWkg) {
+    sustainedWkg = cpLongWkg;
     durConf = 'medium';
-    durNote = '缺少 ≥90m 有效心率长骑样本，基于 CP45–60 保持率与长骑频次评估';
-  } else if (longRides.length > 0) {
-    const decoupAdj = avgDecoupling !== null ? Math.max(-7, Math.min(8, (5.5 - avgDecoupling) * 1.6)) : 0;
-    durabilityVal = Math.round((66 + Math.min(14, longRides.length * 1.4) + decoupAdj) * 10) / 10;
+    durNote = '近 1 年 ≥2h 长骑功率样本偏少，主要基于 CP45–60 连续输出评估';
+  } else if (top3LongNpWkg) {
+    sustainedWkg = top3LongNpWkg / 0.90;
     durConf = 'medium';
-    durNote = '尚未记录到 60m 连续全力窗，暂以长骑完成量与解耦估算';
+    durNote = '尚未记录到 60m 连续功率流，基于 ≥90m 长骑 NP 与高做功底座评估';
   } else {
-    durNote = '近 1 年缺少 ≥90m 长骑样本，耐久维度置信度较低';
+    const estThr = p1200 ? (p1200 * 0.95) / w : safeFtp / w;
+    sustainedWkg = estThr * 0.84;
+    durConf = 'low';
+    durNote = '近 1 年缺少 ≥90m 长骑与 60m 功率流，耐久维度置信度较低';
   }
+
+  // Pillar B: Real Fatigue Resistance Multiplier (0.87..1.12, completely independent of manual FTP)
+  // B1) Measured CP60 / CP20 power-duration decay slope
+  let bSlope = 0;
+  if (cpLong && p1200 && p1200 > 50) {
+    const ratio = Math.max(0.70, Math.min(0.96, cpLong / p1200));
+    bSlope = (ratio - 0.87) * 0.60;
+  }
+
+  // B2) High-work deep-ride power retention (>=2h & >=25 kJ/kg work normalized by body weight)
+  const deepRides = annual.filter(
+    (a) => a.movingSec >= 7200 && a.workKj / w >= 25 && a.npWatts > 40
+  );
+  let bDeep = 0;
+  if (deepRides.length > 0 && p1200 && p1200 > 50) {
+    const refThrWatts = p1200 * 0.95;
+    const bestDeepIf = Math.max(...deepRides.map((a) => a.npWatts / refThrWatts));
+    bDeep = Math.max(-0.04, Math.min(0.045, (bestDeepIf - 0.78) * 0.30));
+  }
+
+  // B3) Strictly filtered steady-aerobic decoupling (>=90m, VI <= 1.12, 0%..15%, real aerobic effort)
+  const minAeroWkg = gender === 'F' ? 1.75 : 2.05;
+  const steadyDecouplings = longRides90
+    .filter((a) => {
+      const dec = a.decouplingPct;
+      if (dec === null || dec === undefined || !Number.isFinite(dec)) return false;
+      if (dec < 0 || dec > 15) return false; // reject hilly negative decoupling & HR dropouts
+      if (a.avgWatts <= 40 || a.npWatts <= 40) return false;
+      const vi = a.npWatts / a.avgWatts;
+      return vi <= 1.12 && a.npWatts / w >= minAeroWkg;
+    })
+    .map((a) => a.decouplingPct as number)
+    .sort((a, b) => a - b);
+  const medianSteadyDec =
+    steadyDecouplings.length > 0
+      ? steadyDecouplings[Math.floor(steadyDecouplings.length / 2)]
+      : null;
+  const bDec =
+    medianSteadyDec !== null
+      ? Math.max(-0.035, Math.min(0.035, (4.8 - medianSteadyDec) * 0.009))
+      : 0;
+
+  const fatigueMul = Math.max(0.87, Math.min(1.12, 1.0 + bSlope + bDeep + bDec));
+
+  // Pillar C: Weight-normalized Endurance Base (Top-3 single-ride kJ/kg + 2h/3h annual ride volume)
+  const top3KjPerKgList = longRides90
+    .filter((a) => a.workKj > 0)
+    .map((a) => a.workKj / w)
+    .sort((a, b) => b - a)
+    .slice(0, 3);
+  const top3KjPerKg =
+    top3KjPerKgList.length > 0
+      ? top3KjPerKgList.reduce((s, v) => s + v, 0) / top3KjPerKgList.length
+      : 0;
+  const cKj =
+    top3KjPerKg > 0 ? Math.max(-0.06, Math.min(0.06, (top3KjPerKg - 34) / 360)) : -0.06;
+
+  const longRidePoints = annual.reduce((acc, a) => {
+    if (a.movingSec >= 10800) return acc + 1.8; // >=3h
+    if (a.movingSec >= 7200) return acc + 1.0;  // 2h-3h
+    if (a.movingSec >= 5400) return acc + 0.5;  // 90m-2h
+    return acc;
+  }, 0);
+  const cVol = Math.max(
+    -0.06,
+    Math.min(0.06, (Math.log1p(longRidePoints) - Math.log1p(28)) * 0.025)
+  );
+  const baseMul = Math.max(0.88, Math.min(1.11, 1.0 + cKj + cVol));
+
+  const durabilityVal = sustainedWkg * fatigueMul * baseMul;
 
   // Terrain-calibrated climbing W/kg: combines sustained climbing power with real elevation & gravity efficiency
   const totalDistKm = annual.reduce((s, a) => s + (a.distanceKm || 0), 0);
@@ -323,8 +406,8 @@ export function extractRawHexMetrics(
     else if (elevPer100km >= 800 || climbBlocks.length >= 3) terrainMul = 1.02;
   }
   const gravityMul = w <= 58 ? 1.02 : w >= 78 ? 0.96 : 1.0;
-  const cpLongWkg = cpLong ? cpLong / w : thresholdVal * 0.92;
-  const baseClimbWkg = 0.50 * thresholdVal + 0.30 * vo2Val + 0.20 * cpLongWkg;
+  const cpLongWkgForClimb = cpLongWkg ?? thresholdVal * 0.92;
+  const baseClimbWkg = 0.50 * thresholdVal + 0.30 * vo2Val + 0.20 * cpLongWkgForClimb;
   const climbingVal = baseClimbWkg * terrainMul * gravityMul;
 
   const notes: Partial<Record<HexagonDimensionKey, string>> = {};
@@ -342,7 +425,7 @@ export function extractRawHexMetrics(
       anaerobic: Math.round(anaerobicVal * 100) / 100,
       vo2max: Math.round(vo2Val * 100) / 100,
       threshold: Math.round(thresholdVal * 100) / 100,
-      durability: Math.round(Math.max(40, Math.min(99, durabilityVal)) * 10) / 10,
+      durability: Math.round(Math.max(1.0, Math.min(7.5, durabilityVal)) * 100) / 100,
       climbing: Math.round(climbingVal * 100) / 100,
     },
     confidence: {
@@ -357,7 +440,7 @@ export function extractRawHexMetrics(
     terrainContext: {
       elevPer100km,
       climbBlockCount: climbBlocks.length,
-      longRideCount: longRides.length,
+      longRideCount: longRides90.length,
       annualRidesCount: annual.length,
       streamedRidesCount,
     },
@@ -508,7 +591,8 @@ export function buildHexagonReport(params: {
   const { values, confidence, notes, terrainContext } = extractRawHexMetrics(
     annualActivities,
     profile.weightKg,
-    profile.ftp
+    profile.ftp,
+    profile.gender
   );
 
   const cleanEmpirical = empiricalPool.filter(

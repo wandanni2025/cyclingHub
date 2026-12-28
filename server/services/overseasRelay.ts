@@ -427,7 +427,7 @@ export function refreshEmpiricalBenchmarkForUser(userId: string) {
   const st = getUserState(userId);
   const nonStrava = st.activities.filter((a) => !a.isStravaDerived);
   if (nonStrava.length === 0) return;
-  const { values } = extractRawHexMetrics(nonStrava, st.profile.weightKg, st.profile.ftp);
+  const { values } = extractRawHexMetrics(nonStrava, st.profile.weightKg, st.profile.ftp, st.profile.gender);
   const candidate = {
     userId,
     gender: st.profile.gender,
