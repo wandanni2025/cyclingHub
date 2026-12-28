@@ -12,18 +12,64 @@ interface HexagonRadarViewProps {
 const PROVINCES = ['全国', '浙江', '上海', '北京', '广东', '江苏', '四川', '云南', '福建', '山东'];
 const FREE_VISIBLE_KEYS: Set<HexagonDimensionKey> = new Set(['threshold', 'durability']);
 
+const CARD_QUOTES = [
+  '每一公里爬升，都在悄悄算数',
+  '别人掉速的第三小时，才是你的主场',
+  '风阻很大，但你更稳',
+  '配速稳如机器，山顶只留背影',
+  '把心跳推到红区，才听得见风的声音',
+  '长路漫漫，双腿自会给出答案',
+];
+
+function scoreToGrade(score: number): string {
+  if (score >= 90) return 'S+';
+  if (score >= 82) return 'S';
+  if (score >= 74) return 'A+';
+  if (score >= 65) return 'A';
+  if (score >= 55) return 'B+';
+  return 'B';
+}
+
+function getCardAchievements(report: HexagonReport, locked: boolean): string[] {
+  if (locked) return ['持久耐力', '潜力车手'];
+  const badges: string[] = [];
+  const sorted = [...report.dimensions].sort((a, b) => b.percentile - a.percentile);
+  for (const d of sorted.slice(0, 2)) {
+    const topPct = Math.max(1, Math.round(100 - d.percentile));
+    if (d.key === 'threshold') badges.push(topPct <= 10 ? `铁肺阈值 · Top ${topPct}%` : '铁肺阈值');
+    else if (d.key === 'durability') badges.push(topPct <= 15 ? '持久耐力' : '稳态续航');
+    else if (d.key === 'climbing') badges.push(topPct <= 12 ? '山岳巡航' : '爬坡引擎');
+    else if (d.key === 'vo2max') badges.push(topPct <= 12 ? '高氧上限' : '拉扯节奏');
+    else if (d.key === 'sprint') badges.push('终点终结者');
+    else if (d.key === 'anaerobic') badges.push('突围爆破手');
+  }
+  return badges.length >= 2 ? badges.slice(0, 2) : ['稳态节奏', '持续进化'];
+}
+
+function getDefaultQuoteIndex(report: HexagonReport): number {
+  const key = report.strength?.key;
+  if (key === 'climbing') return 0;
+  if (key === 'durability') return 1;
+  if (key === 'threshold') return 2;
+  if (key === 'vo2max') return 4;
+  if (key === 'sprint' || key === 'anaerobic') return 3;
+  return 0;
+}
+
 function EditorialRadarSvg({
   report,
   lockedForFree,
   darkPoster = false,
+  compactLabels = false,
 }: {
   report: HexagonReport;
   lockedForFree: boolean;
   darkPoster?: boolean;
+  compactLabels?: boolean;
 }) {
   const cx = 160;
   const cy = 155;
-  const radius = 104;
+  const radius = 98;
   const dims = report.dimensions;
   const angles = dims.map((_, i) => -Math.PI / 2 + (i * 2 * Math.PI) / 6);
 
@@ -43,12 +89,15 @@ function EditorialRadarSvg({
     })
     .join(' ');
 
-  const gridStroke = darkPoster ? '#2A2D34' : '#E5E4DF';
-  const medianStroke = darkPoster ? '#6B7280' : '#B8B6AE';
-  const accentStroke = darkPoster ? '#C9F24D' : '#D94E1F';
-  const accentFill = darkPoster ? 'rgba(201, 242, 77, 0.16)' : 'rgba(217, 78, 31, 0.12)';
-  const labelFill = darkPoster ? '#E5E7EB' : '#111214';
-  const subLabelFill = darkPoster ? '#9CA3AF' : '#8C9099';
+  const gridStroke = darkPoster ? '#2A2D34' : '#E2E0D8';
+  const medianStroke = darkPoster ? '#525660' : '#C5C2B8';
+  const accentStroke = darkPoster ? '#E85A2A' : '#D94E1F';
+  const accentFill = darkPoster ? 'rgba(232, 90, 42, 0.22)' : 'rgba(217, 78, 31, 0.14)';
+  const vertexFill = darkPoster ? '#E85A2A' : '#111214';
+  const vertexStroke = darkPoster ? '#131417' : '#F8F7F3';
+  const labelFill = darkPoster ? '#ECEEF2' : '#111214';
+  const subLabelFill = darkPoster ? '#E85A2A' : '#D94E1F';
+  const mutedSubFill = darkPoster ? '#7C818C' : '#8C9099';
 
   return (
     <svg viewBox="0 0 320 310" className="w-full max-w-[340px] mx-auto select-none">
@@ -58,13 +107,13 @@ function EditorialRadarSvg({
           points={points}
           fill="none"
           stroke={gridStroke}
-          strokeWidth={idx === 3 ? 1.1 : 0.8}
+          strokeWidth={idx === 3 ? 1.1 : 0.75}
         />
       ))}
 
       {angles.map((_, i) => {
         const [x, y] = pt(radius, i);
-        return <line key={i} x1={cx} y1={cy} x2={x} y2={y} stroke={gridStroke} strokeWidth={0.8} />;
+        return <line key={i} x1={cx} y1={cy} x2={x} y2={y} stroke={gridStroke} strokeWidth={0.75} />;
       })}
 
       {/* National median dashed reference */}
@@ -72,8 +121,8 @@ function EditorialRadarSvg({
         points={medianPoly}
         fill="none"
         stroke={medianStroke}
-        strokeDasharray="3.5 3"
-        strokeWidth={1.1}
+        strokeDasharray="3 3"
+        strokeWidth={0.95}
       />
 
       {/* Athlete polygon */}
@@ -89,22 +138,31 @@ function EditorialRadarSvg({
         const locked = lockedForFree && !FREE_VISIBLE_KEYS.has(d.key);
         const displayScore = locked ? 56 : d.score;
         const [vx, vy] = pt((radius * displayScore) / 100, i);
-        const [lx, ly] = pt(radius + 24, i);
+        const [lx, ly] = pt(radius + (compactLabels ? 24 : 26), i);
+        const topPct = Math.max(1, Math.round(100 - d.percentile));
+        const highlightTop = !locked && topPct <= 15;
         return (
           <g key={d.key}>
             <circle
               cx={vx}
               cy={vy}
               r={3.5}
-              fill={locked ? medianStroke : accentStroke}
-              stroke={darkPoster ? '#0B0C0E' : '#FFFFFF'}
-              strokeWidth={1.5}
+              fill={locked ? medianStroke : vertexFill}
+              stroke={vertexStroke}
+              strokeWidth={1.4}
             />
             <text x={lx} y={ly - 2} textAnchor="middle" fill={labelFill} fontSize="11.5" fontWeight="600">
               {d.shortLabel}
             </text>
-            <text x={lx} y={ly + 11} textAnchor="middle" fill={locked ? '#D94E1F' : subLabelFill} fontSize="9.5">
-              {locked ? 'PRO' : `Top ${Math.max(1, Math.round(100 - d.percentile))}%`}
+            <text
+              x={lx}
+              y={ly + 11}
+              textAnchor="middle"
+              fill={locked ? mutedSubFill : highlightTop ? subLabelFill : mutedSubFill}
+              fontSize="9.5"
+              fontWeight={highlightTop ? '600' : '400'}
+            >
+              {locked ? 'PRO' : `Top ${topPct}%`}
             </text>
           </g>
         );
@@ -124,6 +182,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
   const [loadingAi, setLoadingAi] = useState(false);
   const [posterFormat, setPosterFormat] = useState<'xhs' | 'wechat' | 'strava'>('xhs');
   const [posterTheme, setPosterTheme] = useState<'light' | 'dark'>('light');
+  const [quoteIdx, setQuoteIdx] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
   const posterRef = useRef<HTMLDivElement>(null);
 
@@ -168,7 +227,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
     try {
       const dataUrl = await toPng(posterRef.current, {
         pixelRatio: 2,
-        backgroundColor: posterTheme === 'dark' ? '#0B0C0E' : '#F6F6F3',
+        backgroundColor: posterTheme === 'dark' ? '#131417' : '#F8F7F3',
       });
       const a = document.createElement('a');
       a.href = dataUrl;
@@ -185,12 +244,17 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
   if (!report) return null;
 
   const isLocked = report.lockedForFree;
+  const overallGrade = scoreToGrade(report.overallScore);
+  const achievements = getCardAchievements(report, isLocked);
+  const activeQuoteIdx = quoteIdx ?? getDefaultQuoteIndex(report);
+  const activeQuote = CARD_QUOTES[activeQuoteIdx % CARD_QUOTES.length];
+  const isDarkPoster = posterTheme === 'dark';
   const posterAspectClass =
     posterFormat === 'xhs'
-      ? 'max-w-[340px] aspect-[3/4]'
+      ? 'max-w-[380px] min-h-[515px]'
       : posterFormat === 'wechat'
-        ? 'max-w-[360px] aspect-square'
-        : 'max-w-[520px] aspect-[16/9]';
+        ? 'max-w-[400px] min-h-[420px]'
+        : 'max-w-[580px] min-h-[340px]';
 
   return (
     <div className="space-y-6">
@@ -385,32 +449,42 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
         </div>
       </div>
 
-      {/* Shareable Card Studio */}
-      <section className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-4">
+      {/* Shareable Card Studio — Scheme 2 Swiss-Editorial RPG Stat Card (zero FTP/weight exposed) */}
+      <section className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-5">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div>
-            <h3 className="font-editorial text-lg font-semibold text-[#111214]">晒图卡片导出（小红书 / 微信 / Strava）</h3>
-            <p className="text-xs text-[#8C9099] mt-0.5">支持极简纸白与暗黑碳纤双版式，一键导出 2x 高清 PNG</p>
+            <h3 className="font-editorial text-lg font-semibold text-[#111214]">晒图成就卡导出（小红书 / 微信 / Strava）</h3>
+            <p className="text-xs text-[#8C9099] mt-0.5">
+              游戏属性面板风格，默认隐藏 FTP 与体重，仅展示综合战力、评级与成就标签
+            </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setQuoteIdx(((activeQuoteIdx + 1) % CARD_QUOTES.length))}
+              className="px-2.5 py-1.5 rounded-lg text-xs border bg-white border-[#E5E4DF] text-[#5E626B] hover:text-[#111214] hover:border-[#B8B6AE] transition-colors"
+              title="切换卡片底部金句"
+            >
+              换一句金句
+            </button>
             <div className="inline-flex rounded-lg border border-[#E5E4DF] p-0.5 bg-[#FAF9F6] text-xs">
               <button
                 type="button"
                 onClick={() => setPosterTheme('light')}
                 className={`px-2.5 py-1 rounded-md ${
-                  posterTheme === 'light' ? 'bg-white text-[#111214] font-medium shadow-xs' : 'text-[#8C9099]'
+                  !isDarkPoster ? 'bg-white text-[#111214] font-medium shadow-xs' : 'text-[#8C9099]'
                 }`}
               >
-                纸白版
+                纸白 RPG
               </button>
               <button
                 type="button"
                 onClick={() => setPosterTheme('dark')}
                 className={`px-2.5 py-1 rounded-md ${
-                  posterTheme === 'dark' ? 'bg-[#111214] text-white font-medium' : 'text-[#8C9099]'
+                  isDarkPoster ? 'bg-[#131417] text-white font-medium' : 'text-[#8C9099]'
                 }`}
               >
-                碳黑版
+                暗夜面板
               </button>
             </div>
             {(
@@ -444,62 +518,176 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
           </div>
         </div>
 
-        <div className="flex justify-center py-2">
+        <div className="flex justify-center py-3">
           <div
             ref={posterRef}
-            className={`w-full ${posterAspectClass} rounded-2xl border p-6 flex flex-col justify-between overflow-hidden ${
-              posterTheme === 'dark'
-                ? 'bg-[#0B0C0E] border-[#23262D] text-[#F3F4F6]'
-                : 'bg-[#F6F6F3] border-[#E5E4DF] text-[#111214]'
+            className={`relative w-full ${posterAspectClass} rounded-xl border p-6 flex flex-col justify-between overflow-hidden shadow-[0_12px_36px_rgba(17,18,20,0.08)] ${
+              isDarkPoster
+                ? 'bg-[#131417] border-[#2A2D33] text-[#F3F4F6]'
+                : 'bg-[#F8F7F3] border-[#DFDDD4] text-[#111214]'
             }`}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className={`text-[10px] uppercase tracking-[0.16em] font-semibold ${posterTheme === 'dark' ? 'text-[#C9F24D]' : 'text-[#D94E1F]'}`}>
-                  CYCLINGHUB
+            {/* Subtle Swiss precision corner registration ticks (+) */}
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-2.5 border ${
+                isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
+              }`}
+            >
+              <span className={`absolute -top-1.5 -left-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
+              <span className={`absolute -top-1.5 -right-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
+              <span className={`absolute -bottom-1.5 -left-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
+              <span className={`absolute -bottom-1.5 -right-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
+            </div>
+
+            {/* Header: RPG Rank Stamp + Overall Score + Archetype + National Percentile */}
+            <div className={`relative z-10 pb-3.5 border-b ${isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'}`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`px-2 py-0.5 text-[11px] font-bold tracking-wider uppercase rounded-xs num-tabular ${
+                      isDarkPoster ? 'bg-[#E85A2A] text-white' : 'bg-[#111214] text-white'
+                    }`}
+                  >
+                    RANK {isLocked ? '?' : overallGrade}
+                  </span>
+                  <span className="text-3xl font-bold leading-none num-tabular tracking-tight">
+                    {isLocked ? '--' : Math.round(report.overallScore)}
+                  </span>
                 </div>
-                <div className="font-editorial text-lg font-bold mt-0.5">
+                <div className={`text-xs num-tabular ${isDarkPoster ? 'text-[#9CA3AF]' : 'text-[#5E626B]'}`}>
+                  超越{province}{' '}
+                  <strong className={isDarkPoster ? 'text-white font-semibold' : 'text-[#111214] font-semibold'}>
+                    {isLocked ? 'XX%' : `${report.overallPercentile}%`}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <div className="font-editorial text-[15px] font-bold tracking-tight truncate">
                   {profile.nickname} · {isLocked ? '骑行潜力画像' : report.riderType}
                 </div>
+                <span className={`text-[10px] tracking-wider uppercase shrink-0 ${isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'}`}>
+                  {isLocked ? 'PREVIEW' : report.riderTypeEn}
+                </span>
               </div>
-              <div className="text-right">
-                <div className="text-[10px] opacity-60">超越{province}</div>
-                <div className="text-xl font-bold num-tabular leading-tight">
-                  {isLocked ? 'XX%' : `${report.overallPercentile}%`}
-                  <span className="text-[10px] font-normal opacity-70 ml-0.5">的人</span>
+            </div>
+
+            {/* Body: Center Hexagon Radar + 2x3 RPG Attribute Progress Bars */}
+            <div
+              className={`relative z-10 py-3 ${
+                posterFormat === 'strava' ? 'grid grid-cols-12 items-center gap-4' : 'space-y-3.5'
+              }`}
+            >
+              <div className={posterFormat === 'strava' ? 'col-span-5' : 'max-w-[238px] mx-auto'}>
+                <EditorialRadarSvg
+                  report={report}
+                  lockedForFree={isLocked}
+                  darkPoster={isDarkPoster}
+                  compactLabels
+                />
+              </div>
+
+              <div className={posterFormat === 'strava' ? 'col-span-7 space-y-3' : 'space-y-3'}>
+                {/* 2x3 RPG Segmented Attribute Bars (0-100 Score & Grade only — ZERO FTP/watts!) */}
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
+                  {report.dimensions.map((d) => {
+                    const dimLocked = isLocked && !FREE_VISIBLE_KEYS.has(d.key);
+                    const grade = scoreToGrade(d.score);
+                    const fillWidth = dimLocked ? 42 : Math.max(12, Math.min(100, Math.round(d.score)));
+                    const isTopTier = !dimLocked && (grade === 'S+' || grade === 'S');
+                    return (
+                      <div key={d.key} className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] gap-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-semibold truncate">{d.shortLabel}</span>
+                            <span
+                              className={`px-1 py-[1px] text-[9px] font-semibold leading-none rounded-xs border num-tabular ${
+                                dimLocked
+                                  ? isDarkPoster
+                                    ? 'border-[#323640] text-[#7C818C]'
+                                    : 'border-[#DCD9D0] text-[#9A978D]'
+                                  : isTopTier
+                                    ? isDarkPoster
+                                      ? 'border-[#E85A2A]/60 text-[#E85A2A] bg-[#E85A2A]/10'
+                                      : 'border-[#D94E1F]/40 text-[#D94E1F] bg-[#D94E1F]/5'
+                                    : isDarkPoster
+                                      ? 'border-[#323640] text-[#A0A5B1]'
+                                      : 'border-[#D4D1C7] text-[#5E626B]'
+                              }`}
+                            >
+                              {dimLocked ? 'PRO' : grade}
+                            </span>
+                          </div>
+                          <span className={`font-bold num-tabular ${dimLocked ? 'opacity-45' : ''}`}>
+                            {dimLocked ? '--' : Math.round(d.score)}
+                          </span>
+                        </div>
+                        <div
+                          className={`h-[3.5px] rounded-full overflow-hidden ${
+                            isDarkPoster ? 'bg-[#252830]' : 'bg-[#E6E4DC]'
+                          }`}
+                        >
+                          <div
+                            className={`h-full rounded-full ${
+                              dimLocked
+                                ? isDarkPoster
+                                  ? 'bg-[#3C404B]'
+                                  : 'bg-[#CCC9BE]'
+                                : isDarkPoster
+                                  ? 'bg-[#E85A2A]'
+                                  : 'bg-[#D94E1F]'
+                            }`}
+                            style={{ width: `${fillWidth}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Understated Achievement Pills */}
+                <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+                  {achievements.map((badge, idx) => (
+                    <div key={badge} className="inline-flex items-center gap-2">
+                      {idx > 0 && (
+                        <span className={isDarkPoster ? 'text-[#4B505C]' : 'text-[#C5C2B8]'}>·</span>
+                      )}
+                      <span
+                        className={`px-2.5 py-0.5 rounded-sm border text-[10px] font-medium ${
+                          isDarkPoster
+                            ? 'bg-[#1B1D22] border-[#2E323C] text-[#D1D5DB]'
+                            : 'bg-white/80 border-[#DCD9D0] text-[#3A3D45]'
+                        }`}
+                      >
+                        {badge}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
 
-            <div className={posterFormat === 'strava' ? 'grid grid-cols-2 items-center gap-3' : ''}>
-              <div className={posterFormat === 'strava' ? 'max-w-[195px] mx-auto' : 'max-w-[230px] mx-auto'}>
-                <EditorialRadarSvg report={report} lockedForFree={isLocked} darkPoster={posterTheme === 'dark'} />
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 text-center text-[10px] num-tabular">
-                {report.dimensions.map((d) => {
-                  const dimLocked = isLocked && !FREE_VISIBLE_KEYS.has(d.key);
-                  return (
-                    <div
-                      key={d.key}
-                      className={`p-2 rounded-lg border ${
-                        posterTheme === 'dark'
-                          ? 'bg-[#14161A] border-[#23262D]'
-                          : 'bg-white border-[#E5E4DF]'
-                      }`}
-                    >
-                      <div className="opacity-60">{d.shortLabel}</div>
-                      <div className="font-bold mt-0.5">{dimLocked ? 'PRO' : d.rawValue}</div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            {/* Emotional Quote + Clean Minimal Footer (Zero FTP/Weight!) */}
+            <div className="relative z-10 space-y-2.5 pt-2">
+              <p
+                className={`font-editorial text-center text-[13px] tracking-wide ${
+                  isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
+                }`}
+              >
+                {activeQuote}
+              </p>
 
-            <div className="flex items-center justify-between text-[10px] opacity-60 pt-2 border-t border-current/10 num-tabular">
-              <span>
-                FTP {profile.ftp}W · {(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg
-              </span>
-              <span>hub.cycline.top</span>
+              <div
+                className={`flex items-center justify-between text-[10px] pt-2 border-t num-tabular tracking-wider ${
+                  isDarkPoster
+                    ? 'border-[#252830] text-[#7C818C]'
+                    : 'border-[#E6E4DC] text-[#8C9099]'
+                }`}
+              >
+                <span>CYCLINGHUB · S2026</span>
+                <span>hub.cycline.top</span>
+              </div>
             </div>
           </div>
         </div>
