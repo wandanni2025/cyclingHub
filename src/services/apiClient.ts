@@ -82,6 +82,12 @@ export interface ClientAppState {
   activities: ActivityRecord[];
   activePlan: TrainingPlan | null;
   coachMemory?: CoachMemoryProfile;
+  syncStatus?: {
+    running: boolean;
+    providers: Array<'icu' | 'strava'>;
+    message: string;
+    updatedAt: string;
+  };
   orders: Array<{
     orderNo: string;
     sku: string;

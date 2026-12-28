@@ -72,6 +72,7 @@ import {
   exchangeStravaOAuthCode,
   executeRiduckWriteback,
   getIcuFtpSyncStatus,
+  getUserSyncStatus,
   loginWithIcuApiKey,
   loginWithLocalDevCredentials,
   processStravaWebhookActivity,
@@ -81,6 +82,7 @@ import {
   syncNutritionNoteToIcu,
   syncRealIcuActivities,
   syncRealStravaActivities,
+  triggerBackgroundSync,
 } from './services/overseasRelay.ts';
 import type {
   DailyNutritionDashboard,
@@ -179,6 +181,13 @@ async function readJsonBody<T = any>(req: http.IncomingMessage): Promise<T> {
 function getAuthUser(req: http.IncomingMessage): StoredUserAccount | null {
   const rawToken = readSessionTokenFromReq(req);
   return resolveSessionUser(rawToken);
+}
+
+function getClientStateWithSync(userId: string) {
+  return {
+    ...getSafeClientState(userId),
+    syncStatus: getUserSyncStatus(userId),
+  };
 }
 
 const cfg = getServerConfig();
@@ -417,7 +426,7 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           authenticated: true,
           user: getSafeAuthUser(targetUser),
-          state: getSafeClientState(targetUser.id),
+          state: getClientStateWithSync(targetUser.id),
           ...info,
         },
         allowOrigin,
@@ -442,7 +451,7 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           authenticated: true,
           user: getSafeAuthUser(targetUser),
-          state: getSafeClientState(targetUser.id),
+          state: getClientStateWithSync(targetUser.id),
           ...info,
         },
         allowOrigin,
@@ -462,7 +471,7 @@ const server = http.createServer(async (req, res) => {
           authenticated: true,
           isNewUser: info.isNewUser,
           user: getSafeAuthUser(info.user),
-          state: getSafeClientState(info.user.id),
+          state: getClientStateWithSync(info.user.id),
           sync: info.sync,
         },
         allowOrigin,
@@ -537,7 +546,7 @@ const server = http.createServer(async (req, res) => {
         {
           authenticated: true,
           user: getSafeAuthUser(user),
-          state: getSafeClientState(user.id),
+          state: getClientStateWithSync(user.id),
         },
         allowOrigin
       );
@@ -1353,8 +1362,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/icu/connect-key') {
       const { apiKey, athleteId } = await readJsonBody<{ apiKey?: string; athleteId?: string }>(req);
       const info = await connectIcuWithApiKey(uid, apiKey || '', athleteId);
-      const sync = await syncRealIcuActivities(uid, 365);
-      return sendJson(res, 200, { ok: true, ...info, sync }, allowOrigin);
+      triggerBackgroundSync(uid, 'icu', 365);
+      return sendJson(res, 200, { ok: true, ...info, sync: { background: true, fetched: 0, streamFetched: 0 } }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/sync/icu') {

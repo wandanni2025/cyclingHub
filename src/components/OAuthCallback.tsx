@@ -2,6 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import { useIntervalsOAuth } from '../hooks/useIntervalsOAuth';
 
 const processedOAuthCodes = new Set<string>();
+const OAUTH_RETURN_KEY = 'chub_oauth_return_to';
+
+function getReturnPath(fallback: string): string {
+  return (
+    sessionStorage.getItem(OAUTH_RETURN_KEY) ||
+    localStorage.getItem(OAUTH_RETURN_KEY) ||
+    fallback
+  );
+}
+
+function clearReturnPath() {
+  sessionStorage.removeItem(OAUTH_RETURN_KEY);
+  localStorage.removeItem(OAUTH_RETURN_KEY);
+}
 
 /**
  * Unified OAuth callback page for Intervals.icu (/oauth/callback) & Strava (/oauth/strava/callback).
@@ -11,7 +25,14 @@ export function OAuthCallback() {
   const { handleCallback, error: icuError } = useIntervalsOAuth();
   const [status, setStatus] = useState<'processing' | 'success' | 'error'>('processing');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [slowWait, setSlowWait] = useState(false);
   const hasProcessed = useRef(false);
+
+  useEffect(() => {
+    if (status !== 'processing') return;
+    const t = setTimeout(() => setSlowWait(true), 4500);
+    return () => clearTimeout(t);
+  }, [status]);
 
   useEffect(() => {
     if (hasProcessed.current) return;
@@ -30,21 +51,36 @@ export function OAuthCallback() {
     }
 
     if (isStrava) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
       fetch('/api/strava/oauth/token', {
         method: 'POST',
         credentials: 'include',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code }),
       })
         .then(async (resp) => {
-          const data = await resp.json();
-          if (!resp.ok) throw new Error(data.error || `Strava 授权失败 (${resp.status})`);
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            throw new Error(
+              data.error ||
+                (resp.status === 502 || resp.status === 504
+                  ? '服务端连接 Strava 暂时超时，请返回重新点击登录'
+                  : `Strava 授权失败 (${resp.status})`)
+            );
+          }
           setStatus('success');
         })
         .catch((err: any) => {
-          setErrorMsg(err.message || 'Strava 授权交换失败');
+          if (err?.name === 'AbortError') {
+            setErrorMsg('连接 Strava 超时（跨境网络偶发波动），请点击下方重试');
+          } else {
+            setErrorMsg(err?.message || 'Strava 授权交换失败');
+          }
           setStatus('error');
-        });
+        })
+        .finally(() => clearTimeout(timeoutId));
       return;
     }
 
@@ -61,11 +97,11 @@ export function OAuthCallback() {
 
   useEffect(() => {
     if (status !== 'success') return;
-    const returnTo = sessionStorage.getItem('chub_oauth_return_to') || '/connections';
-    sessionStorage.removeItem('chub_oauth_return_to');
+    const returnTo = getReturnPath('/');
+    clearReturnPath();
     const timer = setTimeout(() => {
       window.location.href = returnTo;
-    }, 900);
+    }, 250);
     return () => clearTimeout(timer);
   }, [status]);
 
@@ -79,8 +115,10 @@ export function OAuthCallback() {
             <div className="w-10 h-10 mx-auto rounded-full bg-[#111214] text-white flex items-center justify-center text-base">
               ✓
             </div>
-            <h1 className="text-lg font-semibold text-[#111214]">{providerLabel} 连接成功</h1>
-            <p className="text-xs text-[#5E626B]">Token 已安全加密存入服务端 TokenVault，即将返回连接中心…</p>
+            <h1 className="text-lg font-semibold text-[#111214]">{providerLabel} 登录成功</h1>
+            <p className="text-xs text-[#5E626B]">
+              授权已完成，近 1 年骑行与功率数据将在后台自动加速同步，马上进入…
+            </p>
           </>
         ) : status === 'error' ? (
           <>
@@ -88,12 +126,14 @@ export function OAuthCallback() {
               !
             </div>
             <h1 className="text-lg font-semibold text-[#111214]">{providerLabel} 连接失败</h1>
-            <p className="text-xs text-[#5E626B]">{errorMsg || icuError || '授权过程中出现错误'}</p>
+            <p className="text-xs text-[#5E626B] leading-relaxed">
+              {errorMsg || icuError || '授权过程中出现错误'}
+            </p>
             <button
               type="button"
               onClick={() => {
-                const returnTo = sessionStorage.getItem('chub_oauth_return_to') || '/';
-                sessionStorage.removeItem('chub_oauth_return_to');
+                const returnTo = getReturnPath('/');
+                clearReturnPath();
                 window.location.href = returnTo;
               }}
               className="mt-2 px-4 py-2 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg"
@@ -104,7 +144,25 @@ export function OAuthCallback() {
         ) : (
           <>
             <span className="inline-block w-7 h-7 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
-            <h1 className="text-base font-semibold text-[#111214]">正在安全连接 {providerLabel}…</h1>
+            <h1 className="text-base font-semibold text-[#111214]">正在验证 {providerLabel} 授权…</h1>
+            <p className="text-xs text-[#8C9099] leading-relaxed">
+              {slowWait
+                ? '正在等待海外接口响应，最多 20 秒自动超时；验证通过后将秒进主页并在后台同步历史骑行。'
+                : '验证身份通常仅需 2–4 秒，历史骑行数据会在进入后后台自动同步'}
+            </p>
+            {slowWait && (
+              <button
+                type="button"
+                onClick={() => {
+                  const returnTo = getReturnPath('/');
+                  clearReturnPath();
+                  window.location.href = returnTo;
+                }}
+                className="mt-2 px-3.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#5E626B]"
+              >
+                取消并返回主页
+              </button>
+            )}
           </>
         )}
       </div>

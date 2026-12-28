@@ -57,6 +57,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
     sessionStorage.setItem(ICU_STATE_KEY, state);
     localStorage.setItem(ICU_STATE_KEY, state);
     sessionStorage.setItem(OAUTH_RETURN_KEY, '/');
+    localStorage.setItem(OAUTH_RETURN_KEY, '/');
 
     const redirectUri = `${window.location.origin}/oauth/callback`;
     const params = new URLSearchParams({
@@ -76,6 +77,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       return;
     }
     sessionStorage.setItem(OAUTH_RETURN_KEY, '/');
+    localStorage.setItem(OAUTH_RETURN_KEY, '/');
     const redirectUri = `${window.location.origin}/oauth/strava/callback`;
     const params = new URLSearchParams({
       client_id: stravaClientId,
@@ -92,7 +94,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
     if (!icuApiKey.trim()) return;
     setError(null);
     setBusy(true);
-    setBusyLabel('正在验证 Intervals.icu 并同步近 1 年骑行…');
+    setBusyLabel('正在验证 Intervals.icu 身份…');
     try {
       const res = await apiClient.loginWithIcuKey(icuApiKey.trim(), icuAthleteId.trim() || undefined);
       setIcuApiKey('');

@@ -48,6 +48,12 @@ export function useIntervalsOAuth() {
   }, []);
 
   useEffect(() => {
+    if (
+      window.location.pathname === '/oauth/callback' ||
+      window.location.pathname === '/oauth/strava/callback'
+    ) {
+      return;
+    }
     syncFromStorage();
     const focusHandler = () => syncFromStorage();
     window.addEventListener('focus', focusHandler);
@@ -76,7 +82,9 @@ export function useIntervalsOAuth() {
     const state = crypto.randomUUID();
     sessionStorage.setItem(OAUTH_STATE_KEY, state);
     localStorage.setItem(OAUTH_STATE_KEY, state);
-    sessionStorage.setItem('chub_oauth_return_to', window.location.pathname || '/');
+    const returnPath = window.location.pathname || '/';
+    sessionStorage.setItem('chub_oauth_return_to', returnPath);
+    localStorage.setItem('chub_oauth_return_to', returnPath);
 
     const params = new URLSearchParams({
       client_id: clientId,
@@ -98,15 +106,25 @@ export function useIntervalsOAuth() {
     setConnecting(true);
     setError(null);
     const redirectUri = `${window.location.origin}/oauth/callback`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
     try {
       const resp = await fetch('/api/icu/oauth/token', {
         method: 'POST',
         credentials: 'include',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code, redirect_uri: redirectUri }),
       });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || `Token 交换失败 (${resp.status})`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(
+          data.error ||
+            (resp.status === 502 || resp.status === 504
+              ? '服务端连接 Intervals.icu 暂时超时，请返回重新点击登录'
+              : `Token 交换失败 (${resp.status})`)
+        );
+      }
 
       sessionStorage.removeItem(OAUTH_STATE_KEY);
       localStorage.removeItem(OAUTH_STATE_KEY);
@@ -119,9 +137,15 @@ export function useIntervalsOAuth() {
       setConnecting(false);
       return true;
     } catch (err: any) {
-      setError(err.message || 'Intervals.icu 连接失败');
+      setError(
+        err?.name === 'AbortError'
+          ? '连接 Intervals.icu 超时（跨境网络偶发波动），请返回重试'
+          : err?.message || 'Intervals.icu 连接失败'
+      );
       setConnecting(false);
       return false;
+    } finally {
+      clearTimeout(timeoutId);
     }
   }, []);
 

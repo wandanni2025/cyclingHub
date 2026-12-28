@@ -36,11 +36,93 @@ const STRAVA_BASE = 'https://www.strava.com/api/v3';
 const stravaRefreshLocks = new Map<string, Promise<string>>();
 const stravaWebhookInFlight = new Set<string>();
 
-async function relayFetch(url: string, init: RequestInit): Promise<Response> {
+export interface UserSyncStatus {
+  running: boolean;
+  providers: Array<'icu' | 'strava'>;
+  message: string;
+  updatedAt: string;
+}
+
+const activeSyncProviders = new Map<string, Set<'icu' | 'strava'>>();
+const syncStatusMessages = new Map<string, { message: string; updatedAt: string }>();
+
+function markSyncState(userId: string, provider: 'icu' | 'strava', running: boolean, message: string) {
+  let set = activeSyncProviders.get(userId);
+  if (!set) {
+    set = new Set();
+    activeSyncProviders.set(userId, set);
+  }
+  if (running) set.add(provider);
+  else set.delete(provider);
+  syncStatusMessages.set(userId, { message, updatedAt: new Date().toISOString() });
+}
+
+export function getUserSyncStatus(userId: string): UserSyncStatus {
+  const set = activeSyncProviders.get(userId);
+  const providers = set ? Array.from(set) : [];
+  const meta = syncStatusMessages.get(userId);
+  return {
+    running: providers.length > 0,
+    providers,
+    message:
+      providers.length > 0
+        ? meta?.message || '正在后台加速同步近 1 年骑行与 1Hz 功率流…'
+        : '',
+    updatedAt: meta?.updatedAt || '',
+  };
+}
+
+export function triggerBackgroundSync(userId: string, provider: 'icu' | 'strava', days = 365) {
+  const existing = activeSyncProviders.get(userId);
+  if (existing?.has(provider)) return;
+  markSyncState(
+    userId,
+    provider,
+    true,
+    provider === 'icu'
+      ? '正在后台同步 Intervals.icu 近 1 年骑行与功率流…'
+      : '正在后台同步 Strava 近 1 年骑行与功率流…'
+  );
+  const job =
+    provider === 'icu'
+      ? syncRealIcuActivities(userId, days)
+      : syncRealStravaActivities(userId, days);
+  void job
+    .catch(() => {})
+    .finally(() => {
+      markSyncState(userId, provider, false, '同步完成');
+    });
+}
+
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIdx = 0;
+  const slots = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: slots }, async () => {
+      while (nextIdx < items.length) {
+        const cur = nextIdx++;
+        try {
+          await worker(items[cur]);
+        } catch {
+          // isolate single-item errors
+        }
+      }
+    })
+  );
+}
+
+async function relayFetch(url: string, init: RequestInit, timeoutMs = 12000): Promise<Response> {
   const cfg = getServerConfig();
+  const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
   if (cfg.overseasRelayUrl) {
     return fetch(`${cfg.overseasRelayUrl}/proxy`, {
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
         'X-Relay-Secret': cfg.overseasRelaySecret,
@@ -53,7 +135,7 @@ async function relayFetch(url: string, init: RequestInit): Promise<Response> {
       }),
     });
   }
-  return fetch(url, init);
+  return fetch(url, { ...init, signal });
 }
 
 // ── Intervals.icu OAuth & Sync ────────────────────────────
@@ -78,11 +160,15 @@ export async function exchangeIcuOAuthCode(
   }
   const form = new URLSearchParams(params);
 
-  const resp = await relayFetch('https://intervals.icu/api/oauth/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: form.toString(),
-  });
+  const resp = await relayFetch(
+    'https://intervals.icu/api/oauth/token',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    },
+    15000
+  );
 
   if (!resp.ok) {
     const msg = await resp.text();
@@ -100,9 +186,11 @@ export async function exchangeIcuOAuthCode(
   let fetchedSex: 'M' | 'F' | undefined;
   let fetchedEmail: string | undefined = typeof data.athlete?.email === 'string' ? data.athlete.email : undefined;
   try {
-    const pResp = await relayFetch(`${ICU_BASE}/athlete/${athleteId}`, {
-      headers: { Authorization: `Bearer ${data.access_token}` },
-    });
+    const pResp = await relayFetch(
+      `${ICU_BASE}/athlete/${athleteId}`,
+      { headers: { Authorization: `Bearer ${data.access_token}` } },
+      4500
+    );
     if (pResp.ok) {
       const profile: any = await pResp.json();
       if (typeof profile.email === 'string' && profile.email.includes('@')) {
@@ -151,15 +239,10 @@ export async function exchangeIcuOAuthCode(
   }
   saveUserState(userId, st);
 
-  // Pull initial 365-day (1 year) rides automatically on login/connect
-  let sync: any = null;
-  try {
-    sync = await syncRealIcuActivities(userId, 365);
-  } catch {
-    // non-fatal; user can retry sync anytime
-  }
+  // Return immediately (<2s login!) and run 365-day + concurrent 1Hz stream sync in background
+  triggerBackgroundSync(userId, 'icu', 365);
 
-  return { userId, isNewUser, athleteId, athleteName, ftp: fetchedFtp, sync };
+  return { userId, isNewUser, athleteId, athleteName, ftp: fetchedFtp, sync: { background: true } };
 }
 
 /**
@@ -213,8 +296,8 @@ export async function loginWithIcuApiKey(apiKey: string, athleteIdInput?: string
   if (gender) st.profile.gender = gender;
   saveUserState(user.id, st);
 
-  const sync = await syncRealIcuActivities(user.id, 365);
-  return { user: findUserById(user.id)!, isNewUser, athleteId: resolvedId, athleteName, sync };
+  triggerBackgroundSync(user.id, 'icu', 365);
+  return { user: findUserById(user.id)!, isNewUser, athleteId: resolvedId, athleteName, sync: { background: true } };
 }
 
 /**
@@ -457,431 +540,504 @@ function selectPriorityStreamIds<T>(
 }
 
 export async function syncRealIcuActivities(userId: string, days = 365) {
-  const { headers, athleteId } = getIcuAuthContext(userId);
-  const nowChinaMs = Date.now() + 8 * 3600_000;
-  const newest = new Date(nowChinaMs).toISOString().slice(0, 10);
-  const oldest = new Date(nowChinaMs - days * 86400000).toISOString().slice(0, 10);
-
-  const st = getUserState(userId);
+  markSyncState(userId, 'icu', true, '正在拉取 Intervals.icu 近 1 年骑行清单…');
   try {
-    const wResp = await relayFetch(
-      `${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)}&newest=${newest}`,
-      { headers }
-    );
-    if (wResp.ok) {
-      const wList: any[] = await wResp.json();
-      const latestW = [...wList].reverse().find((x) => Number(x.weight) > 35);
-      if (latestW) {
-        st.profile.weightKg = Math.round(Number(latestW.weight) * 10) / 10;
-        saveUserState(userId, st);
-      }
-    }
-  } catch {
-    // non-fatal
-  }
+    const { headers, athleteId } = getIcuAuthContext(userId);
+    const nowChinaMs = Date.now() + 8 * 3600_000;
+    const newest = new Date(nowChinaMs).toISOString().slice(0, 10);
+    const oldest = new Date(nowChinaMs - days * 86400000).toISOString().slice(0, 10);
+    const wellnessOldest = new Date(nowChinaMs - 30 * 86400000).toISOString().slice(0, 10);
 
-  const resp = await relayFetch(
-    `${ICU_BASE}/athlete/${athleteId}/activities?oldest=${oldest}&newest=${newest}`,
-    { headers }
-  );
-  if (!resp.ok) {
-    throw new Error(`拉取 Intervals.icu 活动列表失败 (${resp.status})`);
-  }
-  const rawList: any[] = await resp.json();
-  const safeFtp = getUserState(userId).profile.ftp || 200;
+    // Fetch wellness + 365-day activities list IN PARALLEL (saves 1 full overseas RTT!)
+    const [wResult, resp] = await Promise.all([
+      relayFetch(`${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${wellnessOldest}&newest=${newest}`, { headers }, 8000).catch(() => null),
+      relayFetch(`${ICU_BASE}/athlete/${athleteId}/activities?oldest=${oldest}&newest=${newest}`, { headers }, 18000),
+    ]);
 
-  const eligible = rawList
-    .filter((a) => {
-      const t = String(a.type || '');
-      const isBike = t === 'Ride' || t === 'VirtualRide' || t === 'GravelRide' || t === 'MountainBikeRide';
-      const isStub = Boolean(a._note) || (!a.moving_time && !a.distance);
-      return isBike && !isStub;
-    })
-    .sort((a, b) => String(b.start_date_local || '').localeCompare(String(a.start_date_local || '')));
-
-  const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
-  const synced: ActivityRecord[] = [];
-  let streamFetched = 0;
-  const skippedStravaStubs = rawList.filter((a) => String(a.source || '').toUpperCase() === 'STRAVA' && !a.moving_time).length;
-
-  const yearRides = eligible.slice(0, 450);
-  const priorityStreamIds = selectPriorityStreamIds(yearRides, {
-    getId: (a) => `icu_${a.id}`,
-    getDateYmd: (a) => String(a.start_date_local || '').slice(0, 10),
-    hasPower: (a) => Number(a.icu_average_watts || a.average_watts || 0) > 20,
-    alreadyCached: (id) => {
-      const p = existingById.get(id);
-      return Boolean(p && Object.keys(p.cpWindows || {}).length >= 4 && p.streamPreview?.length);
-    },
-    getPeakWatts: (a) => Number(a.max_watts || a.icu_pm_p_max || a.icu_weighted_avg_watts || 0),
-    getNpWatts: (a) => Number(a.icu_weighted_avg_watts || a.weighted_average_watts || a.icu_average_watts || 0),
-    getElevationM: (a) => Number(a.total_elevation_gain || 0),
-    getMovingSec: (a) => Number(a.moving_time || 0),
-    maxToFetch: 28,
-  });
-
-  for (const a of yearRides) {
-    const { origin, isStrava } = mapIcuOrigin(a.source);
-    const actId = `icu_${a.id}`;
-    const prev = existingById.get(actId);
-    const dateYmd = String(a.start_date_local || '').slice(0, 10) || newest;
-    const movingSec = Math.round(Number(a.moving_time || 0));
-    const distanceKm = Math.round((Number(a.distance || 0) / 1000) * 10) / 10;
-    const elevationM = Math.round(Number(a.total_elevation_gain || 0));
-    let avgWatts = Math.round(Number(a.icu_average_watts || a.average_watts || 0));
-    let npWatts = Math.round(Number(a.icu_weighted_avg_watts || a.weighted_average_watts || avgWatts));
-    let workKj = Math.round(Number(a.icu_joules || 0) / 1000) || Math.round((avgWatts * movingSec) / 1000);
-    let decouplingPct: number | null =
-      a.decoupling !== null && a.decoupling !== undefined && Number.isFinite(Number(a.decoupling))
-        ? Math.round(Number(a.decoupling) * 10) / 10
-        : prev?.decouplingPct ?? null;
-
-    let cpWindows: ActivityRecord['cpWindows'] = prev?.cpWindows || {};
-    let workBlocks: ActivityRecord['workBlocks'] = prev?.workBlocks || [];
-    let streamPreview: ActivityRecord['streamPreview'] = prev?.streamPreview;
-    let zoneSeconds: ActivityRecord['zoneSeconds'] = prev?.zoneSeconds;
-    let stimulusClass: ActivityRecord['stimulusClass'] = prev?.stimulusClass || 'endurance';
-    let countsAsQuality = prev?.countsAsQuality || false;
-
-    if (priorityStreamIds.has(actId)) {
+    const st = getUserState(userId);
+    if (wResult?.ok) {
       try {
-        const sResp = await relayFetch(
-          `${ICU_BASE}/activity/${a.id}/streams.json?types=time,watts,heartrate,cadence,altitude,grade_smooth`,
-          { headers }
-        );
-        if (sResp.ok) {
-          const sRaw: any = await sResp.json();
-          const byType: Record<string, any[]> = {};
-          if (Array.isArray(sRaw)) {
-            for (const item of sRaw) {
-              if (item?.type && Array.isArray(item.data)) byType[item.type] = item.data;
-            }
-          } else if (sRaw && typeof sRaw === 'object') {
-            for (const [k, v] of Object.entries(sRaw)) {
-              if (Array.isArray(v)) byType[k] = v;
-              else if (v && Array.isArray((v as any).data)) byType[k] = (v as any).data;
-            }
-          }
-          if (byType.time?.length >= 30 && byType.watts?.length === byType.time.length) {
-            streamFetched++;
-            cpWindows = computeCpCurve([
-              { id: actId, date: dateYmd, name: String(a.name || '骑行'), time: byType.time, watts: byType.watts },
-            ]);
-            const streamPayload = {
-              time: byType.time,
-              watts: byType.watts,
-              heartrate: byType.heartrate,
-              cadence: byType.cadence,
-              altitude: byType.altitude,
-              grade_smooth: byType.grade_smooth,
-            };
-            const ob = analyzeOutdoorWorkBlocks(streamPayload, { ftp: safeFtp });
-            const extra = buildStreamSummary(streamPayload, safeFtp);
-            avgWatts = Math.round(ob.avgWatts);
-            npWatts = Math.round(ob.npWatts);
-            workKj = ob.workKj;
-            if (ob.decouplingPct !== null) decouplingPct = ob.decouplingPct;
-            workBlocks = ob.workBlocks;
-            streamPreview = extra.streamPreview;
-            zoneSeconds = extra.zoneSeconds;
-            stimulusClass = ob.stimulusClass;
-            countsAsQuality = ob.countsAsQuality;
-          }
+        const wList: any[] = await wResult.json();
+        const latestW = [...wList].reverse().find((x) => Number(x.weight) > 35);
+        if (latestW) {
+          st.profile.weightKg = Math.round(Number(latestW.weight) * 10) / 10;
+          saveUserState(userId, st);
         }
       } catch {
         // non-fatal
       }
     }
 
-    const rawIf = Number(a.icu_intensity || 0);
-    const intensityFactor =
-      rawIf > 2
-        ? Math.round(rawIf) / 100
-        : rawIf > 0
-          ? Math.round(rawIf * 100) / 100
-          : safeFtp > 0 && npWatts > 0
-            ? Math.round((npWatts / safeFtp) * 100) / 100
-            : 0.65;
-    const tss = Math.round(
-      Number(a.icu_training_load || 0) ||
-        (npWatts > 0 ? ((movingSec * npWatts * intensityFactor) / (safeFtp * 3600)) * 100 : 0)
-    );
+    if (!resp.ok) {
+      throw new Error(`拉取 Intervals.icu 活动列表失败 (${resp.status})`);
+    }
+    const rawList: any[] = await resp.json();
+    const safeFtp = getUserState(userId).profile.ftp || 200;
 
-    if (workBlocks.length === 0) {
-      if (intensityFactor < 0.62) stimulusClass = 'recovery';
-      else if (intensityFactor >= 0.85) {
-        stimulusClass = 'tempo_threshold';
-        countsAsQuality = true;
+    const eligible = rawList
+      .filter((a) => {
+        const t = String(a.type || '');
+        const isBike = t === 'Ride' || t === 'VirtualRide' || t === 'GravelRide' || t === 'MountainBikeRide';
+        const isStub = Boolean(a._note) || (!a.moving_time && !a.distance);
+        return isBike && !isStub;
+      })
+      .sort((a, b) => String(b.start_date_local || '').localeCompare(String(a.start_date_local || '')));
+
+    const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
+    const skippedStravaStubs = rawList.filter((a) => String(a.source || '').toUpperCase() === 'STRAVA' && !a.moving_time).length;
+    const yearRides = eligible.slice(0, 450);
+
+    const buildRecord = (a: any, streamUpdate?: {
+      avgWatts: number;
+      npWatts: number;
+      workKj: number;
+      decouplingPct: number | null;
+      cpWindows: ActivityRecord['cpWindows'];
+      workBlocks: ActivityRecord['workBlocks'];
+      streamPreview: ActivityRecord['streamPreview'];
+      zoneSeconds: ActivityRecord['zoneSeconds'];
+      stimulusClass: ActivityRecord['stimulusClass'];
+      countsAsQuality: boolean;
+    }): ActivityRecord => {
+      const { origin, isStrava } = mapIcuOrigin(a.source);
+      const actId = `icu_${a.id}`;
+      const prev = existingById.get(actId);
+      const dateYmd = String(a.start_date_local || '').slice(0, 10) || newest;
+      const movingSec = Math.round(Number(a.moving_time || 0));
+      const distanceKm = Math.round((Number(a.distance || 0) / 1000) * 10) / 10;
+      const elevationM = Math.round(Number(a.total_elevation_gain || 0));
+      let avgWatts = streamUpdate ? streamUpdate.avgWatts : Math.round(Number(a.icu_average_watts || a.average_watts || 0));
+      let npWatts = streamUpdate ? streamUpdate.npWatts : Math.round(Number(a.icu_weighted_avg_watts || a.weighted_average_watts || avgWatts));
+      let workKj = streamUpdate ? streamUpdate.workKj : (Math.round(Number(a.icu_joules || 0) / 1000) || Math.round((avgWatts * movingSec) / 1000));
+      const rawDec =
+        a.decoupling !== null && a.decoupling !== undefined && Number.isFinite(Number(a.decoupling))
+          ? Math.round(Number(a.decoupling) * 10) / 10
+          : prev?.decouplingPct ?? null;
+      const decouplingPct = streamUpdate && streamUpdate.decouplingPct !== null ? streamUpdate.decouplingPct : rawDec;
+      const cpWindows = streamUpdate ? streamUpdate.cpWindows : (prev?.cpWindows || {});
+      const workBlocks = streamUpdate ? streamUpdate.workBlocks : (prev?.workBlocks || []);
+      const streamPreview = streamUpdate ? streamUpdate.streamPreview : prev?.streamPreview;
+      const zoneSeconds = streamUpdate ? streamUpdate.zoneSeconds : prev?.zoneSeconds;
+      let stimulusClass: ActivityRecord['stimulusClass'] = streamUpdate ? streamUpdate.stimulusClass : (prev?.stimulusClass || 'endurance');
+      let countsAsQuality = streamUpdate ? streamUpdate.countsAsQuality : (prev?.countsAsQuality || false);
+
+      const rawIf = Number(a.icu_intensity || 0);
+      const intensityFactor =
+        rawIf > 2
+          ? Math.round(rawIf) / 100
+          : rawIf > 0
+            ? Math.round(rawIf * 100) / 100
+            : safeFtp > 0 && npWatts > 0
+              ? Math.round((npWatts / safeFtp) * 100) / 100
+              : 0.65;
+      const tss = Math.round(
+        Number(a.icu_training_load || 0) ||
+          (npWatts > 0 ? ((movingSec * npWatts * intensityFactor) / (safeFtp * 3600)) * 100 : 0)
+      );
+      if (workBlocks.length === 0) {
+        if (intensityFactor < 0.62) stimulusClass = 'recovery';
+        else if (intensityFactor >= 0.85) {
+          stimulusClass = 'tempo_threshold';
+          countsAsQuality = true;
+        }
       }
+      return {
+        id: actId,
+        name: String(a.name || `骑行 (${dateYmd})`),
+        date: dateYmd,
+        sportType: String(a.type) === 'VirtualRide' ? 'VirtualRide' : 'Ride',
+        originProvider: origin,
+        isStravaDerived: isStrava,
+        stravaActivityId: a.strava_id ? String(a.strava_id) : undefined,
+        movingSec,
+        distanceKm,
+        elevationM,
+        avgWatts,
+        npWatts,
+        intensityFactor,
+        tss,
+        workKj,
+        avgHr: a.average_heartrate ? Math.round(Number(a.average_heartrate)) : null,
+        decouplingPct,
+        cpWindows,
+        workBlocks,
+        streamPreview,
+        zoneSeconds,
+        stimulusClass,
+        countsAsQuality,
+        writebackStatus: prev?.writebackStatus || 'idle',
+        writebackHash: prev?.writebackHash,
+      };
+    };
+
+    // Phase 1: Immediately save all 365d activity summaries so Dashboard populates in ~2s!
+    const baseRecords = yearRides.map((a) => buildRecord(a));
+    upsertRealActivities(userId, baseRecords);
+
+    // Phase 2: Concurrently fetch 1Hz streams (concurrency = 6, ~4-5s instead of 53s!)
+    const priorityStreamIds = selectPriorityStreamIds(yearRides, {
+      getId: (a) => `icu_${a.id}`,
+      getDateYmd: (a) => String(a.start_date_local || '').slice(0, 10),
+      hasPower: (a) => Number(a.icu_average_watts || a.average_watts || 0) > 20,
+      alreadyCached: (id) => {
+        const p = existingById.get(id);
+        return Boolean(p && Object.keys(p.cpWindows || {}).length >= 4 && p.streamPreview?.length);
+      },
+      getPeakWatts: (a) => Number(a.max_watts || a.icu_pm_p_max || a.icu_weighted_avg_watts || 0),
+      getNpWatts: (a) => Number(a.icu_weighted_avg_watts || a.weighted_average_watts || a.icu_average_watts || 0),
+      getElevationM: (a) => Number(a.total_elevation_gain || 0),
+      getMovingSec: (a) => Number(a.moving_time || 0),
+      maxToFetch: 28,
+    });
+
+    const toStream = yearRides.filter((a) => priorityStreamIds.has(`icu_${a.id}`));
+    const enrichedRecords: ActivityRecord[] = [];
+    if (toStream.length > 0) {
+      markSyncState(userId, 'icu', true, `已拉取 ${yearRides.length} 场活动，正在并发解析 ${toStream.length} 场 1Hz 峰值功率流…`);
+      await runWithConcurrency(toStream, 6, async (a) => {
+        const actId = `icu_${a.id}`;
+        const dateYmd = String(a.start_date_local || '').slice(0, 10) || newest;
+        const sResp = await relayFetch(
+          `${ICU_BASE}/activity/${a.id}/streams.json?types=time,watts,heartrate,cadence,altitude,grade_smooth`,
+          { headers },
+          10000
+        );
+        if (!sResp.ok) return;
+        const sRaw: any = await sResp.json();
+        const byType: Record<string, any[]> = {};
+        if (Array.isArray(sRaw)) {
+          for (const item of sRaw) {
+            if (item?.type && Array.isArray(item.data)) byType[item.type] = item.data;
+          }
+        } else if (sRaw && typeof sRaw === 'object') {
+          for (const [k, v] of Object.entries(sRaw)) {
+            if (Array.isArray(v)) byType[k] = v;
+            else if (v && Array.isArray((v as any).data)) byType[k] = (v as any).data;
+          }
+        }
+        if (byType.time?.length >= 30 && byType.watts?.length === byType.time.length) {
+          const cpWindows = computeCpCurve([
+            { id: actId, date: dateYmd, name: String(a.name || '骑行'), time: byType.time, watts: byType.watts },
+          ]);
+          const streamPayload = {
+            time: byType.time,
+            watts: byType.watts,
+            heartrate: byType.heartrate,
+            cadence: byType.cadence,
+            altitude: byType.altitude,
+            grade_smooth: byType.grade_smooth,
+          };
+          const ob = analyzeOutdoorWorkBlocks(streamPayload, { ftp: safeFtp });
+          const extra = buildStreamSummary(streamPayload, safeFtp);
+          enrichedRecords.push(
+            buildRecord(a, {
+              avgWatts: Math.round(ob.avgWatts),
+              npWatts: Math.round(ob.npWatts),
+              workKj: ob.workKj,
+              decouplingPct: ob.decouplingPct,
+              cpWindows,
+              workBlocks: ob.workBlocks,
+              streamPreview: extra.streamPreview,
+              zoneSeconds: extra.zoneSeconds,
+              stimulusClass: ob.stimulusClass,
+              countsAsQuality: ob.countsAsQuality,
+            })
+          );
+        }
+      });
     }
 
-    synced.push({
-      id: actId,
-      name: String(a.name || `骑行 (${dateYmd})`),
-      date: dateYmd,
-      sportType: String(a.type) === 'VirtualRide' ? 'VirtualRide' : 'Ride',
-      originProvider: origin,
-      isStravaDerived: isStrava,
-      stravaActivityId: a.strava_id ? String(a.strava_id) : undefined,
-      movingSec,
-      distanceKm,
-      elevationM,
-      avgWatts,
-      npWatts,
-      intensityFactor,
-      tss,
-      workKj,
-      avgHr: a.average_heartrate ? Math.round(Number(a.average_heartrate)) : null,
-      decouplingPct,
-      cpWindows,
-      workBlocks,
-      streamPreview,
-      zoneSeconds,
-      stimulusClass,
-      countsAsQuality,
-      writebackStatus: prev?.writebackStatus || 'idle',
-      writebackHash: prev?.writebackHash,
-    });
+    const mergeStats =
+      enrichedRecords.length > 0
+        ? upsertRealActivities(userId, enrichedRecords)
+        : { added: 0, updated: 0, totalReal: getUserState(userId).activities.length };
+    const freshSt = getUserState(userId);
+    freshSt.connections.icu.lastSyncAt = new Date().toISOString();
+    saveUserState(userId, freshSt);
+    refreshEmpiricalBenchmarkForUser(userId);
+
+    return {
+      provider: 'icu' as const,
+      fetched: yearRides.length,
+      streamFetched: enrichedRecords.length,
+      skippedStravaStubs,
+      ...mergeStats,
+    };
+  } finally {
+    markSyncState(userId, 'icu', false, '同步完成');
   }
-
-  const mergeStats = upsertRealActivities(userId, synced);
-  const freshSt = getUserState(userId);
-  freshSt.connections.icu.lastSyncAt = new Date().toISOString();
-  saveUserState(userId, freshSt);
-  refreshEmpiricalBenchmarkForUser(userId);
-
-  return {
-    provider: 'icu' as const,
-    fetched: synced.length,
-    streamFetched,
-    skippedStravaStubs,
-    ...mergeStats,
-  };
 }
 
 export async function syncRealStravaActivities(userId: string, days = 365) {
   if (isStravaRateThrottled(userId)) {
     throw new Error('Strava API 15 分钟或日配额已达 80% 安全线，请稍后再试');
   }
-  const token = await getValidStravaAccessToken(userId);
-  const st = getUserState(userId);
-
-  // Sync athlete profile (name, weight, ftp, sex) — requires profile:read_all for weight & ftp
+  markSyncState(userId, 'strava', true, '正在拉取 Strava 近 1 年骑行清单…');
   try {
-    const pResp = await relayFetch(`${STRAVA_BASE}/athlete`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    updateStravaRateHeaders(userId, pResp);
-    if (pResp.ok) {
-      const ath: any = await pResp.json();
-      const fullName = [ath.firstname, ath.lastname].filter(Boolean).join(' ').trim();
-      if (fullName) {
-        st.connections.strava.athleteName = fullName;
-        if (st.profile.nickname === '骑行者' || st.profile.nickname.startsWith('骑友')) {
-          st.profile.nickname = fullName;
-        }
-      }
-      if (ath.id) st.connections.strava.athleteId = String(ath.id);
-      if (Number(ath.weight) >= 35 && Number(ath.weight) <= 150) {
-        st.profile.weightKg = Math.round(Number(ath.weight) * 10) / 10;
-      }
-      if (Number(ath.ftp) >= 80 && Number(ath.ftp) <= 600) {
-        st.profile.ftp = Math.round(Number(ath.ftp));
-      } else {
-        // Fallback: probe Strava /athlete/zones power zones (Z4 upper bound = FTP)
+    const token = await getValidStravaAccessToken(userId);
+    const st = getUserState(userId);
+    const cutoffYmd = new Date(Date.now() + 8 * 3600_000 - days * 86400000).toISOString().slice(0, 10);
+
+    // Run athlete profile + page 1 activities IN PARALLEL (saves 1 overseas RTT!)
+    const [pResp, page1Resp] = await Promise.all([
+      relayFetch(`${STRAVA_BASE}/athlete`, { headers: { Authorization: `Bearer ${token}` } }, 8000).catch(() => null),
+      relayFetch(`${STRAVA_BASE}/athlete/activities?per_page=100&page=1`, { headers: { Authorization: `Bearer ${token}` } }, 12000),
+    ]);
+
+    if (pResp) {
+      updateStravaRateHeaders(userId, pResp);
+      if (pResp.ok) {
         try {
-          const zResp = await relayFetch(`${STRAVA_BASE}/athlete/zones`, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          updateStravaRateHeaders(userId, zResp);
-          if (zResp.ok) {
-            const zData: any = await zResp.json();
-            const pZones = zData?.power?.zones;
-            const z4Max = Array.isArray(pZones) && pZones.length >= 4 ? Number(pZones[3]?.max) : 0;
-            if (z4Max >= 80 && z4Max <= 600) {
-              st.profile.ftp = Math.round(z4Max);
+          const ath: any = await pResp.json();
+          const fullName = [ath.firstname, ath.lastname].filter(Boolean).join(' ').trim();
+          if (fullName) {
+            st.connections.strava.athleteName = fullName;
+            if (st.profile.nickname === '骑行者' || st.profile.nickname.startsWith('骑友')) {
+              st.profile.nickname = fullName;
             }
           }
+          if (ath.id) st.connections.strava.athleteId = String(ath.id);
+          if (Number(ath.weight) >= 35 && Number(ath.weight) <= 150) {
+            st.profile.weightKg = Math.round(Number(ath.weight) * 10) / 10;
+          }
+          if (Number(ath.ftp) >= 80 && Number(ath.ftp) <= 600) {
+            st.profile.ftp = Math.round(Number(ath.ftp));
+          } else if (st.profile.ftp === 200) {
+            try {
+              const zResp = await relayFetch(`${STRAVA_BASE}/athlete/zones`, { headers: { Authorization: `Bearer ${token}` } }, 6000);
+              updateStravaRateHeaders(userId, zResp);
+              if (zResp.ok) {
+                const zData: any = await zResp.json();
+                const pZones = zData?.power?.zones;
+                const z4Max = Array.isArray(pZones) && pZones.length >= 4 ? Number(pZones[3]?.max) : 0;
+                if (z4Max >= 80 && z4Max <= 600) st.profile.ftp = Math.round(z4Max);
+              }
+            } catch {
+              // non-fatal
+            }
+          }
+          if (ath.sex === 'M' || ath.sex === 'F') st.profile.gender = ath.sex;
+          saveUserState(userId, st);
         } catch {
           // non-fatal
         }
       }
-      if (ath.sex === 'M' || ath.sex === 'F') st.profile.gender = ath.sex;
-      saveUserState(userId, st);
     }
-  } catch {
-    // non-fatal
-  }
 
-  // IMPORTANT: Omit `after=` so Strava returns activities DESCENDING (newest first)!
-  // Paginate up to 6 pages (600 activities) covering a full 365 days in 2-6 calls.
-  const cutoffYmd = new Date(Date.now() + 8 * 3600_000 - days * 86400000).toISOString().slice(0, 10);
-  const rawList: any[] = [];
-  for (let page = 1; page <= 6; page++) {
-    if (isStravaRateThrottled(userId)) break;
-    const resp = await relayFetch(
-      `${STRAVA_BASE}/athlete/activities?per_page=100&page=${page}`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
-    updateStravaRateHeaders(userId, resp);
-    if (!resp.ok) {
-      if (page === 1) throw new Error(`拉取 Strava 活动列表失败 (${resp.status})`);
-      break;
+    updateStravaRateHeaders(userId, page1Resp);
+    if (!page1Resp.ok) {
+      throw new Error(`拉取 Strava 活动列表失败 (${page1Resp.status})`);
     }
-    const pageItems: any[] = await resp.json();
-    if (!Array.isArray(pageItems) || pageItems.length === 0) break;
-    rawList.push(...pageItems);
-    const oldestOnPage = String(pageItems[pageItems.length - 1]?.start_date_local || '').slice(0, 10);
-    if (pageItems.length < 100 || (oldestOnPage && oldestOnPage < cutoffYmd)) break;
-  }
+    const page1Items: any[] = await page1Resp.json();
+    const rawList: any[] = Array.isArray(page1Items) ? [...page1Items] : [];
 
-  const safeFtp = getUserState(userId).profile.ftp || 200;
+    // Fetch pages 2-3 (and 4-5 if needed) IN PARALLEL batches!
+    const fetchMorePages = async (pages: number[]) => {
+      if (isStravaRateThrottled(userId)) return false;
+      const oldestSoFar = String(rawList[rawList.length - 1]?.start_date_local || '').slice(0, 10);
+      if (rawList.length < 100 || (oldestSoFar && oldestSoFar < cutoffYmd)) return false;
+      const results = await Promise.all(
+        pages.map(async (page) => {
+          if (isStravaRateThrottled(userId)) return [] as any[];
+          try {
+            const r = await relayFetch(
+              `${STRAVA_BASE}/athlete/activities?per_page=100&page=${page}`,
+              { headers: { Authorization: `Bearer ${token}` } },
+              12000
+            );
+            updateStravaRateHeaders(userId, r);
+            if (!r.ok) return [] as any[];
+            const arr = await r.json();
+            return Array.isArray(arr) ? arr : [];
+          } catch {
+            return [] as any[];
+          }
+        })
+      );
+      let hadFull = true;
+      for (const arr of results) {
+        rawList.push(...arr);
+        if (arr.length < 100) hadFull = false;
+      }
+      return hadFull;
+    };
 
-  const bikeRides = rawList
-    .filter((a) => {
-      const sport = String(a.sport_type || a.type || '');
+    const needMore = await fetchMorePages([2, 3]);
+    if (needMore) {
+      await fetchMorePages([4, 5]);
+    }
+
+    const safeFtp = getUserState(userId).profile.ftp || 200;
+
+    const bikeRides = rawList
+      .filter((a) => {
+        const sport = String(a.sport_type || a.type || '');
+        const dateYmd = String(a.start_date_local || '').slice(0, 10);
+        const isBike = ['Ride', 'VirtualRide', 'GravelRide', 'MountainBikeRide', 'EBikeRide'].includes(sport);
+        return isBike && (!dateYmd || dateYmd >= cutoffYmd);
+      })
+      .sort((a, b) => String(b.start_date_local || '').localeCompare(String(a.start_date_local || '')));
+
+    const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
+    const yearRides = bikeRides.slice(0, 450);
+
+    const buildStravaRecord = (a: any, streamUpdate?: {
+      avgWatts: number;
+      npWatts: number;
+      workKj: number;
+      decouplingPct: number | null;
+      cpWindows: ActivityRecord['cpWindows'];
+      workBlocks: ActivityRecord['workBlocks'];
+      streamPreview: ActivityRecord['streamPreview'];
+      zoneSeconds: ActivityRecord['zoneSeconds'];
+      stimulusClass: ActivityRecord['stimulusClass'];
+      countsAsQuality: boolean;
+    }): ActivityRecord => {
+      const actId = `strava_${a.id}`;
+      const prev = existingById.get(actId);
       const dateYmd = String(a.start_date_local || '').slice(0, 10);
-      const isBike = ['Ride', 'VirtualRide', 'GravelRide', 'MountainBikeRide', 'EBikeRide'].includes(sport);
-      return isBike && (!dateYmd || dateYmd >= cutoffYmd);
-    })
-    .sort((a, b) => String(b.start_date_local || '').localeCompare(String(a.start_date_local || '')));
+      const movingSec = Math.round(Number(a.moving_time || 0));
+      const distanceKm = Math.round((Number(a.distance || 0) / 1000) * 10) / 10;
+      const elevationM = Math.round(Number(a.total_elevation_gain || 0));
+      const avgWatts = streamUpdate ? streamUpdate.avgWatts : Math.round(Number(a.average_watts || 0));
+      const npWatts = streamUpdate ? streamUpdate.npWatts : Math.round(Number(a.weighted_average_watts || avgWatts));
+      const workKj = streamUpdate ? streamUpdate.workKj : (Math.round(Number(a.kilojoules || 0)) || Math.round((avgWatts * movingSec) / 1000));
+      const decouplingPct = streamUpdate ? streamUpdate.decouplingPct : (prev?.decouplingPct ?? null);
+      const cpWindows = streamUpdate ? streamUpdate.cpWindows : (prev?.cpWindows || {});
+      const workBlocks = streamUpdate ? streamUpdate.workBlocks : (prev?.workBlocks || []);
+      const streamPreview = streamUpdate ? streamUpdate.streamPreview : prev?.streamPreview;
+      const zoneSeconds = streamUpdate ? streamUpdate.zoneSeconds : prev?.zoneSeconds;
+      let stimulusClass: ActivityRecord['stimulusClass'] = streamUpdate ? streamUpdate.stimulusClass : (prev?.stimulusClass || 'endurance');
+      let countsAsQuality = streamUpdate ? streamUpdate.countsAsQuality : (prev?.countsAsQuality || false);
 
-  const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
-  const synced: ActivityRecord[] = [];
-  let streamFetched = 0;
+      const intensityFactor =
+        safeFtp > 0 && npWatts > 0 ? Math.round((npWatts / safeFtp) * 100) / 100 : 0.65;
+      const tss =
+        npWatts > 0
+          ? Math.round(((movingSec * npWatts * intensityFactor) / (safeFtp * 3600)) * 100)
+          : Math.round((movingSec / 3600) * 45);
+      if (workBlocks.length === 0) {
+        if (intensityFactor < 0.62) stimulusClass = 'recovery';
+        else if (intensityFactor >= 0.85) {
+          stimulusClass = 'tempo_threshold';
+          countsAsQuality = true;
+        }
+      }
+      return {
+        id: actId,
+        name: String(a.name || `Strava 骑行 (${dateYmd})`),
+        date: dateYmd,
+        sportType: String(a.sport_type || a.type) === 'VirtualRide' ? 'VirtualRide' : 'Ride',
+        originProvider: 'strava',
+        isStravaDerived: true,
+        stravaActivityId: String(a.id),
+        movingSec,
+        distanceKm,
+        elevationM,
+        avgWatts,
+        npWatts,
+        intensityFactor,
+        tss,
+        workKj,
+        avgHr: a.average_heartrate ? Math.round(Number(a.average_heartrate)) : null,
+        decouplingPct,
+        cpWindows,
+        workBlocks,
+        streamPreview,
+        zoneSeconds,
+        stimulusClass,
+        countsAsQuality,
+        writebackStatus: prev?.writebackStatus || 'idle',
+        writebackHash: prev?.writebackHash,
+      };
+    };
 
-  const yearRides = bikeRides.slice(0, 450);
-  const priorityStreamIds = selectPriorityStreamIds(yearRides, {
-    getId: (a) => `strava_${a.id}`,
-    getDateYmd: (a) => String(a.start_date_local || '').slice(0, 10),
-    hasPower: (a) => Boolean(a.device_watts) && Number(a.average_watts || 0) > 20,
-    alreadyCached: (id) => {
-      const p = existingById.get(id);
-      return Boolean(p && Object.keys(p.cpWindows || {}).length >= 4 && p.streamPreview?.length);
-    },
-    getPeakWatts: (a) => Number(a.max_watts || a.weighted_average_watts || a.average_watts || 0),
-    getNpWatts: (a) => Number(a.weighted_average_watts || a.average_watts || 0),
-    getElevationM: (a) => Number(a.total_elevation_gain || 0),
-    getMovingSec: (a) => Number(a.moving_time || 0),
-    maxToFetch: 26,
-  });
+    // Phase 1: Save all 365-day summaries immediately so Dashboard shows rides right away!
+    upsertRealActivities(userId, yearRides.map((a) => buildStravaRecord(a)));
 
-  for (const a of yearRides) {
-    const actId = `strava_${a.id}`;
-    const prev = existingById.get(actId);
-    const dateYmd = String(a.start_date_local || '').slice(0, 10);
-    const movingSec = Math.round(Number(a.moving_time || 0));
-    const distanceKm = Math.round((Number(a.distance || 0) / 1000) * 10) / 10;
-    const elevationM = Math.round(Number(a.total_elevation_gain || 0));
-    let avgWatts = Math.round(Number(a.average_watts || 0));
-    let npWatts = Math.round(Number(a.weighted_average_watts || avgWatts));
-    let workKj = Math.round(Number(a.kilojoules || 0)) || Math.round((avgWatts * movingSec) / 1000);
-    let decouplingPct: number | null = prev?.decouplingPct ?? null;
+    // Phase 2: Concurrently fetch priority 1Hz streams (concurrency = 5, ~4-6s!)
+    const priorityStreamIds = selectPriorityStreamIds(yearRides, {
+      getId: (a) => `strava_${a.id}`,
+      getDateYmd: (a) => String(a.start_date_local || '').slice(0, 10),
+      hasPower: (a) => Boolean(a.device_watts) && Number(a.average_watts || 0) > 20,
+      alreadyCached: (id) => {
+        const p = existingById.get(id);
+        return Boolean(p && Object.keys(p.cpWindows || {}).length >= 4 && p.streamPreview?.length);
+      },
+      getPeakWatts: (a) => Number(a.max_watts || a.weighted_average_watts || a.average_watts || 0),
+      getNpWatts: (a) => Number(a.weighted_average_watts || a.average_watts || 0),
+      getElevationM: (a) => Number(a.total_elevation_gain || 0),
+      getMovingSec: (a) => Number(a.moving_time || 0),
+      maxToFetch: 24,
+    });
 
-    let cpWindows: ActivityRecord['cpWindows'] = prev?.cpWindows || {};
-    let workBlocks: ActivityRecord['workBlocks'] = prev?.workBlocks || [];
-    let streamPreview: ActivityRecord['streamPreview'] = prev?.streamPreview;
-    let zoneSeconds: ActivityRecord['zoneSeconds'] = prev?.zoneSeconds;
-    let stimulusClass: ActivityRecord['stimulusClass'] = prev?.stimulusClass || 'endurance';
-    let countsAsQuality = prev?.countsAsQuality || false;
-
-    if (priorityStreamIds.has(actId) && !isStravaRateThrottled(userId)) {
-      try {
+    const toStream = yearRides.filter((a) => priorityStreamIds.has(`strava_${a.id}`));
+    const enrichedRecords: ActivityRecord[] = [];
+    if (toStream.length > 0 && !isStravaRateThrottled(userId)) {
+      markSyncState(userId, 'strava', true, `已拉取 ${yearRides.length} 场活动，正在并发解析 ${toStream.length} 场 1Hz 峰值功率流…`);
+      await runWithConcurrency(toStream, 5, async (a) => {
+        if (isStravaRateThrottled(userId)) return;
+        const actId = `strava_${a.id}`;
+        const dateYmd = String(a.start_date_local || '').slice(0, 10);
         const sResp = await relayFetch(
           `${STRAVA_BASE}/activities/${a.id}/streams?keys=time,watts,heartrate,cadence,altitude,grade_smooth&key_by_type=true`,
-          { headers: { Authorization: `Bearer ${token}` } }
+          { headers: { Authorization: `Bearer ${token}` } },
+          10000
         );
         updateStravaRateHeaders(userId, sResp);
-        if (sResp.ok) {
-          const streams: any = await sResp.json();
-          const tArr: number[] = streams?.time?.data || [];
-          const wArr: number[] = streams?.watts?.data || [];
-          if (tArr.length >= 30 && wArr.length === tArr.length) {
-            streamFetched++;
-            cpWindows = computeCpCurve([
-              { id: actId, date: dateYmd, name: String(a.name || 'Strava 骑行'), time: tArr, watts: wArr },
-            ]);
-            const streamPayload = {
-              time: tArr,
-              watts: wArr,
-              heartrate: streams?.heartrate?.data,
-              cadence: streams?.cadence?.data,
-              altitude: streams?.altitude?.data,
-              grade_smooth: streams?.grade_smooth?.data,
-            };
-            const ob = analyzeOutdoorWorkBlocks(streamPayload, { ftp: safeFtp });
-            const extra = buildStreamSummary(streamPayload, safeFtp);
-            avgWatts = Math.round(ob.avgWatts);
-            npWatts = Math.round(ob.npWatts);
-            workKj = ob.workKj;
-            decouplingPct = ob.decouplingPct;
-            workBlocks = ob.workBlocks;
-            streamPreview = extra.streamPreview;
-            zoneSeconds = extra.zoneSeconds;
-            stimulusClass = ob.stimulusClass;
-            countsAsQuality = ob.countsAsQuality;
-          }
+        if (!sResp.ok) return;
+        const streams: any = await sResp.json();
+        const tArr: number[] = streams?.time?.data || [];
+        const wArr: number[] = streams?.watts?.data || [];
+        if (tArr.length >= 30 && wArr.length === tArr.length) {
+          const cpWindows = computeCpCurve([
+            { id: actId, date: dateYmd, name: String(a.name || 'Strava 骑行'), time: tArr, watts: wArr },
+          ]);
+          const streamPayload = {
+            time: tArr,
+            watts: wArr,
+            heartrate: streams?.heartrate?.data,
+            cadence: streams?.cadence?.data,
+            altitude: streams?.altitude?.data,
+            grade_smooth: streams?.grade_smooth?.data,
+          };
+          const ob = analyzeOutdoorWorkBlocks(streamPayload, { ftp: safeFtp });
+          const extra = buildStreamSummary(streamPayload, safeFtp);
+          enrichedRecords.push(
+            buildStravaRecord(a, {
+              avgWatts: Math.round(ob.avgWatts),
+              npWatts: Math.round(ob.npWatts),
+              workKj: ob.workKj,
+              decouplingPct: ob.decouplingPct,
+              cpWindows,
+              workBlocks: ob.workBlocks,
+              streamPreview: extra.streamPreview,
+              zoneSeconds: extra.zoneSeconds,
+              stimulusClass: ob.stimulusClass,
+              countsAsQuality: ob.countsAsQuality,
+            })
+          );
         }
-      } catch {
-        // non-fatal
-      }
+      });
     }
 
-    const intensityFactor =
-      safeFtp > 0 && npWatts > 0 ? Math.round((npWatts / safeFtp) * 100) / 100 : 0.65;
-    const tss =
-      npWatts > 0
-        ? Math.round(((movingSec * npWatts * intensityFactor) / (safeFtp * 3600)) * 100)
-        : Math.round((movingSec / 3600) * 45);
+    const mergeStats =
+      enrichedRecords.length > 0
+        ? upsertRealActivities(userId, enrichedRecords)
+        : { added: 0, updated: 0, totalReal: getUserState(userId).activities.length };
+    const freshSt = getUserState(userId);
+    freshSt.connections.strava.lastSyncAt = new Date().toISOString();
+    saveUserState(userId, freshSt);
 
-    if (workBlocks.length === 0) {
-      if (intensityFactor < 0.62) stimulusClass = 'recovery';
-      else if (intensityFactor >= 0.85) {
-        stimulusClass = 'tempo_threshold';
-        countsAsQuality = true;
-      }
-    }
-
-    synced.push({
-      id: actId,
-      name: String(a.name || `Strava 骑行 (${dateYmd})`),
-      date: dateYmd,
-      sportType: String(a.sport_type || a.type) === 'VirtualRide' ? 'VirtualRide' : 'Ride',
-      originProvider: 'strava',
-      isStravaDerived: true,
-      stravaActivityId: String(a.id),
-      movingSec,
-      distanceKm,
-      elevationM,
-      avgWatts,
-      npWatts,
-      intensityFactor,
-      tss,
-      workKj,
-      avgHr: a.average_heartrate ? Math.round(Number(a.average_heartrate)) : null,
-      decouplingPct,
-      cpWindows,
-      workBlocks,
-      streamPreview,
-      zoneSeconds,
-      stimulusClass,
-      countsAsQuality,
-      writebackStatus: prev?.writebackStatus || 'idle',
-      writebackHash: prev?.writebackHash,
-    });
+    return {
+      provider: 'strava' as const,
+      fetched: yearRides.length,
+      streamFetched: enrichedRecords.length,
+      ...mergeStats,
+    };
+  } finally {
+    markSyncState(userId, 'strava', false, '同步完成');
   }
-
-  const mergeStats = upsertRealActivities(userId, synced);
-  const freshSt = getUserState(userId);
-  freshSt.connections.strava.lastSyncAt = new Date().toISOString();
-  saveUserState(userId, freshSt);
-
-  return {
-    provider: 'strava' as const,
-    fetched: synced.length,
-    streamFetched,
-    ...mergeStats,
-  };
 }
 
 export async function getIcuFtpSyncStatus(userId: string): Promise<{
@@ -1209,16 +1365,20 @@ export async function exchangeStravaOAuthCode(existingUserId: string | null, cod
     throw new Error('服务端未配置 STRAVA_CLIENT_ID / STRAVA_CLIENT_SECRET');
   }
 
-  const resp = await relayFetch('https://www.strava.com/oauth/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: cfg.stravaClientId,
-      client_secret: cfg.stravaClientSecret,
-      code,
-      grant_type: 'authorization_code',
-    }).toString(),
-  });
+  const resp = await relayFetch(
+    'https://www.strava.com/oauth/token',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cfg.stravaClientId,
+        client_secret: cfg.stravaClientSecret,
+        code,
+        grant_type: 'authorization_code',
+      }).toString(),
+    },
+    15000
+  );
 
   if (!resp.ok) {
     const t = await resp.text();
@@ -1258,14 +1418,10 @@ export async function exchangeStravaOAuthCode(existingUserId: string | null, cod
     scopes: 'profile:read_all,activity:read_all,activity:write',
   });
 
-  let sync: any = null;
-  try {
-    sync = await syncRealStravaActivities(userId, 365);
-  } catch {
-    // non-fatal
-  }
+  // Return immediately (~1.2s login!) and run 365-day + concurrent 1Hz stream sync in background
+  triggerBackgroundSync(userId, 'strava', 365);
 
-  return { userId, isNewUser, athleteId, athleteName, sync };
+  return { userId, isNewUser, athleteId, athleteName, sync: { background: true } };
 }
 
 async function getValidStravaAccessToken(userId: string): Promise<string> {

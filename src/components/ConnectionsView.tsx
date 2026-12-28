@@ -125,6 +125,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       return;
     }
     sessionStorage.setItem('chub_oauth_return_to', '/connections');
+    localStorage.setItem('chub_oauth_return_to', '/connections');
     const redirectUri = `${window.location.origin}/oauth/strava/callback`;
     const params = new URLSearchParams({
       client_id: clientId,
@@ -165,7 +166,9 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       onStateRefresh();
       setStatusMsg({
         type: 'ok',
-        text: `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），已同步 ${res.sync.fetched} 场近 1 年骑行（解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流）`,
+        text: res.sync?.background
+          ? `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），正在后台加速同步近 1 年骑行与 1Hz 功率流…`
+          : `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），已同步 ${res.sync.fetched} 场近 1 年骑行（解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流）`,
       });
     } catch (e: any) {
       setStatusMsg({ type: 'err', text: e.message });

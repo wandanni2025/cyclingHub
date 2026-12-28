@@ -246,6 +246,23 @@ function App() {
   const isAuthenticated = Boolean(authUser && appState);
   const profile = appState?.profile || null;
   const activeFtp = profile?.ftp || 200;
+  const isBackgroundSyncing = Boolean(appState?.syncStatus?.running);
+
+  useEffect(() => {
+    if (isOAuthCallback || !isAuthenticated || !isBackgroundSyncing) return;
+    const timer = setInterval(() => {
+      refreshBackendState();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [isOAuthCallback, isAuthenticated, isBackgroundSyncing, refreshBackendState]);
+
+  const radarDataVersion = useMemo(() => {
+    if (!appState) return 0;
+    const streamed = appState.activities.filter(
+      (a) => Object.keys(a.cpWindows || {}).length >= 3
+    ).length;
+    return appState.activities.length * 10000 + streamed * 10 + (isBackgroundSyncing ? 1 : 0);
+  }, [appState, isBackgroundSyncing]);
 
   const handleSaveMetrics = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -631,6 +648,22 @@ function App() {
         </div>
       </header>
 
+      {isAuthenticated && isBackgroundSyncing && (
+        <div className="bg-[#FAF9F6] border-b border-[#E5E4DF]">
+          <div className="max-w-7xl mx-auto px-5 py-2 flex items-center justify-between gap-3 text-xs text-[#5E626B]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-block w-3.5 h-3.5 border-2 border-[#D0CEC7] border-t-[#D94E1F] rounded-full animate-spin shrink-0" />
+              <span className="truncate text-[#111214] font-medium">
+                {appState?.syncStatus?.message || '正在后台加速同步近 1 年骑行与 1Hz 功率流…'}
+              </span>
+            </div>
+            <span className="text-[11px] text-[#8C9099] shrink-0 hidden sm:inline">
+              页面可自由浏览，完成后自动刷新
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Main Canvas */}
       <main className="max-w-7xl mx-auto px-5 py-7">
         {route === 'dashboard' && (
@@ -654,7 +687,7 @@ function App() {
             totalCatalogCount={catalogWorkouts.length}
             onQuickSyncConnected={handleQuickSyncConnected}
             onQuickSyncLocalDev={handleQuickSyncLocalDev}
-            syncingReal={syncingReal}
+            syncingReal={syncingReal || isBackgroundSyncing}
           />
         )}
 
@@ -752,12 +785,12 @@ function App() {
             ) : isAuthenticated && profile ? (
               <HexagonRadarView
                 profile={profile}
-                activityCount={appState?.activities.length || 0}
+                activityCount={radarDataVersion}
                 hasConnectedSource={
                   oauth.connected ||
                   Boolean(appState?.connections.icu.connected || appState?.connections.strava.connected)
                 }
-                syncingReal={syncingReal}
+                syncingReal={syncingReal || isBackgroundSyncing}
                 onSyncYearData={handleQuickSyncConnected}
                 onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
                 onOpenPro={() => setShowProDialog(true)}
