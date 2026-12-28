@@ -110,7 +110,7 @@ export function RacePlanView({
       setSelectedWeek(1);
       setToast({
         type: 'ok',
-        text: `已生成 ${res.plan.totalWeeks} 周周期化备赛计划（教练模型：${res.plan.aiModelUsed || '规则引擎'}）`,
+        text: `已生成 ${res.plan.totalWeeks} 周周期化备赛计划`,
       });
     } catch (e: any) {
       setToast({ type: 'err', text: e.message });
@@ -390,14 +390,9 @@ export function RacePlanView({
             </div>
           </div>
 
-          {/* StepFun Editorial Coach Brief */}
+          {/* AI Coach Brief */}
           <div className="bg-white border border-[#E5E4DF] border-l-2 border-l-[#D94E1F] rounded-2xl p-5 space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#111214]">AI 教练备赛策略</h3>
-              <span className="text-[11px] text-[#8C9099]">
-                StepFun · {activePlan.aiModelUsed || 'step-3.7-flash'}
-              </span>
-            </div>
+            <h3 className="text-sm font-semibold text-[#111214]">AI 教练备赛策略</h3>
             <p className="text-xs text-[#5E626B] leading-relaxed whitespace-pre-line">
               {activePlan.aiCoachBrief}
             </p>

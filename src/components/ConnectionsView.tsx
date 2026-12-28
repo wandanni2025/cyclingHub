@@ -304,7 +304,7 @@ export function ConnectionsView({ appState, icuOauth, onStateRefresh, onOpenPro 
                   }`}
                 >
                   <div className="font-semibold">详细 + AI 点评</div>
-                  <div className="text-[10px] opacity-70 mt-0.5">含 StepFun 教练短评与解耦</div>
+                  <div className="text-[10px] opacity-70 mt-0.5">含 AI 教练短评与解耦</div>
                 </button>
               </div>
             </div>

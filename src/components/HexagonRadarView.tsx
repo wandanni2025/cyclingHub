@@ -120,7 +120,6 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
   const [province, setProvince] = useState<string>('全国');
   const [report, setReport] = useState<HexagonReport | null>(null);
   const [aiAdvice, setAiAdvice] = useState<string>('');
-  const [aiModel, setAiModel] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [loadingAi, setLoadingAi] = useState(false);
   const [posterFormat, setPosterFormat] = useState<'xhs' | 'wechat' | 'strava'>('xhs');
@@ -154,7 +153,6 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
       const res = await apiClient.getHexagonReport({ gender, weightBand, ageGroup, province }, true);
       setReport(res.report);
       setAiAdvice(res.aiAdvice || '');
-      setAiModel(res.aiModel || '');
     } finally {
       setLoadingAi(false);
     }
@@ -364,15 +362,10 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
             </div>
           </div>
 
-          {/* StepFun AI Editorial Diagnosis */}
+          {/* AI Coach Editorial Diagnosis */}
           <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 border-l-2 border-l-[#D94E1F] space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-[#111214]">AI 教练补短板诊断</span>
-                <span className="text-[11px] text-[#8C9099]">
-                  {aiModel || 'StepFun 阶跃星辰'}
-                </span>
-              </div>
+              <span className="text-sm font-semibold text-[#111214]">AI 教练补短板诊断</span>
               <button
                 type="button"
                 disabled={loadingAi}
@@ -383,7 +376,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
               </button>
             </div>
             <p className="text-xs text-[#5E626B] leading-relaxed whitespace-pre-line">
-              {aiAdvice || '点击「生成深度诊断」，由国内 StepFun 大模型结合 6 维连续窗数据输出未来 4 周补强方案。'}
+              {aiAdvice || '点击「生成深度诊断」，结合你的 6 维连续窗数据输出未来 4 周补强方案。'}
             </p>
           </div>
 
