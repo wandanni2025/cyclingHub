@@ -23,7 +23,7 @@ import {
   type IcuReadbackVerification,
 } from '../engines/icuWorkoutDoc.ts';
 import { computeCpCurve } from '../engines/cpWindows.ts';
-import { analyzeOutdoorWorkBlocks } from '../engines/outdoorBlocks.ts';
+import { analyzeOutdoorWorkBlocks, buildStreamSummary } from '../engines/outdoorBlocks.ts';
 import { extractRawHexMetrics, isPlausibleBenchmarkSample } from '../engines/hexagonBenchmark.ts';
 import { buildIcuNutritionNotePayload } from '../engines/nutrition.ts';
 import { mergeStravaDescription, renderRiduckBlock } from '../engines/stravaWriteback.ts';
@@ -428,10 +428,12 @@ export async function syncRealIcuActivities(userId: string, days = 90) {
 
     let cpWindows: ActivityRecord['cpWindows'] = prev?.cpWindows || {};
     let workBlocks: ActivityRecord['workBlocks'] = prev?.workBlocks || [];
+    let streamPreview: ActivityRecord['streamPreview'] = prev?.streamPreview;
+    let zoneSeconds: ActivityRecord['zoneSeconds'] = prev?.zoneSeconds;
     let stimulusClass: ActivityRecord['stimulusClass'] = prev?.stimulusClass || 'endurance';
     let countsAsQuality = prev?.countsAsQuality || false;
 
-    const alreadyHasStreams = Object.keys(cpWindows).length >= 4;
+    const alreadyHasStreams = Object.keys(cpWindows).length >= 4 && Boolean(streamPreview?.length);
     if (avgWatts > 20 && !alreadyHasStreams && streamFetched < 12) {
       try {
         const sResp = await relayFetch(
@@ -456,22 +458,23 @@ export async function syncRealIcuActivities(userId: string, days = 90) {
             cpWindows = computeCpCurve([
               { id: actId, date: dateYmd, name: String(a.name || '骑行'), time: byType.time, watts: byType.watts },
             ]);
-            const ob = analyzeOutdoorWorkBlocks(
-              {
-                time: byType.time,
-                watts: byType.watts,
-                heartrate: byType.heartrate,
-                cadence: byType.cadence,
-                altitude: byType.altitude,
-                grade_smooth: byType.grade_smooth,
-              },
-              { ftp: safeFtp }
-            );
+            const streamPayload = {
+              time: byType.time,
+              watts: byType.watts,
+              heartrate: byType.heartrate,
+              cadence: byType.cadence,
+              altitude: byType.altitude,
+              grade_smooth: byType.grade_smooth,
+            };
+            const ob = analyzeOutdoorWorkBlocks(streamPayload, { ftp: safeFtp });
+            const extra = buildStreamSummary(streamPayload, safeFtp);
             avgWatts = Math.round(ob.avgWatts);
             npWatts = Math.round(ob.npWatts);
             workKj = ob.workKj;
             if (ob.decouplingPct !== null) decouplingPct = ob.decouplingPct;
             workBlocks = ob.workBlocks;
+            streamPreview = extra.streamPreview;
+            zoneSeconds = extra.zoneSeconds;
             stimulusClass = ob.stimulusClass;
             countsAsQuality = ob.countsAsQuality;
           }
@@ -523,6 +526,8 @@ export async function syncRealIcuActivities(userId: string, days = 90) {
       decouplingPct,
       cpWindows,
       workBlocks,
+      streamPreview,
+      zoneSeconds,
       stimulusClass,
       countsAsQuality,
       writebackStatus: prev?.writebackStatus || 'idle',
@@ -633,10 +638,12 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
 
     let cpWindows: ActivityRecord['cpWindows'] = prev?.cpWindows || {};
     let workBlocks: ActivityRecord['workBlocks'] = prev?.workBlocks || [];
+    let streamPreview: ActivityRecord['streamPreview'] = prev?.streamPreview;
+    let zoneSeconds: ActivityRecord['zoneSeconds'] = prev?.zoneSeconds;
     let stimulusClass: ActivityRecord['stimulusClass'] = prev?.stimulusClass || 'endurance';
     let countsAsQuality = prev?.countsAsQuality || false;
 
-    const alreadyHasStreams = Object.keys(cpWindows).length >= 4;
+    const alreadyHasStreams = Object.keys(cpWindows).length >= 4 && Boolean(streamPreview?.length);
     if (a.device_watts && avgWatts > 20 && !alreadyHasStreams && streamFetched < 12 && !isStravaRateThrottled(userId)) {
       try {
         const sResp = await relayFetch(
@@ -653,22 +660,23 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
             cpWindows = computeCpCurve([
               { id: actId, date: dateYmd, name: String(a.name || 'Strava 骑行'), time: tArr, watts: wArr },
             ]);
-            const ob = analyzeOutdoorWorkBlocks(
-              {
-                time: tArr,
-                watts: wArr,
-                heartrate: streams?.heartrate?.data,
-                cadence: streams?.cadence?.data,
-                altitude: streams?.altitude?.data,
-                grade_smooth: streams?.grade_smooth?.data,
-              },
-              { ftp: safeFtp }
-            );
+            const streamPayload = {
+              time: tArr,
+              watts: wArr,
+              heartrate: streams?.heartrate?.data,
+              cadence: streams?.cadence?.data,
+              altitude: streams?.altitude?.data,
+              grade_smooth: streams?.grade_smooth?.data,
+            };
+            const ob = analyzeOutdoorWorkBlocks(streamPayload, { ftp: safeFtp });
+            const extra = buildStreamSummary(streamPayload, safeFtp);
             avgWatts = Math.round(ob.avgWatts);
             npWatts = Math.round(ob.npWatts);
             workKj = ob.workKj;
             decouplingPct = ob.decouplingPct;
             workBlocks = ob.workBlocks;
+            streamPreview = extra.streamPreview;
+            zoneSeconds = extra.zoneSeconds;
             stimulusClass = ob.stimulusClass;
             countsAsQuality = ob.countsAsQuality;
           }
@@ -713,6 +721,8 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
       decouplingPct,
       cpWindows,
       workBlocks,
+      streamPreview,
+      zoneSeconds,
       stimulusClass,
       countsAsQuality,
       writebackStatus: prev?.writebackStatus || 'idle',
@@ -1144,4 +1154,147 @@ export async function executeRiduckWriteback(
   saveUserState(userId, latestSt);
 
   return { mode: 'live' as const, ...merge, blockText, aiOneLiner };
+}
+
+/**
+ * On-demand single-ride stream enrichment when the user opens a ride's analysis view.
+ * Fetches 1Hz power/HR/altitude stream once from Intervals.icu or Strava, computes
+ * continuous CP curve, Outdoor Work-Blocks, Z1-Z7 zone time, and compact 120-pt preview,
+ * then caches it on the ActivityRecord so reopening is instant.
+ */
+export async function enrichActivityDetailOnDemand(
+  userId: string,
+  activityId: string,
+  forceRefresh = false
+): Promise<{ activity: ActivityRecord; fetchedFromProvider: boolean }> {
+  const st = getUserState(userId);
+  const idx = st.activities.findIndex((a) => a.id === activityId);
+  if (idx < 0) throw new Error('未找到该骑行活动');
+  const act = st.activities[idx];
+
+  const hasFullDetail =
+    !forceRefresh &&
+    Boolean(act.streamPreview && act.streamPreview.length >= 10) &&
+    Boolean(act.zoneSeconds);
+  if (hasFullDetail) {
+    return { activity: act, fetchedFromProvider: false };
+  }
+
+  const safeFtp = Math.max(80, st.profile.ftp || 200);
+  let tArr: number[] = [];
+  let wArr: number[] = [];
+  let hrArr: Array<number | null> | undefined;
+  let cadArr: Array<number | null> | undefined;
+  let altArr: Array<number | null> | undefined;
+  let gradeArr: Array<number | null> | undefined;
+
+  // Prefer ICU stream when activity came from ICU
+  if (act.id.startsWith('icu_') && st.connections.icu.connected) {
+    try {
+      const icuActId = act.id.replace(/^icu_/, '');
+      const { headers } = getIcuAuthContext(userId);
+      const sResp = await relayFetch(
+        `${ICU_BASE}/activity/${icuActId}/streams.json?types=time,watts,heartrate,cadence,altitude,grade_smooth`,
+        { headers }
+      );
+      if (sResp.ok) {
+        const sRaw: any = await sResp.json();
+        const byType: Record<string, any[]> = {};
+        if (Array.isArray(sRaw)) {
+          for (const item of sRaw) {
+            if (item?.type && Array.isArray(item.data)) byType[item.type] = item.data;
+          }
+        } else if (sRaw && typeof sRaw === 'object') {
+          for (const [k, v] of Object.entries(sRaw)) {
+            if (Array.isArray(v)) byType[k] = v;
+            else if (v && Array.isArray((v as any).data)) byType[k] = (v as any).data;
+          }
+        }
+        tArr = byType.time || [];
+        wArr = byType.watts || [];
+        hrArr = byType.heartrate;
+        cadArr = byType.cadence;
+        altArr = byType.altitude;
+        gradeArr = byType.grade_smooth;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // Fallback to Strava stream when Strava is connected and stravaActivityId exists
+  if (tArr.length < 30 && act.stravaActivityId && st.connections.strava.connected && !isStravaRateThrottled(userId)) {
+    try {
+      const token = await getValidStravaAccessToken(userId);
+      const sResp = await relayFetch(
+        `${STRAVA_BASE}/activities/${act.stravaActivityId}/streams?keys=time,watts,heartrate,cadence,altitude,grade_smooth&key_by_type=true`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      updateStravaRateHeaders(userId, sResp);
+      if (sResp.ok) {
+        const streams: any = await sResp.json();
+        tArr = streams?.time?.data || [];
+        wArr = streams?.watts?.data || [];
+        hrArr = streams?.heartrate?.data;
+        cadArr = streams?.cadence?.data;
+        altArr = streams?.altitude?.data;
+        gradeArr = streams?.grade_smooth?.data;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  if (tArr.length >= 30 && wArr.length === tArr.length) {
+    const streamPayload = {
+      time: tArr,
+      watts: wArr,
+      heartrate: hrArr,
+      cadence: cadArr,
+      altitude: altArr,
+      grade_smooth: gradeArr,
+    };
+    const cpWindows = computeCpCurve([{ id: act.id, date: act.date, name: act.name, time: tArr, watts: wArr }]);
+    const ob = analyzeOutdoorWorkBlocks(streamPayload, { ftp: safeFtp });
+    const extra = buildStreamSummary(streamPayload, safeFtp);
+    const intensityFactor = Math.round((ob.npWatts / safeFtp) * 100) / 100;
+    const tss = Math.round(((act.movingSec * ob.npWatts * intensityFactor) / (safeFtp * 3600)) * 100);
+
+    const updated: ActivityRecord = {
+      ...act,
+      avgWatts: Math.round(ob.avgWatts),
+      npWatts: Math.round(ob.npWatts),
+      workKj: ob.workKj || act.workKj,
+      intensityFactor,
+      tss: tss || act.tss,
+      decouplingPct: ob.decouplingPct !== null ? ob.decouplingPct : act.decouplingPct,
+      cpWindows,
+      workBlocks: ob.workBlocks,
+      streamPreview: extra.streamPreview,
+      zoneSeconds: extra.zoneSeconds,
+      stimulusClass: ob.stimulusClass,
+      countsAsQuality: ob.countsAsQuality,
+    };
+    st.activities[idx] = updated;
+    saveUserState(userId, st);
+    return { activity: updated, fetchedFromProvider: true };
+  }
+
+  // Handle HR/Altitude-only rides (no power meter) gracefully so chart still shows HR & elevation!
+  if (tArr.length >= 30 && (hrArr?.length === tArr.length || altArr?.length === tArr.length)) {
+    const zeroWatts = new Array(tArr.length).fill(0);
+    const extra = buildStreamSummary(
+      { time: tArr, watts: zeroWatts, heartrate: hrArr, altitude: altArr },
+      safeFtp
+    );
+    const updated: ActivityRecord = {
+      ...act,
+      streamPreview: extra.streamPreview,
+    };
+    st.activities[idx] = updated;
+    saveUserState(userId, st);
+    return { activity: updated, fetchedFromProvider: true };
+  }
+
+  return { activity: act, fetchedFromProvider: false };
 }

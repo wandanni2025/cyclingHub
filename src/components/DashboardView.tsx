@@ -17,6 +17,7 @@ interface DashboardViewProps {
   onOpenAuth: () => void;
   onOpenPro: () => void;
   onSelectWorkout?: (w: Workout) => void;
+  onSelectActivity?: (a: ActivityRecord) => void;
   onQuickSyncLocalDev?: () => Promise<void>;
   syncingReal?: boolean;
 }
@@ -55,6 +56,7 @@ export function DashboardView({
   onOpenAuth,
   onOpenPro,
   onSelectWorkout,
+  onSelectActivity,
   onQuickSyncLocalDev,
   syncingReal = false,
 }: DashboardViewProps) {
@@ -323,11 +325,17 @@ export function DashboardView({
               <>
                 <div className="divide-y divide-[#F1F0EB]">
                   {visibleActivities.map((act) => (
-                    <div key={act.id} className="py-4 space-y-2.5">
+                    <div
+                      key={act.id}
+                      onClick={() => onSelectActivity?.(act)}
+                      className="py-4 px-2 -mx-2 rounded-xl space-y-2.5 cursor-pointer hover:bg-[#FAF9F6] transition-colors group"
+                    >
                       <div className="flex items-start justify-between gap-3 flex-wrap">
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-semibold text-[#111214]">{act.name}</span>
+                            <span className="text-sm font-semibold text-[#111214] group-hover:text-[#D94E1F] transition-colors">
+                              {act.name}
+                            </span>
                             <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
                               {ORIGIN_LABEL[act.originProvider]}
                             </span>
@@ -357,6 +365,23 @@ export function DashboardView({
                             )}
                           </div>
                         </div>
+
+                        <div className="flex items-center gap-2 shrink-0 pt-0.5">
+                          {act.stravaActivityId && (
+                            <a
+                              href={`https://www.strava.com/activities/${act.stravaActivityId}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="text-[11px] text-[#FC4C02] hover:underline hidden sm:inline"
+                            >
+                              Strava ↗
+                            </a>
+                          )}
+                          <span className="px-2.5 py-1 rounded-lg bg-white border border-[#E5E4DF] group-hover:border-[#111214] text-[11px] text-[#5E626B] group-hover:text-[#111214] font-medium transition-colors">
+                            分析 →
+                          </span>
+                        </div>
                       </div>
 
                       {act.workBlocks.length > 0 && (
@@ -364,7 +389,7 @@ export function DashboardView({
                           {act.workBlocks.slice(0, 4).map((b, i) => (
                             <span
                               key={i}
-                              className="px-2.5 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E5E4DF] text-[11px] text-[#5E626B] num-tabular"
+                              className="px-2.5 py-0.5 rounded-full bg-white border border-[#E5E4DF] text-[11px] text-[#5E626B] num-tabular"
                             >
                               {b.kind} · {Math.round(b.durationSec / 60)}m@{Math.round(b.pctFtp ?? 0)}%
                               {b.elevationGainM && b.elevationGainM >= 15 ? ` +${Math.round(b.elevationGainM)}m` : ''}

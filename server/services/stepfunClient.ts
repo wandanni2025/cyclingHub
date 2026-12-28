@@ -11,6 +11,7 @@
 import { getServerConfig } from '../config/env.ts';
 import { fallbackParseChineseMeal } from '../engines/nutrition.ts';
 import type {
+  ActivityRecord,
   DailyNutritionDashboard,
   FoodItemEstimate,
   HexagonReport,
@@ -284,4 +285,107 @@ export async function generateNutritionAiAdvice(params: {
       : `2) 下一顿建议：今日热量空间较紧，若仍有饥饿感优先选无糖酸奶、水煮蛋或清汤蔬菜，避免高油夜宵。`;
   const tip = `3) 训练与恢复上下文：${b.rideFuelTip}`;
   return { text: `${statusLine}\n${nextMeal}\n${tip}` };
+}
+
+/**
+ * Single-ride deep coaching review powered by StepFun step-5.
+ * Strictly sends only personal aggregated ride summary metrics & detected work-blocks
+ * (NEVER sends raw 1Hz stream arrays).
+ */
+export async function generateSingleRideAiReview(params: {
+  activity: ActivityRecord;
+  ftp: number;
+  weightKg: number;
+  recent7dTss?: number;
+}): Promise<{ text: string; model: string; live: boolean }> {
+  const { activity: a, ftp, weightKg, recent7dTss } = params;
+  const safeFtp = Math.max(80, ftp || 200);
+  const safeW = Math.max(40, weightKg || 60);
+  const vi = a.avgWatts > 0 && a.npWatts > 0 ? (a.npWatts / a.avgWatts).toFixed(2) : null;
+  const ef = a.avgHr && a.avgHr > 60 && a.npWatts > 0 ? (a.npWatts / a.avgHr).toFixed(2) : null;
+
+  const cpKeys: Array<[string, string]> = [
+    ['15', '15s'],
+    ['60', '1m'],
+    ['300', '5m'],
+    ['1200', '20m'],
+    ['3600', '60m'],
+  ];
+  const cpLines = cpKeys
+    .map(([k, label]) => {
+      const hit = a.cpWindows?.[k];
+      return hit ? `${label} ${Math.round(hit.watts)}W (${(hit.watts / safeW).toFixed(2)}W/kg)` : null;
+    })
+    .filter(Boolean)
+    .join(' / ');
+
+  const blockLines =
+    a.workBlocks.length > 0
+      ? a.workBlocks
+          .slice(0, 6)
+          .map(
+            (b, i) =>
+              `${i + 1}. [${b.placement === 'fresh' ? '前程' : b.placement === 'mid' ? '中程' : '后程'}] ${b.kind} ${Math.round(b.durationSec / 60)}m @ ${Math.round(b.avgWatts)}W (${Math.round(b.pctFtp ?? 0)}%FTP${b.avgHr ? `, HR ${Math.round(b.avgHr)}` : ''}${b.elevationGainM && b.elevationGainM >= 15 ? `, +${Math.round(b.elevationGainM)}m` : ''})`
+          )
+          .join('\n')
+      : '未检测到显著高强度做功块（以稳态有氧或无功率记录为主）';
+
+  const zoneSummary = a.zoneSeconds
+    ? Object.entries(a.zoneSeconds)
+        .filter(([, sec]) => sec >= 60)
+        .map(([z, sec]) => `${z} ${Math.round(sec / 60)}m`)
+        .join(' · ')
+    : '';
+
+  const userPrompt = [
+    `骑行名称：${a.name}（${a.date}，${a.sportType === 'VirtualRide' ? '室内骑行台' : '室外骑行'}）`,
+    `车手参数：FTP ${safeFtp}W，体重 ${safeW}kg（${(safeFtp / safeW).toFixed(2)} W/kg）${recent7dTss ? `，近7天累计 TSS 约 ${recent7dTss}` : ''}`,
+    `核心指标：时长 ${Math.round(a.movingSec / 60)} 分钟，距离 ${a.distanceKm} km，爬升 ${a.elevationM} m，真实做功 ${a.workKj} kJ`,
+    a.npWatts > 0
+      ? `功率与负荷：均功 ${Math.round(a.avgWatts)}W / NP ${Math.round(a.npWatts)}W${vi ? ` (VI ${vi})` : ''}，IF ${a.intensityFactor.toFixed(2)}，TSS ${Math.round(a.tss)}${a.avgHr ? `，均心率 ${a.avgHr}bpm` : ''}${ef ? `，效率因子 EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `，后半程功率心率解耦 ${a.decouplingPct}%` : ''}`
+      : `心率与负荷：无功率计数据${a.avgHr ? `，均心率 ${a.avgHr}bpm` : ''}`,
+    cpLines ? `本场连续时间窗峰值：${cpLines}` : '',
+    zoneSummary ? `功率区间分布：${zoneSummary}` : '',
+    `识别到的有效做功块：\n${blockLines}`,
+    '请以专业功率训练学骑行教练身份，用 3 条清晰中文要点（总字数 200–280 字）复盘本场骑行：',
+    '1) 训练刺激定性：结合做功块、IF/TSS/VI，准确判定本场到底练到了什么能量系统、是否算有效质量刺激；',
+    '2) 表现亮点与隐患：点评配速稳定性、爬坡/间歇执行、有氧解耦（若有）或后程抗衰减表现；',
+    '3) 恢复与下一步：给出未来 24–48h 恢复时长、课后补碳/热量建议以及下一节最适合衔接什么类型的课表。',
+    '要求：严谨克制、不编造未给出的数据、不提及任何底层模型或厂商名。',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const res = await callStepFunChat({
+    system:
+      '你是 CyclingHub 资深功率训练学骑行教练，遵循连续时间窗分析、室外真实做功块识别、两质量刺激不叠加与按实做功 kJ 补给原则。回答直击重点、清晰可执行。',
+    user: userPrompt,
+    maxTokens: 3200,
+    timeoutMs: 30000,
+  });
+
+  if (res.live && res.text) return res;
+
+  // Clean deterministic coaching fallback
+  const qualityVerdict = a.countsAsQuality
+    ? `本场属于有效质量刺激（TSS ${Math.round(a.tss)}，IF ${a.intensityFactor.toFixed(2)}），识别到 ${a.workBlocks.length} 个核心做功块，建议替换本周同类型质量课而非额外叠加。`
+    : `本场以有氧耐力/恢复刺激为主（时长 ${Math.round(a.movingSec / 60)} 分钟，做功 ${a.workKj} kJ），整体负荷可控，有助于稳固基础代谢与恢复循环。`;
+  const pacingNote =
+    a.decouplingPct !== null && a.decouplingPct !== undefined
+      ? Math.abs(a.decouplingPct) <= 5
+        ? `后半程功率心率解耦仅 ${a.decouplingPct}%，说明当前强度下有氧底座扎实、补水与配速控制到位。`
+        : `后半程功率心率解耦达 ${a.decouplingPct}%，提示中后程疲劳累积或碳水/电解质补给略滞后，下次长骑注意前 2 小时就按 60–75g/h 提前补碳。`
+      : vi && Number(vi) > 1.12
+        ? `本场变异指数 VI 达到 ${vi}，功率波动较明显，偏向团练/变速拉扯节奏，实际肌糖原消耗高于平均功率表象。`
+        : `本场输出节奏相对平稳，能较好地完成目标有氧积累。`;
+  const nextStep =
+    a.tss >= 120 || a.countsAsQuality
+      ? `未来 24–36 小时建议以轻松恢复骑（Z1–Z2 45–60 分钟）或休息为主，今日结合 ${a.workKj} kJ 做功补足优质碳水与 1.8g/kg 蛋白质。`
+      : `恢复代价较低，明天可正常衔接一节甜区（Sweet Spot）或阈值质量课。`;
+
+  return {
+    text: `1) 刺激定性：${qualityVerdict}\n2) 亮点与观察：${pacingNote}\n3) 恢复与衔接：${nextStep}`,
+    model: 'rule-coach-fallback',
+    live: false,
+  };
 }

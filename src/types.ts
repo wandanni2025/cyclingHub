@@ -198,6 +198,13 @@ export interface OutdoorWorkBlock {
   placement: 'fresh' | 'mid' | 'late';
 }
 
+export interface StreamPreviewPoint {
+  t: number; // seconds from start
+  w: number; // watts (bin avg)
+  hr?: number | null;
+  alt?: number | null;
+}
+
 export interface ActivityRecord {
   id: string;
   name: string;
@@ -219,6 +226,10 @@ export interface ActivityRecord {
   decouplingPct?: number | null;
   cpWindows: Record<string, CpWindowResult | null>;
   workBlocks: OutdoorWorkBlock[];
+  streamPreview?: StreamPreviewPoint[];
+  zoneSeconds?: Record<Zone, number>;
+  aiReview?: string;
+  aiReviewAt?: string;
   stimulusClass: 'recovery' | 'endurance' | 'tempo_threshold' | 'vo2_climb' | 'race_stochastic' | 'mixed_quality';
   countsAsQuality: boolean;
   writebackStatus?: 'idle' | 'written' | 'skipped' | 'failed';

@@ -191,6 +191,18 @@ export const apiClient = {
     });
   },
 
+  getActivityDetail: (activityId: string, forceRefresh = false) =>
+    apiFetch<{ ok: boolean; activity: ActivityRecord; fetchedFromProvider: boolean }>('/api/activities/detail', {
+      method: 'POST',
+      body: JSON.stringify({ activityId, forceRefresh }),
+    }),
+
+  getActivityAiReview: (activityId: string, force = false) =>
+    apiFetch<{ ok: boolean; activity: ActivityRecord; review: string; cached: boolean }>('/api/activities/ai-review', {
+      method: 'POST',
+      body: JSON.stringify({ activityId, force }),
+    }),
+
   getHexagonReport: (cohort: {
     gender: 'ALL' | 'M' | 'F';
     weightBand: 'ALL' | '<55' | '55-65' | '65-75' | '75+';

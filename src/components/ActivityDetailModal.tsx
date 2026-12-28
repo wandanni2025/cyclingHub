@@ -1,0 +1,837 @@
+import { useEffect, useMemo, useState } from 'react';
+import { apiClient } from '../services/apiClient';
+import type { ActivityRecord, AthleteProfile, StreamPreviewPoint, Zone } from '../types';
+import { ZONE_COLORS, ZONE_LABELS, formatDuration, getZone } from '../types';
+
+interface ActivityDetailModalProps {
+  activity: ActivityRecord;
+  profile: AthleteProfile;
+  onClose: () => void;
+  onActivityUpdated: (updated: ActivityRecord) => void;
+  onGoNutrition: () => void;
+  onJumpWorkoutsByTags: (tags: string[]) => void;
+}
+
+const ORIGIN_LABEL: Record<ActivityRecord['originProvider'], string> = {
+  icu_garmin: 'Garmin · ICU',
+  icu_coros: 'COROS · ICU',
+  icu_wahoo: 'Wahoo · ICU',
+  icu_zwift: 'Zwift · ICU',
+  fit_upload: '.FIT 原文件',
+  direct_api: '官方直连',
+  strava: 'Strava',
+  demo_seed: '示例数据',
+};
+
+const STIMULUS_ZH: Record<ActivityRecord['stimulusClass'], string> = {
+  recovery: '主动恢复',
+  endurance: '有氧耐力',
+  tempo_threshold: '阈值质量课',
+  vo2_climb: '爬坡 / VO2 质量课',
+  race_stochastic: '比赛拉扯刺激',
+  mixed_quality: '长距离混合质量课',
+};
+
+const CP_DURATIONS: Array<{ key: string; label: string }> = [
+  { key: '5', label: '5 秒' },
+  { key: '15', label: '15 秒' },
+  { key: '30', label: '30 秒' },
+  { key: '60', label: '1 分钟' },
+  { key: '180', label: '3 分钟' },
+  { key: '300', label: '5 分钟' },
+  { key: '600', label: '10 分钟' },
+  { key: '1200', label: '20 分钟' },
+  { key: '3600', label: '60 分钟' },
+];
+
+const PLACEMENT_ZH: Record<'fresh' | 'mid' | 'late', string> = {
+  fresh: '前程',
+  mid: '中程',
+  late: '后程',
+};
+
+function fmtClock(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function RideStreamChart({
+  points,
+  ftp,
+  showHr,
+  showAlt,
+}: {
+  points: StreamPreviewPoint[];
+  ftp: number;
+  showHr: boolean;
+  showAlt: boolean;
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const chart = useMemo(() => {
+    if (!points.length) return null;
+    const W = 720;
+    const H = 190;
+    const padL = 38;
+    const padR = 14;
+    const padT = 14;
+    const padB = 24;
+    const innerW = W - padL - padR;
+    const innerH = H - padT - padB;
+
+    const maxT = Math.max(1, points[points.length - 1].t);
+    const maxW = Math.max(ftp * 1.35, ...points.map((p) => p.w), 120);
+    const hrs = points.map((p) => p.hr).filter((h): h is number => typeof h === 'number' && h > 40);
+    const hasHr = hrs.length >= 5;
+    const minHr = hasHr ? Math.max(60, Math.min(...hrs) - 10) : 80;
+    const maxHr = hasHr ? Math.min(220, Math.max(...hrs) + 8) : 190;
+
+    const alts = points.map((p) => p.alt).filter((a): a is number => typeof a === 'number');
+    const hasAlt = alts.length >= 5 && Math.max(...alts) - Math.min(...alts) >= 12;
+    const minAlt = hasAlt ? Math.min(...alts) : 0;
+    const maxAlt = hasAlt ? Math.max(...alts) : 100;
+
+    const xOf = (t: number) => padL + (t / maxT) * innerW;
+    const yW = (w: number) => padT + innerH - (Math.min(maxW, Math.max(0, w)) / maxW) * innerH;
+    const yHr = (hr: number) =>
+      padT + innerH - ((Math.min(maxHr, Math.max(minHr, hr)) - minHr) / Math.max(1, maxHr - minHr)) * innerH;
+    const yAlt = (alt: number) =>
+      padT + innerH - ((alt - minAlt) / Math.max(1, maxAlt - minAlt)) * (innerH * 0.72);
+
+    const hasPower = points.some((p) => p.w > 10);
+    const powerPath = hasPower
+      ? points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.t).toFixed(1)},${yW(p.w).toFixed(1)}`).join(' ')
+      : '';
+    const powerArea = hasPower
+      ? `${powerPath} L${xOf(points[points.length - 1].t).toFixed(1)},${(padT + innerH).toFixed(1)} L${xOf(points[0].t).toFixed(1)},${(padT + innerH).toFixed(1)} Z`
+      : '';
+
+    const hrPts = hasHr
+      ? points.filter((p): p is StreamPreviewPoint & { hr: number } => typeof p.hr === 'number' && p.hr > 40)
+      : [];
+    const hrPath =
+      hrPts.length >= 2
+        ? hrPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.t).toFixed(1)},${yHr(p.hr).toFixed(1)}`).join(' ')
+        : '';
+
+    const altPts = hasAlt
+      ? points.filter((p): p is StreamPreviewPoint & { alt: number } => typeof p.alt === 'number')
+      : [];
+    const altArea =
+      altPts.length >= 2
+        ? `${altPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.t).toFixed(1)},${yAlt(p.alt).toFixed(1)}`).join(' ')} L${xOf(altPts[altPts.length - 1].t).toFixed(1)},${(padT + innerH).toFixed(1)} L${xOf(altPts[0].t).toFixed(1)},${(padT + innerH).toFixed(1)} Z`
+        : '';
+
+    const ftpY = yW(ftp);
+    const xTicks = [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
+      x: padL + frac * innerW,
+      label: fmtClock(maxT * frac),
+    }));
+    const yTicks = hasPower
+      ? [0, Math.round(maxW * 0.5), Math.round(maxW)].map((val) => ({ y: yW(val), label: `${val}W` }))
+      : hasHr
+        ? [Math.round(minHr), Math.round((minHr + maxHr) / 2), Math.round(maxHr)].map((val) => ({
+            y: yHr(val),
+            label: `${val}`,
+          }))
+        : [];
+
+    return {
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      innerW,
+      innerH,
+      maxT,
+      hasPower,
+      hasHr,
+      hasAlt,
+      powerPath,
+      powerArea,
+      hrPath,
+      altArea,
+      ftpY,
+      xOf,
+      yW,
+      yHr,
+      xTicks,
+      yTicks,
+    };
+  }, [points, ftp]);
+
+  if (!chart) return null;
+
+  const hoverPt = hoverIdx !== null ? points[hoverIdx] : null;
+  const hoverZone = hoverPt && hoverPt.w > 0 ? getZone(hoverPt.w / Math.max(80, ftp)) : null;
+
+  return (
+    <div className="space-y-2">
+      <div className="relative select-none">
+        <svg
+          viewBox={`0 0 ${chart.W} ${chart.H}`}
+          className="w-full h-auto block"
+          onMouseMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const relX = ((e.clientX - rect.left) / rect.width) * chart.W;
+            const frac = Math.max(0, Math.min(1, (relX - chart.padL) / chart.innerW));
+            const idx = Math.round(frac * (points.length - 1));
+            setHoverIdx(idx);
+          }}
+          onMouseLeave={() => setHoverIdx(null)}
+        >
+          {/* Horizontal guide lines & Y ticks */}
+          {chart.yTicks.map((tk, i) => (
+            <g key={i}>
+              <line
+                x1={chart.padL}
+                y1={tk.y}
+                x2={chart.W - chart.padR}
+                y2={tk.y}
+                stroke="#EFECE6"
+                strokeWidth={0.8}
+              />
+              <text x={chart.padL - 5} y={tk.y + 3} textAnchor="end" fontSize="9" fill="#8C9099">
+                {tk.label}
+              </text>
+            </g>
+          ))}
+
+          {/* Elevation backdrop */}
+          {showAlt && chart.hasAlt && chart.altArea && (
+            <path d={chart.altArea} fill="#E6E4DC" fillOpacity={0.55} />
+          )}
+
+          {/* FTP dashed reference */}
+          {chart.hasPower && (
+            <g>
+              <line
+                x1={chart.padL}
+                y1={chart.ftpY}
+                x2={chart.W - chart.padR}
+                y2={chart.ftpY}
+                stroke="#111214"
+                strokeOpacity={0.35}
+                strokeDasharray="4 3"
+                strokeWidth={1}
+              />
+              <text
+                x={chart.W - chart.padR - 2}
+                y={Math.max(chart.padT + 9, chart.ftpY - 3)}
+                textAnchor="end"
+                fontSize="8.5"
+                fill="#5E626B"
+              >
+                FTP {ftp}W
+              </text>
+            </g>
+          )}
+
+          {/* Power area + line */}
+          {chart.hasPower && (
+            <>
+              <path d={chart.powerArea} fill="#D94E1F" fillOpacity={0.14} />
+              <path
+                d={chart.powerPath}
+                fill="none"
+                stroke="#D94E1F"
+                strokeWidth={1.6}
+                strokeLinejoin="round"
+              />
+            </>
+          )}
+
+          {/* Heart rate line */}
+          {showHr && chart.hasHr && chart.hrPath && (
+            <path
+              d={chart.hrPath}
+              fill="none"
+              stroke="#B42318"
+              strokeOpacity={0.65}
+              strokeWidth={1.2}
+              strokeLinejoin="round"
+            />
+          )}
+
+          {/* X-axis timestamps */}
+          {chart.xTicks.map((tk, i) => (
+            <text
+              key={i}
+              x={tk.x}
+              y={chart.H - 6}
+              textAnchor={i === 0 ? 'start' : i === chart.xTicks.length - 1 ? 'end' : 'middle'}
+              fontSize="9"
+              fill="#8C9099"
+            >
+              {tk.label}
+            </text>
+          ))}
+
+          {/* Interactive crosshair */}
+          {hoverPt && (
+            <g>
+              <line
+                x1={chart.xOf(hoverPt.t)}
+                y1={chart.padT}
+                x2={chart.xOf(hoverPt.t)}
+                y2={chart.padT + chart.innerH}
+                stroke="#111214"
+                strokeOpacity={0.35}
+                strokeWidth={1}
+              />
+              {chart.hasPower && (
+                <circle
+                  cx={chart.xOf(hoverPt.t)}
+                  cy={chart.yW(hoverPt.w)}
+                  r={3.5}
+                  fill={hoverZone ? ZONE_COLORS[hoverZone] : '#D94E1F'}
+                  stroke="#FFFFFF"
+                  strokeWidth={1.5}
+                />
+              )}
+              {showHr && chart.hasHr && typeof hoverPt.hr === 'number' && hoverPt.hr > 40 && (
+                <circle
+                  cx={chart.xOf(hoverPt.t)}
+                  cy={chart.yHr(hoverPt.hr)}
+                  r={3}
+                  fill="#B42318"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.2}
+                />
+              )}
+            </g>
+          )}
+        </svg>
+      </div>
+
+      {/* Hover readout bar (stable height, zero layout shift) */}
+      <div className="flex items-center justify-between text-[11px] text-[#5E626B] num-tabular px-1">
+        {hoverPt ? (
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="font-semibold text-[#111214]">{fmtClock(hoverPt.t)}</span>
+            {chart.hasPower && (
+              <span>
+                功率 <strong className="text-[#D94E1F]">{hoverPt.w}W</strong> ({Math.round((hoverPt.w / Math.max(80, ftp)) * 100)}% FTP
+                {hoverZone ? ` · ${hoverZone}` : ''})
+              </span>
+            )}
+            {typeof hoverPt.hr === 'number' && hoverPt.hr > 40 && (
+              <span>
+                心率 <strong className="text-[#B42318]">{hoverPt.hr} bpm</strong>
+              </span>
+            )}
+            {typeof hoverPt.alt === 'number' && <span>海拔 {hoverPt.alt} m</span>}
+          </div>
+        ) : (
+          <span className="text-[#8C9099]">鼠标滑过曲线查看逐段功率、心率与海拔读数</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ActivityDetailModal({
+  activity: initialActivity,
+  profile,
+  onClose,
+  onActivityUpdated,
+  onGoNutrition,
+  onJumpWorkoutsByTags,
+}: ActivityDetailModalProps) {
+  const [act, setAct] = useState<ActivityRecord>(initialActivity);
+  const [loadingStream, setLoadingStream] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [showHr, setShowHr] = useState(true);
+  const [showAlt, setShowAlt] = useState(true);
+
+  const [review, setReview] = useState<string>(initialActivity.aiReview || '');
+  const [loadingReview, setLoadingReview] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAct(initialActivity);
+    setReview(initialActivity.aiReview || '');
+    setStreamError(null);
+    setReviewError(null);
+
+    const needsDetail =
+      !(initialActivity.streamPreview && initialActivity.streamPreview.length >= 10) ||
+      (initialActivity.avgWatts > 20 && !initialActivity.zoneSeconds);
+
+    if (needsDetail && (initialActivity.stravaActivityId || initialActivity.id.startsWith('icu_'))) {
+      let active = true;
+      setLoadingStream(true);
+      apiClient
+        .getActivityDetail(initialActivity.id, false)
+        .then((res) => {
+          if (!active) return;
+          setAct(res.activity);
+          onActivityUpdated(res.activity);
+        })
+        .catch((err: any) => {
+          if (active) setStreamError(err.message);
+        })
+        .finally(() => {
+          if (active) setLoadingStream(false);
+        });
+      return () => {
+        active = false;
+      };
+    }
+  }, [initialActivity.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const handleGenerateReview = async (force = false) => {
+    setLoadingReview(true);
+    setReviewError(null);
+    try {
+      const res = await apiClient.getActivityAiReview(act.id, force);
+      setReview(res.review);
+      setAct(res.activity);
+      onActivityUpdated(res.activity);
+    } catch (err: any) {
+      setReviewError(err.message || '生成复盘失败');
+    } finally {
+      setLoadingReview(false);
+    }
+  };
+
+  const safeFtp = Math.max(80, profile.ftp || 200);
+  const safeWeight = Math.max(40, profile.weightKg || 60);
+  const vi = act.avgWatts > 0 && act.npWatts > 0 ? (act.npWatts / act.avgWatts).toFixed(2) : null;
+  const ef = act.avgHr && act.avgHr > 50 && act.npWatts > 0 ? (act.npWatts / act.avgHr).toFixed(2) : null;
+  const recoveryWindow =
+    act.tss >= 180 ? '36–48h 重点恢复' : act.tss >= 120 ? '24–36h 轻松恢复' : act.tss >= 70 ? '18–24h 常规恢复' : '12h 轻度恢复';
+
+  const decouplingLabel =
+    act.decouplingPct === null || act.decouplingPct === undefined
+      ? '暂无心率解耦'
+      : Math.abs(act.decouplingPct) <= 5
+        ? '有氧底座扎实'
+        : Math.abs(act.decouplingPct) <= 8
+          ? '轻度后程漂移'
+          : '后程衰减 / 需提前补碳';
+
+  const cpEntries = useMemo(() => {
+    const list = CP_DURATIONS.map(({ key, label }) => {
+      const hit = act.cpWindows?.[key];
+      if (!hit || !hit.watts) return null;
+      return {
+        key,
+        label,
+        watts: Math.round(hit.watts),
+        wKg: (hit.watts / safeWeight).toFixed(2),
+        pctFtp: Math.round((hit.watts / safeFtp) * 100),
+        startSec: hit.startSec,
+        endSec: hit.endSec,
+      };
+    }).filter((x): x is NonNullable<typeof x> => x !== null);
+    const maxW = Math.max(1, ...list.map((x) => x.watts));
+    return list.map((x) => ({ ...x, barPct: Math.round((x.watts / maxW) * 100) }));
+  }, [act.cpWindows, safeFtp, safeWeight]);
+
+  const zoneEntries = useMemo(() => {
+    if (!act.zoneSeconds) return [];
+    const total = Object.values(act.zoneSeconds).reduce((s, v) => s + v, 0);
+    if (total <= 0) return [];
+    return (['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7'] as Zone[])
+      .map((z) => ({
+        zone: z,
+        label: ZONE_LABELS[z],
+        sec: act.zoneSeconds![z] || 0,
+        pct: Math.round(((act.zoneSeconds![z] || 0) / total) * 100),
+      }))
+      .filter((x) => x.sec >= 15);
+  }, [act.zoneSeconds]);
+
+  const suggestedTags = act.countsAsQuality || act.tss >= 110 ? ['recovery', 'endurance'] : ['sweetspot', 'threshold'];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5" onClick={onClose}>
+      <div className="absolute inset-0 bg-[#111214]/45 backdrop-blur-[3px]" />
+
+      <div
+        className="relative w-full max-w-4xl max-h-[92vh] bg-[#FAF9F6] border border-[#E5E4DF] rounded-2xl shadow-2xl overflow-hidden flex flex-col text-[#111214]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-6 py-4 bg-white border-b border-[#E5E4DF] flex items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs text-[#8C9099] num-tabular">{act.date}</span>
+              <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
+                {ORIGIN_LABEL[act.originProvider]}
+              </span>
+              <span
+                className={`px-2 py-0.5 text-[10px] rounded-md font-medium ${
+                  act.countsAsQuality
+                    ? 'bg-[#D94E1F]/10 text-[#D94E1F]'
+                    : 'bg-[#F6F6F3] text-[#5E626B]'
+                }`}
+              >
+                {STIMULUS_ZH[act.stimulusClass]}
+              </span>
+              {act.stravaActivityId && (
+                <a
+                  href={`https://www.strava.com/activities/${act.stravaActivityId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[11px] font-medium text-[#FC4C02] hover:underline"
+                >
+                  View on Strava ↗
+                </a>
+              )}
+            </div>
+            <h2 className="font-editorial text-xl sm:text-2xl font-bold text-[#111214] truncate">{act.name}</h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-[#8C9099] hover:text-[#111214] hover:bg-[#F6F6F3] transition-colors"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+          {/* 6 Telemetry Summary Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
+              <div className="text-[10px] text-[#8C9099]">时长 / 距离</div>
+              <div className="text-base font-bold text-[#111214] num-tabular mt-1">{formatDuration(act.movingSec)}</div>
+              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">
+                {act.distanceKm} km · ↗ {act.elevationM}m
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
+              <div className="text-[10px] text-[#8C9099]">标准化功率 NP</div>
+              <div className="text-base font-bold text-[#111214] num-tabular mt-1">
+                {act.npWatts > 0 ? `${Math.round(act.npWatts)} W` : '—'}
+              </div>
+              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">
+                {act.avgWatts > 0 ? `均功 ${Math.round(act.avgWatts)}W${vi ? ` · VI ${vi}` : ''}` : '无功率计数据'}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
+              <div className="text-[10px] text-[#8C9099]">强度 IF / 负荷</div>
+              <div className="text-base font-bold text-[#111214] num-tabular mt-1">
+                {act.npWatts > 0 ? `TSS ${Math.round(act.tss)}` : '—'}
+              </div>
+              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">
+                {act.npWatts > 0 ? `IF ${act.intensityFactor.toFixed(2)} · ${recoveryWindow.split(' ')[0]}` : recoveryWindow}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
+              <div className="text-[10px] text-[#8C9099]">真实做功</div>
+              <div className="text-base font-bold text-[#111214] num-tabular mt-1">
+                {act.workKj > 0 ? `${act.workKj.toLocaleString()} kJ` : '—'}
+              </div>
+              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">
+                {act.workKj > 0 ? `≈ ${act.workKj.toLocaleString()} kcal` : '未计做功'}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
+              <div className="text-[10px] text-[#8C9099]">心率 / 效率 EF</div>
+              <div className="text-base font-bold text-[#111214] num-tabular mt-1">
+                {act.avgHr ? `${act.avgHr} bpm` : '—'}
+              </div>
+              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">{ef ? `EF ${ef}` : '无心率或功率'}</div>
+            </div>
+
+            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
+              <div className="text-[10px] text-[#8C9099]">功率心率解耦</div>
+              <div
+                className={`text-base font-bold num-tabular mt-1 ${
+                  act.decouplingPct !== null && act.decouplingPct !== undefined && Math.abs(act.decouplingPct) > 8
+                    ? 'text-[#D94E1F]'
+                    : 'text-[#111214]'
+                }`}
+              >
+                {act.decouplingPct !== null && act.decouplingPct !== undefined ? `${act.decouplingPct}%` : '—'}
+              </div>
+              <div className="text-[11px] text-[#5E626B] mt-0.5 truncate">{decouplingLabel}</div>
+            </div>
+          </div>
+
+          {/* Interactive Stream Chart (Power + HR + Elevation) */}
+          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-sm font-semibold text-[#111214]">实测功率与心率曲线</h3>
+                {loadingStream && (
+                  <p className="text-[11px] text-[#D94E1F] mt-0.5">正在按需拉取本场 1Hz 功率流与分段…</p>
+                )}
+              </div>
+              <div className="flex items-center gap-3 text-[11px] text-[#5E626B]">
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showHr}
+                    onChange={(e) => setShowHr(e.target.checked)}
+                    className="accent-[#B42318]"
+                  />
+                  心率
+                </label>
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showAlt}
+                    onChange={(e) => setShowAlt(e.target.checked)}
+                    className="accent-[#111214]"
+                  />
+                  海拔
+                </label>
+              </div>
+            </div>
+
+            {streamError && (
+              <div className="p-2.5 rounded-lg bg-[#FEF2F0] border border-[#F5C2B3] text-xs text-[#B42318]">
+                {streamError}
+              </div>
+            )}
+
+            {act.streamPreview && act.streamPreview.length >= 10 ? (
+              <RideStreamChart points={act.streamPreview} ftp={safeFtp} showHr={showHr} showAlt={showAlt} />
+            ) : loadingStream ? (
+              <div className="h-44 rounded-xl bg-[#FAF9F6] flex items-center justify-center gap-2 text-xs text-[#8C9099]">
+                <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+                正在解析本场功率流…
+              </div>
+            ) : (
+              <div className="py-8 text-center text-xs text-[#8C9099] bg-[#FAF9F6] rounded-xl">
+                本场暂无逐秒流数据（可能是手动录入或无传感器记录，仍可查看下方已统计指标与 AI 复盘）。
+              </div>
+            )}
+          </div>
+
+          {/* 2-Column: Power Zones + Continuous CP Curve */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Z1-Z7 Distribution */}
+            <div className="lg:col-span-5 bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[#111214]">功率区间分布</h3>
+                <span className="text-[11px] text-[#8C9099] num-tabular">基准 FTP {safeFtp}W</span>
+              </div>
+
+              {zoneEntries.length > 0 ? (
+                <div className="space-y-2.5">
+                  {zoneEntries.map((z) => (
+                    <div key={z.zone} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#111214] font-medium">
+                          {z.zone} · {z.label}
+                        </span>
+                        <span className="text-[#5E626B] num-tabular">
+                          {formatDuration(z.sec)} ({z.pct}%)
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-[#F1F0EB] overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${Math.max(2, z.pct)}%`, backgroundColor: ZONE_COLORS[z.zone] }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="py-6 text-center text-xs text-[#8C9099]">本场暂无功率区间统计</div>
+              )}
+            </div>
+
+            {/* Continuous CP Peaks */}
+            <div className="lg:col-span-7 bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[#111214]">本场连续时间窗峰值（CP 曲线）</h3>
+                <span className="text-[11px] text-[#8C9099]">严格不跨停表拼接</span>
+              </div>
+
+              {cpEntries.length > 0 ? (
+                <div className="space-y-2">
+                  {cpEntries.map((c) => (
+                    <div key={c.key} className="grid grid-cols-12 items-center gap-2 text-xs">
+                      <span className="col-span-2 font-medium text-[#5E626B]">{c.label}</span>
+                      <div className="col-span-5 h-2 rounded-full bg-[#F1F0EB] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#111214]"
+                          style={{ width: `${Math.max(8, c.barPct)}%` }}
+                        />
+                      </div>
+                      <div className="col-span-5 flex items-center justify-end gap-2 num-tabular">
+                        <strong className="text-[#111214]">{c.watts}W</strong>
+                        <span className="text-[#5E626B]">{c.wKg} W/kg</span>
+                        <span className="text-[10px] text-[#8C9099] hidden sm:inline">
+                          {fmtClock(c.startSec)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="py-6 text-center text-xs text-[#8C9099]">本场暂无连续时间窗峰值数据</div>
+              )}
+            </div>
+          </div>
+
+          {/* Outdoor Work-Blocks Full Breakdown */}
+          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-sm font-semibold text-[#111214]">
+                核心做功块拆解（共 {act.workBlocks.length} 段）
+              </h3>
+              <span className="text-[11px] text-[#8C9099]">自动识别爬坡、阈值、VO2 与团练拉扯分段</span>
+            </div>
+
+            {act.workBlocks.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#EFECE6] text-[11px] text-[#8C9099]">
+                      <th className="py-2 pr-3 font-medium">时间段</th>
+                      <th className="py-2 pr-3 font-medium">阶段</th>
+                      <th className="py-2 pr-3 font-medium">类型</th>
+                      <th className="py-2 pr-3 font-medium">时长</th>
+                      <th className="py-2 pr-3 font-medium">均功 (%FTP)</th>
+                      <th className="py-2 pr-3 font-medium">心率 / 踏频</th>
+                      <th className="py-2 font-medium text-right">爬升 / 坡度</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F5F4EF] num-tabular">
+                    {act.workBlocks.map((b, i) => (
+                      <tr key={i} className="hover:bg-[#FAF9F6]">
+                        <td className="py-2.5 pr-3 text-[#5E626B] whitespace-nowrap">
+                          {fmtClock(b.startSec)}–{fmtClock(b.endSec)}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] ${
+                              b.placement === 'late'
+                                ? 'bg-[#D94E1F]/10 text-[#D94E1F] font-medium'
+                                : 'bg-[#F6F6F3] text-[#5E626B]'
+                            }`}
+                          >
+                            {PLACEMENT_ZH[b.placement]}
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-3 font-medium text-[#111214] whitespace-nowrap">{b.kind}</td>
+                        <td className="py-2.5 pr-3 text-[#111214]">{formatDuration(b.durationSec)}</td>
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                          <strong className="text-[#111214]">{Math.round(b.avgWatts)}W</strong>{' '}
+                          <span className="text-[#5E626B]">
+                            ({Math.round(b.pctFtp ?? (b.avgWatts / safeFtp) * 100)}%)
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-3 text-[#5E626B] whitespace-nowrap">
+                          {b.avgHr ? `${Math.round(b.avgHr)} bpm` : '—'}
+                          {b.avgCadence ? ` · ${Math.round(b.avgCadence)} rpm` : ''}
+                        </td>
+                        <td className="py-2.5 text-right text-[#5E626B] whitespace-nowrap">
+                          {b.elevationGainM && b.elevationGainM >= 15
+                            ? `+${Math.round(b.elevationGainM)}m${b.avgGradePct ? ` (${b.avgGradePct.toFixed(1)}%)` : ''}`
+                            : '平路'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="py-5 text-center text-xs text-[#8C9099] bg-[#FAF9F6] rounded-xl">
+                本场未检测到独立高强度做功块（属于匀速有氧/恢复骑行或无功率流数据）。
+              </div>
+            )}
+          </div>
+
+          {/* AI Coach Deep Single-Ride Review */}
+          <div className="bg-white border border-[#E5E4DF] border-l-2 border-l-[#D94E1F] rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <h3 className="text-sm font-semibold text-[#111214]">AI 教练单场深度复盘</h3>
+                <p className="text-[11px] text-[#8C9099] mt-0.5">
+                  结合本场真实做功块、解耦、负荷与近期训练量，给出恢复与下一次衔接建议
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={loadingReview}
+                onClick={() => handleGenerateReview(Boolean(review))}
+                className="px-4 py-1.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50 shrink-0"
+              >
+                {loadingReview ? '复盘分析中…' : review ? '重新分析' : '生成深度复盘'}
+              </button>
+            </div>
+
+            {reviewError && (
+              <div className="p-2.5 rounded-lg bg-[#FEF2F0] border border-[#F5C2B3] text-xs text-[#B42318]">
+                {reviewError}
+              </div>
+            )}
+
+            {review ? (
+              <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#EFECE6] text-xs text-[#111214] leading-relaxed whitespace-pre-line">
+                {review}
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-[#FAF9F6] border border-dashed border-[#D0CEC7] text-xs text-[#5E626B]">
+                点击「生成深度复盘」，由 AI 教练从刺激定性、配速/后程亮点与 24–48h 恢复衔接三个维度复盘本场骑行。
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="px-6 py-3.5 bg-white border-t border-[#E5E4DF] flex items-center justify-between gap-2 flex-wrap text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onGoNutrition();
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] font-medium"
+            >
+              去营养页看当日预算 →
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onJumpWorkoutsByTags(suggestedTags);
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] font-medium"
+            >
+              {act.countsAsQuality || act.tss >= 110 ? '去选一节轻松恢复课 →' : '去选下一节甜区/阈值课 →'}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white font-medium"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

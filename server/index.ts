@@ -48,6 +48,7 @@ import {
   generateHexagonCoachAdvice,
   generateNutritionAiAdvice,
   generateRaceCoachBrief,
+  generateSingleRideAiReview,
   parseMealWithAi,
 } from './services/stepfunClient.ts';
 import {
@@ -58,6 +59,7 @@ import {
 import {
   connectAndSyncFromLocalDevEnv,
   connectIcuWithApiKey,
+  enrichActivityDetailOnDemand,
   exchangeIcuOAuthCode,
   exchangeStravaOAuthCode,
   executeRiduckWriteback,
@@ -937,6 +939,60 @@ const server = http.createServer(async (req, res) => {
       saveUserState(uid, st);
       refreshEmpiricalBenchmarkForUser(uid);
       return sendJson(res, 200, { ok: true, activity }, allowOrigin);
+    }
+
+    // ── Single-Ride Deep Detail (On-Demand Stream) & AI Review ──
+    if (req.method === 'POST' && pathname === '/api/activities/detail') {
+      const body = await readJsonBody<{ activityId?: string; forceRefresh?: boolean }>(req);
+      if (!body.activityId) return sendJson(res, 400, { error: '缺少活动 ID' }, allowOrigin);
+      const result = await enrichActivityDetailOnDemand(uid, body.activityId, Boolean(body.forceRefresh));
+      return sendJson(res, 200, { ok: true, ...result }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/activities/ai-review') {
+      const body = await readJsonBody<{ activityId?: string; force?: boolean }>(req);
+      if (!body.activityId) return sendJson(res, 400, { error: '缺少活动 ID' }, allowOrigin);
+      // Ensure streams/blocks are enriched first if possible
+      const { activity: enriched } = await enrichActivityDetailOnDemand(uid, body.activityId, false);
+      const st = getUserState(uid);
+      const idx = st.activities.findIndex((a) => a.id === enriched.id);
+      if (idx < 0) return sendJson(res, 404, { error: '未找到该骑行活动' }, allowOrigin);
+
+      if (!body.force && st.activities[idx].aiReview) {
+        return sendJson(
+          res,
+          200,
+          { ok: true, activity: st.activities[idx], review: st.activities[idx].aiReview, cached: true },
+          allowOrigin
+        );
+      }
+
+      const sevenDaysAgo = new Date(Date.now() - 7 * 86400_000).toISOString().slice(0, 10);
+      const recent7dTss = Math.round(
+        st.activities
+          .filter((a) => a.date >= sevenDaysAgo)
+          .reduce((s, a) => s + (a.tss || 0), 0)
+      );
+
+      const resAi = await generateSingleRideAiReview({
+        activity: st.activities[idx],
+        ftp: st.profile.ftp,
+        weightKg: st.profile.weightKg,
+        recent7dTss,
+      });
+
+      st.activities[idx] = {
+        ...st.activities[idx],
+        aiReview: resAi.text,
+        aiReviewAt: new Date().toISOString(),
+      };
+      saveUserState(uid, st);
+      return sendJson(
+        res,
+        200,
+        { ok: true, activity: st.activities[idx], review: resAi.text, cached: false },
+        allowOrigin
+      );
     }
 
     // ── 6-Dimension Hexagon Report & National Comparison ──

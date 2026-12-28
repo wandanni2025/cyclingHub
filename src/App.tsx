@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useCallback, Suspense } from 'react';
-import type { AppRoute, AthleteProfile, TrainingPlan, Workout } from './types';
+import type { ActivityRecord, AppRoute, AthleteProfile, TrainingPlan, Workout } from './types';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useFilters } from './hooks/useFilters';
@@ -31,6 +31,9 @@ const ConnectionsView = lazyWithRetry(() =>
 );
 const NutritionView = lazyWithRetry(() =>
   import('./components/NutritionView').then((m) => ({ default: m.NutritionView }))
+);
+const ActivityDetailModal = lazyWithRetry(() =>
+  import('./components/ActivityDetailModal').then((m) => ({ default: m.ActivityDetailModal }))
 );
 
 const ROUTE_TO_PATH: Record<AppRoute, string> = {
@@ -125,6 +128,7 @@ function App() {
   const [savingMetrics, setSavingMetrics] = useState(false);
 
   const [selectedWorkout, setSelectedWorkout] = useState<Workout | null>(null);
+  const [selectedActivity, setSelectedActivity] = useState<ActivityRecord | null>(null);
   const [search, setSearch] = useState('');
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [copiedWorkout, setCopiedWorkout] = useState<Workout | null>(null);
@@ -302,6 +306,17 @@ function App() {
 
   const handlePlanUpdated = useCallback((plan: TrainingPlan) => {
     setAppState((prev) => (prev ? { ...prev, activePlan: plan } : prev));
+  }, []);
+
+  const handleActivityUpdated = useCallback((updated: ActivityRecord) => {
+    setSelectedActivity((prev) => (prev && prev.id === updated.id ? updated : prev));
+    setAppState((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        activities: prev.activities.map((a) => (a.id === updated.id ? updated : a)),
+      };
+    });
   }, []);
 
   const featuredWorkout = useMemo(() => {
@@ -597,6 +612,7 @@ function App() {
             onOpenAuth={() => setShowAuthModal(true)}
             onOpenPro={() => setShowProDialog(true)}
             onSelectWorkout={setSelectedWorkout}
+            onSelectActivity={setSelectedActivity}
             featuredWorkout={featuredWorkout}
             totalCatalogCount={catalogWorkouts.length}
             onQuickSyncLocalDev={handleQuickSyncLocalDev}
@@ -775,6 +791,30 @@ function App() {
           <span>Compatible with Intervals.icu</span>
         </div>
       </footer>
+
+      {selectedActivity && profile && (
+        <ErrorBoundary variant="modal" onReset={() => setSelectedActivity(null)}>
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/30 backdrop-blur-[2px]">
+                <div className="px-5 py-3.5 rounded-xl bg-white border border-[#E5E4DF] shadow-lg flex items-center gap-2.5 text-xs text-[#5E626B]">
+                  <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+                  <span>正在打开骑行分析…</span>
+                </div>
+              </div>
+            }
+          >
+            <ActivityDetailModal
+              activity={selectedActivity}
+              profile={profile}
+              onClose={() => setSelectedActivity(null)}
+              onActivityUpdated={handleActivityUpdated}
+              onGoNutrition={() => navigate('nutrition')}
+              onJumpWorkoutsByTags={handleJumpToWorkoutsByTags}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       {selectedWorkout && (
         <WorkoutModal

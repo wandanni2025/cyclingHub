@@ -6,7 +6,7 @@
  */
 import FitParserModule from 'fit-file-parser';
 import { computeCpCurve } from '../engines/cpWindows.ts';
-import { analyzeOutdoorWorkBlocks } from '../engines/outdoorBlocks.ts';
+import { analyzeOutdoorWorkBlocks, buildStreamSummary } from '../engines/outdoorBlocks.ts';
 import type { ActivityRecord } from '../../src/types.ts';
 
 const FitParser = (FitParserModule as any).default || FitParserModule;
@@ -86,6 +86,10 @@ export async function parseFitActivityBuffer(
     { time, watts, heartrate, cadence, altitude, grade_smooth: gradeSmooth },
     { ftp: options.ftp }
   );
+  const { zoneSeconds, streamPreview } = buildStreamSummary(
+    { time, watts, heartrate, cadence, altitude, grade_smooth: gradeSmooth },
+    options.ftp
+  );
 
   const safeFtp = Math.max(80, options.ftp || 200);
   const intensityFactor = Math.round((outdoor.npWatts / safeFtp) * 100) / 100;
@@ -121,6 +125,8 @@ export async function parseFitActivityBuffer(
     decouplingPct: outdoor.decouplingPct,
     cpWindows,
     workBlocks: outdoor.workBlocks,
+    streamPreview,
+    zoneSeconds,
     stimulusClass: outdoor.stimulusClass,
     countsAsQuality: outdoor.countsAsQuality,
     writebackStatus: 'idle',

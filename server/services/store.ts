@@ -548,11 +548,16 @@ export function upsertRealActivities(
   for (const act of incoming) {
     const byId = existingReal.findIndex((e) => e.id === act.id);
     if (byId >= 0) {
+      const prev = existingReal[byId];
       existingReal[byId] = {
-        ...existingReal[byId],
+        ...prev,
         ...act,
-        writebackStatus: existingReal[byId].writebackStatus || act.writebackStatus,
-        writebackHash: existingReal[byId].writebackHash || act.writebackHash,
+        streamPreview: act.streamPreview?.length ? act.streamPreview : prev.streamPreview,
+        zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
+        aiReview: act.aiReview || prev.aiReview,
+        aiReviewAt: act.aiReviewAt || prev.aiReviewAt,
+        writebackStatus: prev.writebackStatus || act.writebackStatus,
+        writebackHash: prev.writebackHash || act.writebackHash,
       };
       updated++;
       continue;
@@ -579,6 +584,10 @@ export function upsertRealActivities(
           stravaActivityId: prev.stravaActivityId || act.stravaActivityId,
           cpWindows: incomingHasRicherStreams ? act.cpWindows : prev.cpWindows,
           workBlocks: act.workBlocks.length > 0 ? act.workBlocks : prev.workBlocks,
+          streamPreview: act.streamPreview?.length ? act.streamPreview : prev.streamPreview,
+          zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
+          aiReview: prev.aiReview || act.aiReview,
+          aiReviewAt: prev.aiReviewAt || act.aiReviewAt,
         };
       } else {
         existingReal[dupIdx] = {
@@ -586,6 +595,10 @@ export function upsertRealActivities(
           stravaActivityId: prev.stravaActivityId || act.stravaActivityId,
           cpWindows: incomingHasRicherStreams ? act.cpWindows : prev.cpWindows,
           workBlocks: act.workBlocks.length > 0 ? act.workBlocks : prev.workBlocks,
+          streamPreview: act.streamPreview?.length ? act.streamPreview : prev.streamPreview,
+          zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
+          aiReview: prev.aiReview || act.aiReview,
+          aiReviewAt: prev.aiReviewAt || act.aiReviewAt,
         };
       }
       updated++;

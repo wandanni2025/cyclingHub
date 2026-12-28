@@ -3,7 +3,8 @@
  * Faithfully implements cycling-coach-icu/references/outdoor-work-blocks.md
  * and scripts/outdoor_blocks.py.
  */
-import type { OutdoorWorkBlock } from '../../src/types.ts';
+import type { OutdoorWorkBlock, StreamPreviewPoint, Zone } from '../../src/types.ts';
+import { getZone } from '../../src/types.ts';
 
 export interface OutdoorStreamPayload {
   time: number[];
@@ -359,4 +360,69 @@ export function analyzeOutdoorWorkBlocks(
     hrValid,
     coachingNote,
   };
+}
+
+/**
+ * Compute Z1-Z7 zone time distribution and a compact <=120-point downsampled profile
+ * (power, heart rate, altitude) for instant interactive single-ride charts.
+ */
+export function buildStreamSummary(
+  raw: OutdoorStreamPayload,
+  ftp: number,
+  maxBins = 120
+): { zoneSeconds: Record<Zone, number>; streamPreview: StreamPreviewPoint[] } {
+  const zoneSeconds: Record<Zone, number> = { Z1: 0, Z2: 0, Z3: 0, Z4: 0, Z5: 0, Z6: 0, Z7: 0 };
+  const times = raw.time || [];
+  const watts = raw.watts || [];
+  const hrs = raw.heartrate || [];
+  const alts = raw.altitude || [];
+  const n = Math.min(times.length, watts.length);
+  if (n < 2) return { zoneSeconds, streamPreview: [] };
+
+  const safeFtp = Math.max(80, ftp || 200);
+  const t0 = Number(times[0] || 0);
+
+  for (let i = 0; i < n; i++) {
+    const dt = i === 0 ? 1 : Math.max(0, Math.min(10, Number(times[i]) - Number(times[i - 1])));
+    const w = Math.max(0, Number(watts[i] || 0));
+    const z = getZone(w / safeFtp);
+    zoneSeconds[z] += Math.round(dt);
+  }
+
+  const binCount = Math.min(maxBins, Math.max(24, Math.floor(n / 10)));
+  const binSize = n / binCount;
+  const streamPreview: StreamPreviewPoint[] = [];
+
+  for (let b = 0; b < binCount; b++) {
+    const start = Math.floor(b * binSize);
+    const end = Math.min(n, Math.max(start + 1, Math.floor((b + 1) * binSize)));
+    let wSum = 0;
+    let hrSum = 0;
+    let hrCnt = 0;
+    let altSum = 0;
+    let altCnt = 0;
+    for (let i = start; i < end; i++) {
+      wSum += Math.max(0, Number(watts[i] || 0));
+      const h = hrs[i];
+      if (typeof h === 'number' && Number.isFinite(h) && h > 35 && h < 230) {
+        hrSum += h;
+        hrCnt++;
+      }
+      const a = alts[i];
+      if (typeof a === 'number' && Number.isFinite(a)) {
+        altSum += a;
+        altCnt++;
+      }
+    }
+    const midIdx = Math.min(n - 1, Math.floor((start + end) / 2));
+    const pt: StreamPreviewPoint = {
+      t: Math.max(0, Math.round(Number(times[midIdx]) - t0)),
+      w: Math.round(wSum / (end - start)),
+    };
+    if (hrCnt > 0) pt.hr = Math.round(hrSum / hrCnt);
+    if (altCnt > 0) pt.alt = Math.round(altSum / altCnt);
+    streamPreview.push(pt);
+  }
+
+  return { zoneSeconds, streamPreview };
 }
