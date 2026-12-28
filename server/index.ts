@@ -46,8 +46,11 @@ import {
 import { generateRacePlan } from './engines/racePlanEngine.ts';
 import {
   generateHexagonCoachAdvice,
+  generateNutritionAiAdvice,
   generateRaceCoachBrief,
+  parseMealWithAi,
 } from './services/stepfunClient.ts';
+import { calculateGoalAwareDailyBudget } from './engines/nutrition.ts';
 import {
   connectAndSyncFromLocalDevEnv,
   connectIcuWithApiKey,
@@ -62,7 +65,14 @@ import {
   syncRealIcuActivities,
   syncRealStravaActivities,
 } from './services/overseasRelay.ts';
-import type { RacePlanInput, Workout } from '../src/types.ts';
+import type {
+  DailyNutritionDashboard,
+  MealLogEntry,
+  MealSlot,
+  NutritionGoal,
+  RacePlanInput,
+  Workout,
+} from '../src/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = fs.existsSync(path.join(process.cwd(), 'public', 'data'))
@@ -630,6 +640,178 @@ const server = http.createServer(async (req, res) => {
       st.profile.proExpiresAt = null;
       saveUserState(uid, st);
       return sendJson(res, 200, { ok: true, profile: st.profile }, allowOrigin);
+    }
+
+    // ── In-App Nutrition Tracking & AI Meal Analysis ──────
+    const buildNutritionDashboardForDate = (
+      dateYmd: string,
+      extraKj = 0,
+      extraMin = 0
+    ): DailyNutritionDashboard => {
+      const st = getUserState(uid);
+      const dayActivities = st.activities.filter((a) => a.date === dateYmd);
+      const plannedDay = st.activePlan?.days.find((d) => d.date === dateYmd) || null;
+      const budget = calculateGoalAwareDailyBudget({
+        date: dateYmd,
+        weightKg: st.profile.weightKg,
+        gender: st.profile.gender,
+        goal: st.nutritionGoal || 'maintain',
+        customDeltaKcal: st.customDeficitKcal ?? null,
+        dayActivities,
+        plannedDay,
+        extraRideKj: extraKj,
+        extraRideMin: extraMin,
+      });
+      const meals = st.nutritionLogs?.[dateYmd] || [];
+      const consumed = {
+        kcal: meals.reduce((s, m) => s + m.totalKcal, 0),
+        carbG: meals.reduce((s, m) => s + m.carbG, 0),
+        proteinG: meals.reduce((s, m) => s + m.proteinG, 0),
+        fatG: meals.reduce((s, m) => s + m.fatG, 0),
+      };
+      const remaining = {
+        kcal: budget.targetKcal - consumed.kcal,
+        carbG: budget.carbTargetG - consumed.carbG,
+        proteinG: budget.proteinTargetG - consumed.proteinG,
+        fatG: budget.fatTargetG - consumed.fatG,
+      };
+      return {
+        date: dateYmd,
+        budget,
+        meals,
+        consumed,
+        remaining,
+        dayActivities: dayActivities.map((a) => ({
+          id: a.id,
+          name: a.name,
+          movingSec: a.movingSec,
+          workKj: a.workKj,
+          npWatts: a.npWatts,
+          countsAsQuality: a.countsAsQuality,
+        })),
+        plannedWorkoutTitle: plannedDay && plannedDay.dayType !== 'rest' ? plannedDay.title : undefined,
+      };
+    };
+
+    if (req.method === 'GET' && pathname === '/api/nutrition/day') {
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const dateYmd = parsedUrl.searchParams.get('date') || todayYmd;
+      const extraKj = Number(parsedUrl.searchParams.get('extraKj') || 0) || 0;
+      const extraMin = Number(parsedUrl.searchParams.get('extraMin') || 0) || 0;
+      return sendJson(res, 200, { dashboard: buildNutritionDashboardForDate(dateYmd, extraKj, extraMin) }, allowOrigin);
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/nutrition/goal') {
+      const body = await readJsonBody<{
+        goal: NutritionGoal;
+        customDeficitKcal?: number | null;
+        date?: string;
+        extraKj?: number;
+        extraMin?: number;
+      }>(req);
+      const validGoals: NutritionGoal[] = ['fat_loss', 'maintain', 'performance'];
+      if (!validGoals.includes(body.goal)) {
+        return sendJson(res, 400, { error: '无效的营养目标类型' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      st.nutritionGoal = body.goal;
+      st.customDeficitKcal =
+        body.customDeficitKcal === null || body.customDeficitKcal === undefined
+          ? null
+          : Number(body.customDeficitKcal);
+      saveUserState(uid, st);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const dateYmd = body.date || todayYmd;
+      return sendJson(
+        res,
+        200,
+        { ok: true, dashboard: buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0) },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/nutrition/meals') {
+      const body = await readJsonBody<{
+        date?: string;
+        slot?: MealSlot;
+        rawText?: string;
+        extraKj?: number;
+        extraMin?: number;
+      }>(req);
+      const rawText = String(body.rawText || '').trim();
+      if (!rawText) return sendJson(res, 400, { error: '请输入你吃了什么' }, allowOrigin);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const dateYmd = body.date || todayYmd;
+      const slot: MealSlot = body.slot || 'lunch';
+
+      const { items, aiNote } = await parseMealWithAi(rawText, slot);
+      const entry: MealLogEntry = {
+        id: `meal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        date: dateYmd,
+        slot,
+        rawText,
+        items,
+        totalKcal: items.reduce((s, i) => s + i.kcal, 0),
+        carbG: items.reduce((s, i) => s + i.carbG, 0),
+        proteinG: items.reduce((s, i) => s + i.proteinG, 0),
+        fatG: items.reduce((s, i) => s + i.fatG, 0),
+        aiNote,
+        createdAt: new Date().toISOString(),
+      };
+
+      const st = getUserState(uid);
+      if (!st.nutritionLogs) st.nutritionLogs = {};
+      if (!st.nutritionLogs[dateYmd]) st.nutritionLogs[dateYmd] = [];
+      st.nutritionLogs[dateYmd].unshift(entry);
+      saveUserState(uid, st);
+
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          meal: entry,
+          dashboard: buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0),
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/nutrition/meals') {
+      const body = await readJsonBody<{ date?: string; mealId?: string; extraKj?: number; extraMin?: number }>(req);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const dateYmd = body.date || todayYmd;
+      const st = getUserState(uid);
+      if (st.nutritionLogs?.[dateYmd] && body.mealId) {
+        st.nutritionLogs[dateYmd] = st.nutritionLogs[dateYmd].filter((m) => m.id !== body.mealId);
+        saveUserState(uid, st);
+      }
+      return sendJson(
+        res,
+        200,
+        { ok: true, dashboard: buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0) },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/nutrition/ai-advice') {
+      const body = await readJsonBody<{
+        date?: string;
+        question?: string;
+        extraKj?: number;
+        extraMin?: number;
+      }>(req);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const dateYmd = body.date || todayYmd;
+      const st = getUserState(uid);
+      const dashboard = buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0);
+      const advice = await generateNutritionAiAdvice({
+        dashboard,
+        weightKg: st.profile.weightKg,
+        ftp: st.profile.ftp,
+        question: body.question,
+      });
+      return sendJson(res, 200, { ok: true, advice: advice.text, dashboard }, allowOrigin);
     }
 
     // ── .FIT File Upload & Continuous-Window Analysis ─────

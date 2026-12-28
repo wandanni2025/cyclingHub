@@ -27,10 +27,14 @@ const RacePlanView = lazy(() =>
 const ConnectionsView = lazy(() =>
   import('./components/ConnectionsView').then((m) => ({ default: m.ConnectionsView }))
 );
+const NutritionView = lazy(() =>
+  import('./components/NutritionView').then((m) => ({ default: m.NutritionView }))
+);
 
 const ROUTE_TO_PATH: Record<AppRoute, string> = {
   dashboard: '/',
   library: '/library',
+  nutrition: '/nutrition',
   radar: '/radar',
   plan: '/plan',
   connections: '/connections',
@@ -39,6 +43,7 @@ const ROUTE_TO_PATH: Record<AppRoute, string> = {
 
 function pathToRoute(pathname: string): AppRoute {
   if (pathname.startsWith('/library')) return 'library';
+  if (pathname.startsWith('/nutrition')) return 'nutrition';
   if (pathname.startsWith('/radar')) return 'radar';
   if (pathname.startsWith('/plan')) return 'plan';
   if (pathname.startsWith('/connections')) return 'connections';
@@ -49,6 +54,7 @@ function pathToRoute(pathname: string): AppRoute {
 const NAV_ITEMS: Array<{ route: AppRoute; label: string }> = [
   { route: 'dashboard', label: '总览' },
   { route: 'library', label: '课表库' },
+  { route: 'nutrition', label: '营养' },
   { route: 'radar', label: '能力雷达' },
   { route: 'plan', label: 'AI 备赛' },
   { route: 'connections', label: '连接中心' },
@@ -543,6 +549,18 @@ function App() {
         )}
 
         <Suspense fallback={<div className="py-16 text-center text-sm text-[#8C9099]">正在加载模块…</div>}>
+          {route === 'nutrition' &&
+            (isAuthenticated && profile ? (
+              <NutritionView profile={profile} activities={appState?.activities || []} />
+            ) : (
+              <AuthGateCard
+                title="每日营养与热量追踪"
+                description="登录后即可结合你的体重与当天真实骑行消耗（kJ），灵活设定减脂 / 维持 / 备赛目标，用大白话记饮食，让 AI 帮你算清吃了多少、还能吃多少。"
+                onLogin={() => setShowAuthModal(true)}
+                onBrowseLibrary={() => navigate('library')}
+              />
+            ))}
+
           {route === 'radar' &&
             (isAuthenticated && profile ? (
               <HexagonRadarView

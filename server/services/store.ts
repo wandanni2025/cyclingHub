@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import type {
   ActivityRecord,
   AthleteProfile,
+  MealLogEntry,
+  NutritionGoal,
   StravaWritebackSettings,
   StravaWritebackTemplate,
   TrainingPlan,
@@ -80,6 +82,9 @@ export interface UserTenantState {
   writebackLogs: WritebackLogEntry[];
   activities: ActivityRecord[];
   activePlan: TrainingPlan | null;
+  nutritionGoal: NutritionGoal;
+  customDeficitKcal?: number | null;
+  nutritionLogs: Record<string, MealLogEntry[]>;
   orders: DomesticPaymentOrder[];
   usedRedeemCodes: string[];
 }
@@ -154,6 +159,9 @@ function defaultUserTenantState(
     writebackLogs: [],
     activities: [], // Clean empty state until the user connects a real data source or uploads .FIT
     activePlan: null,
+    nutritionGoal: 'maintain',
+    customDeficitKcal: null,
+    nutritionLogs: {},
     orders: [],
     usedRedeemCodes: [],
   };
@@ -437,6 +445,9 @@ export function verifySmsOtp(phone: string, code: string): boolean {
 export function getUserState(userId: string): UserTenantState {
   const user = findUserById(userId);
   if (!user) throw new Error('用户不存在或登录已失效');
+  // Backfill newly added fields seamlessly for existing users
+  if (!user.state.nutritionGoal) user.state.nutritionGoal = 'maintain';
+  if (!user.state.nutritionLogs) user.state.nutritionLogs = {};
   return user.state;
 }
 

@@ -144,7 +144,7 @@ export function previewBarsToBlocks(bars: PreviewBarTuple[]): WorkoutBlock[] {
 
 // ── CyclingHub × AI Coach 领域模型 ─────────────────────────
 
-export type AppRoute = 'dashboard' | 'library' | 'radar' | 'plan' | 'connections' | 'privacy';
+export type AppRoute = 'dashboard' | 'library' | 'nutrition' | 'radar' | 'plan' | 'connections' | 'privacy';
 
 export type MembershipTier = 'free' | 'pro_race' | 'pro';
 
@@ -348,6 +348,96 @@ export interface TrainingPlan {
 }
 
 export type StravaWritebackTemplate = 'compact' | 'detailed' | 'climb_blocks' | 'social_minimal';
+
+export type NutritionGoal = 'fat_loss' | 'maintain' | 'performance';
+
+export type MealSlot = 'breakfast' | 'lunch' | 'dinner' | 'ride_fuel' | 'snack';
+
+export interface FoodItemEstimate {
+  name: string;
+  portion: string;
+  kcal: number;
+  carbG: number;
+  proteinG: number;
+  fatG: number;
+}
+
+export interface MealLogEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  slot: MealSlot;
+  rawText: string;
+  items: FoodItemEstimate[];
+  totalKcal: number;
+  carbG: number;
+  proteinG: number;
+  fatG: number;
+  aiNote?: string;
+  createdAt: string;
+}
+
+export interface DailyNutritionBudget {
+  date: string;
+  goal: NutritionGoal;
+  goalLabel: string;
+  dayType: DayType;
+  dayTypeLabel: string;
+  nonTrainingMidKcal: number;
+  nonTrainingLowKcal: number;
+  nonTrainingHighKcal: number;
+  trainingKj: number;
+  movingSec: number;
+  workSource: string;
+  maintenanceLowKcal: number;
+  maintenanceHighKcal: number;
+  /** Negative for deficit (fat_loss), 0 for maintain, positive for surplus (performance) */
+  deltaKcal: number;
+  deficitExplanation: string;
+  targetKcal: number;
+  targetLowKcal: number;
+  targetHighKcal: number;
+  proteinTargetG: number;
+  proteinLowG: number;
+  proteinHighG: number;
+  fatTargetG: number;
+  fatLowG: number;
+  fatHighG: number;
+  carbTargetG: number;
+  carbLowG: number;
+  carbHighG: number;
+  carbGPerKg: number;
+  rideFuelCarbLowG: number;
+  rideFuelCarbHighG: number;
+  rideFuelTip: string;
+  longRideRuleApplied: boolean;
+}
+
+export interface DailyNutritionDashboard {
+  date: string;
+  budget: DailyNutritionBudget;
+  meals: MealLogEntry[];
+  consumed: {
+    kcal: number;
+    carbG: number;
+    proteinG: number;
+    fatG: number;
+  };
+  remaining: {
+    kcal: number;
+    carbG: number;
+    proteinG: number;
+    fatG: number;
+  };
+  dayActivities: Array<{
+    id: string;
+    name: string;
+    movingSec: number;
+    workKj: number;
+    npWatts: number;
+    countsAsQuality: boolean;
+  }>;
+  plannedWorkoutTitle?: string;
+}
 
 export interface StravaWritebackSettings {
   enabled: boolean;

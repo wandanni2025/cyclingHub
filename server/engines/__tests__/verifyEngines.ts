@@ -10,7 +10,11 @@ import path from 'node:path';
 import { bestContinuousWindow, computeCpCurve } from '../cpWindows.ts';
 import { analyzeOutdoorWorkBlocks } from '../outdoorBlocks.ts';
 import { buildIcuWorkoutPayload, verifyIcuWorkoutReadback } from '../icuWorkoutDoc.ts';
-import { calculateDailyNutrition } from '../nutrition.ts';
+import {
+  calculateDailyNutrition,
+  calculateGoalAwareDailyBudget,
+  fallbackParseChineseMeal,
+} from '../nutrition.ts';
 import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } from '../hexagonBenchmark.ts';
 import { mergeStravaDescription, renderRiduckBlock, MARKER_START } from '../stravaWriteback.ts';
 import { generateRacePlan } from '../racePlanEngine.ts';
@@ -124,6 +128,21 @@ assert.equal(nutLong.dayType, 'long');
 assert.equal(nutLong.longRideRuleApplied, true);
 assert.ok(nutLong.totalLowKcal >= 3600 && nutLong.totalHighKcal <= 3800, `Expected ~3650-3750, got ${nutLong.totalLowKcal}-${nutLong.totalHighKcal}`);
 assert.ok(nutLong.icuNoteTitle.startsWith('营养｜'));
+
+// 4b. Goal-aware fat-loss vs maintain budget & Chinese meal fallback parser
+const fatLossRest = calculateGoalAwareDailyBudget({
+  date: '2026-12-28',
+  weightKg: 50,
+  gender: 'F',
+  goal: 'fat_loss',
+  dayActivities: [],
+});
+assert.equal(fatLossRest.deltaKcal, -350, 'Fat loss rest day should apply -350 kcal deficit');
+assert.ok(fatLossRest.proteinLowG >= 95, 'Fat loss should protect protein >= 1.9 g/kg');
+assert.ok(fatLossRest.targetKcal >= 1450, 'Fat loss must respect physiological floor');
+const parsedMeal = fallbackParseChineseMeal('2个水煮蛋、1碗米饭、2条能量胶');
+assert.equal(parsedMeal.length, 3);
+assert.ok(parsedMeal.reduce((s, x) => s + x.kcal, 0) >= 500);
 
 // 5. Strava Compliance Wall in Hexagon Benchmark
 const stravaSample: BenchmarkSample = {

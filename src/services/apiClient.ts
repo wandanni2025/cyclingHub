@@ -1,8 +1,12 @@
 import type {
   ActivityRecord,
   AthleteProfile,
+  DailyNutritionDashboard,
   HexagonReport,
+  MealLogEntry,
+  MealSlot,
   NutritionDayPlan,
+  NutritionGoal,
   RacePlanInput,
   StravaWritebackSettings,
   StravaWritebackTemplate,
@@ -206,6 +210,48 @@ export const apiClient = {
   applyPlanReplacement: () =>
     apiFetch<{ ok: boolean; plan: TrainingPlan }>('/api/plan/apply-replacement', {
       method: 'POST',
+    }),
+
+  // ── In-App Nutrition Tracker & AI Coach ───────────────
+  getNutritionDay: (date: string, extraKj = 0, extraMin = 0) =>
+    apiFetch<{ dashboard: DailyNutritionDashboard }>(
+      `/api/nutrition/day?date=${encodeURIComponent(date)}&extraKj=${extraKj}&extraMin=${extraMin}`
+    ),
+
+  updateNutritionGoal: (payload: {
+    goal: NutritionGoal;
+    customDeficitKcal?: number | null;
+    date: string;
+    extraKj?: number;
+    extraMin?: number;
+  }) =>
+    apiFetch<{ ok: boolean; dashboard: DailyNutritionDashboard }>('/api/nutrition/goal', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  logNutritionMeal: (payload: {
+    date: string;
+    slot: MealSlot;
+    rawText: string;
+    extraKj?: number;
+    extraMin?: number;
+  }) =>
+    apiFetch<{ ok: boolean; meal: MealLogEntry; dashboard: DailyNutritionDashboard }>('/api/nutrition/meals', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteNutritionMeal: (payload: { date: string; mealId: string; extraKj?: number; extraMin?: number }) =>
+    apiFetch<{ ok: boolean; dashboard: DailyNutritionDashboard }>('/api/nutrition/meals', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    }),
+
+  getNutritionAiAdvice: (payload: { date: string; question?: string; extraKj?: number; extraMin?: number }) =>
+    apiFetch<{ ok: boolean; advice: string; dashboard: DailyNutritionDashboard }>('/api/nutrition/ai-advice', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   // ── Platform Connections & Sync ───────────────────────
