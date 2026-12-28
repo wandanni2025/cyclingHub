@@ -109,6 +109,9 @@ function App() {
   // Only populated & rendered when authenticated; guests see neutral 200W inside public workout cards
   const [ftpInput, setFtpInput] = useState('');
   const [weightInput, setWeightInput] = useState('');
+  const [genderInput, setGenderInput] = useState<'M' | 'F'>('F');
+  const [showMetricsEditor, setShowMetricsEditor] = useState(false);
+  const [savingMetrics, setSavingMetrics] = useState(false);
 
   const [selectedWorkout, setSelectedWorkout] = useState<Workout | null>(null);
   const [search, setSearch] = useState('');
@@ -130,6 +133,7 @@ function App() {
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next);
     setShowUserMenu(false);
+    setShowMetricsEditor(false);
     const targetPath = ROUTE_TO_PATH[next];
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
@@ -149,6 +153,7 @@ function App() {
     if (state?.profile) {
       setFtpInput(String(state.profile.ftp));
       setWeightInput(String(state.profile.weightKg));
+      setGenderInput(state.profile.gender);
     } else {
       setFtpInput('');
       setWeightInput('');
@@ -223,25 +228,28 @@ function App() {
   const profile = appState?.profile || null;
   const activeFtp = profile?.ftp || 200;
 
-  const handleFtpSubmit = () => {
+  const handleSaveMetrics = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!isAuthenticated) return;
-    const val = parseInt(ftpInput, 10);
-    if (!isNaN(val) && val >= 50 && val <= 600) {
-      apiClient
-        .updateProfile({ ftp: val })
-        .then((r) => setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev)))
-        .catch(() => {});
+    const ftpVal = parseInt(ftpInput, 10);
+    const weightVal = parseFloat(weightInput);
+    const patch: Partial<AthleteProfile> = { gender: genderInput };
+    if (!isNaN(ftpVal) && ftpVal >= 50 && ftpVal <= 600) patch.ftp = ftpVal;
+    if (!isNaN(weightVal) && weightVal >= 35 && weightVal <= 150) {
+      patch.weightKg = Math.round(weightVal * 10) / 10;
     }
-  };
-
-  const handleWeightSubmit = () => {
-    if (!isAuthenticated) return;
-    const val = parseFloat(weightInput);
-    if (!isNaN(val) && val >= 35 && val <= 150) {
-      apiClient
-        .updateProfile({ weightKg: val })
-        .then((r) => setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev)))
-        .catch(() => {});
+    setSavingMetrics(true);
+    try {
+      const r = await apiClient.updateProfile(patch);
+      setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev));
+      setFtpInput(String(r.profile.ftp));
+      setWeightInput(String(r.profile.weightKg));
+      setGenderInput(r.profile.gender);
+      setShowMetricsEditor(false);
+    } catch {
+      // keep popover open on error
+    } finally {
+      setSavingMetrics(false);
     }
   };
 
@@ -355,29 +363,128 @@ function App() {
           <div className="flex items-center gap-2.5 shrink-0">
             {isAuthenticated && profile ? (
               <>
-                <div className="hidden sm:flex items-center text-xs text-[#5E626B] gap-1 num-tabular bg-[#FAF9F6] border border-[#E5E4DF] rounded-full px-3 py-1">
-                  <input
-                    type="number"
-                    value={ftpInput}
-                    onChange={(e) => setFtpInput(e.target.value)}
-                    onBlur={handleFtpSubmit}
-                    onKeyDown={(e) => e.key === 'Enter' && handleFtpSubmit()}
-                    aria-label="FTP 瓦数"
-                    className="w-9 bg-transparent text-[#111214] font-semibold text-right focus:outline-none"
-                  />
-                  <span>W</span>
-                  <span className="text-[#D0CEC7] mx-1">·</span>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={weightInput}
-                    onChange={(e) => setWeightInput(e.target.value)}
-                    onBlur={handleWeightSubmit}
-                    onKeyDown={(e) => e.key === 'Enter' && handleWeightSubmit()}
-                    aria-label="体重公斤"
-                    className="w-8 bg-transparent text-[#111214] font-semibold text-right focus:outline-none"
-                  />
-                  <span>kg</span>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowUserMenu(false);
+                      setFtpInput(String(profile.ftp));
+                      setWeightInput(String(profile.weightKg));
+                      setGenderInput(profile.gender);
+                      setShowMetricsEditor((v) => !v);
+                    }}
+                    title="点击修改 FTP、体重与性别"
+                    className={`flex items-center gap-1.5 text-xs num-tabular rounded-full px-3 py-1.5 border transition-colors ${
+                      showMetricsEditor
+                        ? 'bg-white border-[#111214] text-[#111214] ring-1 ring-[#111214]'
+                        : 'bg-[#FAF9F6] hover:bg-white border-[#D0CEC7] hover:border-[#111214] text-[#111214]'
+                    }`}
+                  >
+                    <span className="text-[10px] text-[#8C9099] font-sans">FTP</span>
+                    <span className="font-semibold">{profile.ftp}W</span>
+                    <span className="text-[#D0CEC7]">·</span>
+                    <span className="font-semibold">{profile.weightKg}kg</span>
+                    <svg
+                      viewBox="0 0 16 16"
+                      className="w-3 h-3 text-[#8C9099] ml-0.5 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.6 12.6l-2.9.8.8-2.9 7.8-7.8Z" />
+                    </svg>
+                  </button>
+
+                  {showMetricsEditor && (
+                    <form
+                      onSubmit={handleSaveMetrics}
+                      className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border border-[#E5E4DF] shadow-xl p-4 z-50 space-y-3.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#111214]">编辑体能参数</span>
+                        <span className="text-[11px] text-[#D94E1F] font-semibold num-tabular">
+                          {(
+                            (parseInt(ftpInput, 10) || profile.ftp) /
+                            Math.max(35, parseFloat(weightInput) || profile.weightKg)
+                          ).toFixed(2)}{' '}
+                          W/kg
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="space-y-1">
+                          <span className="block text-[11px] text-[#5E626B]">FTP 功率 (W)</span>
+                          <input
+                            type="number"
+                            min={50}
+                            max={600}
+                            required
+                            autoFocus
+                            value={ftpInput}
+                            onChange={(e) => setFtpInput(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#D0CEC7] text-[#111214] font-semibold num-tabular focus:outline-none focus:bg-white focus:border-[#111214]"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[11px] text-[#5E626B]">体重 (kg)</span>
+                          <input
+                            type="number"
+                            min={35}
+                            max={150}
+                            step="0.5"
+                            required
+                            value={weightInput}
+                            onChange={(e) => setWeightInput(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#D0CEC7] text-[#111214] font-semibold num-tabular focus:outline-none focus:bg-white focus:border-[#111214]"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#5E626B]">性别（用于营养与同组对比）</span>
+                        <div className="flex items-center gap-1">
+                          {(
+                            [
+                              ['F', '女'],
+                              ['M', '男'],
+                            ] as const
+                          ).map(([val, label]) => (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() => setGenderInput(val)}
+                              className={`px-3 py-1 rounded-lg border text-xs transition-colors ${
+                                genderInput === val
+                                  ? 'bg-[#111214] border-[#111214] text-white font-medium'
+                                  : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B]'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="submit"
+                          disabled={savingMetrics}
+                          className="flex-1 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white font-medium disabled:opacity-50"
+                        >
+                          {savingMetrics ? '保存中…' : '保存修改'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowMetricsEditor(false)}
+                          className="px-3 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#5E626B]"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
 
                 <button
@@ -395,7 +502,10 @@ function App() {
                 <div className="relative">
                   <button
                     type="button"
-                    onClick={() => setShowUserMenu((v) => !v)}
+                    onClick={() => {
+                      setShowMetricsEditor(false);
+                      setShowUserMenu((v) => !v);
+                    }}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs font-medium text-[#111214]"
                   >
                     <span className="w-4 h-4 rounded-full bg-[#111214] text-white text-[10px] flex items-center justify-center">
