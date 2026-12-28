@@ -844,7 +844,12 @@ export function HexagonRadarView({
       </section>
 
       {/* Multi-Period CP & Aerobic Efficiency Progress Comparison */}
-      <ProgressCompareSection refreshKey={activityCount} />
+      <ProgressCompareSection
+        refreshKey={activityCount}
+        hasConnectedSource={hasConnectedSource}
+        syncingReal={syncingReal}
+        onSyncYearData={onSyncYearData}
+      />
     </div>
   );
 }

@@ -295,36 +295,13 @@ export function estimateCurrentFtp(params: {
     });
   }
 
-  // Fallback: when no 1Hz streams exist yet, inspect longest sustained >=45m ride NP conservatively
-  if (candidates.length === 0 && ridesWithPower.length > 0) {
-    const longNpRides = ridesWithPower
-      .filter((r) => r.movingSec >= 2700 && r.npWatts > 0)
-      .sort((a, b) => b.npWatts - a.npWatts);
-    if (longNpRides.length > 0) {
-      const top = longNpRides[0];
-      const mins = Math.round(top.movingSec / 60);
-      const factor = mins >= 90 ? 1.05 : mins >= 60 ? 1.0 : 0.96;
-      candidates.push({
-        id: 'summary_np',
-        method: `长骑标准化功率粗估（无 1Hz 功率流）`,
-        durationLabel: `${mins}m NP`,
-        rawWatts: Math.round(top.npWatts),
-        factorLabel: `× ${factor.toFixed(2)}`,
-        estimatedFtp: Math.round(top.npWatts * factor),
-        activityId: top.id,
-        activityDate: top.date,
-        activityName: top.name,
-        tier: 'fallback',
-        note: '当前活动尚未拉取 1Hz 功率流，仅作参考；点击单次活动「分析」或「同步最新」可获得高精度连续窗估算。',
-      });
-    }
-  }
+  // Strictly zero-hallucination: never invent an eFTP from raw summary NP without 1Hz continuous streams
+  // (an easy Z1/Z2 recovery ride's summary NP like 126W has nothing to do with true FTP).
 
   // Sort candidates by estimatedFtp descending within primary/model first for clean display
   const primaryDirect = candidates.filter((c) => c.tier === 'primary');
   const secondaryDirect = candidates.filter((c) => c.tier === 'secondary');
   const modelCandidate = candidates.find((c) => c.tier === 'model') || null;
-  const fallbackCandidate = candidates.find((c) => c.tier === 'fallback') || null;
 
   let estimatedFtp: number | null = null;
   let confidence: FtpEstimateReport['confidence'] = 'insufficient';
@@ -368,11 +345,6 @@ export function estimateCurrentFtp(params: {
     primaryAnchorId = topSec.id;
     confidence = secondaryDirect.length >= 2 ? 'medium' : 'low';
     confidenceLabel = confidence === 'medium' ? '中等置信（8–12m 爬坡推算）' : '偏低置信（仅短时峰值）';
-  } else if (fallbackCandidate) {
-    estimatedFtp = fallbackCandidate.estimatedFtp;
-    primaryAnchorId = fallbackCandidate.id;
-    confidence = 'low';
-    confidenceLabel = '低置信（缺 1Hz 功率流）';
   }
 
   // Clamp physiological sanity

@@ -368,6 +368,27 @@ const progress6m = buildProgressCompareReport({
 const row20_6m = progress6m.cpRows.find((r) => r.key === '1200');
 assert.ok(row20_6m && row20_6m.deltaWatts !== null && row20_6m.deltaWatts >= 20, `Expected 6m-ago 20m gain >=20W, got ${row20_6m?.deltaWatts}`);
 
+// 9b. Sparse/unstreamed baseline MUST NEVER fabricate fake +84W eFTP or 25.8% decoupling jumps
+const sparseOldRide: ActivityRecord = {
+  ...olderActivity,
+  id: 'act_sparse_old',
+  date: '2026-09-29',
+  npWatts: 126,
+  decouplingPct: 25.8,
+  cpWindows: {},
+};
+const sparseProgress = buildProgressCompareReport({
+  activities: [newerActivity, sparseOldRide],
+  currentFtp: 210,
+  weightKg: 50,
+  preset: '3m_vs_prev3m',
+  nowMs: Date.UTC(2026, 11, 28, 12, 0, 0),
+});
+assert.equal(sparseProgress.baselineInsufficient, true, 'Unstreamed sparse baseline must be flagged insufficient');
+assert.equal(sparseProgress.baselineEFtp, null, 'Must never fabricate baseline eFTP without 1Hz streams');
+assert.equal(sparseProgress.eFtpDeltaWatts, null, 'Must never show bogus +84W jump on insufficient baseline');
+assert.equal(sparseProgress.baselineAvgDecoupling, null, 'Must reject 25.8% sensor-glitch decoupling');
+
 // 10. Nutrition Gap-Filler (custom-food-first) & Race 3-Day Carb Load Plan
 const gapPlan = suggestGapFillMeals({
   remaining: { kcal: 720, carbG: 105, proteinG: 36, fatG: 12 },

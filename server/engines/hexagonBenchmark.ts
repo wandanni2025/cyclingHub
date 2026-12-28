@@ -275,7 +275,10 @@ export function extractRawHexMetrics(
   const longRides = annual.filter((a) => a.movingSec >= 5400);
   const validDecouplings = longRides
     .map((a) => a.decouplingPct)
-    .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
+    .filter(
+      (v): v is number =>
+        v !== null && v !== undefined && Number.isFinite(v) && v >= -15 && v <= 20
+    );
   const avgDecoupling =
     validDecouplings.length > 0
       ? validDecouplings.reduce((acc, v) => acc + v, 0) / validDecouplings.length

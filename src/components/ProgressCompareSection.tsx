@@ -2,7 +2,17 @@ import { useEffect, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import type { ProgressCompareReport } from '../types';
 
-export function ProgressCompareSection({ refreshKey = 0 }: { refreshKey?: number }) {
+export function ProgressCompareSection({
+  refreshKey = 0,
+  hasConnectedSource = false,
+  syncingReal = false,
+  onSyncYearData,
+}: {
+  refreshKey?: number;
+  hasConnectedSource?: boolean;
+  syncingReal?: boolean;
+  onSyncYearData?: () => Promise<void>;
+}) {
   const [preset, setPreset] = useState<'1m_vs_prev1m' | '3m_vs_prev3m' | '3m_vs_6m_ago'>('1m_vs_prev1m');
   const [loading, setLoading] = useState(true);
   const [report, setReport] = useState<ProgressCompareReport | null>(null);
@@ -78,9 +88,27 @@ export function ProgressCompareSection({ refreshKey = 0 }: { refreshKey?: number
         </div>
       </div>
 
-      {/* Verdict Summary + Highlights */}
-      <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2">
-        <p className="text-xs text-[#111214] leading-relaxed font-medium">{report.summary}</p>
+      {/* Verdict Summary + Highlights (or Sync CTA if baseline window isn't synced yet) */}
+      <div
+        className={`p-4 rounded-xl border space-y-2 ${
+          report.baselineInsufficient
+            ? 'bg-[#FFF9F7] border-[#F5C2B3]'
+            : 'bg-[#FAF9F6] border-[#E5E4DF]'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <p className="text-xs text-[#111214] leading-relaxed font-medium flex-1">{report.summary}</p>
+          {report.baselineInsufficient && hasConnectedSource && onSyncYearData && (
+            <button
+              type="button"
+              disabled={syncingReal}
+              onClick={onSyncYearData}
+              className="px-3.5 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium shrink-0 disabled:opacity-50"
+            >
+              {syncingReal ? '正在同步近 1 年数据…' : '立即同步近 1 年数据'}
+            </button>
+          )}
+        </div>
         {report.highlights.length > 0 && (
           <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
             {report.highlights.map((h, i) => (
@@ -118,7 +146,9 @@ export function ProgressCompareSection({ refreshKey = 0 }: { refreshKey?: number
             )}
           </div>
           <div className="text-[10px] text-[#8C9099] mt-1 num-tabular">
-            前期基线：{report.baselineEFtp ? `${report.baselineEFtp}W` : '暂无'}
+            {report.baselineInsufficient
+              ? '前期样本不足（待同步近 1 年）'
+              : `前期基线：${report.baselineEFtp ? `${report.baselineEFtp}W` : '暂无'}`}
           </div>
         </div>
 
@@ -143,7 +173,9 @@ export function ProgressCompareSection({ refreshKey = 0 }: { refreshKey?: number
             )}
           </div>
           <div className="text-[10px] text-[#8C9099] mt-1 num-tabular">
-            前期基线：{report.baselineEf !== null ? report.baselineEf.toFixed(2) : '暂无心率功率'}
+            {report.baselineInsufficient
+              ? '前期样本不足'
+              : `前期基线：${report.baselineEf !== null ? report.baselineEf.toFixed(2) : '暂无心率功率'}`}
           </div>
         </div>
 
@@ -155,7 +187,9 @@ export function ProgressCompareSection({ refreshKey = 0 }: { refreshKey?: number
             </span>
           </div>
           <div className="text-[10px] text-[#8C9099] mt-1 num-tabular">
-            前期基线：{report.baselineAvgDecoupling !== null ? `${report.baselineAvgDecoupling}%` : '暂无'}
+            {report.baselineInsufficient
+              ? '前期样本不足'
+              : `前期基线：${report.baselineAvgDecoupling !== null ? `${report.baselineAvgDecoupling}%` : '暂无'}`}
           </div>
         </div>
 
@@ -166,7 +200,9 @@ export function ProgressCompareSection({ refreshKey = 0 }: { refreshKey?: number
             <span className="text-[10px] text-[#8C9099]">({report.recentRides} 场)</span>
           </div>
           <div className="text-[10px] text-[#8C9099] mt-1 num-tabular">
-            前期基线：{report.baselineWeeklyHours}h / 周（{report.baselineRides} 场）
+            {report.baselineInsufficient
+              ? `前期仅同步到 ${report.baselineRides} 场`
+              : `前期基线：${report.baselineWeeklyHours}h / 周（${report.baselineRides} 场）`}
           </div>
         </div>
       </div>

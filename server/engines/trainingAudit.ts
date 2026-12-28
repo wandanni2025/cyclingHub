@@ -95,9 +95,16 @@ export function buildLast30DaysAudit(
     }
   }
 
-  // Average aerobic decoupling on rides >= 45m with valid decoupling
+  // Average aerobic decoupling on rides >= 45m with physiologically valid decoupling (-15%..+20%)
   const validDec = rides
-    .filter((r) => r.movingSec >= 2700 && typeof r.decouplingPct === 'number' && Number.isFinite(r.decouplingPct))
+    .filter(
+      (r) =>
+        r.movingSec >= 2700 &&
+        typeof r.decouplingPct === 'number' &&
+        Number.isFinite(r.decouplingPct) &&
+        r.decouplingPct >= -15 &&
+        r.decouplingPct <= 20
+    )
     .map((r) => r.decouplingPct as number);
   const avgDecouplingPct =
     validDec.length > 0

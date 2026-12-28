@@ -5,8 +5,11 @@
  *   2. `3m_vs_prev3m`  : 近 3 个月 vs 上 3 个月 (last 90d vs days 91–180 ago)
  *   3. `3m_vs_6m_ago`  : 近 3 个月 vs 半年前 (last 90d vs days 181–270 ago)
  *
- * Strictly zero-hallucination: uses ONLY genuine continuous-window CP peaks (`cpWindows`)
- * computed from 1Hz power streams, plus eFTP, weekly hours, aerobic efficiency EF, and decoupling.
+ * Strictly zero-hallucination:
+ * - Never estimates eFTP from low-confidence summary NP without 1Hz continuous streams.
+ * - Filters out sensor-glitch decoupling outliers (outside -15%..+20%).
+ * - Explicitly flags `baselineInsufficient` when the baseline period has sparse/unstreamed rides
+ *   so we never show bogus "+84W" or "+23% EF" comparisons against 3 unsynced boundary rides.
  */
 import type {
   ActivityRecord,
@@ -44,19 +47,31 @@ function bestWindowHit(rides: ActivityRecord[], key: string) {
   return best;
 }
 
-function calcAerobicEf(rides: ActivityRecord[]): number | null {
+function hasRealStreams(r: ActivityRecord): boolean {
+  return Object.values(r.cpWindows || {}).some((v) => Boolean(v && v.watts > 0));
+}
+
+function calcAerobicEf(rides: ActivityRecord[], minCount = 1): number | null {
   const valid = rides
-    .filter((r) => r.movingSec >= 2400 && r.npWatts > 60 && r.avgHr && r.avgHr >= 105 && r.avgHr <= 190)
+    .filter((r) => r.movingSec >= 2400 && r.npWatts > 70 && r.avgHr && r.avgHr >= 105 && r.avgHr <= 190)
     .map((r) => r.npWatts / (r.avgHr as number));
-  if (valid.length === 0) return null;
+  if (valid.length < minCount) return null;
   return Math.round((valid.reduce((s, v) => s + v, 0) / valid.length) * 100) / 100;
 }
 
-function calcAvgDecoupling(rides: ActivityRecord[]): number | null {
+function calcAvgDecoupling(rides: ActivityRecord[], minCount = 1): number | null {
+  // Reject sensor glitches / stop-and-go artifacts outside [-15%, +20%]
   const valid = rides
-    .filter((r) => r.movingSec >= 2700 && typeof r.decouplingPct === 'number' && Number.isFinite(r.decouplingPct))
+    .filter(
+      (r) =>
+        r.movingSec >= 2700 &&
+        typeof r.decouplingPct === 'number' &&
+        Number.isFinite(r.decouplingPct) &&
+        r.decouplingPct >= -15 &&
+        r.decouplingPct <= 20
+    )
     .map((r) => r.decouplingPct as number);
-  if (valid.length === 0) return null;
+  if (valid.length < minCount) return null;
   return Math.round((valid.reduce((s, v) => s + v, 0) / valid.length) * 10) / 10;
 }
 
@@ -133,6 +148,13 @@ export function buildProgressCompareReport(params: {
   const baselineRides = params.activities.filter(
     (a) => a.date >= spec.baseStartYmd && a.date <= spec.baseEndYmd
   );
+  const baselineStreamedRides = baselineRides.filter(hasRealStreams).length;
+
+  // Detect incomplete historical sync (e.g. only 3 stray rides at the old 90-day cutoff with 0 streams)
+  const baselineInsufficient =
+    baselineRides.length === 0 ||
+    baselineStreamedRides === 0 ||
+    (spec.windowDays >= 90 && recentRides.length >= 15 && baselineRides.length < 6);
 
   const weeksDiv = spec.windowDays / 7;
   const recentWeeklyHours =
@@ -147,32 +169,42 @@ export function buildProgressCompareReport(params: {
     lookbackDays: spec.windowDays,
     nowMs,
   });
-  const baseEst = estimateCurrentFtp({
-    activities: baselineRides,
-    currentFtp: params.currentFtp,
-    weightKg: safeW,
-    lookbackDays: spec.windowDays,
-    nowMs: spec.baseEndMs,
-  });
+  const baseEst = baselineInsufficient
+    ? null
+    : estimateCurrentFtp({
+        activities: baselineRides,
+        currentFtp: params.currentFtp,
+        weightKg: safeW,
+        lookbackDays: spec.windowDays,
+        nowMs: spec.baseEndMs,
+      });
 
-  const recentEFtp = recentEst.estimatedFtp;
-  const baselineEFtp = baseEst.estimatedFtp;
+  // Only trust eFTP backed by genuine 1Hz CP windows (confidence high or medium)
+  const recentEFtp =
+    recentEst.confidence === 'high' || recentEst.confidence === 'medium' ? recentEst.estimatedFtp : null;
+  const baselineEFtp =
+    baseEst && (baseEst.confidence === 'high' || baseEst.confidence === 'medium')
+      ? baseEst.estimatedFtp
+      : null;
   const eFtpDeltaWatts =
-    recentEFtp !== null && baselineEFtp !== null ? recentEFtp - baselineEFtp : null;
+    !baselineInsufficient && recentEFtp !== null && baselineEFtp !== null
+      ? recentEFtp - baselineEFtp
+      : null;
 
-  const recentEf = calcAerobicEf(recentRides);
-  const baselineEf = calcAerobicEf(baselineRides);
+  const minMetricRides = spec.windowDays >= 90 ? 2 : 1;
+  const recentEf = calcAerobicEf(recentRides, 1);
+  const baselineEf = baselineInsufficient ? null : calcAerobicEf(baselineRides, minMetricRides);
   const efDeltaPct =
     recentEf !== null && baselineEf !== null && baselineEf > 0
       ? Math.round(((recentEf - baselineEf) / baselineEf) * 1000) / 10
       : null;
 
-  const recentAvgDecoupling = calcAvgDecoupling(recentRides);
-  const baselineAvgDecoupling = calcAvgDecoupling(baselineRides);
+  const recentAvgDecoupling = calcAvgDecoupling(recentRides, 1);
+  const baselineAvgDecoupling = baselineInsufficient ? null : calcAvgDecoupling(baselineRides, minMetricRides);
 
   const cpRows: ProgressCpComparisonRow[] = COMPARE_BANDS.map(({ key, label }) => {
     const rec = bestWindowHit(recentRides, key);
-    const base = bestWindowHit(baselineRides, key);
+    const base = baselineInsufficient ? null : bestWindowHit(baselineRides, key);
     const deltaWatts = rec && base ? rec.watts - base.watts : null;
     const deltaPct =
       rec && base && base.watts > 0 ? Math.round(((rec.watts - base.watts) / base.watts) * 1000) / 10 : null;
@@ -193,33 +225,35 @@ export function buildProgressCompareReport(params: {
   });
 
   const highlights: string[] = [];
-  const improvedRows = cpRows.filter((r) => r.deltaWatts !== null && r.deltaWatts >= 3);
-  if (improvedRows.length > 0) {
-    highlights.push(
-      `相比${spec.baselineLabel}，在 ${improvedRows.map((r) => `${r.label} (+${r.deltaWatts}W)`).join('、')} 明显提升`
-    );
-  }
-  if (eFtpDeltaWatts !== null && eFtpDeltaWatts >= 3) {
-    highlights.push(`估算 eFTP 较${spec.baselineLabel}提升 +${eFtpDeltaWatts}W（${baselineEFtp}W → ${recentEFtp}W）`);
-  }
-  if (efDeltaPct !== null && efDeltaPct >= 1.5) {
-    highlights.push(`有氧效率 EF 提升 +${efDeltaPct}%（同等功率下心率更低更稳）`);
-  }
-  if (
-    recentAvgDecoupling !== null &&
-    baselineAvgDecoupling !== null &&
-    recentAvgDecoupling < baselineAvgDecoupling - 0.8
-  ) {
-    highlights.push(
-      `长骑后程解耦从 ${baselineAvgDecoupling}% 降至 ${recentAvgDecoupling}%，抗衰减明显变强`
-    );
+  if (!baselineInsufficient) {
+    const improvedRows = cpRows.filter((r) => r.deltaWatts !== null && r.deltaWatts >= 3);
+    if (improvedRows.length > 0) {
+      highlights.push(
+        `相比${spec.baselineLabel}，在 ${improvedRows.map((r) => `${r.label} (+${r.deltaWatts}W)`).join('、')} 明显提升`
+      );
+    }
+    if (eFtpDeltaWatts !== null && eFtpDeltaWatts >= 3) {
+      highlights.push(`估算 eFTP 较${spec.baselineLabel}提升 +${eFtpDeltaWatts}W（${baselineEFtp}W → ${recentEFtp}W）`);
+    }
+    if (efDeltaPct !== null && efDeltaPct >= 1.5) {
+      highlights.push(`有氧效率 EF 提升 +${efDeltaPct}%（同等功率下心率更低更稳）`);
+    }
+    if (
+      recentAvgDecoupling !== null &&
+      baselineAvgDecoupling !== null &&
+      recentAvgDecoupling < baselineAvgDecoupling - 0.8
+    ) {
+      highlights.push(
+        `长骑后程解耦从 ${baselineAvgDecoupling}% 降至 ${recentAvgDecoupling}%，抗衰减明显变强`
+      );
+    }
   }
 
   let summary = '';
   if (recentRides.length === 0) {
     summary = `${spec.recentLabel}暂无已同步骑行记录；点上方「同步近 1 年峰值数据」即可更新。`;
-  } else if (baselineRides.length === 0) {
-    summary = `${spec.recentLabel}共记录 ${recentRides.length} 场骑行，但${spec.baselineLabel}（${spec.baseStartYmd} ~ ${spec.baseEndYmd}）暂无对照数据；点击上方「同步近 1 年峰值数据」补全历史记录，或切换其他周期查看。`;
+  } else if (baselineInsufficient) {
+    summary = `${spec.baselineLabel}（${spec.baseStartYmd} ~ ${spec.baseEndYmd}）当前仅同步到 ${baselineRides.length} 场骑行（含 ${baselineStreamedRides} 场 1Hz 功率流），历史样本尚不完整，暂不计算增幅。请点击「同步近 1 年峰值数据」补全全年历史记录后再对比。`;
   } else if (highlights.length > 0) {
     summary = `对比${spec.baselineLabel}，进步非常清晰：${highlights.join('；')}。`;
   } else if (eFtpDeltaWatts !== null && eFtpDeltaWatts < -6) {
@@ -235,6 +269,8 @@ export function buildProgressCompareReport(params: {
     baselineRange: `${spec.baseStartYmd} ~ ${spec.baseEndYmd}`,
     recentRides: recentRides.length,
     baselineRides: baselineRides.length,
+    baselineStreamedRides,
+    baselineInsufficient,
     recentWeeklyHours,
     baselineWeeklyHours,
     recentEFtp,

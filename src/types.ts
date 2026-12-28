@@ -650,6 +650,8 @@ export interface ProgressCompareReport {
   baselineRange: string;
   recentRides: number;
   baselineRides: number;
+  baselineStreamedRides?: number;
+  baselineInsufficient?: boolean;
   recentWeeklyHours: number;
   baselineWeeklyHours: number;
   recentEFtp: number | null;
