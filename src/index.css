@@ -34,12 +34,6 @@ body {
   letter-spacing: -0.015em;
 }
 
-/* Allow instant toggle to pure MiSans clean neo-grotesk mode */
-html[data-font-style="sans"] .font-editorial {
-  font-family: var(--font-sans);
-  letter-spacing: -0.025em;
-}
-
 .font-display {
   font-family: var(--font-display);
   letter-spacing: -0.025em;
