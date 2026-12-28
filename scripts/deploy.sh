@@ -10,9 +10,12 @@ npm run build
 
 COPYFILE_DISABLE=1 tar -czf - dist dist-server public/data | ssh -i "$KEY" "$HOST" '
   set -euo pipefail
-  mkdir -p /opt/cycling-hub /var/lib/cycling-hub /etc/cycling-hub
-  rm -rf /opt/cycling-hub/dist /opt/cycling-hub/dist-server /opt/cycling-hub/._*
+  mkdir -p /opt/cycling-hub/dist/assets /var/lib/cycling-hub /etc/cycling-hub
+  # Preserve previous hashed assets under /opt/cycling-hub/dist/assets for 3 days
+  # so already-open browser tabs never hit stale-chunk 404s during deployments.
+  rm -rf /opt/cycling-hub/dist-server /opt/cycling-hub/._*
   tar -xzf - -C /opt/cycling-hub
+  find /opt/cycling-hub/dist/assets -type f -mtime +3 -delete || true
   systemctl restart cycling-hub
   sleep 1
   curl -fsSL http://127.0.0.1:3480/api/health && echo ""

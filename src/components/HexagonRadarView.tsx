@@ -499,7 +499,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
               <span>
                 FTP {profile.ftp}W · {(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg
               </span>
-              <span>cyclinghub.cn</span>
+              <span>hub.cycline.top</span>
             </div>
           </div>
         </div>

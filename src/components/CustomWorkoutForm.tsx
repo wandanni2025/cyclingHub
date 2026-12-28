@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Workout, WorkoutBlock, formatDuration, getZone, ZONE_COLORS, expandBlocks } from '../types';
+import { Workout, WorkoutBlock, formatDuration, getZone, ZONE_COLORS, expandBlocks, previewBarsToBlocks } from '../types';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import {
   DndContext,
@@ -47,7 +47,13 @@ interface CustomWorkoutFormProps {
 export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWorkoutFormProps) {
   // Convert WorkoutBlock[] to BlockInput[] for pre-filling
   const workoutToBlockInputs = (workout: Workout): { name: string; description: string; blocks: BlockInput[] } => {
-    const inputs: BlockInput[] = workout.blocks.map(b => {
+    const rawBlocks =
+      Array.isArray(workout.blocks) && workout.blocks.length > 0
+        ? workout.blocks
+        : Array.isArray(workout.preview_bars) && workout.preview_bars.length > 0
+          ? previewBarsToBlocks(workout.preview_bars)
+          : [];
+    const inputs: BlockInput[] = rawBlocks.map(b => {
       let powerLow: number | '' = '';
       let powerHigh: number | '' = '';
       if (b.power !== undefined) {
@@ -561,7 +567,7 @@ function BlockGroupRenderer({
                   )}
                 </button>
               )}
-              <div className={`flex-1 ${isSelected ? 'ring-2 ring-purple-500 rounded-lg' : ''}`}>
+              <div className={`flex-1 ${isSelected ? 'ring-2 ring-[#D94E1F] rounded-xl' : ''}`}>
                 <BlockEditor
                   block={blocks[idx]}
                   index={idx}
@@ -674,8 +680,8 @@ function BlockGroupRenderer({
                           onClick={() => onToggleSelect(idx)}
                           className={`shrink-0 w-5 h-5 flex items-center justify-center rounded border transition-colors ${
                             isSelected
-                              ? 'bg-purple-600 border-purple-400 text-white'
-                              : 'bg-gray-800 border-gray-600 hover:border-purple-400'
+                              ? 'bg-[#D94E1F] border-[#D94E1F] text-white'
+                              : 'bg-white border-[#D0CEC7] hover:border-[#111214]'
                           }`}
                           title={isSelected ? '取消选择' : '选择此段'}
                         >
@@ -686,7 +692,7 @@ function BlockGroupRenderer({
                           )}
                         </button>
                       )}
-                      <div className={`flex-1 ${isSelected ? 'ring-2 ring-purple-500 rounded-lg' : ''}`}>
+                      <div className={`flex-1 ${isSelected ? 'ring-2 ring-[#D94E1F] rounded-xl' : ''}`}>
                         <BlockEditor
                           block={blocks[idx]}
                           index={idx}

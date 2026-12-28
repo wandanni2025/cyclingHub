@@ -1,5 +1,7 @@
-import { useState, useMemo, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useMemo, useEffect, useCallback, Suspense } from 'react';
 import type { AppRoute, AthleteProfile, TrainingPlan, Workout } from './types';
+import { lazyWithRetry } from './utils/lazyWithRetry';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { useFilters } from './hooks/useFilters';
 import { useIntervalsOAuth } from './hooks/useIntervalsOAuth';
 import { useFavorites } from './hooks/useFavorites';
@@ -15,19 +17,19 @@ import { ProUpgradeDialog } from './components/ProUpgradeDialog';
 import { AuthModal } from './components/AuthModal';
 import { PrivacyView } from './components/PrivacyView';
 
-const CustomWorkoutForm = lazy(() =>
+const CustomWorkoutForm = lazyWithRetry(() =>
   import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }))
 );
-const HexagonRadarView = lazy(() =>
+const HexagonRadarView = lazyWithRetry(() =>
   import('./components/HexagonRadarView').then((m) => ({ default: m.HexagonRadarView }))
 );
-const RacePlanView = lazy(() =>
+const RacePlanView = lazyWithRetry(() =>
   import('./components/RacePlanView').then((m) => ({ default: m.RacePlanView }))
 );
-const ConnectionsView = lazy(() =>
+const ConnectionsView = lazyWithRetry(() =>
   import('./components/ConnectionsView').then((m) => ({ default: m.ConnectionsView }))
 );
-const NutritionView = lazy(() =>
+const NutritionView = lazyWithRetry(() =>
   import('./components/NutritionView').then((m) => ({ default: m.NutritionView }))
 );
 
@@ -784,24 +786,41 @@ function App() {
       )}
 
       {showCustomForm && (
-        <Suspense fallback={null}>
-          <CustomWorkoutForm
-            onSave={(workout) => {
-              addCustomWorkout(workout);
-              if (workout.favoriteAt && !isFavorite(workout.id)) {
-                toggleFavorite(workout.id);
-              }
-              setShowCustomForm(false);
-              setCopiedWorkout(null);
-              navigate('library');
-            }}
-            onCancel={() => {
-              setShowCustomForm(false);
-              setCopiedWorkout(null);
-            }}
-            initialWorkout={copiedWorkout}
-          />
-        </Suspense>
+        <ErrorBoundary
+          variant="modal"
+          onReset={() => {
+            setShowCustomForm(false);
+            setCopiedWorkout(null);
+          }}
+        >
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/30 backdrop-blur-[2px]">
+                <div className="px-5 py-3.5 rounded-xl bg-white border border-[#E5E4DF] shadow-lg flex items-center gap-2.5 text-xs text-[#5E626B]">
+                  <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+                  <span>正在打开课程编辑器…</span>
+                </div>
+              </div>
+            }
+          >
+            <CustomWorkoutForm
+              onSave={(workout) => {
+                addCustomWorkout(workout);
+                if (workout.favoriteAt && !isFavorite(workout.id)) {
+                  toggleFavorite(workout.id);
+                }
+                setShowCustomForm(false);
+                setCopiedWorkout(null);
+                navigate('library');
+              }}
+              onCancel={() => {
+                setShowCustomForm(false);
+                setCopiedWorkout(null);
+              }}
+              initialWorkout={copiedWorkout}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       <AuthModal
