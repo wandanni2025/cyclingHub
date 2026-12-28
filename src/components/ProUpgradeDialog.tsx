@@ -127,13 +127,13 @@ export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: P
           <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
             <div className="font-semibold text-[#111214] mb-1">01 · 六边形能力图与全国对比</div>
             <p className="text-[#5E626B] leading-relaxed">
-              完整 6 维连续窗 CP 雷达、骑手画像与第一短板诊断、分性别/体重/年龄/省市百分位，以及高清无水印晒图卡。
+              完整 6 维连续窗 CP 雷达、骑手画像与第一短板诊断，以及高清无水印晒图卡。
             </p>
           </div>
           <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
             <div className="font-semibold text-[#111214] mb-1">02 · AI 周期备赛计划与营养</div>
             <p className="text-[#5E626B] leading-relaxed">
-              4 阶段备赛周期、联动 1,392 节专业功率课表、周末高强度团练自动替换不叠加、≥3h 按实做功 kJ 营养并一键下发 ICU。
+              4 阶段备赛周期、联动 1,392 节专业功率课表、周末高强度团练自动替换不叠加。
             </p>
           </div>
         </div>
@@ -173,8 +173,7 @@ export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: P
         </div>
 
         <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-3">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <span className="text-xs font-medium text-[#5E626B]">国内支付渠道（已备案主体直连）</span>
+          <div className="flex items-center justify-end flex-wrap gap-2">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -211,9 +210,7 @@ export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: P
         </div>
 
         <div className="pt-3 border-t border-[#E5E4DF] space-y-2">
-          <label className="block text-xs text-[#5E626B]">
-            兑换码激活（开发测试码：<code className="px-1.5 py-0.5 rounded bg-[#F1F0EB] text-[#111214]">CYCLINGPRO2026</code> / <code className="px-1.5 py-0.5 rounded bg-[#F1F0EB] text-[#111214]">VIP7DAYS</code>）
-          </label>
+          <label className="block text-xs text-[#5E626B]">兑换码激活</label>
           <div className="flex gap-2">
             <input
               type="text"

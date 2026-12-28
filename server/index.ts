@@ -563,7 +563,7 @@ const server = http.createServer(async (req, res) => {
       const normalized = String(code || '').trim().toUpperCase();
       const spec = REDEEM_CODES[normalized];
       if (!spec) {
-        return sendJson(res, 400, { error: '无效兑换码（测试可用：CYCLINGPRO2026 / RACE2026 / VIP7DAYS）' }, allowOrigin);
+        return sendJson(res, 400, { error: '无效兑换码，请检查输入是否正确' }, allowOrigin);
       }
       const st = getUserState(uid);
       const exp = new Date(Date.now() + spec.days * 86400000).toISOString();
