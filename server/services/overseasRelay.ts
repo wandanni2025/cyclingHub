@@ -552,6 +552,7 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
   const token = await getValidStravaAccessToken(userId);
   const st = getUserState(userId);
 
+  // Sync athlete profile (name, weight, ftp, sex) — requires profile:read_all for weight & ftp
   try {
     const pResp = await relayFetch(`${STRAVA_BASE}/athlete`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -569,6 +570,27 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
       if (ath.id) st.connections.strava.athleteId = String(ath.id);
       if (Number(ath.weight) >= 35 && Number(ath.weight) <= 150) {
         st.profile.weightKg = Math.round(Number(ath.weight) * 10) / 10;
+      }
+      if (Number(ath.ftp) >= 80 && Number(ath.ftp) <= 600) {
+        st.profile.ftp = Math.round(Number(ath.ftp));
+      } else {
+        // Fallback: probe Strava /athlete/zones power zones (Z4 upper bound = FTP)
+        try {
+          const zResp = await relayFetch(`${STRAVA_BASE}/athlete/zones`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          updateStravaRateHeaders(userId, zResp);
+          if (zResp.ok) {
+            const zData: any = await zResp.json();
+            const pZones = zData?.power?.zones;
+            const z4Max = Array.isArray(pZones) && pZones.length >= 4 ? Number(pZones[3]?.max) : 0;
+            if (z4Max >= 80 && z4Max <= 600) {
+              st.profile.ftp = Math.round(z4Max);
+            }
+          }
+        } catch {
+          // non-fatal
+        }
       }
       if (ath.sex === 'M' || ath.sex === 'F') st.profile.gender = ath.sex;
       saveUserState(userId, st);
@@ -915,6 +937,7 @@ export async function exchangeStravaOAuthCode(existingUserId: string | null, cod
   const athleteName = [data.athlete?.firstname, data.athlete?.lastname].filter(Boolean).join(' ') || 'Strava 骑友';
   const athleteEmail = typeof data.athlete?.email === 'string' && data.athlete.email.includes('@') ? data.athlete.email : undefined;
   const weight = Number(data.athlete?.weight || 0);
+  const ftp = Number(data.athlete?.ftp || 0);
   const sex = data.athlete?.sex === 'M' || data.athlete?.sex === 'F' ? data.athlete.sex : undefined;
 
   let userId = existingUserId;
@@ -926,6 +949,7 @@ export async function exchangeStravaOAuthCode(existingUserId: string | null, cod
       email: athleteEmail,
       nickname: athleteName,
       weightKg: weight >= 35 && weight <= 150 ? Math.round(weight * 10) / 10 : undefined,
+      ftp: ftp >= 80 && ftp <= 600 ? Math.round(ftp) : undefined,
       gender: sex,
     });
     userId = resolved.user.id;
@@ -938,7 +962,7 @@ export async function exchangeStravaOAuthCode(existingUserId: string | null, cod
     expiresAt: data.expires_at,
     athleteId,
     athleteName,
-    scopes: 'activity:read_all,activity:write',
+    scopes: 'profile:read_all,activity:read_all,activity:write',
   });
 
   let sync: any = null;

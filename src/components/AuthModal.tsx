@@ -82,7 +82,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       redirect_uri: redirectUri,
       response_type: 'code',
       approval_prompt: 'auto',
-      scope: 'activity:read_all,activity:write',
+      scope: 'profile:read_all,activity:read_all,activity:write',
     });
     window.location.href = `https://www.strava.com/oauth/authorize?${params.toString()}`;
   };
