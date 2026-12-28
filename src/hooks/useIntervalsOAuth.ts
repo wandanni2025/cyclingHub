@@ -79,7 +79,7 @@ export function useIntervalsOAuth() {
       client_id: clientId,
       redirect_uri: redirectUri,
       response_type: 'code',
-      scope: 'ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
+      scope: 'SETTINGS:READ,ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
       state,
     });
     window.location.href = `https://intervals.icu/oauth/authorize?${params.toString()}`;

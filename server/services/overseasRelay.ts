@@ -130,7 +130,7 @@ export async function exchangeIcuOAuthCode(existingUserId: string | null, code: 
     accessToken: data.access_token,
     athleteId,
     athleteName,
-    scopes: 'ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
+    scopes: 'SETTINGS:READ,ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
   });
 
   const st = getUserState(userId);
