@@ -20,6 +20,7 @@ import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } 
 import { mergeStravaDescription, renderRiduckBlock, MARKER_START } from '../stravaWriteback.ts';
 import { generateRacePlan } from '../racePlanEngine.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
+import { estimateCurrentFtp } from '../ftpEstimator.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -288,5 +289,29 @@ assert.equal(audit30d.longestRideMin, 120);
 assert.equal(audit30d.weeklyBuckets.length, 4);
 assert.ok(formatAudit30dForPrompt(audit30d).includes('周末长坡爬坡拉练'));
 
+// 8. Continuous-window eFTP estimation (CP20 + 2-param CP model + zero hallucination on empty rides)
+const ftpEst = estimateCurrentFtp({
+  activities: [sampleActivity],
+  currentFtp: 195,
+  weightKg: 52,
+  lookbackDays: 42,
+  nowMs: Date.UTC(2026, 11, 28, 12, 0, 0),
+});
+assert.ok(ftpEst.estimatedFtp !== null && ftpEst.estimatedFtp >= 200 && ftpEst.estimatedFtp <= 212, `Expected eFTP ~204W, got ${ftpEst.estimatedFtp}`);
+assert.equal(ftpEst.suggestedAction, 'upgrade');
+assert.ok(ftpEst.candidates.some((c) => c.id === 'cp20'), 'Should include CP20 evidence');
+assert.ok(ftpEst.candidates.some((c) => c.id === 'cp_model'), 'Should fit 2-parameter CP model with 5m + 20m');
+assert.ok(ftpEst.wPrimeKj !== null && ftpEst.wPrimeKj >= 5 && ftpEst.wPrimeKj <= 30, `Expected plausible W', got ${ftpEst.wPrimeKj}`);
+
+const ftpEmpty = estimateCurrentFtp({
+  activities: [],
+  currentFtp: 205,
+  weightKg: 52,
+  lookbackDays: 42,
+  nowMs: Date.UTC(2026, 11, 28, 12, 0, 0),
+});
+assert.equal(ftpEmpty.estimatedFtp, null, 'Must never hallucinate FTP with zero rides');
+assert.equal(ftpEmpty.confidence, 'insufficient');
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 7 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including Python cp_windows.py & outdoor_blocks.py parity)!');
+console.log('✅ ALL 8 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including Python cp_windows.py, outdoor_blocks.py & eFTP parity)!');

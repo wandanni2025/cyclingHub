@@ -63,7 +63,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       client_id: icuClientId,
       redirect_uri: redirectUri,
       response_type: 'code',
-      scope: 'SETTINGS:READ,ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
+      scope: 'SETTINGS:WRITE,ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
       state,
     });
     window.location.href = `https://intervals.icu/oauth/authorize?${params.toString()}`;

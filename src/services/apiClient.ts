@@ -3,6 +3,9 @@ import type {
   AthleteProfile,
   CustomFoodItem,
   DailyNutritionDashboard,
+  FtpEstimateReport,
+  FtpSyncResponse,
+  FtpSyncTargetsStatus,
   HexagonReport,
   MealLogEntry,
   MealSlot,
@@ -160,6 +163,17 @@ export const apiClient = {
     apiFetch<{ profile: AthleteProfile }>('/api/profile', {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    }),
+
+  estimateFtp: (days = 42) =>
+    apiFetch<{ ok: boolean; report: FtpEstimateReport; syncTargets: FtpSyncTargetsStatus }>(
+      `/api/ftp/estimate?days=${days}`
+    ),
+
+  syncFtp: (payload: { ftp: number; syncToIcu?: boolean; syncIndoorFtp?: boolean }) =>
+    apiFetch<FtpSyncResponse>('/api/ftp/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   redeemCode: (code: string) =>

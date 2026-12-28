@@ -35,6 +35,9 @@ const NutritionView = lazyWithRetry(() =>
 const ActivityDetailModal = lazyWithRetry(() =>
   import('./components/ActivityDetailModal').then((m) => ({ default: m.ActivityDetailModal }))
 );
+const FtpEstimatorModal = lazyWithRetry(() =>
+  import('./components/FtpEstimatorModal').then((m) => ({ default: m.FtpEstimatorModal }))
+);
 
 const ROUTE_TO_PATH: Record<AppRoute, string> = {
   dashboard: '/',
@@ -135,6 +138,7 @@ function App() {
   const [showProDialog, setShowProDialog] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showFtpEstimator, setShowFtpEstimator] = useState(false);
 
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -460,7 +464,19 @@ function App() {
 
                       <div className="grid grid-cols-2 gap-2.5">
                         <label className="space-y-1">
-                          <span className="block text-[11px] text-[#5E626B]">FTP 功率 (W)</span>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[11px] text-[#5E626B]">FTP 功率 (W)</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowMetricsEditor(false);
+                                setShowFtpEstimator(true);
+                              }}
+                              className="text-[10px] font-medium text-[#D94E1F] hover:underline"
+                            >
+                              自动估算
+                            </button>
+                          </div>
                           <input
                             type="number"
                             min={50}
@@ -625,6 +641,7 @@ function App() {
             onNavigate={navigate}
             onOpenAuth={() => setShowAuthModal(true)}
             onOpenPro={() => setShowProDialog(true)}
+            onOpenFtpEstimator={() => setShowFtpEstimator(true)}
             onSelectWorkout={setSelectedWorkout}
             onSelectActivity={setSelectedActivity}
             featuredWorkout={featuredWorkout}
@@ -899,6 +916,30 @@ function App() {
           onClose={() => setShowProDialog(false)}
           onProfileUpdated={handleProfileUpdated}
         />
+      )}
+
+      {showFtpEstimator && isAuthenticated && profile && (
+        <ErrorBoundary variant="modal" onReset={() => setShowFtpEstimator(false)}>
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/30 backdrop-blur-[2px]">
+                <div className="px-5 py-3.5 rounded-xl bg-white border border-[#E5E4DF] shadow-lg flex items-center gap-2.5 text-xs text-[#5E626B]">
+                  <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+                  <span>正在计算当前 FTP…</span>
+                </div>
+              </div>
+            }
+          >
+            <FtpEstimatorModal
+              open={showFtpEstimator}
+              profile={profile}
+              onClose={() => setShowFtpEstimator(false)}
+              onProfileUpdated={handleProfileUpdated}
+              onConnectIcu={() => oauth.connect(health?.oauth.icuClientId)}
+              onGoConnections={() => navigate('connections')}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </div>
   );

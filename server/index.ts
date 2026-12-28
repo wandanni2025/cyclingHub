@@ -45,6 +45,7 @@ import {
 } from './engines/hexagonBenchmark.ts';
 import { generateRacePlan } from './engines/racePlanEngine.ts';
 import { buildLast30DaysAudit } from './engines/trainingAudit.ts';
+import { estimateCurrentFtp } from './engines/ftpEstimator.ts';
 import {
   generateHexagonCoachAdvice,
   generateNutritionAiAdvice,
@@ -65,9 +66,11 @@ import {
   exchangeIcuOAuthCode,
   exchangeStravaOAuthCode,
   executeRiduckWriteback,
+  getIcuFtpSyncStatus,
   loginWithIcuApiKey,
   loginWithLocalDevCredentials,
   refreshEmpiricalBenchmarkForUser,
+  syncFtpToIcu,
   syncNativeWorkoutToIcu,
   syncNutritionNoteToIcu,
   syncRealIcuActivities,
@@ -573,6 +576,81 @@ const server = http.createServer(async (req, res) => {
       }
       saveUserState(uid, st);
       return sendJson(res, 200, { profile: st.profile }, allowOrigin);
+    }
+
+    // ── Continuous-Window eFTP Estimation & One-Click Sync ─
+    if (req.method === 'GET' && pathname === '/api/ftp/estimate') {
+      const daysParam = Number(parsedUrl.searchParams.get('days') || '42');
+      const lookbackDays = Number.isFinite(daysParam) ? Math.min(180, Math.max(14, Math.round(daysParam))) : 42;
+      const st = getUserState(uid);
+      const report = estimateCurrentFtp({
+        activities: st.activities,
+        currentFtp: st.profile.ftp,
+        weightKg: st.profile.weightKg,
+        lookbackDays,
+      });
+      const icuStatus = await getIcuFtpSyncStatus(uid);
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          report,
+          syncTargets: {
+            icu: icuStatus,
+            strava: {
+              connected: Boolean(st.connections.strava.connected),
+              apiWriteSupported: false,
+              note: 'Strava 官方 API 仅支持读取 FTP、暂不开放第三方写入；同步到 Intervals.icu 后，下发至 Zwift / Garmin / 高驰 / Wahoo 的 %FTP 课表都会自动按新 FTP 换算。',
+            },
+          },
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ftp/sync') {
+      const body = await readJsonBody<{
+        ftp?: number;
+        syncToIcu?: boolean;
+        syncIndoorFtp?: boolean;
+      }>(req);
+      const targetFtp = Math.round(Number(body.ftp));
+      if (!Number.isFinite(targetFtp) || targetFtp < 80 || targetFtp > 600) {
+        return sendJson(res, 400, { error: '请输入有效的 FTP 数值（80–600 W）' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      st.profile.ftp = targetFtp;
+      if (st.activePlan?.input) {
+        st.activePlan.input.ftp = targetFtp;
+      }
+      saveUserState(uid, st);
+
+      let icuSync: {
+        attempted: boolean;
+        synced: boolean;
+        needsReauth?: boolean;
+        verifiedFtp?: number | null;
+        verifiedIndoorFtp?: number | null;
+        error?: string;
+      } = { attempted: false, synced: false };
+
+      if (body.syncToIcu && st.connections.icu.connected) {
+        icuSync = await syncFtpToIcu(uid, targetFtp, {
+          syncIndoorFtp: Boolean(body.syncIndoorFtp),
+        });
+      }
+
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          profile: st.profile,
+          icuSync,
+        },
+        allowOrigin
+      );
     }
 
     // ── Membership: Domestic Payment & Redeem Code ────────

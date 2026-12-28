@@ -529,3 +529,76 @@ export interface StravaWritebackSettings {
   includeSignature: boolean;
   includeShareLink: boolean;
 }
+
+export interface FtpEstimateCandidate {
+  id: string;
+  method: string;
+  durationLabel: string;
+  rawWatts: number;
+  factorLabel: string;
+  estimatedFtp: number;
+  activityId: string;
+  activityDate: string;
+  activityName: string;
+  tier: 'primary' | 'model' | 'secondary' | 'fallback';
+  note?: string;
+}
+
+export interface FtpZoneBand {
+  zone: string;
+  label: string;
+  minW: number;
+  maxW: number;
+}
+
+export interface FtpEstimateReport {
+  lookbackDays: number;
+  startDate: string;
+  endDate: string;
+  ridesScanned: number;
+  ridesWithStreams: number;
+  currentFtp: number;
+  currentWKg: number;
+  estimatedFtp: number | null;
+  estimatedWKg: number | null;
+  deltaWatts: number;
+  deltaPct: number;
+  wPrimeKj: number | null;
+  confidence: 'high' | 'medium' | 'low' | 'insufficient';
+  confidenceLabel: string;
+  suggestedAction: 'upgrade' | 'keep' | 'adjust_down' | 'need_more_data';
+  explanation: string;
+  primaryAnchorId: string | null;
+  candidates: FtpEstimateCandidate[];
+  zonesCurrent: FtpZoneBand[];
+  zonesEstimated: FtpZoneBand[];
+}
+
+export interface FtpSyncTargetsStatus {
+  icu: {
+    connected: boolean;
+    authType?: 'oauth' | 'api_key';
+    athleteName?: string;
+    hasWriteScope: boolean;
+    remoteFtp?: number | null;
+    remoteIndoorFtp?: number | null;
+  };
+  strava: {
+    connected: boolean;
+    apiWriteSupported: false;
+    note: string;
+  };
+}
+
+export interface FtpSyncResponse {
+  ok: boolean;
+  profile: AthleteProfile;
+  icuSync: {
+    attempted: boolean;
+    synced: boolean;
+    needsReauth?: boolean;
+    verifiedFtp?: number | null;
+    verifiedIndoorFtp?: number | null;
+    error?: string;
+  };
+}

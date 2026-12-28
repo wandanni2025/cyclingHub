@@ -138,7 +138,7 @@ export async function exchangeIcuOAuthCode(
     accessToken: data.access_token,
     athleteId,
     athleteName,
-    scopes: 'SETTINGS:READ,ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
+    scopes: String(data.scope || 'SETTINGS:WRITE,ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ'),
   });
 
   const st = getUserState(userId);
@@ -760,6 +760,148 @@ export async function syncRealStravaActivities(userId: string, days = 90) {
     fetched: synced.length,
     streamFetched,
     ...mergeStats,
+  };
+}
+
+export async function getIcuFtpSyncStatus(userId: string): Promise<{
+  connected: boolean;
+  authType?: 'oauth' | 'api_key';
+  athleteName?: string;
+  hasWriteScope: boolean;
+  remoteFtp?: number | null;
+  remoteIndoorFtp?: number | null;
+}> {
+  const st = getUserState(userId);
+  const stored = readConnectionTokens(userId, 'icu');
+  if (!st.connections.icu.connected || !stored?.accessToken) {
+    return { connected: false, hasWriteScope: false };
+  }
+  const authType = stored.authType === 'api_key' ? 'api_key' : 'oauth';
+  const scopes = String(stored.scopes || '');
+  const hasWriteScope = authType === 'api_key' || scopes.toUpperCase().includes('SETTINGS:WRITE');
+
+  let remoteFtp: number | null = null;
+  let remoteIndoorFtp: number | null = null;
+  try {
+    const { headers, athleteId } = getIcuAuthContext(userId);
+    const resp = await relayFetch(`${ICU_BASE}/athlete/${athleteId}`, {
+      headers: { ...headers, Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const profile: any = await resp.json();
+      const rideSettings = Array.isArray(profile.sportSettings)
+        ? profile.sportSettings.find((s: any) => Array.isArray(s.types) && s.types.includes('Ride'))
+        : null;
+      const ftpVal = Number(rideSettings?.ftp ?? profile.ftp ?? profile.threshold_power ?? 0);
+      if (ftpVal >= 50 && ftpVal <= 600) remoteFtp = Math.round(ftpVal);
+      const indoorVal = Number(rideSettings?.indoor_ftp ?? 0);
+      if (indoorVal >= 50 && indoorVal <= 600) remoteIndoorFtp = Math.round(indoorVal);
+    }
+  } catch {
+    // non-fatal
+  }
+
+  return {
+    connected: true,
+    authType,
+    athleteName: stored.athleteName || st.connections.icu.athleteName,
+    hasWriteScope,
+    remoteFtp,
+    remoteIndoorFtp,
+  };
+}
+
+export async function syncFtpToIcu(
+  userId: string,
+  ftp: number,
+  options?: { syncIndoorFtp?: boolean }
+): Promise<{
+  attempted: boolean;
+  synced: boolean;
+  needsReauth?: boolean;
+  verifiedFtp?: number | null;
+  verifiedIndoorFtp?: number | null;
+  error?: string;
+}> {
+  const st = getUserState(userId);
+  const stored = readConnectionTokens(userId, 'icu');
+  if (!st.connections.icu.connected || !stored?.accessToken) {
+    return { attempted: false, synced: false, error: '尚未连接 Intervals.icu' };
+  }
+
+  const cleanFtp = Math.round(ftp);
+  const bodyObj: Record<string, number> = { ftp: cleanFtp };
+  if (options?.syncIndoorFtp) {
+    bodyObj.indoor_ftp = cleanFtp;
+  }
+
+  const { headers, athleteId } = getIcuAuthContext(userId);
+  const putHeaders = {
+    ...headers,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+
+  let resp = await relayFetch(`${ICU_BASE}/athlete/${athleteId}/sport-settings/Ride`, {
+    method: 'PUT',
+    headers: putHeaders,
+    body: JSON.stringify(bodyObj),
+  });
+
+  // Fallback to numeric sportSettings id if "/Ride" slug is not matched on a custom account
+  if (resp.status === 404) {
+    try {
+      const pResp = await relayFetch(`${ICU_BASE}/athlete/${athleteId}`, {
+        headers: { ...headers, Accept: 'application/json' },
+      });
+      if (pResp.ok) {
+        const profile: any = await pResp.json();
+        const rideSettings = Array.isArray(profile.sportSettings)
+          ? profile.sportSettings.find((s: any) => Array.isArray(s.types) && s.types.includes('Ride'))
+          : null;
+        if (rideSettings?.id) {
+          resp = await relayFetch(`${ICU_BASE}/athlete/${athleteId}/sport-settings/${rideSettings.id}`, {
+            method: 'PUT',
+            headers: putHeaders,
+            body: JSON.stringify(bodyObj),
+          });
+        }
+      }
+    } catch {
+      // keep original 404 response
+    }
+  }
+
+  if (resp.status === 401 || resp.status === 403) {
+    const isOauth = stored.authType !== 'api_key';
+    return {
+      attempted: true,
+      synced: false,
+      needsReauth: isOauth,
+      error: isOauth
+        ? '当前 Intervals.icu OAuth 授权缺少 SETTINGS:WRITE（设置写入）权限，点下方重新授权一次即可支持自动写回 FTP。'
+        : `Intervals.icu API Key 拒绝写入 (${resp.status})，请检查 API Key 是否有效。`,
+    };
+  }
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    return {
+      attempted: true,
+      synced: false,
+      error: `Intervals.icu 同步 FTP 失败 (${resp.status})${errText ? `: ${errText.slice(0, 120)}` : ''}`,
+    };
+  }
+
+  const updated: any = await resp.json().catch(() => ({}));
+  const verifiedFtp = Number(updated?.ftp || cleanFtp);
+  const verifiedIndoorFtp = updated?.indoor_ftp ? Math.round(Number(updated.indoor_ftp)) : null;
+
+  return {
+    attempted: true,
+    synced: true,
+    verifiedFtp: Math.round(verifiedFtp),
+    verifiedIndoorFtp,
   };
 }
 

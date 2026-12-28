@@ -64,8 +64,10 @@ export function useIntervalsOAuth() {
     setAthleteState(null);
   }, []);
 
-  const connect = useCallback(() => {
-    const clientId = (import.meta as any).env?.VITE_INTERVALS_ICU_CLIENT_ID;
+  const connect = useCallback((fallbackClientId?: unknown) => {
+    const clientId =
+      (import.meta as any).env?.VITE_INTERVALS_ICU_CLIENT_ID ||
+      (typeof fallbackClientId === 'string' ? fallbackClientId : undefined);
     const redirectUri = `${window.location.origin}/oauth/callback`;
     if (!clientId) {
       setError('请先在 .env 中配置 VITE_INTERVALS_ICU_CLIENT_ID 与服务端 SECRET（或使用 API Key 连接）');
@@ -74,12 +76,13 @@ export function useIntervalsOAuth() {
     const state = crypto.randomUUID();
     sessionStorage.setItem(OAUTH_STATE_KEY, state);
     localStorage.setItem(OAUTH_STATE_KEY, state);
+    sessionStorage.setItem('chub_oauth_return_to', window.location.pathname || '/');
 
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,
       response_type: 'code',
-      scope: 'SETTINGS:READ,ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
+      scope: 'SETTINGS:WRITE,ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
       state,
     });
     window.location.href = `https://intervals.icu/oauth/authorize?${params.toString()}`;

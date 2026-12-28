@@ -16,6 +16,7 @@ interface DashboardViewProps {
   onNavigate: (route: AppRoute) => void;
   onOpenAuth: () => void;
   onOpenPro: () => void;
+  onOpenFtpEstimator?: () => void;
   onSelectWorkout?: (w: Workout) => void;
   onSelectActivity?: (a: ActivityRecord) => void;
   onQuickSyncConnected?: () => Promise<void>;
@@ -56,6 +57,7 @@ export function DashboardView({
   onNavigate,
   onOpenAuth,
   onOpenPro,
+  onOpenFtpEstimator,
   onSelectWorkout,
   onSelectActivity,
   onQuickSyncConnected,
@@ -217,15 +219,26 @@ export function DashboardView({
 
       {/* 4 Clean Swiss Metric Tiles */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5">
-          <div className="text-xs text-[#8C9099]">当前功体比</div>
-          <div className="mt-2 flex items-baseline gap-1.5">
-            <span className="text-3xl font-bold text-[#111214] num-tabular">{wKg}</span>
-            <span className="text-xs text-[#5E626B] font-medium">W/kg</span>
+        <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 flex flex-col justify-between">
+          <div>
+            <div className="text-xs text-[#8C9099]">当前功体比</div>
+            <div className="mt-2 flex items-baseline gap-1.5">
+              <span className="text-3xl font-bold text-[#111214] num-tabular">{wKg}</span>
+              <span className="text-xs text-[#5E626B] font-medium">W/kg</span>
+            </div>
+            <div className="text-[11px] text-[#8C9099] mt-1.5 num-tabular">
+              FTP {profile.ftp}W · 体重 {profile.weightKg}kg
+            </div>
           </div>
-          <div className="text-[11px] text-[#8C9099] mt-1.5 num-tabular">
-            FTP {profile.ftp}W · 体重 {profile.weightKg}kg
-          </div>
+          {onOpenFtpEstimator && (
+            <button
+              type="button"
+              onClick={onOpenFtpEstimator}
+              className="text-left text-[11px] text-[#D94E1F] hover:underline mt-2 font-medium"
+            >
+              估算当前 FTP / 同步 →
+            </button>
+          )}
         </div>
 
         <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5">
