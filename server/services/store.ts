@@ -13,6 +13,7 @@ import type {
   ActivityRecord,
   AthleteProfile,
   StravaWritebackSettings,
+  StravaWritebackTemplate,
   TrainingPlan,
 } from '../../src/types.ts';
 import type { BenchmarkSample } from '../engines/hexagonBenchmark.ts';
@@ -41,7 +42,7 @@ export interface WritebackLogEntry {
   activityId: string;
   activityName: string;
   stravaActivityId?: string;
-  template: 'compact' | 'detailed';
+  template: StravaWritebackTemplate;
   payloadHash: string;
   status: 'written' | 'skipped' | 'preview' | 'failed';
   detail: string;

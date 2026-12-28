@@ -333,7 +333,6 @@ function App() {
             localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
             icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
             stravaConnected={Boolean(appState?.connections.strava.connected)}
-            writebackEnabled={Boolean(appState?.stravaWritebackSettings.enabled)}
             onNavigate={navigate}
             onOpenPro={() => setShowProDialog(true)}
             onSelectWorkout={setSelectedWorkout}

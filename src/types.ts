@@ -347,9 +347,11 @@ export interface TrainingPlan {
   } | null;
 }
 
+export type StravaWritebackTemplate = 'compact' | 'detailed' | 'climb_blocks' | 'social_minimal';
+
 export interface StravaWritebackSettings {
   enabled: boolean;
-  template: 'compact' | 'detailed';
+  template: StravaWritebackTemplate;
   position: 'append' | 'prepend';
   onlyCycling: boolean;
   includeSignature: boolean;

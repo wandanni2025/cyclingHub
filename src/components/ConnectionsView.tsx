@@ -379,12 +379,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, icuOauth,
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold text-[#111214] tracking-tight">Strava</h2>
-                <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#D94E1F]/10 text-[#D94E1F] font-medium">
-                  Riduck 式回写 · 免费
+                <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
+                  骑行数据源 · 免费
                 </span>
               </div>
               <p className="text-xs text-[#5E626B] mt-1 leading-relaxed">
-                OAuth `activity:read_all + activity:write` + Webhook，骑完自动回写功率摘要，绝不覆盖用户原文本。
+                拉取骑行活动与 1Hz 功率流；如需骑完自动生成 Riduck 风格活动简介，在下方设置中选好模板开启即可。
               </p>
             </div>
             {appState.connections.strava.connected ? (
@@ -437,13 +437,13 @@ export function ConnectionsView({ appState, localDevAvailable = false, icuOauth,
         </div>
       </section>
 
-      {/* Riduck Auto-Writeback Studio */}
+      {/* Riduck-style Auto Description Settings */}
       <section className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-2 pb-3 border-b border-[#F1F0EB]">
           <div>
-            <h3 className="text-base font-bold text-[#111214] tracking-tight">Riduck 式 Strava Description 自动回写工作台</h3>
+            <h3 className="text-base font-bold text-[#111214] tracking-tight">Strava 简介自动生成设置（Riduck 风格）</h3>
             <p className="text-xs text-[#8C9099] mt-0.5">
-              边界块原地替换 + SHA-256 幂等防死循环 + 尊重手动删除偏好
+              选好模板并打开开关后，每次骑行结束自动写入 Strava 简介，不覆盖你的手写日记
             </p>
           </div>
           <label className="inline-flex items-center gap-2 text-xs text-[#111214] font-medium cursor-pointer">
@@ -453,39 +453,37 @@ export function ConnectionsView({ appState, localDevAvailable = false, icuOauth,
               onChange={(e) => saveWritebackSetting({ enabled: e.target.checked })}
               className="accent-[#111214]"
             />
-            启用骑行完成后自动回写
+            开启骑行后自动写入简介
           </label>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-5 space-y-3 text-xs">
             <div>
-              <label className="block text-[#8C9099] mb-1.5">回写模板风格</label>
+              <label className="block text-[#8C9099] mb-1.5">选择简介模板（4 套风格）</label>
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => saveWritebackSetting({ template: 'compact' })}
-                  className={`py-2.5 px-3 rounded-xl border text-left transition-colors ${
-                    settings.template === 'compact'
-                      ? 'bg-[#111214] border-[#111214] text-white'
-                      : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B]'
-                  }`}
-                >
-                  <div className="font-semibold">简洁版</div>
-                  <div className="text-[10px] opacity-70 mt-0.5">NP/IF/TSS + 峰值 + 做功块</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => saveWritebackSetting({ template: 'detailed' })}
-                  className={`py-2.5 px-3 rounded-xl border text-left transition-colors ${
-                    settings.template === 'detailed'
-                      ? 'bg-[#111214] border-[#111214] text-white'
-                      : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B]'
-                  }`}
-                >
-                  <div className="font-semibold">详细 + AI 点评</div>
-                  <div className="text-[10px] opacity-70 mt-0.5">含 AI 教练短评与解耦</div>
-                </button>
+                {(
+                  [
+                    { id: 'compact', title: '极简指标', desc: 'NP/IF/TSS + 连续峰值，清爽不刷屏' },
+                    { id: 'detailed', title: '详细 + AI 点评', desc: '完整指标 + 做功块 + AI 教练短评' },
+                    { id: 'climb_blocks', title: '爬坡 / 拉扯战报', desc: '突出爬升、核心分段与后程保持' },
+                    { id: 'social_minimal', title: '轻社交 / 打卡风', desc: '距离爬升 + 消耗换算，适合晒圈' },
+                  ] as const
+                ).map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => saveWritebackSetting({ template: tpl.id })}
+                    className={`py-2.5 px-3 rounded-xl border text-left transition-colors ${
+                      settings.template === tpl.id
+                        ? 'bg-[#111214] border-[#111214] text-white'
+                        : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B] hover:border-[#D0CEC7]'
+                    }`}
+                  >
+                    <div className="font-semibold">{tpl.title}</div>
+                    <div className="text-[10px] opacity-75 mt-0.5 leading-snug">{tpl.desc}</div>
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -561,8 +559,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, icuOauth,
 
           <div className="lg:col-span-7 flex flex-col">
             <div className="flex items-center justify-between text-xs mb-1.5">
-              <span className="text-[#8C9099]">Strava Description 无损合并预览</span>
-              {previewHash && <span className="num-tabular text-[11px] text-[#5E626B]">Hash: {previewHash}</span>}
+              <span className="text-[#8C9099]">Strava 简介实时预览（原手写日记完整保留）</span>
+              {previewHash && <span className="num-tabular text-[11px] text-[#5E626B]">v.{previewHash.slice(0, 8)}</span>}
             </div>
             <pre className="flex-1 p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] whitespace-pre-wrap leading-relaxed font-sans">
               {previewText || '点击「刷新预览」查看效果…'}

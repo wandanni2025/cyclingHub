@@ -10,7 +10,6 @@ interface DashboardViewProps {
   localDevAvailable?: boolean;
   icuConnected: boolean;
   stravaConnected: boolean;
-  writebackEnabled: boolean;
   featuredWorkout?: Workout;
   totalCatalogCount?: number;
   onNavigate: (route: AppRoute) => void;
@@ -27,7 +26,7 @@ const ORIGIN_LABEL: Record<ActivityRecord['originProvider'], string> = {
   icu_zwift: 'Zwift · ICU',
   fit_upload: '.FIT 原文件',
   direct_api: '官方直连',
-  strava: 'Strava（仅本人）',
+  strava: 'Strava',
   demo_seed: '示例数据',
 };
 
@@ -47,7 +46,6 @@ export function DashboardView({
   localDevAvailable = false,
   icuConnected,
   stravaConnected,
-  writebackEnabled,
   featuredWorkout,
   totalCatalogCount = 1392,
   onNavigate,
@@ -162,7 +160,7 @@ export function DashboardView({
         </div>
 
         <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 flex flex-col justify-between">
-          <div className="text-xs text-[#8C9099]">平台同步</div>
+          <div className="text-xs text-[#8C9099]">平台连接</div>
           <div className="mt-2 space-y-1 text-xs">
             <div className="flex items-center justify-between">
               <span className="text-[#5E626B]">Intervals.icu</span>
@@ -171,9 +169,9 @@ export function DashboardView({
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#5E626B]">Strava 简介同步</span>
-              <span className={stravaConnected && writebackEnabled ? 'text-[#D94E1F] font-semibold' : 'text-[#8C9099]'}>
-                {stravaConnected ? (writebackEnabled ? '已启用' : '已暂停') : '未连接'}
+              <span className="text-[#5E626B]">Strava</span>
+              <span className={stravaConnected ? 'text-[#111214] font-semibold' : 'text-[#8C9099]'}>
+                {stravaConnected ? '已连接' : '未连接'}
               </span>
             </div>
           </div>
@@ -182,7 +180,7 @@ export function DashboardView({
             onClick={() => onNavigate('connections')}
             className="text-left text-[11px] text-[#D94E1F] hover:underline mt-2 font-medium"
           >
-            管理平台连接 →
+            管理连接与设置 →
           </button>
         </div>
       </section>
@@ -239,19 +237,6 @@ export function DashboardView({
                         )}
                       </div>
                     </div>
-                    {stravaConnected && (
-                      act.writebackStatus === 'written' ? (
-                        <span className="text-[11px] text-[#5E626B]">已同步到 Strava</span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onNavigate('connections')}
-                          className="text-[11px] text-[#D94E1F] hover:underline font-medium"
-                        >
-                          未同步到 Strava →
-                        </button>
-                      )
-                    )}
                   </div>
 
                   {act.workBlocks.length > 0 && (
@@ -262,7 +247,7 @@ export function DashboardView({
                           className="px-2.5 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E5E4DF] text-[11px] text-[#5E626B] num-tabular"
                         >
                           {b.kind} · {Math.round(b.durationSec / 60)}m@{Math.round(b.pctFtp ?? 0)}%
-                          {b.elevationGainM ? ` +${Math.round(b.elevationGainM)}m` : ''}
+                          {b.elevationGainM && b.elevationGainM >= 15 ? ` +${Math.round(b.elevationGainM)}m` : ''}
                           {b.placement === 'late' ? ' · 后程' : ''}
                         </span>
                       ))}

@@ -14,8 +14,10 @@ export const MARKER_START = '─── CyclingHub 骑行报告 ───';
 export const MARKER_END = '───────────────────────────';
 
 function fmtDur(sec: number): string {
-  const m = Math.floor(sec / 60);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
+  if (h > 0) return `${h}h${m > 0 ? `${m}m` : ''}`;
   return s > 0 ? `${m}m${s}s` : `${m}m`;
 }
 
@@ -34,12 +36,7 @@ export function renderRiduckBlock(
   options?: { shareSlug?: string; aiOneLiner?: string }
 ): { blockText: string; payloadHash: string } {
   const lines: string[] = [MARKER_START];
-
-  lines.push(
-    `⚡ NP ${Math.round(activity.npWatts)}W · IF ${activity.intensityFactor.toFixed(2)} · TSS ${Math.round(activity.tss)} · 做功 ${activity.workKj.toLocaleString()} kJ`
-  );
-
-  // Continuous-window CP peaks (strictly only durations actually covered)
+  const hasPower = activity.npWatts > 0;
   const peakParts: string[] = [];
   for (const [sec, label] of [
     ['5', '5s'],
@@ -50,32 +47,84 @@ export function renderRiduckBlock(
     const hit = activity.cpWindows?.[sec];
     if (hit && hit.watts > 0) peakParts.push(`${label} ${Math.round(hit.watts)}W`);
   }
-  if (peakParts.length > 0) {
-    lines.push(`🔥 连续峰值: ${peakParts.join(' | ')}`);
-  }
 
-  // Outdoor work-blocks summary
-  if (activity.workBlocks && activity.workBlocks.length > 0) {
-    const top = activity.workBlocks.slice(0, settings.template === 'detailed' ? 4 : 2);
-    const blockStr = top
-      .map((b) => `${fmtDur(b.durationSec)}@${b.pctFtp ? `${Math.round(b.pctFtp)}%` : `${Math.round(b.avgWatts)}W`}(${b.kind})`)
-      .join(' · ');
-    lines.push(`⛰ 真实做功块: ${blockStr}`);
-  }
-
-  if (settings.template === 'detailed') {
-    const decoup =
-      activity.decouplingPct !== null && activity.decouplingPct !== undefined
-        ? ` · 功率心率解耦 ${activity.decouplingPct}%`
-        : '';
+  if (settings.template === 'climb_blocks') {
     lines.push(
-      `🧭 刺激判定: ${STIMULUS_LABELS[activity.stimulusClass]}${decoup}${activity.countsAsQuality ? '（计入本周质量刺激，注意恢复）' : ''}`
+      `⛰ ${activity.distanceKm} km · 爬升 +${activity.elevationM}m · ${fmtDur(activity.movingSec)}${hasPower ? ` · NP ${Math.round(activity.npWatts)}W (IF ${activity.intensityFactor.toFixed(2)})` : ''}`
     );
-    if (options?.aiOneLiner) {
-      lines.push(`🤖 AI 教练点评: ${options.aiOneLiner.trim()}`);
+    const climbPeaks = ['300', '1200']
+      .map((sec) => {
+        const hit = activity.cpWindows?.[sec];
+        return hit && hit.watts > 0 ? `${sec === '300' ? '5m' : '20m'} ${Math.round(hit.watts)}W` : null;
+      })
+      .filter(Boolean);
+    if (climbPeaks.length > 0) {
+      lines.push(`🔥 持续输出峰值: ${climbPeaks.join(' | ')} · 累计做功 ${activity.workKj.toLocaleString()} kJ`);
     }
+    if (activity.workBlocks && activity.workBlocks.length > 0) {
+      lines.push(`📍 核心做功分段（共 ${activity.workBlocks.length} 段）:`);
+      for (const b of activity.workBlocks.slice(0, 4)) {
+        const elev = b.elevationGainM && b.elevationGainM >= 15 ? ` +${Math.round(b.elevationGainM)}m` : '';
+        const late = b.placement === 'late' ? ' · 后程保持' : '';
+        lines.push(
+          `  • ${b.kind} ${fmtDur(b.durationSec)} @ ${b.pctFtp ? `${Math.round(b.pctFtp)}% FTP` : `${Math.round(b.avgWatts)}W`}${elev}${late}`
+        );
+      }
+    } else {
+      lines.push(`🧭 ${STIMULUS_LABELS[activity.stimulusClass]}`);
+    }
+  } else if (settings.template === 'social_minimal') {
+    const bowls = Math.max(1, Math.round(activity.workKj / 240));
+    lines.push(
+      `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · 爬升 +${activity.elevationM}m`
+    );
+    if (hasPower) {
+      lines.push(
+        `⚡ 均功/NP ${Math.round(activity.avgWatts)}W / ${Math.round(activity.npWatts)}W · TSS ${Math.round(activity.tss)}`
+      );
+      lines.push(`🍚 真实消耗 ${activity.workKj.toLocaleString()} kJ（约 ${bowls} 碗米饭，记得补碳）`);
+    } else if (activity.avgHr) {
+      lines.push(`❤️ 平均心率 ${activity.avgHr} bpm · ${STIMULUS_LABELS[activity.stimulusClass]}`);
+    }
+    lines.push(`🏷 今日标签: ${STIMULUS_LABELS[activity.stimulusClass]}`);
   } else {
-    lines.push(`🧭 ${STIMULUS_LABELS[activity.stimulusClass]}`);
+    // 'compact' & 'detailed'
+    if (hasPower) {
+      lines.push(
+        `⚡ NP ${Math.round(activity.npWatts)}W · IF ${activity.intensityFactor.toFixed(2)} · TSS ${Math.round(activity.tss)} · 做功 ${activity.workKj.toLocaleString()} kJ`
+      );
+    } else {
+      lines.push(
+        `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · 爬升 +${activity.elevationM}m${activity.avgHr ? ` · 均心率 ${activity.avgHr} bpm` : ''}`
+      );
+    }
+
+    if (peakParts.length > 0) {
+      lines.push(`🔥 连续峰值: ${peakParts.join(' | ')}`);
+    }
+
+    if (activity.workBlocks && activity.workBlocks.length > 0) {
+      const top = activity.workBlocks.slice(0, settings.template === 'detailed' ? 4 : 2);
+      const blockStr = top
+        .map((b) => `${fmtDur(b.durationSec)}@${b.pctFtp ? `${Math.round(b.pctFtp)}%` : `${Math.round(b.avgWatts)}W`}(${b.kind})`)
+        .join(' · ');
+      lines.push(`⛰ 真实做功块: ${blockStr}`);
+    }
+
+    if (settings.template === 'detailed') {
+      const decoup =
+        activity.decouplingPct !== null && activity.decouplingPct !== undefined
+          ? ` · 功率心率解耦 ${activity.decouplingPct}%`
+          : '';
+      lines.push(
+        `🧭 刺激判定: ${STIMULUS_LABELS[activity.stimulusClass]}${decoup}${activity.countsAsQuality ? '（计入本周质量刺激，注意恢复）' : ''}`
+      );
+      if (options?.aiOneLiner) {
+        lines.push(`🤖 AI 教练点评: ${options.aiOneLiner.trim()}`);
+      }
+    } else {
+      lines.push(`🧭 ${STIMULUS_LABELS[activity.stimulusClass]}`);
+    }
   }
 
   if (settings.includeSignature) {
