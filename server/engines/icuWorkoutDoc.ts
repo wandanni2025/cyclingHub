@@ -1,9 +1,10 @@
 /**
- * Native Intervals.icu workout_doc builder & post-write verification.
- * Faithfully enforces cycling-coach-icu/references/intervals-sync.md:
- * - Always emit native workout_doc steps with power.units = "%ftp" (never .erg absolute watts).
- * - Preserve ramp, cadence, and nested reps so downstream Zwift/Garmin/COROS/Wahoo devices
- *   apply their own FTP cleanly without wattage drift.
+ * Native Intervals.icu workout_doc (%ftp) + Block-by-Block DSL builder & post-write verification.
+ * Faithfully mirrors cycling-coach-icu/references/intervals-sync.md & mvilanova/intervals-mcp-server:
+ * - Emits BOTH native `workout_doc` JSON steps (power.units = "%ftp", never .erg absolute watts)
+ *   AND the exact Intervals.icu block-by-block text DSL inside `event.description` (`Warmup`,
+ *   `3x`, `- 15m 95% ftp 85rpm`, `ramp 50%-70% ftp`, `Cooldown`), which Intervals.icu parses into
+ *   full visual charts, `zoneTimes`, and structured `%FTP` blocks synced onward to Zwift/Garmin/COROS/Wahoo.
  */
 import type { Workout, WorkoutBlock } from '../../src/types.ts';
 
@@ -23,6 +24,8 @@ export interface IcuCadenceTarget {
 
 export interface IcuWorkoutStep {
   duration?: number;
+  warmup?: boolean;
+  cooldown?: boolean;
   ramp?: boolean;
   freeride?: boolean;
   power?: IcuPowerTarget;
@@ -61,6 +64,9 @@ function blockToIcuStep(block: WorkoutBlock): IcuWorkoutStep | null {
   const isRamp = Math.abs(pctHigh - pctLow) >= 2;
 
   const step: IcuWorkoutStep = { duration };
+  if (block.type === 'Warmup') step.warmup = true;
+  if (block.type === 'Cooldown') step.cooldown = true;
+
   if (isRamp) {
     step.ramp = true;
     step.power = { start: pctLow, end: pctHigh, units: '%ftp' };
@@ -106,12 +112,12 @@ function compressRepeatingPatterns(steps: IcuWorkoutStep[]): IcuWorkoutStep[] {
     for (const patLen of [2, 3]) {
       if (i + patLen * 2 > steps.length) continue;
       const motif = steps.slice(i, i + patLen);
-      if (motif.some((s) => s.reps)) continue;
+      if (motif.some((s) => s.reps || s.warmup || s.cooldown)) continue;
       const sig = motif.map(stepSignature).join('|');
       let reps = 1;
       while (i + (reps + 1) * patLen <= steps.length) {
         const nextSlice = steps.slice(i + reps * patLen, i + (reps + 1) * patLen);
-        if (nextSlice.some((s) => s.reps)) break;
+        if (nextSlice.some((s) => s.reps || s.warmup || s.cooldown)) break;
         if (nextSlice.map(stepSignature).join('|') === sig) {
           reps++;
         } else {
@@ -145,8 +151,102 @@ export function sumIcuStepsDuration(steps: IcuWorkoutStep[]): number {
   return total;
 }
 
+function formatIcuDuration(sec: number): string {
+  let rem = Math.max(1, Math.round(sec));
+  let out = '';
+  if (rem >= 3600) {
+    out += `${Math.floor(rem / 3600)}h`;
+    rem %= 3600;
+  }
+  if (rem >= 60) {
+    out += `${Math.floor(rem / 60)}m`;
+    rem %= 60;
+  }
+  if (rem > 0) {
+    out += `${rem}s`;
+  }
+  return out;
+}
+
+function formatPowerDsl(p?: IcuPowerTarget): string {
+  if (!p) return '';
+  if (p.start !== undefined && p.end !== undefined) {
+    return `${Math.round(p.start)}%-${Math.round(p.end)}% ftp`;
+  }
+  if (p.value !== undefined) {
+    return `${Math.round(p.value)}% ftp`;
+  }
+  return '';
+}
+
+function formatCadenceDsl(c?: IcuCadenceTarget): string {
+  if (!c) return '';
+  if (c.start !== undefined && c.end !== undefined) {
+    return `${Math.round(c.start)}-${Math.round(c.end)}rpm`;
+  }
+  if (c.value !== undefined) {
+    return `${Math.round(c.value)}rpm`;
+  }
+  return '';
+}
+
+function formatStepLine(step: IcuWorkoutStep): string {
+  const parts: string[] = ['-'];
+  if (step.duration) parts.push(formatIcuDuration(step.duration));
+  if (step.freeride) {
+    parts.push('freeride');
+  } else {
+    if (step.ramp) parts.push('ramp');
+    const pStr = formatPowerDsl(step.power);
+    if (pStr) parts.push(pStr);
+  }
+  const cStr = formatCadenceDsl(step.cadence);
+  if (cStr) parts.push(cStr);
+  return parts.join(' ');
+}
+
 /**
- * Build native Intervals.icu WORKOUT event payload using %ftp steps & nested reps.
+ * Serialize structured steps into Intervals.icu's native block-by-block workout DSL
+ * (identical to `intervals-mcp-server` WorkoutDoc.__str__), ensuring Intervals.icu parses
+ * visual power charts, zoneTimes, and structured Zwift/Garmin/COROS/Wahoo workout blocks.
+ */
+export function renderIcuWorkoutDescriptionDsl(intro: string, steps: IcuWorkoutStep[]): string {
+  const sections: string[] = [];
+  if (intro.trim()) {
+    sections.push(intro.trim());
+  }
+
+  let currentGroup: string[] = [];
+  const flushGroup = () => {
+    if (currentGroup.length > 0) {
+      sections.push(currentGroup.join('\n'));
+      currentGroup = [];
+    }
+  };
+
+  for (const step of steps) {
+    if (step.reps && step.steps && step.steps.length > 0) {
+      flushGroup();
+      const lines = [`${step.reps}x`, ...step.steps.map((sub) => formatStepLine(sub))];
+      sections.push(lines.join('\n'));
+    } else if (step.warmup) {
+      flushGroup();
+      sections.push(`Warmup\n${formatStepLine(step)}`);
+    } else if (step.cooldown) {
+      flushGroup();
+      sections.push(`Cooldown\n${formatStepLine(step)}`);
+    } else {
+      currentGroup.push(formatStepLine(step));
+    }
+  }
+  flushGroup();
+
+  return sections.join('\n\n');
+}
+
+/**
+ * Build native Intervals.icu WORKOUT event payload using BOTH block-by-block DSL `description`
+ * AND structured `%ftp` `workout_doc` steps & nested reps.
  */
 export function buildIcuWorkoutPayload(workout: Workout, dateYmd: string): IcuWorkoutEventPayload {
   const rawSteps: IcuWorkoutStep[] = [];
@@ -181,17 +281,18 @@ export function buildIcuWorkoutPayload(workout: Workout, dateYmd: string): IcuWo
 
   const steps = compressRepeatingPatterns(rawSteps);
   const totalSec = sumIcuStepsDuration(steps);
-  const desc = (workout.description || `${workout.name} · CyclingHub 原生 %FTP 结构化课表`).trim();
+  const intro = (workout.description || `${workout.name} · CyclingHub 原生 %FTP 结构化课表`).trim();
+  const fullDslDescription = renderIcuWorkoutDescriptionDsl(intro, steps);
 
   return {
     category: 'WORKOUT',
     start_date_local: `${dateYmd}T00:00:00`,
     type: 'Ride',
     name: workout.name,
-    description: desc,
+    description: fullDslDescription,
     moving_time: totalSec,
     workout_doc: {
-      description: desc,
+      description: intro,
       duration: totalSec,
       steps,
     },
