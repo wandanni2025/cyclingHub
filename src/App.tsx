@@ -391,19 +391,19 @@ function App() {
   const isPro = Boolean(profile && (profile.membership === 'pro' || profile.membership === 'pro_race'));
 
   return (
-    <div className="min-h-screen bg-[#F6F6F3] text-[#111214]">
+    <div className="min-h-screen bg-[#F6F6F3] text-[#111214] overflow-x-clip">
       {/* Swiss Editorial Light Sticky Top Bar */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E5E4DF]">
-        <div className="max-w-7xl mx-auto px-5 h-14 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-5 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
             onClick={() => navigate('dashboard')}
-            className="font-display text-lg font-bold tracking-tight text-[#111214] shrink-0"
+            className="font-display text-base sm:text-lg font-bold tracking-tight text-[#111214] shrink-0"
           >
             CyclingHub
           </button>
 
-          <nav className="flex items-center gap-1 sm:gap-6 h-full overflow-x-auto" aria-label="主导航">
+          <nav className="hidden md:flex items-center gap-5 lg:gap-6 h-full" aria-label="主导航">
             {NAV_ITEMS.map((item) => {
               const active = route === item.route;
               return (
@@ -425,7 +425,7 @@ function App() {
           </nav>
 
           {/* Right: Strictly Guest Login CTA OR Logged-in User Profile Pill + Account Menu */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 min-w-0">
             {authLoading ? (
               <div className="flex items-center gap-2">
                 <div className="hidden sm:block w-28 h-7 rounded-full bg-[#EFECE6] animate-pulse" />
@@ -444,13 +444,13 @@ function App() {
                       setShowMetricsEditor((v) => !v);
                     }}
                     title="点击修改 FTP、体重与性别"
-                    className={`flex items-center gap-1.5 text-xs num-tabular rounded-full px-3 py-1.5 border transition-colors ${
+                    className={`flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs num-tabular rounded-full px-2.5 sm:px-3 py-1 sm:py-1.5 border transition-colors ${
                       showMetricsEditor
                         ? 'bg-white border-[#111214] text-[#111214] ring-1 ring-[#111214]'
                         : 'bg-[#FAF9F6] hover:bg-white border-[#D0CEC7] hover:border-[#111214] text-[#111214]'
                     }`}
                   >
-                    <span className="text-[10px] text-[#8C9099] font-sans">FTP</span>
+                    <span className="hidden sm:inline text-[10px] text-[#8C9099] font-sans">FTP</span>
                     <span className="font-semibold">{profile.ftp}W</span>
                     <span className="text-[#D0CEC7]">·</span>
                     <span className="font-semibold">{profile.weightKg}kg</span>
@@ -572,7 +572,7 @@ function App() {
                 <button
                   type="button"
                   onClick={() => setShowProDialog(true)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                  className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-medium transition-colors shrink-0 ${
                     isPro
                       ? 'bg-[#F6F6F3] text-[#111214] border border-[#D0CEC7] hover:bg-[#ECEAE3]'
                       : 'bg-[#D94E1F] hover:bg-[#BF4117] text-white'
@@ -588,12 +588,12 @@ function App() {
                       setShowMetricsEditor(false);
                       setShowUserMenu((v) => !v);
                     }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs font-medium text-[#111214]"
+                    className="flex items-center gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs font-medium text-[#111214]"
                   >
-                    <span className="w-4 h-4 rounded-full bg-[#111214] text-white text-[10px] flex items-center justify-center">
+                    <span className="w-5 h-5 sm:w-4 sm:h-4 rounded-full bg-[#111214] text-white text-[10px] flex items-center justify-center shrink-0">
                       {(profile.nickname || '骑').slice(0, 1).toUpperCase()}
                     </span>
-                    <span className="max-w-[76px] truncate">{profile.nickname}</span>
+                    <span className="hidden sm:inline max-w-[84px] truncate">{profile.nickname}</span>
                   </button>
 
                   {showUserMenu && (
@@ -646,6 +646,31 @@ function App() {
             )}
           </div>
         </div>
+
+        {/* Mobile Dedicated Navigation Bar (never squeezed out by header pills) */}
+        <nav
+          className="md:hidden border-t border-[#F1F0EB] px-3 h-10 flex items-center justify-between gap-1 overflow-x-auto"
+          aria-label="移动端主导航"
+        >
+          {NAV_ITEMS.map((item) => {
+            const active = route === item.route;
+            return (
+              <button
+                key={item.route}
+                type="button"
+                onClick={() => navigate(item.route)}
+                className={`relative h-full px-2 text-xs transition-colors shrink-0 flex items-center ${
+                  active ? 'text-[#111214] font-semibold' : 'text-[#5E626B]'
+                }`}
+              >
+                {item.label}
+                {active && (
+                  <span className="absolute bottom-0 left-1 right-1 h-[2px] bg-[#D94E1F] rounded-full" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
       {isAuthenticated && isBackgroundSyncing && (
@@ -665,7 +690,7 @@ function App() {
       )}
 
       {/* Main Canvas */}
-      <main className="max-w-7xl mx-auto px-5 py-7">
+      <main className="max-w-7xl mx-auto px-3.5 sm:px-5 py-5 sm:py-7">
         {route === 'dashboard' && (
           <DashboardView
             authenticated={isAuthenticated}

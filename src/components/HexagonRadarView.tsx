@@ -196,8 +196,8 @@ function EditorialRadarSvg({
   compactLabels?: boolean;
 }) {
   const cx = 160;
-  const cy = 155;
-  const radius = 98;
+  const cy = 158;
+  const radius = 90;
   const dims = report.dimensions;
   const angles = dims.map((_, i) => -Math.PI / 2 + (i * 2 * Math.PI) / 6);
 
@@ -228,7 +228,7 @@ function EditorialRadarSvg({
   const mutedSubFill = darkPoster ? '#7C818C' : '#8C9099';
 
   return (
-    <svg viewBox="0 0 320 310" className="w-full max-w-[340px] mx-auto select-none">
+    <svg viewBox="-26 0 372 318" className="w-full max-w-[356px] mx-auto select-none">
       {ringPolygons.map((points, idx) => (
         <polygon
           key={idx}
@@ -266,7 +266,23 @@ function EditorialRadarSvg({
         const locked = lockedForFree && !FREE_VISIBLE_KEYS.has(d.key);
         const displayScore = locked ? 56 : d.score;
         const [vx, vy] = pt((radius * displayScore) / 100, i);
-        const [lx, ly] = pt(radius + (compactLabels ? 24 : 26), i);
+        const a = angles[i];
+        const cosA = Math.cos(a);
+        const sinA = Math.sin(a);
+        const isRight = cosA > 0.2;
+        const isLeft = cosA < -0.2;
+        const anchor: 'start' | 'end' | 'middle' = isRight ? 'start' : isLeft ? 'end' : 'middle';
+        const lx = isRight
+          ? cx + (radius + (compactLabels ? 12 : 14)) * cosA
+          : isLeft
+            ? cx + (radius + (compactLabels ? 12 : 14)) * cosA
+            : cx;
+        const ly =
+          !isRight && !isLeft
+            ? sinA < 0
+              ? cy - radius - 22
+              : cy + radius + 16
+            : cy + (radius + 10) * sinA;
         const topPct = Math.max(1, Math.round(100 - d.percentile));
         const highlightTop = !locked && topPct <= 15;
         return (
@@ -279,13 +295,13 @@ function EditorialRadarSvg({
               stroke={vertexStroke}
               strokeWidth={1.4}
             />
-            <text x={lx} y={ly - 2} textAnchor="middle" fill={labelFill} fontSize="11.5" fontWeight="600">
+            <text x={lx} y={ly - 2} textAnchor={anchor} fill={labelFill} fontSize="11.5" fontWeight="600">
               {d.shortLabel}
             </text>
             <text
               x={lx}
               y={ly + 11}
-              textAnchor="middle"
+              textAnchor={anchor}
               fill={locked ? mutedSubFill : highlightTop ? subLabelFill : mutedSubFill}
               fontSize="9.5"
               fontWeight={highlightTop ? '600' : '400'}
@@ -679,7 +695,7 @@ export function HexagonRadarView({
       </div>
 
       {/* Shareable Card Studio — Scheme 2 Swiss-Editorial RPG Stat Card (zero FTP/weight exposed) */}
-      <section className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-5">
+      <section className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-5">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div>
             <h3 className="font-editorial text-lg font-semibold text-[#111214]">晒图成就卡导出（小红书 / 微信 / Strava）</h3>
@@ -773,7 +789,7 @@ export function HexagonRadarView({
           <div className={`relative w-full flex ${posterAspectClass}`}>
             <div
               ref={posterRef}
-              className={`relative w-full flex-1 rounded-xl border p-6 flex flex-col justify-between overflow-hidden shadow-[0_12px_36px_rgba(17,18,20,0.08)] ${
+              className={`relative w-full flex-1 rounded-xl border p-5 sm:p-6 flex flex-col justify-between overflow-hidden shadow-[0_12px_36px_rgba(17,18,20,0.08)] ${
                 isDarkPoster
                   ? 'bg-[#131417] border-[#2A2D33] text-[#F3F4F6]'
                   : 'bg-[#F8F7F3] border-[#DFDDD4] text-[#111214]'
@@ -815,23 +831,38 @@ export function HexagonRadarView({
                 </div>
               </div>
 
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <div className="font-editorial text-[15px] font-bold tracking-tight truncate">
-                  {profile.nickname} · {isLocked ? '骑行潜力画像' : report.riderType}
+              <div className="mt-2.5 space-y-0.5">
+                <div
+                  className={`text-[12px] font-medium leading-snug break-words ${
+                    isDarkPoster ? 'text-[#A0A5B1]' : 'text-[#5E626B]'
+                  }`}
+                >
+                  {profile.nickname}
                 </div>
-                <span className={`text-[10px] tracking-wider uppercase shrink-0 ${isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'}`}>
-                  {isLocked ? 'PREVIEW' : report.riderTypeEn}
-                </span>
+                <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                  <div className="font-editorial text-[16px] font-bold tracking-tight leading-snug">
+                    {isLocked ? '骑行潜力画像' : report.riderType}
+                  </div>
+                  <span
+                    className={`text-[10px] tracking-wider uppercase shrink-0 ${
+                      isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
+                    }`}
+                  >
+                    {isLocked ? 'PREVIEW' : report.riderTypeEn}
+                  </span>
+                </div>
               </div>
             </div>
 
             {/* Body: Center Hexagon Radar + 2x3 RPG Attribute Progress Bars */}
             <div
               className={`relative z-10 py-3 ${
-                posterFormat === 'strava' ? 'grid grid-cols-12 items-center gap-4' : 'space-y-3.5'
+                posterFormat === 'strava'
+                  ? 'space-y-3.5 sm:space-y-0 sm:grid sm:grid-cols-12 sm:items-center sm:gap-4'
+                  : 'space-y-3.5'
               }`}
             >
-              <div className={posterFormat === 'strava' ? 'col-span-5' : 'max-w-[238px] mx-auto'}>
+              <div className={posterFormat === 'strava' ? 'max-w-[248px] mx-auto sm:max-w-none sm:col-span-5' : 'max-w-[258px] mx-auto'}>
                 <EditorialRadarSvg
                   report={report}
                   lockedForFree={isLocked}

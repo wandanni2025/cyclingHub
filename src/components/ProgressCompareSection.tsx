@@ -50,33 +50,33 @@ export function ProgressCompareSection({
   );
 
   return (
-    <section className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-5">
+    <section className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-5">
       <div className="flex items-start justify-between gap-3 flex-wrap border-b border-[#F1F0EB] pb-4">
-        <div>
+        <div className="min-w-0">
           <div className="text-[11px] font-medium tracking-wider uppercase text-[#D94E1F]">
             Progress Timeline · 进步证据
           </div>
           <h2 className="font-editorial text-xl font-bold text-[#111214] mt-0.5">
             跨阶段能力变化对比
           </h2>
-          <p className="text-xs text-[#8C9099] mt-0.5 num-tabular">
+          <p className="text-xs text-[#8C9099] mt-0.5 num-tabular break-words">
             {report.recentLabel}（{report.recentRange}）对比 {report.baselineLabel}（{report.baselineRange}）
           </p>
         </div>
 
-        <div className="flex items-center rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] p-0.5 text-[11px] shrink-0 flex-wrap">
+        <div className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-0.5 rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] p-0.5 text-[10px] sm:text-[11px]">
           {(
             [
-              ['1m_vs_prev1m', '这个月 vs 上个月'],
-              ['3m_vs_prev3m', '近 3 个月 vs 上 3 个月'],
-              ['3m_vs_6m_ago', '近 3 个月 vs 半年前'],
+              ['1m_vs_prev1m', '本月 vs 上月'],
+              ['3m_vs_prev3m', '近3月 vs 上3月'],
+              ['3m_vs_6m_ago', '近3月 vs 半年前'],
             ] as const
           ).map(([id, label]) => (
             <button
               key={id}
               type="button"
               onClick={() => setPreset(id)}
-              className={`px-2.5 py-1 rounded-md transition-colors ${
+              className={`px-1.5 sm:px-2.5 py-1.5 sm:py-1 rounded-md transition-colors text-center leading-tight ${
                 preset === id
                   ? 'bg-[#111214] text-white font-medium'
                   : 'text-[#5E626B] hover:text-[#111214]'
