@@ -588,6 +588,7 @@ function App() {
                 icuOauth={oauth}
                 onStateRefresh={refreshBackendState}
                 onOpenPro={() => setShowProDialog(true)}
+                onGoLibrary={() => navigate('library')}
               />
             ) : (
               <AuthGateCard

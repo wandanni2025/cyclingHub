@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiClient, type ClientAppState } from '../services/apiClient';
 import type { StravaWritebackSettings } from '../types';
+import { EcosystemPlatformsGrid } from './EcosystemPlatformsGrid';
 
 interface ConnectionsViewProps {
   appState: ClientAppState;
@@ -15,60 +16,10 @@ interface ConnectionsViewProps {
   };
   onStateRefresh: () => void;
   onOpenPro: () => void;
+  onGoLibrary?: () => void;
 }
 
-const PLATFORM_MATRIX = [
-  {
-    name: 'Garmin 国际版 (connect.garmin.com)',
-    phase1: '经 Intervals.icu 原生双向同步（活动 + HRV/睡眠 + 结构化课表）',
-    phase2: 'Garmin Connect Developer Program (Starter 层直连)',
-    guide: '在 Intervals.icu Settings → Connections 勾选 Garmin 活动下载与计划上传即可。',
-    badge: 'Phase 1 已通',
-    accent: false,
-  },
-  {
-    name: 'Garmin 国行版 (connect.garmin.cn)',
-    phase1: '国行服务器物理隔离：通过下方「.FIT 上传」读取功率，课表导出 .fit 放入 NewFiles 目录',
-    phase2: '持续跟进 Garmin 中国区合规开放通道（不走易封号 Cookie 爬虫）',
-    guide: '在 connect.garmin.cn 活动页点击「导出原始文件 (.fit)」拖入下方即可无损分析。',
-    badge: '国行桥接',
-    accent: true,
-  },
-  {
-    name: 'COROS 高驰',
-    phase1: '经 Intervals.icu 原生双向同步（活动拉取 + 课表推送至高驰 App）',
-    phase2: '申请 COROS Partner API（OAuth2 + Webhook + 课表直推）',
-    guide: '在 Intervals.icu 绑定高驰账号并勾选“上传计划训练”。',
-    badge: 'Phase 1 已通',
-    accent: false,
-  },
-  {
-    name: 'Zwift 骑行台',
-    phase1: '经 Intervals.icu 原生 %FTP 双向同步 + 一键导出 .zwo 兜底',
-    phase2: '保持原生 workout_doc %FTP 契约，避免绝对瓦数漂移',
-    guide: '本平台默认以 %FTP 写入 ICU，自动对齐 Zwift 内置 FTP。',
-    badge: 'Phase 1 已通',
-    accent: false,
-  },
-  {
-    name: 'Wahoo ELEMNT',
-    phase1: '经 Intervals.icu 原生双向同步 + .fit 导出兜底',
-    phase2: '首个优先直连：Wahoo Cloud API (OAuth2 + PKCE Plans API)',
-    guide: '在 Intervals.icu 授权 Wahoo，课表自动同步至 BOLT / ROAM。',
-    badge: 'Phase 1 已通',
-    accent: false,
-  },
-  {
-    name: '国内码表（迈金 / iGPSPORT / 黑鸟 / 行者）',
-    phase1: '支持 .fit 功率流无损上传分析 + 导出 .fit/.zwo 导入顽鹿与码表',
-    phase2: '商务对接迈金 / iGPSPORT / 行者开放平台 API',
-    guide: '上传 .fit 属于非 Strava 合规源，自动计入连续窗 CP 与全国对比基准。',
-    badge: 'FIT 桥接',
-    accent: false,
-  },
-];
-
-export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, icuOauth, onStateRefresh, onOpenPro }: ConnectionsViewProps) {
+export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, icuOauth, onStateRefresh, onOpenPro, onGoLibrary }: ConnectionsViewProps) {
   const [settings, setSettings] = useState<StravaWritebackSettings>(appState.stravaWritebackSettings);
   const [sampleUserNote, setSampleUserNote] = useState('今天和车友一起拉了一趟周末长坡，后半程顶住了。');
   const [selectedActivityId, setSelectedActivityId] = useState(appState.activities[0]?.id || '');
@@ -428,6 +379,20 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         </div>
       </section>
 
+      {/* Ecosystem Icon Grid (Interactive & Actionable) */}
+      <EcosystemPlatformsGrid
+        icuConnected={icuOauth.connected || appState.connections.icu.connected}
+        stravaConnected={appState.connections.strava.connected}
+        activities={appState.activities}
+        uploadingFit={uploadingFit}
+        syncingIcu={syncingIcu}
+        onUploadFit={handleFitUpload}
+        onConnectIcu={icuOauth.connect}
+        onSyncIcu={handleSyncIcu}
+        onConnectStrava={handleStravaConnect}
+        onGoLibrary={onGoLibrary}
+      />
+
       {/* Riduck-style Auto Description Settings */}
       <section className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-2 pb-3 border-b border-[#F1F0EB]">
@@ -640,38 +605,6 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             {savingAccount ? '保存中…' : '保存账号设置'}
           </button>
         </form>
-      </section>
-
-      {/* Platform Matrix */}
-      <section className="space-y-3">
-        <h3 className="text-base font-bold text-[#111214] tracking-tight">全生态平台连接矩阵</h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {PLATFORM_MATRIX.map((p) => (
-            <div key={p.name} className="p-5 rounded-2xl bg-white border border-[#E5E4DF] space-y-2 text-xs">
-              <div className="flex items-start justify-between gap-2">
-                <h4 className="font-bold text-[#111214]">{p.name}</h4>
-                <span
-                  className={`px-2 py-0.5 rounded-md text-[10px] shrink-0 font-medium ${
-                    p.accent
-                      ? 'bg-[#D94E1F]/10 text-[#D94E1F]'
-                      : 'bg-[#F6F6F3] text-[#5E626B] border border-[#E5E4DF]'
-                  }`}
-                >
-                  {p.badge}
-                </span>
-              </div>
-              <p className="text-[#5E626B] leading-relaxed">
-                <strong className="text-[#111214]">Phase 1：</strong>
-                {p.phase1}
-              </p>
-              <p className="text-[#8C9099] leading-relaxed">
-                <strong className="text-[#5E626B]">Phase 2：</strong>
-                {p.phase2}
-              </p>
-              <p className="pt-2 border-t border-[#F1F0EB] text-[11px] text-[#5E626B]">{p.guide}</p>
-            </div>
-          ))}
-        </div>
       </section>
     </div>
   );
