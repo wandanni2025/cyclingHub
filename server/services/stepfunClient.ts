@@ -80,7 +80,7 @@ export async function generateRaceCoachBrief(plan: TrainingPlan): Promise<{ text
 
   const userPrompt = [
     `目标赛事：${plan.input.raceName}（${plan.input.raceDate}），距离 ${plan.input.distanceKm} km，爬升 ${plan.input.elevationM} m。`,
-    `车手基础：FTP ${plan.input.ftp}W，体重 ${plan.input.weightKg}kg（${(plan.input.ftp / plan.input.weightKg).toFixed(2)} W/kg），每周可用 ${plan.input.weeklyHours} 小时，周末硬团练：${plan.input.weekendHardRide ? '是（替换不叠加）' : '否'}。`,
+    `车手基础：FTP ${plan.input.ftp}W，体重 ${plan.input.weightKg}kg（${(plan.input.ftp / plan.input.weightKg).toFixed(2)} W/kg），每周可用 ${plan.input.weeklyHours} 小时，周末高强度团练：${plan.input.weekendHardRide ? '是（替换不叠加）' : '否'}。`,
     `周期划分（共 ${plan.totalWeeks} 周）：${phaseSummary}。`,
     `包含 ≥3h 长骑营养日：${longDays} 天。`,
     plan.dynamicAdjustmentAlert ? `近期外骑动态提醒：${plan.dynamicAdjustmentAlert.suggestedAction}` : '',

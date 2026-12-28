@@ -307,7 +307,7 @@ export function RacePlanView({
                 onChange={(e) => setWeekendHardRide(e.target.checked)}
                 className="accent-[#111214]"
               />
-              周末硬团练替换周中质量课（不叠加）
+              周末高强度团练替换周中质量课（不叠加）
             </label>
           </div>
 

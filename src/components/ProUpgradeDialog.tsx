@@ -133,7 +133,7 @@ export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: P
           <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
             <div className="font-semibold text-[#111214] mb-1">02 · AI 周期备赛计划与营养</div>
             <p className="text-[#5E626B] leading-relaxed">
-              4 阶段备赛周期、联动 1,392 节专业功率课表、周末硬团练替换不叠加、≥3h 按实做功 kJ 营养并一键下发 ICU。
+              4 阶段备赛周期、联动 1,392 节专业功率课表、周末高强度团练自动替换不叠加、≥3h 按实做功 kJ 营养并一键下发 ICU。
             </p>
           </div>
         </div>

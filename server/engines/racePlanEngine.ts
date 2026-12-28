@@ -362,7 +362,7 @@ export function generateRacePlan(params: {
       if (input.weekendHardRide && phase !== 'Taper') {
         workout = buildLongEnduranceWorkout(longSec, 'Simulation');
         workout.name = `周末团练 / 外骑质量拉练｜${(longSec / 3600).toFixed(1)}h`;
-        purpose = '周末硬团练计入本周第 2 次质量刺激（自动减少周中质量课，绝不叠加）';
+        purpose = '周末高强度团练计入本周第 2 次质量刺激（自动减少周中质量课，绝不叠加）';
         stimulusTag = 'weekend_hard';
         dayType = longSec >= 10800 ? 'long' : 'quality';
       } else {
