@@ -49,6 +49,7 @@ import {
   generateNutritionAiAdvice,
   generateRaceCoachBrief,
   generateSingleRideAiReview,
+  chatForRacePlanIntake,
   parseMealWithAi,
 } from './services/stepfunClient.ts';
 import {
@@ -1025,7 +1026,26 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { report, aiAdvice, aiModel }, allowOrigin);
     }
 
-    // ── AI Periodized Race Plan Generator ─────────────────
+    // ── AI Periodized Race Plan Chat & Generator ──────────
+    if (req.method === 'POST' && pathname === '/api/plan/chat') {
+      const body = await readJsonBody<{
+        messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+        currentInput?: Partial<RacePlanInput>;
+      }>(req);
+      const msgs = Array.isArray(body.messages) ? body.messages.filter((m) => m?.content?.trim()) : [];
+      if (msgs.length === 0) return sendJson(res, 400, { error: '请输入你想和教练沟通的内容' }, allowOrigin);
+      const st = getUserState(uid);
+      const chatRes = await chatForRacePlanIntake({
+        messages: msgs,
+        currentInput: body.currentInput || {},
+        ftp: st.profile.ftp,
+        weightKg: st.profile.weightKg,
+        recentActivities: st.activities,
+        activePlan: st.activePlan,
+      });
+      return sendJson(res, 200, { ok: true, ...chatRes }, allowOrigin);
+    }
+
     if (req.method === 'POST' && pathname === '/api/plan/generate') {
       const body = await readJsonBody<{ input: RacePlanInput; withAiBrief?: boolean }>(req);
       const st = getUserState(uid);

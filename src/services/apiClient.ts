@@ -214,6 +214,21 @@ export const apiClient = {
       body: JSON.stringify({ cohort, withAiAdvice }),
     }),
 
+  chatForPlan: (payload: {
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+    currentInput: Partial<RacePlanInput>;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      reply: string;
+      extractedPatch: Partial<RacePlanInput>;
+      patchSummary: string[];
+      readyToGenerate: boolean;
+    }>('/api/plan/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   generatePlan: (input: RacePlanInput, withAiBrief = true) =>
     apiFetch<{ plan: TrainingPlan }>('/api/plan/generate', {
       method: 'POST',

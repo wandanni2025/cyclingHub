@@ -406,22 +406,40 @@ export function generateRacePlan(params: {
         dayType = workout.duration_seconds >= 10800 ? 'long' : 'easy';
       }
     } else if (qualityDays.includes(weekday)) {
+      const notes = input.coachNotes || '';
+      const capWeekday60 = /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
+      const gentleStart = weekIndex === 0 && /恢复|刚复骑|膝盖|伤|温和|别太狠|减脂/i.test(notes);
       const slotList = STIMULUS_ROTATION[input.raceType][phase];
       const qIdx = qualityDays.indexOf(weekday);
       const slot = slotList[(weekIndex + qIdx) % slotList.length];
-      const qDurSec = Math.max(3600, Math.min(6300, Math.round((targetWeekSec * 0.22) / 300) * 300));
+      const rawQDur = Math.max(3000, Math.min(capWeekday60 ? 3600 : 6300, Math.round((targetWeekSec * 0.22) / 300) * 300));
       // Do not schedule full race sim within 10 days of race day
       const daysToRace = daysBetween(date, input.raceDate);
-      const safeSlot =
+      let safeSlot =
         daysToRace <= 10 && slot.tag.includes('sim')
           ? STIMULUS_ROTATION[input.raceType].Taper[0]
           : slot;
-      workout = matchWorkoutFromCatalog(catalog, qDurSec, safeSlot, usedIds);
+      if (gentleStart && (safeSlot.tag.includes('vo2') || safeSlot.tag.includes('anaerobic') || safeSlot.tag.includes('microburst'))) {
+        safeSlot = {
+          tag: 'sweetspot_gentle',
+          label: '温和甜区过渡',
+          purpose: '顺应你的恢复/减负诉求，首周以可控甜区打底、不强上高强度',
+          searchTags: ['sweetspot', 'tempo'],
+          minNp: 0.72,
+          maxNp: 0.84,
+        };
+      }
+      workout = matchWorkoutFromCatalog(catalog, rawQDur, safeSlot, usedIds, {
+        minDurationSec: 1800,
+        maxDurationSec: capWeekday60 ? 3900 : 7200,
+      });
       purpose = `${safeSlot.label}：${safeSlot.purpose}`;
       stimulusTag = safeSlot.tag;
       dayType = 'quality';
     } else {
-      const easySec = Math.max(2700, Math.min(4800, Math.round((targetWeekSec * 0.16) / 300) * 300));
+      const notes = input.coachNotes || '';
+      const capWeekday60 = /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
+      const easySec = Math.max(2400, Math.min(capWeekday60 ? 3600 : 4800, Math.round((targetWeekSec * 0.16) / 300) * 300));
       workout = matchWorkoutFromCatalog(
         catalog,
         easySec,
@@ -429,7 +447,7 @@ export function generateRacePlan(params: {
         usedIds,
         {
           minDurationSec: 2100,
-          maxDurationSec: 5400,
+          maxDurationSec: capWeekday60 ? 3900 : 5400,
           fallback: () => buildEasyRecoveryWorkout(easySec),
         }
       );

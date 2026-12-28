@@ -319,6 +319,14 @@ export interface RacePlanInput {
   weightKg: number;
   ftp: number;
   startDate?: string;
+  coachNotes?: string;
+}
+
+export interface PlanChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  patchSummary?: string[];
+  readyToGenerate?: boolean;
 }
 
 export interface PlanDayItem {

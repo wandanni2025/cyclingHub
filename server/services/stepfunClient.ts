@@ -16,6 +16,9 @@ import type {
   FoodItemEstimate,
   HexagonReport,
   MealSlot,
+  PlanChatMessage,
+  RacePlanInput,
+  RaceType,
   TrainingPlan,
 } from '../../src/types.ts';
 
@@ -95,10 +98,11 @@ export async function generateRaceCoachBrief(plan: TrainingPlan): Promise<{ text
     `目标赛事：${plan.input.raceName}（${plan.input.raceDate}），距离 ${plan.input.distanceKm} km，爬升 ${plan.input.elevationM} m。`,
     `车手基础：FTP ${plan.input.ftp}W，体重 ${plan.input.weightKg}kg（${(plan.input.ftp / plan.input.weightKg).toFixed(2)} W/kg），每周可用 ${plan.input.weeklyHours} 小时，周末高强度团练：${plan.input.weekendHardRide ? '是（替换不叠加）' : '否'}。`,
     `周期划分（共 ${plan.totalWeeks} 周）：${phaseSummary}。`,
+    plan.input.coachNotes ? `用户在对话中明确的个人诉求与约束：${plan.input.coachNotes}` : '',
     matchedLibraryNames ? `已优先从 CyclingHub 950+ 精选课表库匹配的代表课表：${matchedLibraryNames}。` : '',
     `包含 ≥3h 长骑营养日：${longDays} 天。`,
     plan.dynamicAdjustmentAlert ? `近期外骑动态提醒：${plan.dynamicAdjustmentAlert.suggestedAction}` : '',
-    '请用 3 条简明中文要点（总共 160–220 字）给出：1) 本次备赛最关键的能量系统发力点（优先结合上面已从课表库匹配出的具体课程名称说明）；2) 周末团练/长骑与周中质量课的恢复平衡原则；3) 比赛周补给与配速纪律。语气专业克制，不要编造未提供的数据。',
+    '请用 3 条简明中文要点（总共 180–250 字）给出：1) 本次备赛最关键的能量系统发力点（优先结合上面已从课表库匹配出的具体课程名称，并正面回应用户提出的个人诉求/约束）；2) 周末团练/长骑与周中质量课的恢复平衡原则；3) 比赛周补给与配速纪律。语气专业克制，不要编造未提供的数据。',
   ]
     .filter(Boolean)
     .join('\n');
@@ -389,3 +393,217 @@ export async function generateSingleRideAiReview(params: {
     live: false,
   };
 }
+
+/**
+ * Multi-turn conversational intake for AI Race Training Plan generation.
+ * Understands rider goals, schedule constraints, travel/injury notes, indoor/outdoor habits,
+ * and returns both a coaching response AND structured parameter updates for the plan builder.
+ */
+export async function chatForRacePlanIntake(params: {
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  currentInput: Partial<RacePlanInput>;
+  ftp: number;
+  weightKg: number;
+  recentActivities: ActivityRecord[];
+  activePlan?: TrainingPlan | null;
+}): Promise<{
+  reply: string;
+  extractedPatch: Partial<RacePlanInput>;
+  patchSummary: string[];
+  readyToGenerate: boolean;
+}> {
+  const todayChina = new Date(Date.now() + 8 * 3600_000);
+  const todayYmd = todayChina.toISOString().slice(0, 10);
+  const weekdayZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][todayChina.getUTCDay()];
+
+  const recentSummary =
+    params.recentActivities.length > 0
+      ? params.recentActivities
+          .slice(0, 6)
+          .map(
+            (a) =>
+              `${a.date} ${a.name}(${Math.round(a.movingSec / 60)}m, ${a.distanceKm}km${a.npWatts > 0 ? `, NP ${Math.round(a.npWatts)}W, TSS ${Math.round(a.tss)}` : ''})`
+          )
+          .join('；')
+      : '暂无近期同步骑行记录';
+
+  const historyLines = params.messages
+    .slice(-10)
+    .map((m) => `${m.role === 'user' ? '车手' : 'AI教练'}：${m.content.trim()}`)
+    .join('\n');
+
+  const systemPrompt = [
+    '你是 CyclingHub 的资深功率训练学 AI 骑行教练，正在通过对话充分了解车手的备赛目标与生活约束，帮 ta 定制最贴合现实的周期化训练计划。',
+    '输出必须是严格合法的 JSON 对象（不要输出 markdown 代码块或额外解释），格式如下：',
+    '{',
+    '  "reply": "给车手的自然中文回复（80-180字）：先简短共情/确认你听懂了什么；若关键信息（目标赛事或训练方向、目标日期/周期、每周大致时长与可练星期、团练/出差/伤病限制）还不全，温和追问1-2个最关键的问题；若信息已经够用，明确总结即将生成的计划思路并告诉 ta 可以直接点「按沟通结果生成计划」",',
+    '  "extractedPatch": {',
+    '    "raceName": "仅当用户提到具体赛事/路线/目标名称时填写",',
+    '    "raceDate": "YYYY-MM-DD，仅当用户提到具体日期或几个月/几周后时基于今天精确推算",',
+    '    "raceType": "climb | gran_fondo | lake_endurance | criterium，仅当可判断时填写",',
+    '    "distanceKm": 数字（可选）,',
+    '    "elevationM": 数字（可选）,',
+    '    "weeklyHours": 数字 3-25（可选）,',
+    '    "availableDays": [1到7的整数数组，1=周一..7=周日，仅当用户明确了可练/不可练星期时填写],',
+    '    "strengthDays": [1到7整数数组，仅当用户提到力量训练日时填写],',
+    '    "weekendHardRide": true或false（仅当用户明确提到周末团练/外骑拉扯与否时填写）,',
+    '    "coachNotes": "把用户到目前为止提到的所有特殊需求/限制合并成一句精炼中文备忘（如：工作日最多60m骑行台、下周三四出差、左膝不适避免低踏频站摇、兼顾减脂）"',
+    '  },',
+    '  "patchSummary": ["用简短词条列出本轮新识别/更新的参数，如：每周 8 小时、目标爬坡赛、已记入膝盖保护需求"],',
+    '  "readyToGenerate": true或false（当已有明确目标类型/日期和大致每周时长或可练日时设为 true）',
+    '}',
+    '严禁提及任何底层模型或厂商名；只修改用户实际提到或明确要求调整的字段，不要胡乱覆盖未提及的字段。',
+  ].join('\n');
+
+  const userPrompt = [
+    `今天日期：${todayYmd}（${weekdayZh}）`,
+    `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
+    `近期骑行：${recentSummary}`,
+    `当前表单草稿：${JSON.stringify({
+      raceName: params.currentInput.raceName,
+      raceDate: params.currentInput.raceDate,
+      raceType: params.currentInput.raceType,
+      distanceKm: params.currentInput.distanceKm,
+      elevationM: params.currentInput.elevationM,
+      weeklyHours: params.currentInput.weeklyHours,
+      availableDays: params.currentInput.availableDays,
+      strengthDays: params.currentInput.strengthDays,
+      weekendHardRide: params.currentInput.weekendHardRide,
+      coachNotes: params.currentInput.coachNotes,
+    })}`,
+    params.activePlan ? `当前已有计划：${params.activePlan.input.raceName}（${params.activePlan.totalWeeks}周）` : '',
+    `对话记录：\n${historyLines}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const res = await callStepFunChat({
+    system: systemPrompt,
+    user: userPrompt,
+    maxTokens: 3200,
+    timeoutMs: 30000,
+  });
+
+  const validTypes: RaceType[] = ['climb', 'gran_fondo', 'lake_endurance', 'criterium'];
+
+  if (res.live && res.text) {
+    try {
+      const cleaned = res.text.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        const parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+        const rawPatch = parsed.extractedPatch && typeof parsed.extractedPatch === 'object' ? parsed.extractedPatch : {};
+        const patch: Partial<RacePlanInput> = {};
+        if (typeof rawPatch.raceName === 'string' && rawPatch.raceName.trim()) {
+          patch.raceName = rawPatch.raceName.trim().slice(0, 40);
+        }
+        if (typeof rawPatch.raceDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawPatch.raceDate.trim())) {
+          patch.raceDate = rawPatch.raceDate.trim();
+        }
+        if (validTypes.includes(rawPatch.raceType)) {
+          patch.raceType = rawPatch.raceType;
+        }
+        if (typeof rawPatch.distanceKm === 'number' && rawPatch.distanceKm >= 5 && rawPatch.distanceKm <= 600) {
+          patch.distanceKm = Math.round(rawPatch.distanceKm);
+        }
+        if (typeof rawPatch.elevationM === 'number' && rawPatch.elevationM >= 0 && rawPatch.elevationM <= 10000) {
+          patch.elevationM = Math.round(rawPatch.elevationM);
+        }
+        if (typeof rawPatch.weeklyHours === 'number' && rawPatch.weeklyHours >= 3 && rawPatch.weeklyHours <= 25) {
+          patch.weeklyHours = Math.round(rawPatch.weeklyHours * 2) / 2;
+        }
+        if (Array.isArray(rawPatch.availableDays)) {
+          const days = Array.from(
+            new Set(rawPatch.availableDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 1 && d <= 7))
+          ).sort((a, b) => a - b) as number[];
+          if (days.length >= 2) patch.availableDays = days;
+        }
+        if (Array.isArray(rawPatch.strengthDays)) {
+          patch.strengthDays = Array.from(
+            new Set(rawPatch.strengthDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 1 && d <= 7))
+          ).sort((a, b) => a - b) as number[];
+        }
+        if (typeof rawPatch.weekendHardRide === 'boolean') {
+          patch.weekendHardRide = rawPatch.weekendHardRide;
+        }
+        if (typeof rawPatch.coachNotes === 'string' && rawPatch.coachNotes.trim()) {
+          patch.coachNotes = rawPatch.coachNotes.trim().slice(0, 260);
+        }
+
+        const patchSummary = Array.isArray(parsed.patchSummary)
+          ? parsed.patchSummary.map((x: any) => String(x).trim()).filter(Boolean).slice(0, 6)
+          : [];
+        const reply =
+          typeof parsed.reply === 'string' && parsed.reply.trim()
+            ? parsed.reply.trim()
+            : '收到你的需求，我已更新右侧计划参数，确认无误后可直接生成周期备赛计划。';
+
+        return {
+          reply,
+          extractedPatch: patch,
+          patchSummary,
+          readyToGenerate: Boolean(parsed.readyToGenerate),
+        };
+      }
+    } catch {
+      // fall through to deterministic extractor
+    }
+  }
+
+  // Deterministic fallback parser so chat always extracts basic constraints gracefully
+  const latestUser = [...params.messages].reverse().find((m) => m.role === 'user')?.content || '';
+  const patch: Partial<RacePlanInput> = {};
+  const summary: string[] = [];
+
+  if (/爬坡|长坡|爬山|PR/i.test(latestUser)) {
+    patch.raceType = 'climb';
+    summary.push('爬坡赛模式');
+  } else if (/格兰芬多|fondo|百公里/i.test(latestUser)) {
+    patch.raceType = 'gran_fondo';
+    summary.push('格兰芬多模式');
+  } else if (/环湖|平路|耐力/i.test(latestUser)) {
+    patch.raceType = 'lake_endurance';
+    summary.push('环湖耐力模式');
+  } else if (/绕圈|平路冲刺|拉扯/i.test(latestUser)) {
+    patch.raceType = 'criterium';
+    summary.push('城市绕圈模式');
+  }
+
+  const hMatch = latestUser.match(/每周\D{0,4}(\d+(?:\.\d+)?)\s*(?:小时|h)/i);
+  if (hMatch) {
+    patch.weeklyHours = Math.max(3, Math.min(25, parseFloat(hMatch[1])));
+    summary.push(`每周 ${patch.weeklyHours}h`);
+  }
+  const kmMatch = latestUser.match(/(\d{2,3})\s*(?:km|公里)/i);
+  if (kmMatch) {
+    patch.distanceKm = parseInt(kmMatch[1], 10);
+    summary.push(`距离 ${patch.distanceKm}km`);
+  }
+  const elevMatch = latestUser.match(/爬升\D{0,3}(\d{2,4})\s*(?:m|米)?/i);
+  if (elevMatch) {
+    patch.elevationM = parseInt(elevMatch[1], 10);
+    summary.push(`爬升 ${patch.elevationM}m`);
+  }
+  if (/无团练|不团练|自己练|单刷/.test(latestUser)) {
+    patch.weekendHardRide = false;
+    summary.push('关闭周末团练替换');
+  } else if (/团练|车队拉练|跟大集团/.test(latestUser)) {
+    patch.weekendHardRide = true;
+    summary.push('开启周末团练自动替换');
+  }
+  if (latestUser.trim().length >= 4) {
+    const prevNotes = params.currentInput.coachNotes?.trim();
+    patch.coachNotes = prevNotes ? `${prevNotes}；${latestUser.trim().slice(0, 120)}` : latestUser.trim().slice(0, 180);
+    summary.push('已记入个人备忘');
+  }
+
+  return {
+    reply: `收到！我已记下你的诉求${summary.length ? `（${summary.join('、')}）` : ''}并同步到右侧计划参数。如果你还有具体的目标日期、出差/休假安排或伤病偏好可以继续告诉我；信息没问题的话直接点击下方按钮就能生成完整周期计划。`,
+    extractedPatch: patch,
+    patchSummary: summary,
+    readyToGenerate: true,
+  };
+}
+
+export type { PlanChatMessage };
