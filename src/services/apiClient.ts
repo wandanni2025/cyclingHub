@@ -1,6 +1,7 @@
 import type {
   ActivityRecord,
   AthleteProfile,
+  CustomFoodItem,
   DailyNutritionDashboard,
   HexagonReport,
   MealLogEntry,
@@ -252,6 +253,28 @@ export const apiClient = {
     apiFetch<{ ok: boolean; advice: string; dashboard: DailyNutritionDashboard }>('/api/nutrition/ai-advice', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  getCustomFoods: () => apiFetch<{ customFoods: CustomFoodItem[] }>('/api/nutrition/custom-foods'),
+
+  saveCustomFood: (payload: {
+    id?: string;
+    name: string;
+    unit: string;
+    kcal: number;
+    carbG: number;
+    proteinG: number;
+    fatG: number;
+  }) =>
+    apiFetch<{ ok: boolean; customFoods: CustomFoodItem[] }>('/api/nutrition/custom-foods', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCustomFood: (foodId: string) =>
+    apiFetch<{ ok: boolean; customFoods: CustomFoodItem[] }>('/api/nutrition/custom-foods', {
+      method: 'DELETE',
+      body: JSON.stringify({ foodId }),
     }),
 
   // ── Platform Connections & Sync ───────────────────────

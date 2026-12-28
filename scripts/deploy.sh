@@ -13,7 +13,7 @@ COPYFILE_DISABLE=1 tar -czf - dist dist-server public/data | ssh -i "$KEY" "$HOS
   mkdir -p /opt/cycling-hub/dist/assets /var/lib/cycling-hub /etc/cycling-hub
   # Preserve previous hashed assets under /opt/cycling-hub/dist/assets for 3 days
   # so already-open browser tabs never hit stale-chunk 404s during deployments.
-  rm -rf /opt/cycling-hub/dist-server /opt/cycling-hub/._*
+  rm -rf /opt/cycling-hub/dist-server /opt/cycling-hub/dist/data/chunks /opt/cycling-hub/public/data/chunks /opt/cycling-hub/._*
   tar -xzf - -C /opt/cycling-hub
   find /opt/cycling-hub/dist/assets -type f -mtime +3 -delete || true
   systemctl restart cycling-hub

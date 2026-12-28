@@ -3,6 +3,7 @@ import { apiClient } from '../services/apiClient';
 import type {
   ActivityRecord,
   AthleteProfile,
+  CustomFoodItem,
   DailyNutritionDashboard,
   MealSlot,
   NutritionGoal,
@@ -12,6 +13,7 @@ import { formatDuration } from '../types';
 interface NutritionViewProps {
   profile: AthleteProfile;
   activities: ActivityRecord[];
+  onOpenPro: () => void;
 }
 
 const GOALS: Array<{ id: NutritionGoal; label: string; hint: string }> = [
@@ -46,6 +48,15 @@ const QUICK_FOOD_CHIPS = [
   '1杯无糖拿铁',
 ];
 
+const CUSTOM_FOOD_PRESETS: Array<Omit<CustomFoodItem, 'id' | 'updatedAt'>> = [
+  { name: '能量胶', unit: '条', kcal: 100, carbG: 25, proteinG: 0, fatG: 0 },
+  { name: '米饭', unit: '碗', kcal: 230, carbG: 50, proteinG: 4.5, fatG: 0.5 },
+  { name: '运动饮料', unit: '瓶', kcal: 140, carbG: 35, proteinG: 0, fatG: 0 },
+  { name: '乳清蛋白粉', unit: '勺', kcal: 120, carbG: 3, proteinG: 24, fatG: 1.5 },
+  { name: '鸡胸肉', unit: '100g', kcal: 133, carbG: 0, proteinG: 24, fatG: 3 },
+  { name: '水煮蛋', unit: '个', kcal: 78, carbG: 1, proteinG: 6.5, fatG: 5.5 },
+];
+
 const QUICK_QUESTIONS = [
   '结合我今天已经吃的，下一顿怎么吃最合适？',
   '减脂期怎么控制缺口才不会掉 FTP？',
@@ -63,7 +74,13 @@ function shiftDate(ymd: string, deltaDays: number): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
-export function NutritionView({ profile, activities }: NutritionViewProps) {
+function formatCustomFoodChip(f: CustomFoodItem): string {
+  return /^\d/.test(f.unit.trim()) ? `${f.unit.trim()}${f.name}` : `1${f.unit.trim()}${f.name}`;
+}
+
+export function NutritionView({ profile, activities, onOpenPro }: NutritionViewProps) {
+  const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
+
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayYmd());
   const [dashboard, setDashboard] = useState<DailyNutritionDashboard | null>(null);
   const [loading, setLoading] = useState(true);
@@ -78,7 +95,18 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
   const [mealText, setMealText] = useState('');
   const [loggingMeal, setLoggingMeal] = useState(false);
 
-  // AI flexible coach
+  // Custom Food Table state
+  const [showCustomFoods, setShowCustomFoods] = useState(false);
+  const [editingFoodId, setEditingFoodId] = useState<string | null>(null);
+  const [foodName, setFoodName] = useState('');
+  const [foodUnit, setFoodUnit] = useState('条');
+  const [foodKcal, setFoodKcal] = useState('');
+  const [foodCarb, setFoodCarb] = useState('');
+  const [foodProtein, setFoodProtein] = useState('');
+  const [foodFat, setFoodFat] = useState('');
+  const [savingFood, setSavingFood] = useState(false);
+
+  // AI flexible coach (Pro)
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiAdvice, setAiAdvice] = useState('');
   const [askingAi, setAskingAi] = useState(false);
@@ -171,7 +199,76 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
     }
   };
 
+  const resetFoodForm = () => {
+    setEditingFoodId(null);
+    setFoodName('');
+    setFoodUnit('份');
+    setFoodKcal('');
+    setFoodCarb('');
+    setFoodProtein('');
+    setFoodFat('');
+  };
+
+  const handlePrefillFood = (preset: Omit<CustomFoodItem, 'id' | 'updatedAt'>) => {
+    setEditingFoodId(null);
+    setFoodName(preset.name);
+    setFoodUnit(preset.unit);
+    setFoodKcal(String(preset.kcal));
+    setFoodCarb(String(preset.carbG));
+    setFoodProtein(String(preset.proteinG));
+    setFoodFat(String(preset.fatG));
+  };
+
+  const handleStartEditFood = (item: CustomFoodItem) => {
+    setEditingFoodId(item.id);
+    setFoodName(item.name);
+    setFoodUnit(item.unit);
+    setFoodKcal(String(item.kcal));
+    setFoodCarb(String(item.carbG));
+    setFoodProtein(String(item.proteinG));
+    setFoodFat(String(item.fatG));
+    setShowCustomFoods(true);
+  };
+
+  const handleSaveCustomFood = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!foodName.trim()) return;
+    setSavingFood(true);
+    setError(null);
+    try {
+      const res = await apiClient.saveCustomFood({
+        id: editingFoodId || undefined,
+        name: foodName.trim(),
+        unit: foodUnit.trim() || '份',
+        kcal: Number(foodKcal) || 0,
+        carbG: Number(foodCarb) || 0,
+        proteinG: Number(foodProtein) || 0,
+        fatG: Number(foodFat) || 0,
+      });
+      setDashboard((prev) => (prev ? { ...prev, customFoods: res.customFoods } : prev));
+      resetFoodForm();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSavingFood(false);
+    }
+  };
+
+  const handleDeleteCustomFood = async (foodId: string) => {
+    try {
+      const res = await apiClient.deleteCustomFood(foodId);
+      setDashboard((prev) => (prev ? { ...prev, customFoods: res.customFoods } : prev));
+      if (editingFoodId === foodId) resetFoodForm();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
   const handleAskAi = async (customQ?: string) => {
+    if (!isPro) {
+      onOpenPro();
+      return;
+    }
     const q = (customQ ?? aiQuestion).trim();
     setAskingAi(true);
     setError(null);
@@ -186,7 +283,11 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
       setDashboard(res.dashboard);
       if (!customQ) setAiQuestion('');
     } catch (err: any) {
-      setError(err.message);
+      if (/Pro/i.test(err.message)) {
+        onOpenPro();
+      } else {
+        setError(err.message);
+      }
     } finally {
       setAskingAi(false);
     }
@@ -195,6 +296,15 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
   const appendChip = (chip: string) => {
     setMealText((prev) => (prev.trim() ? `${prev.trim()}、${chip}` : chip));
   };
+
+  const customFoods = dashboard?.customFoods || [];
+  const defaultQuickChips = useMemo(() => {
+    const customNames = new Set(customFoods.map((f) => f.name.trim().toLowerCase()));
+    return QUICK_FOOD_CHIPS.filter((chip) => {
+      const lower = chip.toLowerCase();
+      return !Array.from(customNames).some((cn) => lower.includes(cn));
+    });
+  }, [customFoods]);
 
   const budget = dashboard?.budget;
   const consumed = dashboard?.consumed;
@@ -206,9 +316,6 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
       <section className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#111214]">每日营养与热量追踪</h1>
-          <p className="text-xs text-[#5E626B] mt-1">
-            结合当天真实骑行消耗（1 kJ ≈ 1 kcal）与体重 {profile.weightKg}kg，灵活管理吃了多少、还能吃多少
-          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -302,7 +409,7 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
         <div className="py-16 text-center text-sm text-[#8C9099]">正在计算当日热量与营养预算…</div>
       ) : budget && consumed && remaining ? (
         <>
-          {/* Main 2-Column Split: Left Budget & Macros / Right AI Flexible Coach */}
+          {/* Main 2-Column Split: Left Budget & Macros / Right AI Flexible Coach (Pro) */}
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Left: Daily Balance + Macros */}
             <div className="lg:col-span-7 bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-5">
@@ -345,7 +452,6 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
                 </div>
               </div>
 
-              {/* Optional manual ride kJ input before syncing */}
               {showExtraRide && (
                 <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] flex flex-wrap items-center gap-3 text-xs">
                   <label className="flex items-center gap-1.5 text-[#5E626B]">
@@ -477,25 +583,47 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
               </div>
             </div>
 
-            {/* Right: AI Flexible Nutrition Coach */}
+            {/* Right: AI Flexible Nutrition Coach (Pro) */}
             <div className="lg:col-span-5 bg-white border border-[#E5E4DF] rounded-2xl p-6 flex flex-col justify-between gap-4">
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h2 className="font-editorial text-lg font-semibold text-[#111214]">AI 灵活营养师</h2>
-                    <p className="text-[11px] text-[#8C9099] mt-0.5">结合今日骑行消耗、减脂/备赛目标与已吃餐食动态给建议</p>
+                    <div className="flex items-center gap-2">
+                      <h2 className="font-editorial text-lg font-semibold text-[#111214]">AI 灵活营养师</h2>
+                      <span className="px-2 py-0.5 rounded-full bg-[#111214] text-white text-[10px] font-semibold tracking-wide">
+                        PRO
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#8C9099] mt-0.5">
+                      结合今日骑行消耗、减脂/备赛目标与已吃餐食动态给建议
+                    </p>
                   </div>
                   <button
                     type="button"
                     disabled={askingAi}
                     onClick={() => handleAskAi()}
-                    className="px-3.5 py-1.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium shrink-0 disabled:opacity-50"
+                    className={`px-3.5 py-1.5 rounded-xl text-white text-xs font-medium shrink-0 disabled:opacity-50 ${
+                      isPro ? 'bg-[#111214] hover:bg-[#2A2C30]' : 'bg-[#D94E1F] hover:bg-[#BF4117]'
+                    }`}
                   >
-                    {askingAi ? '分析中…' : '生成分析'}
+                    {askingAi ? '分析中…' : isPro ? '生成分析' : 'Pro 解锁'}
                   </button>
                 </div>
 
-                {aiAdvice ? (
+                {!isPro ? (
+                  <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-3">
+                    <p className="text-xs text-[#5E626B] leading-relaxed">
+                      升级 Pro 后解锁 AI 灵活营养师：根据今日实测骑行 kJ、减脂/备赛缺口与已记餐食，实时给出下一顿中餐/外卖搭配与赛前充碳策略，同时支持复杂餐食 AI 自动拆解。
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onOpenPro}
+                      className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
+                    >
+                      升级 Pro 启用 AI 营养师 →
+                    </button>
+                  </div>
+                ) : aiAdvice ? (
                   <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] leading-relaxed whitespace-pre-line">
                     {aiAdvice}
                   </div>
@@ -531,7 +659,7 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
                   type="text"
                   value={aiQuestion}
                   onChange={(e) => setAiQuestion(e.target.value)}
-                  placeholder="自由提问：如“今晚吃清汤火锅怎么点？”"
+                  placeholder={isPro ? '自由提问：如“今晚吃清汤火锅怎么点？”' : 'Pro 会员专属：解锁后可自由提问饮食搭配'}
                   className="flex-1 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] focus:outline-none focus:border-[#111214]"
                 />
                 <button
@@ -539,18 +667,28 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
                   disabled={askingAi}
                   className="px-3.5 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium shrink-0 disabled:opacity-50"
                 >
-                  问 AI
+                  {isPro ? '问 AI' : '解锁 Pro'}
                 </button>
               </form>
             </div>
           </section>
 
-          {/* Meal Input & Today's Food Log */}
+          {/* Meal Input, Custom Food Library & Today's Food Log */}
           <section className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-3 flex-wrap">
                 <h2 className="font-editorial text-lg font-semibold text-[#111214]">记录今天吃了什么</h2>
-                <p className="text-xs text-[#8C9099] mt-0.5">直接用大白话写下餐食，AI 自动拆分热量、碳水、蛋白与脂肪</p>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomFoods((v) => !v)}
+                  className={`px-3 py-1 rounded-full text-xs border transition-colors ${
+                    showCustomFoods
+                      ? 'bg-[#111214] border-[#111214] text-white font-medium'
+                      : 'bg-[#FAF9F6] border-[#D0CEC7] text-[#111214] hover:border-[#111214]'
+                  }`}
+                >
+                  我的自定义食物表 ({customFoods.length})
+                </button>
               </div>
 
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -571,13 +709,183 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
               </div>
             </div>
 
+            {/* Expandable Custom Food Library Manager */}
+            {showCustomFoods && (
+              <div className="p-4 rounded-2xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-4">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-xs font-semibold text-[#111214]">
+                      自定义食物热量表（记录时最高优先级取值）
+                    </div>
+                    <div className="text-[11px] text-[#5E626B] mt-0.5">
+                      保存你常吃的能量胶、米饭、蛋白粉或外卖热量；记录餐食时优先匹配本表，再处理其余食物。
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                    <span className="text-[#8C9099]">常用模板：</span>
+                    {CUSTOM_FOOD_PRESETS.map((p) => (
+                      <button
+                        key={p.name}
+                        type="button"
+                        onClick={() => handlePrefillFood(p)}
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#5E626B] hover:text-[#111214]"
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <form onSubmit={handleSaveCustomFood} className="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end text-xs">
+                  <label className="col-span-2 sm:col-span-2 space-y-1">
+                    <span className="block text-[10px] text-[#5E626B]">食物名称 *</span>
+                    <input
+                      type="text"
+                      required
+                      value={foodName}
+                      onChange={(e) => setFoodName(e.target.value)}
+                      placeholder="如：迈胜能量胶 / 米饭"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10px] text-[#5E626B]">单位</span>
+                    <input
+                      type="text"
+                      value={foodUnit}
+                      onChange={(e) => setFoodUnit(e.target.value)}
+                      placeholder="条 / 碗 / 100g"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10px] text-[#5E626B]">热量 (kcal) *</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3000}
+                      required
+                      value={foodKcal}
+                      onChange={(e) => setFoodKcal(e.target.value)}
+                      placeholder="100"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] num-tabular focus:outline-none focus:border-[#111214]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10px] text-[#5E626B]">碳水 (g)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      step="0.5"
+                      value={foodCarb}
+                      onChange={(e) => setFoodCarb(e.target.value)}
+                      placeholder="25"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] num-tabular focus:outline-none focus:border-[#111214]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10px] text-[#5E626B]">蛋白 / 脂肪 (g)</span>
+                    <div className="flex gap-1">
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        step="0.5"
+                        value={foodProtein}
+                        onChange={(e) => setFoodProtein(e.target.value)}
+                        placeholder="蛋"
+                        className="w-1/2 px-2 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] num-tabular focus:outline-none focus:border-[#111214]"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        step="0.5"
+                        value={foodFat}
+                        onChange={(e) => setFoodFat(e.target.value)}
+                        placeholder="脂"
+                        className="w-1/2 px-2 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] num-tabular focus:outline-none focus:border-[#111214]"
+                      />
+                    </div>
+                  </label>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="submit"
+                      disabled={savingFood || !foodName.trim()}
+                      className="flex-1 py-1.5 px-3 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white font-medium disabled:opacity-40"
+                    >
+                      {editingFoodId ? '更新' : '保存'}
+                    </button>
+                    {editingFoodId && (
+                      <button
+                        type="button"
+                        onClick={resetFoodForm}
+                        className="px-2 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#5E626B]"
+                      >
+                        取消
+                      </button>
+                    )}
+                  </div>
+                </form>
+
+                {customFoods.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                    {customFoods.map((f) => (
+                      <div
+                        key={f.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-[#E5E4DF] text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#111214] truncate">
+                            {f.name}{' '}
+                            <span className="font-normal text-[11px] text-[#8C9099]">/ {f.unit}</span>
+                          </div>
+                          <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">
+                            {f.kcal} kcal · 碳 {f.carbG}g · 蛋 {f.proteinG}g · 脂 {f.fatG}g
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => appendChip(formatCustomFoodChip(f))}
+                            className="px-2 py-0.5 rounded-md bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214]"
+                          >
+                            +记
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditFood(f)}
+                            className="text-[#5E626B] hover:text-[#111214]"
+                          >
+                            改
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomFood(f.id)}
+                            className="text-[#8C9099] hover:text-[#B42318]"
+                          >
+                            删
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-[#8C9099]">
+                    暂无自定义食物，点上方「常用模板」或直接输入食物包装上的营养成分表保存即可。
+                  </div>
+                )}
+              </div>
+            )}
+
             <form onSubmit={handleLogMeal} className="space-y-3">
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   value={mealText}
                   onChange={(e) => setMealText(e.target.value)}
-                  placeholder="例如：两颗水煮蛋、一杯无糖拿铁、一碗米饭、150g瘦牛肉、骑行中2条能量胶"
+                  placeholder="例如：2条能量胶、1碗米饭、2个水煮蛋、150g鸡胸肉"
                   className="flex-1 px-4 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-sm text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214]"
                 />
                 <button
@@ -585,13 +893,24 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
                   disabled={loggingMeal || !mealText.trim()}
                   className="px-5 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium shrink-0 disabled:opacity-45"
                 >
-                  {loggingMeal ? 'AI 估算记录中…' : 'AI 识别并记录'}
+                  {loggingMeal ? '计算记录中…' : isPro ? '记录并计算' : '记录餐食'}
                 </button>
               </div>
 
               <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
                 <span className="text-[#8C9099]">快捷点选：</span>
-                {QUICK_FOOD_CHIPS.map((c) => (
+                {customFoods.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => appendChip(formatCustomFoodChip(f))}
+                    className="px-2.5 py-1 rounded-full bg-[#FFF9F7] hover:bg-[#FDEEE9] border border-[#F5C2B3] text-[#111214] font-medium num-tabular"
+                    title={`自定义食物：${f.kcal} kcal / ${f.unit}`}
+                  >
+                    + {formatCustomFoodChip(f)} · {f.kcal}kcal
+                  </button>
+                ))}
+                {defaultQuickChips.map((c) => (
                   <button
                     key={c}
                     type="button"
@@ -608,7 +927,7 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
             <div className="pt-2 border-t border-[#F1F0EB]">
               {dashboard.meals.length === 0 ? (
                 <div className="py-8 text-center text-xs text-[#8C9099]">
-                  {selectedDate} 还没有饮食记录，在上方输入吃了什么，几秒就能算出热量与碳蛋脂。
+                  {selectedDate} 还没有饮食记录，在上方输入吃了什么即可自动计算热量与碳蛋脂。
                 </div>
               ) : (
                 <div className="divide-y divide-[#F1F0EB]">
@@ -645,9 +964,18 @@ export function NutritionView({ profile, activities }: NutritionViewProps) {
                           {m.items.map((it, idx) => (
                             <span
                               key={idx}
-                              className="px-2.5 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E5E4DF] text-[11px] text-[#5E626B] num-tabular"
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] num-tabular ${
+                                it.source === 'custom'
+                                  ? 'bg-[#FFF9F7] border-[#F5C2B3] text-[#111214]'
+                                  : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B]'
+                              }`}
                             >
-                              {it.name} ({it.portion}) · {it.kcal} kcal
+                              {it.source === 'custom' && (
+                                <span className="text-[9px] font-semibold text-[#D94E1F]">自定义</span>
+                              )}
+                              <span>
+                                {it.name} ({it.portion}) · {it.kcal} kcal
+                              </span>
                             </span>
                           ))}
                         </div>

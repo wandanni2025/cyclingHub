@@ -8,6 +8,7 @@
  */
 import type {
   ActivityRecord,
+  CustomFoodItem,
   DailyNutritionBudget,
   DayType,
   FoodItemEstimate,
@@ -392,17 +393,130 @@ const COMMON_FOODS: Array<{ pattern: RegExp; name: string; kcal: number; carb: n
 ];
 
 function extractCountNear(text: string): number {
-  const cnMap: Record<string, number> = { 半: 0.5, 一: 1, 两: 2, 二: 2, 三: 3, 四: 4, 五: 5 };
-  const numMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:个|颗|碗|根|条|瓶|杯|片|块|份|勺|只)?/);
+  const cnMap: Record<string, number> = {
+    半: 0.5,
+    一: 1,
+    两: 2,
+    二: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+    十: 10,
+  };
+  const numMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:个|颗|碗|根|条|瓶|杯|片|块|份|勺|只|包|袋)?/);
   if (numMatch) {
     const n = parseFloat(numMatch[1]);
-    if (n > 0 && n <= 10) return n;
+    if (n > 0 && n <= 20) return n;
     if (n >= 50 && n <= 600) return Math.round((n / 150) * 10) / 10; // grams approx
   }
   for (const [k, v] of Object.entries(cnMap)) {
     if (text.includes(k)) return v;
   }
   return 1;
+}
+
+function parseCustomFoodQuantity(clause: string, food: CustomFoodItem): { mult: number; portion: string } {
+  // Handle base-weight / volume units like "100g", "100克", "50g", "100ml"
+  const unitWeightMatch = food.unit.trim().match(/^(\d+(?:\.\d+)?)\s*(g|克|ml|毫升)$/i);
+  if (unitWeightMatch) {
+    const baseAmt = parseFloat(unitWeightMatch[1]);
+    const unitKind = unitWeightMatch[2].toLowerCase();
+    const isVol = unitKind === 'ml' || unitKind === '毫升';
+    const clauseAmtMatch = clause.match(
+      isVol ? /(\d+(?:\.\d+)?)\s*(?:ml|毫升)/i : /(\d+(?:\.\d+)?)\s*(?:g|克)/i
+    );
+    if (clauseAmtMatch && baseAmt > 0) {
+      const actual = parseFloat(clauseAmtMatch[1]);
+      if (actual > 0) {
+        return {
+          mult: actual / baseAmt,
+          portion: `${actual}${isVol ? 'ml' : 'g'}`,
+        };
+      }
+    }
+  }
+
+  // Strip the matched food name itself so digits inside food names don't confuse quantity parsing
+  const stripped = clause.replace(new RegExp(food.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'), ' ');
+  const multMatch = stripped.match(/(?:[*×xX]\s*(\d+(?:\.\d+)?))|(\d+(?:\.\d+)?)/);
+  let qty = 1;
+  if (multMatch) {
+    const raw = parseFloat(multMatch[1] || multMatch[2]);
+    if (raw > 0 && raw <= 50) qty = raw;
+  } else {
+    const cnMap: Record<string, number> = {
+      半: 0.5,
+      一: 1,
+      两: 2,
+      二: 2,
+      三: 3,
+      四: 4,
+      五: 5,
+      六: 6,
+      七: 7,
+      八: 8,
+      九: 9,
+      十: 10,
+    };
+    for (const [k, v] of Object.entries(cnMap)) {
+      if (stripped.includes(k)) {
+        qty = v;
+        break;
+      }
+    }
+  }
+  const qtyText = Number.isInteger(qty) ? String(qty) : String(Math.round(qty * 10) / 10);
+  return { mult: qty, portion: `${qtyText}${food.unit}` };
+}
+
+/**
+ * Priority-match user's custom food library BEFORE built-in dictionary or LLM estimation.
+ * Longer custom food names match first (e.g. "迈胜能量胶" beats "能量胶").
+ */
+export function matchCustomFoodsFromMealText(
+  rawText: string,
+  customFoods: CustomFoodItem[]
+): { matchedItems: FoodItemEstimate[]; unmatchedClauses: string[] } {
+  const chunks = rawText
+    .split(/[,，、;；\n+＋和与]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (!customFoods || customFoods.length === 0) {
+    return { matchedItems: [], unmatchedClauses: chunks };
+  }
+
+  const sortedFoods = [...customFoods]
+    .filter((f) => f.name && f.name.trim().length > 0)
+    .sort((a, b) => b.name.trim().length - a.name.trim().length);
+
+  const matchedItems: FoodItemEstimate[] = [];
+  const unmatchedClauses: string[] = [];
+
+  for (const clause of chunks) {
+    const lowerClause = clause.toLowerCase();
+    const hit = sortedFoods.find((f) => lowerClause.includes(f.name.trim().toLowerCase()));
+    if (hit) {
+      const { mult, portion } = parseCustomFoodQuantity(clause, hit);
+      matchedItems.push({
+        name: hit.name,
+        portion,
+        kcal: Math.max(0, Math.round(hit.kcal * mult)),
+        carbG: Math.max(0, Math.round(hit.carbG * mult)),
+        proteinG: Math.max(0, Math.round(hit.proteinG * mult)),
+        fatG: Math.max(0, Math.round(hit.fatG * mult)),
+        source: 'custom',
+      });
+    } else {
+      unmatchedClauses.push(clause);
+    }
+  }
+
+  return { matchedItems, unmatchedClauses };
 }
 
 export function fallbackParseChineseMeal(rawText: string): FoodItemEstimate[] {
@@ -423,6 +537,7 @@ export function fallbackParseChineseMeal(rawText: string): FoodItemEstimate[] {
         carbG: Math.round(hit.carb * qty),
         proteinG: Math.round(hit.protein * qty),
         fatG: Math.round(hit.fat * qty),
+        source: 'builtin',
       });
     } else if (chunk.length >= 2) {
       items.push({
@@ -432,6 +547,7 @@ export function fallbackParseChineseMeal(rawText: string): FoodItemEstimate[] {
         carbG: 28,
         proteinG: 10,
         fatG: 7,
+        source: 'builtin',
       });
     }
   }
@@ -444,6 +560,7 @@ export function fallbackParseChineseMeal(rawText: string): FoodItemEstimate[] {
       carbG: 38,
       proteinG: 14,
       fatG: 10,
+      source: 'builtin',
     });
   }
   return items;

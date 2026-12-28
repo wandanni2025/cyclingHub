@@ -50,7 +50,7 @@ export function DashboardView({
   icuConnected,
   stravaConnected,
   featuredWorkout,
-  totalCatalogCount = 1392,
+  totalCatalogCount = 956,
   onNavigate,
   onOpenAuth,
   onOpenPro,

@@ -89,7 +89,7 @@ export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: P
             </h1>
           </div>
           <p className="text-xs text-[#5E626B] mt-1">
-            课表库、多平台连接与 Riduck 式 Strava 回写永久免费；Pro 解锁六边形全国对比与 AI 周期备赛
+            课表库、多平台连接、自定义食物记录与 Riduck 式 Strava 回写永久免费；Pro 解锁六边形全国对比、AI 备赛与 AI 营养师
           </p>
         </div>
         <button
@@ -123,17 +123,23 @@ export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: P
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
-            <div className="font-semibold text-[#111214] mb-1">01 · 六边形能力图与全国对比</div>
+            <div className="font-semibold text-[#111214] mb-1">01 · 六边形能力图</div>
             <p className="text-[#5E626B] leading-relaxed">
-              完整 6 维连续窗 CP 雷达、骑手画像与第一短板诊断，以及高清无水印晒图卡。
+              完整 6 维连续窗 CP 雷达、全国同组对比、第一短板诊断与高清无水印晒图卡。
             </p>
           </div>
           <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
-            <div className="font-semibold text-[#111214] mb-1">02 · AI 周期备赛计划与营养</div>
+            <div className="font-semibold text-[#111214] mb-1">02 · AI 周期备赛计划</div>
             <p className="text-[#5E626B] leading-relaxed">
-              4 阶段备赛周期、联动 1,392 节专业功率课表、周末高强度团练自动替换不叠加。
+              4 阶段备赛周期、联动 950+ 节精选功率课表、周末高强度团练自动替换不叠加。
+            </p>
+          </div>
+          <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
+            <div className="font-semibold text-[#111214] mb-1">03 · AI 灵活营养师</div>
+            <p className="text-[#5E626B] leading-relaxed">
+              结合骑行消耗与减脂/备赛目标动态分析下一顿吃什么，支持自由问答与复杂餐食 AI 拆解。
             </p>
           </div>
         </div>

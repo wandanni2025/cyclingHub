@@ -360,6 +360,18 @@ export interface FoodItemEstimate {
   carbG: number;
   proteinG: number;
   fatG: number;
+  source?: 'custom' | 'ai' | 'builtin';
+}
+
+export interface CustomFoodItem {
+  id: string;
+  name: string;
+  unit: string;
+  kcal: number;
+  carbG: number;
+  proteinG: number;
+  fatG: number;
+  updatedAt: string;
 }
 
 export interface MealLogEntry {
@@ -416,6 +428,7 @@ export interface DailyNutritionDashboard {
   date: string;
   budget: DailyNutritionBudget;
   meals: MealLogEntry[];
+  customFoods: CustomFoodItem[];
   consumed: {
     kcal: number;
     carbG: number;

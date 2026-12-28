@@ -610,7 +610,7 @@ function App() {
               <div className="flex-1 max-w-lg">
                 <input
                   type="text"
-                  placeholder="搜索 1,390+ 课表名称、阈值、甜区、VO2max…"
+                  placeholder="搜索 950+ 精选课表名称、阈值、甜区、VO2max…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   className="w-full px-4 py-2 bg-white border border-[#E5E4DF] rounded-xl text-sm text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214]"
@@ -678,7 +678,11 @@ function App() {
             (authLoading ? (
               <PageAuthLoading />
             ) : isAuthenticated && profile ? (
-              <NutritionView profile={profile} activities={appState?.activities || []} />
+              <NutritionView
+                profile={profile}
+                activities={appState?.activities || []}
+                onOpenPro={() => setShowProDialog(true)}
+              />
             ) : (
               <AuthGateCard
                 title="每日营养与热量追踪"

@@ -94,7 +94,7 @@ export async function generateRaceCoachBrief(plan: TrainingPlan): Promise<{ text
     `目标赛事：${plan.input.raceName}（${plan.input.raceDate}），距离 ${plan.input.distanceKm} km，爬升 ${plan.input.elevationM} m。`,
     `车手基础：FTP ${plan.input.ftp}W，体重 ${plan.input.weightKg}kg（${(plan.input.ftp / plan.input.weightKg).toFixed(2)} W/kg），每周可用 ${plan.input.weeklyHours} 小时，周末高强度团练：${plan.input.weekendHardRide ? '是（替换不叠加）' : '否'}。`,
     `周期划分（共 ${plan.totalWeeks} 周）：${phaseSummary}。`,
-    matchedLibraryNames ? `已优先从 CyclingHub 1,392 节课表库匹配的代表课表：${matchedLibraryNames}。` : '',
+    matchedLibraryNames ? `已优先从 CyclingHub 950+ 精选课表库匹配的代表课表：${matchedLibraryNames}。` : '',
     `包含 ≥3h 长骑营养日：${longDays} 天。`,
     plan.dynamicAdjustmentAlert ? `近期外骑动态提醒：${plan.dynamicAdjustmentAlert.suggestedAction}` : '',
     '请用 3 条简明中文要点（总共 160–220 字）给出：1) 本次备赛最关键的能量系统发力点（优先结合上面已从课表库匹配出的具体课程名称说明）；2) 周末团练/长骑与周中质量课的恢复平衡原则；3) 比赛周补给与配速纪律。语气专业克制，不要编造未提供的数据。',
@@ -202,6 +202,7 @@ export async function parseMealWithAi(
               carbG: Math.max(0, Math.round(Number(x.carbG) || 0)),
               proteinG: Math.max(0, Math.round(Number(x.proteinG) || 0)),
               fatG: Math.max(0, Math.round(Number(x.fatG) || 0)),
+              source: 'ai' as const,
             }))
             .filter((x: FoodItemEstimate) => x.kcal > 0 || x.carbG > 0 || x.proteinG > 0);
           if (items.length > 0) {

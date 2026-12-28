@@ -50,7 +50,11 @@ import {
   generateRaceCoachBrief,
   parseMealWithAi,
 } from './services/stepfunClient.ts';
-import { calculateGoalAwareDailyBudget } from './engines/nutrition.ts';
+import {
+  calculateGoalAwareDailyBudget,
+  fallbackParseChineseMeal,
+  matchCustomFoodsFromMealText,
+} from './engines/nutrition.ts';
 import {
   connectAndSyncFromLocalDevEnv,
   connectIcuWithApiKey,
@@ -679,6 +683,7 @@ const server = http.createServer(async (req, res) => {
         date: dateYmd,
         budget,
         meals,
+        customFoods: st.customFoods || [],
         consumed,
         remaining,
         dayActivities: dayActivities.map((a) => ({
@@ -730,6 +735,74 @@ const server = http.createServer(async (req, res) => {
       );
     }
 
+    // ── Custom Food Library (User Priority Table) ─────────
+    if (req.method === 'GET' && pathname === '/api/nutrition/custom-foods') {
+      const st = getUserState(uid);
+      return sendJson(res, 200, { customFoods: st.customFoods || [] }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/nutrition/custom-foods') {
+      const body = await readJsonBody<{
+        id?: string;
+        name?: string;
+        unit?: string;
+        kcal?: number;
+        carbG?: number;
+        proteinG?: number;
+        fatG?: number;
+      }>(req);
+      const name = String(body.name || '').trim().slice(0, 28);
+      const unit = String(body.unit || '份').trim().slice(0, 12) || '份';
+      const kcal = Math.max(0, Math.round(Number(body.kcal) || 0));
+      const carbG = Math.max(0, Math.round((Number(body.carbG) || 0) * 10) / 10);
+      const proteinG = Math.max(0, Math.round((Number(body.proteinG) || 0) * 10) / 10);
+      const fatG = Math.max(0, Math.round((Number(body.fatG) || 0) * 10) / 10);
+      if (!name) return sendJson(res, 400, { error: '请输入食物名称' }, allowOrigin);
+
+      const st = getUserState(uid);
+      if (!st.customFoods) st.customFoods = [];
+      const nowIso = new Date().toISOString();
+      const existingIdx = body.id
+        ? st.customFoods.findIndex((f) => f.id === body.id)
+        : st.customFoods.findIndex((f) => f.name.trim().toLowerCase() === name.toLowerCase());
+
+      if (existingIdx >= 0) {
+        st.customFoods[existingIdx] = {
+          ...st.customFoods[existingIdx],
+          name,
+          unit,
+          kcal,
+          carbG,
+          proteinG,
+          fatG,
+          updatedAt: nowIso,
+        };
+      } else {
+        st.customFoods.unshift({
+          id: `food_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          unit,
+          kcal,
+          carbG,
+          proteinG,
+          fatG,
+          updatedAt: nowIso,
+        });
+      }
+      saveUserState(uid, st);
+      return sendJson(res, 200, { ok: true, customFoods: st.customFoods }, allowOrigin);
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/nutrition/custom-foods') {
+      const body = await readJsonBody<{ foodId?: string }>(req);
+      const st = getUserState(uid);
+      if (st.customFoods && body.foodId) {
+        st.customFoods = st.customFoods.filter((f) => f.id !== body.foodId);
+        saveUserState(uid, st);
+      }
+      return sendJson(res, 200, { ok: true, customFoods: st.customFoods || [] }, allowOrigin);
+    }
+
     if (req.method === 'POST' && pathname === '/api/nutrition/meals') {
       const body = await readJsonBody<{
         date?: string;
@@ -744,7 +817,38 @@ const server = http.createServer(async (req, res) => {
       const dateYmd = body.date || todayYmd;
       const slot: MealSlot = body.slot || 'lunch';
 
-      const { items, aiNote } = await parseMealWithAi(rawText, slot);
+      const st = getUserState(uid);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+
+      // Priority 1: Always resolve against the user's custom food table first
+      const { matchedItems, unmatchedClauses } = matchCustomFoodsFromMealText(
+        rawText,
+        st.customFoods || []
+      );
+
+      let restItems: typeof matchedItems = [];
+      let aiNote = '';
+      if (unmatchedClauses.length > 0) {
+        const restText = unmatchedClauses.join('、');
+        if (isPro) {
+          const parsed = await parseMealWithAi(restText, slot);
+          restItems = parsed.items;
+          aiNote =
+            matchedItems.length > 0
+              ? `已优先按你的自定义食物表匹配 ${matchedItems.length} 项${parsed.aiNote ? `；${parsed.aiNote}` : ''}`
+              : parsed.aiNote;
+        } else {
+          restItems = fallbackParseChineseMeal(restText);
+          aiNote =
+            matchedItems.length > 0
+              ? `已优先按你的自定义食物表匹配 ${matchedItems.length} 项，其余按标准估算`
+              : '已按常见食物标准估算（可在上方「我的食物表」自定义精准热量）';
+        }
+      } else {
+        aiNote = `已全部从你的自定义食物表精准匹配（${matchedItems.length} 项）`;
+      }
+
+      const items = [...matchedItems, ...restItems];
       const entry: MealLogEntry = {
         id: `meal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         date: dateYmd,
@@ -759,7 +863,6 @@ const server = http.createServer(async (req, res) => {
         createdAt: new Date().toISOString(),
       };
 
-      const st = getUserState(uid);
       if (!st.nutritionLogs) st.nutritionLogs = {};
       if (!st.nutritionLogs[dateYmd]) st.nutritionLogs[dateYmd] = [];
       st.nutritionLogs[dateYmd].unshift(entry);
@@ -804,6 +907,15 @@ const server = http.createServer(async (req, res) => {
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const dateYmd = body.date || todayYmd;
       const st = getUserState(uid);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      if (!isPro) {
+        return sendJson(
+          res,
+          403,
+          { error: 'AI 灵活营养师为 Pro 会员专属功能，请先升级 Pro 解锁', code: 'PRO_REQUIRED' },
+          allowOrigin
+        );
+      }
       const dashboard = buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0);
       const advice = await generateNutritionAiAdvice({
         dashboard,

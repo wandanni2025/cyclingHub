@@ -2,6 +2,23 @@ import { memo } from 'react';
 import { Workout, formatDuration, getIntensityLevel } from '../types';
 import { WorkoutBarChart } from './WorkoutBarChart';
 
+const CATEGORY_LABELS: Record<string, string> = {
+  recovery: '恢复',
+  endurance: '耐力',
+  tempo: '节奏',
+  sweetspot: '甜区',
+  threshold: '阈值',
+  vo2max: 'VO2max',
+  anaerobic: '无氧',
+  sprint: '冲刺',
+  test: 'FTP测试',
+  base: '基础',
+  build: '进阶',
+  specialty: '专项',
+  polarized: '两极化',
+  custom: '自定义',
+};
+
 interface WorkoutCardProps {
   workout: Workout;
   ftp: number;
@@ -93,7 +110,7 @@ export const WorkoutCard = memo(function WorkoutCard({
           </span>
         )}
         <span className="px-2 py-0.5 bg-[#F6F6F3] text-[#5E626B] text-[10px] rounded-md border border-[#ECEBE6]">
-          {workout.category}
+          {CATEGORY_LABELS[workout.category] || workout.category}
         </span>
         {isCustom && onDeleteCustom && (
           <button

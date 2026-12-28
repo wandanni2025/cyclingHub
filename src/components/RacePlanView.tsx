@@ -177,7 +177,7 @@ export function RacePlanView({
           <div>
             <h1 className="font-editorial text-2xl font-bold text-[#111214]">AI 周期化比赛计划</h1>
             <p className="text-xs text-[#8C9099] mt-1">
-              Capacity → Specificity → Simulation → Taper · 联动 1,396 课表库、动态调课与每日 kJ 营养
+              Capacity → Specificity → Simulation → Taper · 联动 950+ 精选课表库、动态调课与每日 kJ 营养
             </p>
           </div>
           {!isPro && (

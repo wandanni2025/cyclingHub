@@ -14,6 +14,7 @@ import {
   calculateDailyNutrition,
   calculateGoalAwareDailyBudget,
   fallbackParseChineseMeal,
+  matchCustomFoodsFromMealText,
 } from '../nutrition.ts';
 import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } from '../hexagonBenchmark.ts';
 import { mergeStravaDescription, renderRiduckBlock, MARKER_START } from '../stravaWriteback.ts';
@@ -143,6 +144,20 @@ assert.ok(fatLossRest.targetKcal >= 1450, 'Fat loss must respect physiological f
 const parsedMeal = fallbackParseChineseMeal('2个水煮蛋、1碗米饭、2条能量胶');
 assert.equal(parsedMeal.length, 3);
 assert.ok(parsedMeal.reduce((s, x) => s + x.kcal, 0) >= 500);
+
+// 4c. Custom food library priority matching (custom values MUST override built-in defaults)
+const customMatch = matchCustomFoodsFromMealText('2条迈胜能量胶、150g鸡胸肉、半碗米饭、1杯冰美式', [
+  { id: 'f1', name: '能量胶', unit: '条', kcal: 100, carbG: 25, proteinG: 0, fatG: 0, updatedAt: '' },
+  { id: 'f2', name: '迈胜能量胶', unit: '条', kcal: 120, carbG: 30, proteinG: 0, fatG: 0, updatedAt: '' },
+  { id: 'f3', name: '鸡胸肉', unit: '100g', kcal: 130, carbG: 0, proteinG: 24, fatG: 3, updatedAt: '' },
+  { id: 'f4', name: '米饭', unit: '碗', kcal: 260, carbG: 56, proteinG: 5, fatG: 0.5, updatedAt: '' },
+]);
+assert.equal(customMatch.matchedItems.length, 3, 'Should match 3 custom foods');
+assert.equal(customMatch.matchedItems[0].name, '迈胜能量胶', 'Longer custom name should win');
+assert.equal(customMatch.matchedItems[0].kcal, 240, '2 x 120 kcal from custom table');
+assert.equal(customMatch.matchedItems[1].kcal, 195, '150g / 100g x 130 kcal = 195');
+assert.equal(customMatch.matchedItems[2].kcal, 130, '0.5 x 260 kcal = 130');
+assert.deepEqual(customMatch.unmatchedClauses, ['1杯冰美式']);
 
 // 5. Strava Compliance Wall in Hexagon Benchmark
 const stravaSample: BenchmarkSample = {

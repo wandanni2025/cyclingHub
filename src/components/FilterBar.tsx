@@ -30,9 +30,9 @@ const DURATION_OPTIONS: { key: DurationFilter; label: string }[] = [
 ];
 
 const INTENSITY_OPTIONS: { key: IntensityLevel; label: string }[] = [
-  { key: 'easy', label: 'Easy (<55%)' },
-  { key: 'medium', label: 'Medium (55–85%)' },
-  { key: 'hard', label: 'Hard (>85%)' },
+  { key: 'easy', label: '轻松 (<55%)' },
+  { key: 'medium', label: '中等 (55–85%)' },
+  { key: 'hard', label: '高强 (>85%)' },
 ];
 
 export const FilterBar = memo(function FilterBar({

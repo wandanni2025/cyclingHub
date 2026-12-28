@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   ActivityRecord,
   AthleteProfile,
+  CustomFoodItem,
   MealLogEntry,
   NutritionGoal,
   StravaWritebackSettings,
@@ -85,6 +86,7 @@ export interface UserTenantState {
   nutritionGoal: NutritionGoal;
   customDeficitKcal?: number | null;
   nutritionLogs: Record<string, MealLogEntry[]>;
+  customFoods?: CustomFoodItem[];
   orders: DomesticPaymentOrder[];
   usedRedeemCodes: string[];
 }
@@ -162,6 +164,7 @@ function defaultUserTenantState(
     nutritionGoal: 'maintain',
     customDeficitKcal: null,
     nutritionLogs: {},
+    customFoods: [],
     orders: [],
     usedRedeemCodes: [],
   };

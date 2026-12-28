@@ -20,16 +20,22 @@ const outDir = path.join(rootDir, 'public', 'data');
 const chunksDir = path.join(outDir, 'chunks');
 
 fs.mkdirSync(chunksDir, { recursive: true });
+for (const oldFile of fs.readdirSync(chunksDir)) {
+  if (oldFile.endsWith('.json')) {
+    fs.unlinkSync(path.join(chunksDir, oldFile));
+  }
+}
 
 const raw = JSON.parse(fs.readFileSync(srcPath, 'utf-8'));
 
-// Chunk mapping keeps each detail file small (~100-350 KB raw)
+// Chunk mapping keeps each detail file small (~150-550 KB raw)
 function getChunkName(category) {
   const map = {
-    'training-plan': 'training-plan',
-    base: 'base',
-    specialty: 'specialty',
-    build: 'build',
+    vo2max: 'vo2max',
+    threshold: 'threshold',
+    endurance: 'endurance',
+    sweetspot: 'sweetspot',
+    anaerobic: 'anaerobic',
   };
   return map[category] || 'other';
 }
