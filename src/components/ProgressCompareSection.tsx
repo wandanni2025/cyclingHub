@@ -2,17 +2,16 @@ import { useEffect, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import type { ProgressCompareReport } from '../types';
 
-export function ProgressCompareSection() {
-  const [mode, setMode] = useState<'30v60' | '42v60' | '90v180'>('30v60');
+export function ProgressCompareSection({ refreshKey = 0 }: { refreshKey?: number }) {
+  const [preset, setPreset] = useState<'1m_vs_prev1m' | '3m_vs_prev3m' | '3m_vs_6m_ago'>('1m_vs_prev1m');
   const [loading, setLoading] = useState(true);
   const [report, setReport] = useState<ProgressCompareReport | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    const [rec, base] = mode === '90v180' ? [90, 180] : mode === '42v60' ? [42, 60] : [30, 60];
     apiClient
-      .getProgressCompare(rec, base)
+      .getProgressCompare(preset)
       .then((res) => {
         if (!cancelled) setReport(res.report);
       })
@@ -23,7 +22,7 @@ export function ProgressCompareSection() {
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [preset, refreshKey]);
 
   if (loading && !report) {
     return (
@@ -55,20 +54,20 @@ export function ProgressCompareSection() {
           </p>
         </div>
 
-        <div className="flex items-center rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] p-0.5 text-[11px] shrink-0">
+        <div className="flex items-center rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] p-0.5 text-[11px] shrink-0 flex-wrap">
           {(
             [
-              ['30v60', '近 30 天 vs 前 60 天'],
-              ['42v60', '近 42 天 vs 前 60 天'],
-              ['90v180', '近 90 天 vs 更早半年'],
+              ['1m_vs_prev1m', '这个月 vs 上个月'],
+              ['3m_vs_prev3m', '近 3 个月 vs 上 3 个月'],
+              ['3m_vs_6m_ago', '近 3 个月 vs 半年前'],
             ] as const
           ).map(([id, label]) => (
             <button
               key={id}
               type="button"
-              onClick={() => setMode(id)}
+              onClick={() => setPreset(id)}
               className={`px-2.5 py-1 rounded-md transition-colors ${
-                mode === id
+                preset === id
                   ? 'bg-[#111214] text-white font-medium'
                   : 'text-[#5E626B] hover:text-[#111214]'
               }`}

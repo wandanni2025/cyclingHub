@@ -1229,14 +1229,14 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/api/progress/compare') {
       const st = getUserState(uid);
-      const recentDays = Number(parsedUrl.searchParams.get('recentDays') || '30');
-      const baselineDays = Number(parsedUrl.searchParams.get('baselineDays') || '60');
+      const rawPreset = parsedUrl.searchParams.get('preset') || '1m_vs_prev1m';
+      const preset =
+        rawPreset === '3m_vs_prev3m' || rawPreset === '3m_vs_6m_ago' ? rawPreset : '1m_vs_prev1m';
       const report = buildProgressCompareReport({
         activities: st.activities,
         currentFtp: st.profile.ftp,
         weightKg: st.profile.weightKg,
-        recentDays: Number.isFinite(recentDays) ? recentDays : 30,
-        baselineDays: Number.isFinite(baselineDays) ? baselineDays : 60,
+        preset,
       });
       return sendJson(res, 200, { ok: true, report }, allowOrigin);
     }

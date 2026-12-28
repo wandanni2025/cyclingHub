@@ -197,9 +197,9 @@ export const apiClient = {
       body: JSON.stringify(payload),
     }),
 
-  getProgressCompare: (recentDays = 30, baselineDays = 60) =>
+  getProgressCompare: (preset: '1m_vs_prev1m' | '3m_vs_prev3m' | '3m_vs_6m_ago' = '1m_vs_prev1m') =>
     apiFetch<{ ok: boolean; report: ProgressCompareReport }>(
-      `/api/progress/compare?recentDays=${recentDays}&baselineDays=${baselineDays}`
+      `/api/progress/compare?preset=${encodeURIComponent(preset)}`
     ),
 
   getNutritionGapFill: (payload: { date: string; extraKj?: number; extraMin?: number }) =>

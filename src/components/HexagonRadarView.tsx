@@ -719,7 +719,7 @@ export function HexagonRadarView({
       </section>
 
       {/* Multi-Period CP & Aerobic Efficiency Progress Comparison */}
-      <ProgressCompareSection />
+      <ProgressCompareSection refreshKey={activityCount} />
     </div>
   );
 }

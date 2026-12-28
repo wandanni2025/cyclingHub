@@ -1,11 +1,12 @@
 /**
- * Multi-Period Progress Comparison Engine.
- * Answers every cyclist's #1 retention question: "Am I actually getting stronger?"
+ * Multi-Period Symmetric Progress Comparison Engine.
+ * Compares strictly equal-length time windows so every comparison is apples-to-apples:
+ *   1. `1m_vs_prev1m`  : 这个月 vs 上个月 (last 30d vs prior 30d)
+ *   2. `3m_vs_prev3m`  : 近 3 个月 vs 上 3 个月 (last 90d vs days 91–180 ago)
+ *   3. `3m_vs_6m_ago`  : 近 3 个月 vs 半年前 (last 90d vs days 181–270 ago)
  *
- * Strictly zero-hallucination:
- * - Uses ONLY genuine continuous-window CP peaks (`cpWindows`) computed from 1Hz power streams.
- * - Compares Recent Window (default last 30d or 42d) vs Prior Baseline Window (preceding 60d or older history).
- * - Also tracks eFTP progression, weekly hours, and Aerobic Efficiency (EF = NP / avgHr) + Pw:HR decoupling.
+ * Strictly zero-hallucination: uses ONLY genuine continuous-window CP peaks (`cpWindows`)
+ * computed from 1Hz power streams, plus eFTP, weekly hours, aerobic efficiency EF, and decoupling.
  */
 import type {
   ActivityRecord,
@@ -13,6 +14,8 @@ import type {
   ProgressCpComparisonRow,
 } from '../../src/types.ts';
 import { estimateCurrentFtp } from './ftpEstimator.ts';
+
+export type ProgressComparePreset = '1m_vs_prev1m' | '3m_vs_prev3m' | '3m_vs_6m_ago';
 
 function toChinaYmd(ms: number): string {
   return new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
@@ -57,61 +60,99 @@ function calcAvgDecoupling(rides: ActivityRecord[]): number | null {
   return Math.round((valid.reduce((s, v) => s + v, 0) / valid.length) * 10) / 10;
 }
 
+function resolveWindowSpec(preset: ProgressComparePreset, nowMs: number) {
+  if (preset === '3m_vs_prev3m') {
+    const windowDays = 90;
+    const recentEndMs = nowMs;
+    const recentStartMs = nowMs - (windowDays - 1) * 86400_000;
+    const baseEndMs = nowMs - 90 * 86400_000;
+    const baseStartMs = baseEndMs - (windowDays - 1) * 86400_000;
+    return {
+      windowDays,
+      recentLabel: '近 3 个月',
+      baselineLabel: '上 3 个月',
+      recentStartYmd: toChinaYmd(recentStartMs),
+      recentEndYmd: toChinaYmd(recentEndMs),
+      baseStartYmd: toChinaYmd(baseStartMs),
+      baseEndYmd: toChinaYmd(baseEndMs),
+      baseEndMs,
+    };
+  }
+
+  if (preset === '3m_vs_6m_ago') {
+    const windowDays = 90;
+    const recentEndMs = nowMs;
+    const recentStartMs = nowMs - (windowDays - 1) * 86400_000;
+    const baseEndMs = nowMs - 180 * 86400_000;
+    const baseStartMs = baseEndMs - (windowDays - 1) * 86400_000;
+    return {
+      windowDays,
+      recentLabel: '近 3 个月',
+      baselineLabel: '半年前同期（6–9 个月前）',
+      recentStartYmd: toChinaYmd(recentStartMs),
+      recentEndYmd: toChinaYmd(recentEndMs),
+      baseStartYmd: toChinaYmd(baseStartMs),
+      baseEndYmd: toChinaYmd(baseEndMs),
+      baseEndMs,
+    };
+  }
+
+  // Default: '1m_vs_prev1m' (这个月 vs 上个月: equal 30d vs 30d)
+  const windowDays = 30;
+  const recentEndMs = nowMs;
+  const recentStartMs = nowMs - (windowDays - 1) * 86400_000;
+  const baseEndMs = nowMs - 30 * 86400_000;
+  const baseStartMs = baseEndMs - (windowDays - 1) * 86400_000;
+  return {
+    windowDays,
+    recentLabel: '这个月（近 30 天）',
+    baselineLabel: '上个月（前 30 天）',
+    recentStartYmd: toChinaYmd(recentStartMs),
+    recentEndYmd: toChinaYmd(recentEndMs),
+    baseStartYmd: toChinaYmd(baseStartMs),
+    baseEndYmd: toChinaYmd(baseEndMs),
+    baseEndMs,
+  };
+}
+
 export function buildProgressCompareReport(params: {
   activities: ActivityRecord[];
   currentFtp: number;
   weightKg: number;
-  recentDays?: number;
-  baselineDays?: number;
+  preset?: ProgressComparePreset;
   nowMs?: number;
 }): ProgressCompareReport {
   const nowMs = params.nowMs ?? Date.now();
-  const recentDays = Math.min(90, Math.max(14, Math.round(params.recentDays || 30)));
-  const baselineDays = Math.min(180, Math.max(30, Math.round(params.baselineDays || 60)));
+  const preset: ProgressComparePreset = params.preset || '1m_vs_prev1m';
   const safeW = Math.max(35, Number(params.weightKg || 60));
 
-  const todayYmd = toChinaYmd(nowMs);
-  const recentStartYmd = toChinaYmd(nowMs - (recentDays - 1) * 86400_000);
-  const baseEndMs = nowMs - recentDays * 86400_000;
-  const baseEndYmd = toChinaYmd(baseEndMs);
-  const baseStartYmd = toChinaYmd(baseEndMs - (baselineDays - 1) * 86400_000);
+  const spec = resolveWindowSpec(preset, nowMs);
+  const recentRides = params.activities.filter(
+    (a) => a.date >= spec.recentStartYmd && a.date <= spec.recentEndYmd
+  );
+  const baselineRides = params.activities.filter(
+    (a) => a.date >= spec.baseStartYmd && a.date <= spec.baseEndYmd
+  );
 
-  const recentRides = params.activities.filter((a) => a.date >= recentStartYmd && a.date <= todayYmd);
-  let baselineRides = params.activities.filter((a) => a.date >= baseStartYmd && a.date <= baseEndYmd);
-  let effectiveBaseLabel = `前 ${baselineDays} 天基线`;
-  let effectiveBaseRange = `${baseStartYmd} ~ ${baseEndYmd}`;
-
-  // If the immediate prior window is empty, fall back to any older recorded activities before recentStartYmd
-  if (baselineRides.length === 0) {
-    const older = params.activities.filter((a) => a.date < recentStartYmd);
-    if (older.length > 0) {
-      baselineRides = older;
-      const dates = older.map((o) => o.date).sort();
-      effectiveBaseLabel = '更早历史基线';
-      effectiveBaseRange = `${dates[0]} ~ ${dates[dates.length - 1]}`;
-    }
-  }
-
+  const weeksDiv = spec.windowDays / 7;
   const recentWeeklyHours =
-    Math.round(((recentRides.reduce((s, a) => s + a.movingSec, 0) / 3600) / (recentDays / 7)) * 10) / 10;
+    Math.round(((recentRides.reduce((s, a) => s + a.movingSec, 0) / 3600) / weeksDiv) * 10) / 10;
   const baselineWeeklyHours =
-    baselineRides.length > 0
-      ? Math.round(((baselineRides.reduce((s, a) => s + a.movingSec, 0) / 3600) / (baselineDays / 7)) * 10) / 10
-      : 0;
+    Math.round(((baselineRides.reduce((s, a) => s + a.movingSec, 0) / 3600) / weeksDiv) * 10) / 10;
 
   const recentEst = estimateCurrentFtp({
     activities: recentRides,
     currentFtp: params.currentFtp,
     weightKg: safeW,
-    lookbackDays: recentDays,
+    lookbackDays: spec.windowDays,
     nowMs,
   });
   const baseEst = estimateCurrentFtp({
     activities: baselineRides,
     currentFtp: params.currentFtp,
     weightKg: safeW,
-    lookbackDays: Math.max(baselineDays, 90),
-    nowMs: baseEndMs,
+    lookbackDays: spec.windowDays,
+    nowMs: spec.baseEndMs,
   });
 
   const recentEFtp = recentEst.estimatedFtp;
@@ -155,14 +196,14 @@ export function buildProgressCompareReport(params: {
   const improvedRows = cpRows.filter((r) => r.deltaWatts !== null && r.deltaWatts >= 3);
   if (improvedRows.length > 0) {
     highlights.push(
-      `近期在 ${improvedRows.map((r) => `${r.label} (+${r.deltaWatts}W)`).join('、')} 刷新阶段新高`
+      `相比${spec.baselineLabel}，在 ${improvedRows.map((r) => `${r.label} (+${r.deltaWatts}W)`).join('、')} 明显提升`
     );
   }
   if (eFtpDeltaWatts !== null && eFtpDeltaWatts >= 3) {
-    highlights.push(`估算 eFTP 较前期提升 +${eFtpDeltaWatts}W（${baselineEFtp}W → ${recentEFtp}W）`);
+    highlights.push(`估算 eFTP 较${spec.baselineLabel}提升 +${eFtpDeltaWatts}W（${baselineEFtp}W → ${recentEFtp}W）`);
   }
   if (efDeltaPct !== null && efDeltaPct >= 1.5) {
-    highlights.push(`有氧效率 EF 提升 +${efDeltaPct}%（同等功率下心率更稳更省力）`);
+    highlights.push(`有氧效率 EF 提升 +${efDeltaPct}%（同等功率下心率更低更稳）`);
   }
   if (
     recentAvgDecoupling !== null &&
@@ -170,28 +211,28 @@ export function buildProgressCompareReport(params: {
     recentAvgDecoupling < baselineAvgDecoupling - 0.8
   ) {
     highlights.push(
-      `长骑后程解耦由 ${baselineAvgDecoupling}% 降至 ${recentAvgDecoupling}%，抗衰减明显变好`
+      `长骑后程解耦从 ${baselineAvgDecoupling}% 降至 ${recentAvgDecoupling}%，抗衰减明显变强`
     );
   }
 
   let summary = '';
   if (recentRides.length === 0) {
-    summary = `近 ${recentDays} 天暂无已同步骑行记录；点击首页「同步最新」或上传 .FIT 即可查看跨阶段进步对比。`;
+    summary = `${spec.recentLabel}暂无已同步骑行记录；点上方「同步近 1 年峰值数据」即可更新。`;
   } else if (baselineRides.length === 0) {
-    summary = `已记录近 ${recentDays} 天 ${recentRides.length} 场骑行作为当前基准；随着更多历史记录同步或继续训练，这里会自动对照你的 CP 曲线与有氧效率变化。`;
+    summary = `${spec.recentLabel}共记录 ${recentRides.length} 场骑行，但${spec.baselineLabel}（${spec.baseStartYmd} ~ ${spec.baseEndYmd}）暂无对照数据；点击上方「同步近 1 年峰值数据」补全历史记录，或切换其他周期查看。`;
   } else if (highlights.length > 0) {
-    summary = `肉眼可见的扎实进步：${highlights.join('；')}。继续保持当前恢复与节奏即可。`;
+    summary = `对比${spec.baselineLabel}，进步非常清晰：${highlights.join('；')}。`;
   } else if (eFtpDeltaWatts !== null && eFtpDeltaWatts < -6) {
-    summary = `近期峰值略低于前期基线，但这通常反映近期以有氧打底或未做全力测试（周均 ${recentWeeklyHours}h vs 前期 ${baselineWeeklyHours}h），未必是能力倒退，可结合体感与恢复指标判断。`;
+    summary = `${spec.recentLabel}峰值略低于${spec.baselineLabel}（周均 ${recentWeeklyHours}h vs ${baselineWeeklyHours}h），通常说明近期偏有氧打底或未做全力测试，未必代表能力下滑。`;
   } else {
-    summary = `近 ${recentDays} 天共 ${recentRides.length} 场（周均 ${recentWeeklyHours}h），整体输出与前期（周均 ${baselineWeeklyHours}h）保持稳定，适合通过 1–2 次针对性爬坡/阈值课突破新高度。`;
+    summary = `${spec.recentLabel}（${recentRides.length} 场 / 周均 ${recentWeeklyHours}h）与${spec.baselineLabel}（${baselineRides.length} 场 / 周均 ${baselineWeeklyHours}h）输出基本持平，底盘保持稳定。`;
   }
 
   return {
-    recentLabel: `近 ${recentDays} 天`,
-    baselineLabel: effectiveBaseLabel,
-    recentRange: `${recentStartYmd} ~ ${todayYmd}`,
-    baselineRange: effectiveBaseRange,
+    recentLabel: spec.recentLabel,
+    baselineLabel: spec.baselineLabel,
+    recentRange: `${spec.recentStartYmd} ~ ${spec.recentEndYmd}`,
+    baselineRange: `${spec.baseStartYmd} ~ ${spec.baseEndYmd}`,
     recentRides: recentRides.length,
     baselineRides: baselineRides.length,
     recentWeeklyHours,

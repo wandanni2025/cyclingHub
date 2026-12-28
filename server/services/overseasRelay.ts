@@ -380,6 +380,7 @@ function selectPriorityStreamIds<T>(
   rides: T[],
   opts: {
     getId: (r: T) => string;
+    getDateYmd: (r: T) => string;
     hasPower: (r: T) => boolean;
     alreadyCached: (id: string) => boolean;
     getPeakWatts: (r: T) => number;
@@ -405,28 +406,50 @@ function selectPriorityStreamIds<T>(
 
   // 1) Most recent power rides (already sorted newest-first)
   addFrom(uncached, 6);
-  // 2) Peak sprint / anaerobic rides of the year
-  addFrom([...uncached].sort((a, b) => opts.getPeakWatts(b) - opts.getPeakWatts(a)), 5);
-  // 3) Peak sustained NP rides (>= 20m) for VO2 & Threshold
+  // 2) Quarterly coverage so "上个月 / 上3个月 / 半年前" all get real 1Hz CP peaks!
+  const nowChinaMs = Date.now() + 8 * 3600_000;
+  const bucketBounds: Array<[number, number]> = [
+    [30, 60],   // last month (上个月)
+    [90, 180],  // prior quarter (上3个月)
+    [180, 270], // 6-9 months ago (半年前)
+    [270, 365], // 9-12 months ago
+  ];
+  for (const [minAge, maxAge] of bucketBounds) {
+    const endYmd = new Date(nowChinaMs - minAge * 86400_000).toISOString().slice(0, 10);
+    const startYmd = new Date(nowChinaMs - maxAge * 86400_000).toISOString().slice(0, 10);
+    const inBucket = uncached.filter((r) => {
+      const d = opts.getDateYmd(r);
+      return d >= startYmd && d <= endYmd;
+    });
+    if (inBucket.length > 0) {
+      addFrom(
+        [...inBucket].sort((a, b) => opts.getNpWatts(b) - opts.getNpWatts(a)),
+        2
+      );
+    }
+  }
+  // 3) Peak sprint / anaerobic rides of the year
+  addFrom([...uncached].sort((a, b) => opts.getPeakWatts(b) - opts.getPeakWatts(a)), 4);
+  // 4) Peak sustained NP rides (>= 20m) for VO2 & Threshold
   addFrom(
     uncached
       .filter((r) => opts.getMovingSec(r) >= 1200)
       .sort((a, b) => opts.getNpWatts(b) - opts.getNpWatts(a)),
-    5
+    4
   );
-  // 4) Biggest climbing rides of the year
+  // 5) Biggest climbing rides of the year
   addFrom(
     uncached
       .filter((r) => opts.getElevationM(r) >= 200)
       .sort((a, b) => opts.getElevationM(b) - opts.getElevationM(a)),
-    4
+    3
   );
-  // 5) Longest endurance rides (>= 75m) for CP60 & aerobic durability
+  // 6) Longest endurance rides (>= 75m) for CP60 & aerobic durability
   addFrom(
     uncached
       .filter((r) => opts.getMovingSec(r) >= 4500)
       .sort((a, b) => opts.getMovingSec(b) - opts.getMovingSec(a)),
-    4
+    3
   );
   // Fill any remaining budget with next most recent rides
   addFrom(uncached, opts.maxToFetch - chosen.size);
@@ -484,6 +507,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
   const yearRides = eligible.slice(0, 450);
   const priorityStreamIds = selectPriorityStreamIds(yearRides, {
     getId: (a) => `icu_${a.id}`,
+    getDateYmd: (a) => String(a.start_date_local || '').slice(0, 10),
     hasPower: (a) => Number(a.icu_average_watts || a.average_watts || 0) > 20,
     alreadyCached: (id) => {
       const p = existingById.get(id);
@@ -493,7 +517,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     getNpWatts: (a) => Number(a.icu_weighted_avg_watts || a.weighted_average_watts || a.icu_average_watts || 0),
     getElevationM: (a) => Number(a.total_elevation_gain || 0),
     getMovingSec: (a) => Number(a.moving_time || 0),
-    maxToFetch: 24,
+    maxToFetch: 28,
   });
 
   for (const a of yearRides) {
@@ -729,6 +753,7 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
   const yearRides = bikeRides.slice(0, 450);
   const priorityStreamIds = selectPriorityStreamIds(yearRides, {
     getId: (a) => `strava_${a.id}`,
+    getDateYmd: (a) => String(a.start_date_local || '').slice(0, 10),
     hasPower: (a) => Boolean(a.device_watts) && Number(a.average_watts || 0) > 20,
     alreadyCached: (id) => {
       const p = existingById.get(id);
@@ -738,7 +763,7 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
     getNpWatts: (a) => Number(a.weighted_average_watts || a.average_watts || 0),
     getElevationM: (a) => Number(a.total_elevation_gain || 0),
     getMovingSec: (a) => Number(a.moving_time || 0),
-    maxToFetch: 22,
+    maxToFetch: 26,
   });
 
   for (const a of yearRides) {

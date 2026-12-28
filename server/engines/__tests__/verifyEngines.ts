@@ -316,17 +316,29 @@ const ftpEmpty = estimateCurrentFtp({
 assert.equal(ftpEmpty.estimatedFtp, null, 'Must never hallucinate FTP with zero rides');
 assert.equal(ftpEmpty.confidence, 'insufficient');
 
-// 9. Multi-period CP & Aerobic Efficiency progress comparison
+// 9. Symmetric Multi-Period CP & Aerobic Efficiency progress comparison (1m vs prev1m, 3m vs prev3m, 3m vs 6m ago)
 const olderActivity: ActivityRecord = {
   ...sampleActivity,
   id: 'act_old',
-  name: '前月有氧爬坡',
-  date: '2026-11-10',
+  name: '上月有氧爬坡',
+  date: '2026-11-15',
   avgHr: 158,
   decouplingPct: 5.2,
   cpWindows: {
-    '300': { durationSec: 300, watts: 242, startSec: 0, endSec: 300, activityId: 'act_old', activityDate: '2026-11-10', activityName: '前月有氧爬坡' },
-    '1200': { durationSec: 1200, watts: 200, startSec: 0, endSec: 1200, activityId: 'act_old', activityDate: '2026-11-10', activityName: '前月有氧爬坡' },
+    '300': { durationSec: 300, watts: 242, startSec: 0, endSec: 300, activityId: 'act_old', activityDate: '2026-11-15', activityName: '上月有氧爬坡' },
+    '1200': { durationSec: 1200, watts: 200, startSec: 0, endSec: 1200, activityId: 'act_old', activityDate: '2026-11-15', activityName: '上月有氧爬坡' },
+  },
+};
+const halfYearAgoActivity: ActivityRecord = {
+  ...olderActivity,
+  id: 'act_6m',
+  name: '半年前基础爬坡',
+  date: '2026-05-20',
+  avgHr: 162,
+  decouplingPct: 6.1,
+  cpWindows: {
+    '300': { durationSec: 300, watts: 230, startSec: 0, endSec: 300, activityId: 'act_6m', activityDate: '2026-05-20', activityName: '半年前基础爬坡' },
+    '1200': { durationSec: 1200, watts: 190, startSec: 0, endSec: 1200, activityId: 'act_6m', activityDate: '2026-05-20', activityName: '半年前基础爬坡' },
   },
 };
 const newerActivity: ActivityRecord = {
@@ -335,17 +347,26 @@ const newerActivity: ActivityRecord = {
   decouplingPct: 2.9,
 };
 const progress = buildProgressCompareReport({
-  activities: [newerActivity, olderActivity],
+  activities: [newerActivity, olderActivity, halfYearAgoActivity],
   currentFtp: 205,
   weightKg: 52,
-  recentDays: 30,
-  baselineDays: 60,
+  preset: '1m_vs_prev1m',
   nowMs: Date.UTC(2026, 11, 28, 12, 0, 0),
 });
 const row20 = progress.cpRows.find((r) => r.key === '1200');
 assert.ok(row20 && row20.deltaWatts !== null && row20.deltaWatts >= 10, `Expected 20m gain >=10W, got ${row20?.deltaWatts}`);
 assert.ok(progress.efDeltaPct !== null && progress.efDeltaPct > 0, 'Lower HR at same NP should show positive EF gain');
 assert.ok(progress.highlights.length >= 2);
+
+const progress6m = buildProgressCompareReport({
+  activities: [newerActivity, olderActivity, halfYearAgoActivity],
+  currentFtp: 205,
+  weightKg: 52,
+  preset: '3m_vs_6m_ago',
+  nowMs: Date.UTC(2026, 11, 28, 12, 0, 0),
+});
+const row20_6m = progress6m.cpRows.find((r) => r.key === '1200');
+assert.ok(row20_6m && row20_6m.deltaWatts !== null && row20_6m.deltaWatts >= 20, `Expected 6m-ago 20m gain >=20W, got ${row20_6m?.deltaWatts}`);
 
 // 10. Nutrition Gap-Filler (custom-food-first) & Race 3-Day Carb Load Plan
 const gapPlan = suggestGapFillMeals({
