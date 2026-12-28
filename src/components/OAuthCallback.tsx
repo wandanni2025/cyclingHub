@@ -29,6 +29,7 @@ export function OAuthCallback() {
     if (isStrava) {
       fetch('/api/strava/oauth/token', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code }),
       })

@@ -103,6 +103,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, icuOauth,
   };
 
   const runPreview = async () => {
+    if (!selectedActivityId || appState.activities.length === 0) {
+      setPreviewText('');
+      setPreviewHash('');
+      return;
+    }
     setPreviewBusy(true);
     setStatusMsg(null);
     try {
@@ -563,7 +568,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, icuOauth,
               {previewHash && <span className="num-tabular text-[11px] text-[#5E626B]">v.{previewHash.slice(0, 8)}</span>}
             </div>
             <pre className="flex-1 p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] whitespace-pre-wrap leading-relaxed font-sans">
-              {previewText || '点击「刷新预览」查看效果…'}
+              {previewText ||
+                (appState.activities.length === 0
+                  ? '连接 Intervals.icu / Strava 或上传至少 1 场 .FIT 骑行后，即可在此实时预览所选模板效果。'
+                  : '点击「刷新预览」查看效果…')}
             </pre>
           </div>
         </div>

@@ -4,15 +4,17 @@ import { formatDuration } from '../types';
 import { WorkoutBarChart } from './WorkoutBarChart';
 
 interface DashboardViewProps {
-  profile: AthleteProfile;
+  authenticated: boolean;
+  authLoading?: boolean;
+  profile: AthleteProfile | null;
   activities: ActivityRecord[];
-  isDemoData?: boolean;
   localDevAvailable?: boolean;
   icuConnected: boolean;
   stravaConnected: boolean;
   featuredWorkout?: Workout;
   totalCatalogCount?: number;
   onNavigate: (route: AppRoute) => void;
+  onOpenAuth: () => void;
   onOpenPro: () => void;
   onSelectWorkout?: (w: Workout) => void;
   onQuickSyncLocalDev?: () => Promise<void>;
@@ -40,21 +42,135 @@ const STIMULUS_ZH: Record<ActivityRecord['stimulusClass'], string> = {
 };
 
 export function DashboardView({
+  authenticated,
+  authLoading = false,
   profile,
   activities,
-  isDemoData = false,
   localDevAvailable = false,
   icuConnected,
   stravaConnected,
   featuredWorkout,
   totalCatalogCount = 1392,
   onNavigate,
+  onOpenAuth,
   onOpenPro,
   onSelectWorkout,
   onQuickSyncLocalDev,
   syncingReal = false,
 }: DashboardViewProps) {
   const [showAllActivities, setShowAllActivities] = useState(false);
+
+  if (authLoading) {
+    return (
+      <div className="py-24 text-center text-sm text-[#8C9099]">正在加载个人训练实验室…</div>
+    );
+  }
+
+  // ── Guest (Unauthenticated) Editorial Welcome View ──────
+  if (!authenticated || !profile) {
+    return (
+      <div className="space-y-6">
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+          <div className="lg:col-span-8 bg-white border border-[#E5E4DF] rounded-2xl p-7 sm:p-9 flex flex-col justify-between gap-6">
+            <div className="space-y-3">
+              <div className="text-[11px] font-medium tracking-wider uppercase text-[#D94E1F]">
+                CyclingHub × AI Coach
+              </div>
+              <h1 className="font-editorial text-3xl sm:text-4xl font-bold text-[#111214] leading-tight">
+                你的个人骑行功率实验室
+              </h1>
+              <p className="text-sm text-[#5E626B] leading-relaxed max-w-xl">
+                面向国内骑友的功率课表与 AI 骑行教练平台。免费浏览与编辑全部 {totalCatalogCount.toLocaleString()} 节功率课表；登录后连接 Intervals.icu / Strava 或上传原始 `.fit`，生成专属六边形全国对比与周期备赛计划。
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3 flex-wrap">
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="px-5 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+              >
+                登录 / 注册，同步我的骑行数据
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('library')}
+                className="px-5 py-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors"
+              >
+                免登录先逛 {totalCatalogCount.toLocaleString()} 节功率课表 →
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-[#F1F0EB] text-xs">
+              <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
+                <div className="font-semibold text-[#111214]">免费 · 全量功率课表与同步</div>
+                <p className="text-[11px] text-[#5E626B] mt-1 leading-relaxed">
+                  {totalCatalogCount.toLocaleString()} 节彩色功率课表、自定义拖拽编辑、多平台同步与 Riduck 风格 Strava 简介。
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
+                <div className="font-semibold text-[#111214]">Pro · 六边形全国对比</div>
+                <p className="text-[11px] text-[#5E626B] mt-1 leading-relaxed">
+                  连续时间窗 6 维能力画像、全国分性别/量级/省市百分位排行与短板补强课表直达。
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
+                <div className="font-semibold text-[#111214]">Pro · AI 周期备赛计划</div>
+                <p className="text-[11px] text-[#5E626B] mt-1 leading-relaxed">
+                  按目标赛事自动分期排课、动态替换高强度团练、每日 kJ 营养并一键下发码表。
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-4 flex flex-col gap-4">
+            {featuredWorkout && (
+              <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 flex-1 flex flex-col justify-between space-y-3.5">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#8C9099] uppercase tracking-wider">精选公开课表</span>
+                    <span className="text-[11px] text-[#5E626B] num-tabular">
+                      {formatDuration(featuredWorkout.duration_seconds)} · {Math.round(featuredWorkout.normalized_power_pct * 100)}% FTP
+                    </span>
+                  </div>
+                  <div>
+                    <h3 className="font-editorial text-lg font-semibold text-[#111214]">{featuredWorkout.name}</h3>
+                    {featuredWorkout.description && (
+                      <p className="text-xs text-[#5E626B] mt-1 leading-relaxed line-clamp-2">
+                        {featuredWorkout.description}
+                      </p>
+                    )}
+                  </div>
+                  <div className="pt-1">
+                    <WorkoutBarChart workout={featuredWorkout} compact ftp={200} />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
+                    className="flex-1 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+                  >
+                    查看课程结构
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('library')}
+                    className="px-3 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium num-tabular"
+                  >
+                    全部课表
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // ── Authenticated Personal Dashboard ────────────────────
   const totalSec = activities.reduce((s, a) => s + a.movingSec, 0);
   const totalDist = activities.reduce((s, a) => s + a.distanceKm, 0);
   const totalElev = activities.reduce((s, a) => s + a.elevationM, 0);
@@ -66,34 +182,6 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
-      {/* Demo Data Notice -> One-Click Real Data Sync */}
-      {isDemoData && (
-        <div className="p-4 rounded-2xl bg-white border border-[#D94E1F]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs text-[#5E626B]">
-            <strong className="text-[#111214]">当前展示的是示例骑行数据</strong> · 连接 Intervals.icu / Strava 或上传 `.fit` 文件即可自动替换为你的真实功率曲线与活动记录。
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {localDevAvailable && onQuickSyncLocalDev && (
-              <button
-                type="button"
-                disabled={syncingReal}
-                onClick={onQuickSyncLocalDev}
-                className="px-3.5 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
-              >
-                {syncingReal ? '正在拉取真实数据…' : '一键同步我的真实数据'}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onNavigate('connections')}
-              className="px-3.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
-            >
-              前往连接中心
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Editorial Greeting + Primary CTA */}
       <section className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2">
         <div>
@@ -185,9 +273,8 @@ export function DashboardView({
         </div>
       </section>
 
-      {/* Main 2-Column Editorial Split: Left Recent Rides / Right Featured Colorful Workout */}
+      {/* Main 2-Column Editorial Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Recent Rides & Outdoor Work-Blocks */}
         <div className="lg:col-span-8 bg-white border border-[#E5E4DF] rounded-2xl p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#F1F0EB]">
@@ -197,75 +284,107 @@ export function DashboardView({
                 onClick={() => onNavigate('connections')}
                 className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#111214] font-medium shrink-0"
               >
-                + 上传 .FIT
+                + 同步 / 上传 .FIT
               </button>
             </div>
 
-            <div className="divide-y divide-[#F1F0EB]">
-              {visibleActivities.map((act) => (
-                <div key={act.id} className="py-4 space-y-2.5">
-                  <div className="flex items-start justify-between gap-3 flex-wrap">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-semibold text-[#111214]">{act.name}</span>
-                        <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
-                          {ORIGIN_LABEL[act.originProvider]}
-                        </span>
-                        {act.countsAsQuality && (
-                          <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#D94E1F]/10 text-[#D94E1F] font-medium">
-                            {STIMULUS_ZH[act.stimulusClass]}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-[#5E626B] mt-1.5 flex items-center gap-3 flex-wrap num-tabular">
-                        <span className="text-[#8C9099]">{act.date}</span>
-                        <span>{formatDuration(act.movingSec)}</span>
-                        <span>{act.distanceKm} km</span>
-                        <span>↗ {act.elevationM} m</span>
-                        {act.npWatts > 0 ? (
-                          <>
-                            <span className="text-[#111214] font-semibold">NP {Math.round(act.npWatts)}W</span>
-                            <span>IF {act.intensityFactor.toFixed(2)}</span>
-                            <span>TSS {Math.round(act.tss)}</span>
-                            <span>{act.workKj} kJ</span>
-                          </>
-                        ) : (
-                          <>
-                            {act.avgHr ? <span>均心率 {act.avgHr} bpm</span> : null}
-                            <span className="text-[#8C9099]">无功率数据</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {act.workBlocks.length > 0 && (
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {act.workBlocks.slice(0, 4).map((b, i) => (
-                        <span
-                          key={i}
-                          className="px-2.5 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E5E4DF] text-[11px] text-[#5E626B] num-tabular"
-                        >
-                          {b.kind} · {Math.round(b.durationSec / 60)}m@{Math.round(b.pctFtp ?? 0)}%
-                          {b.elevationGainM && b.elevationGainM >= 15 ? ` +${Math.round(b.elevationGainM)}m` : ''}
-                          {b.placement === 'late' ? ' · 后程' : ''}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+            {activities.length === 0 ? (
+              <div className="py-12 px-4 text-center space-y-3">
+                <div className="font-editorial text-lg font-semibold text-[#111214]">
+                  还没有同步任何骑行记录
                 </div>
-              ))}
-            </div>
-            {activities.length > 8 && (
-              <div className="pt-3 border-t border-[#F1F0EB] text-center">
-                <button
-                  type="button"
-                  onClick={() => setShowAllActivities((v) => !v)}
-                  className="px-4 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B] font-medium"
-                >
-                  {showAllActivities ? '收起列表' : `展开其余 ${activities.length - 8} 场活动（共 ${activities.length} 场）`}
-                </button>
+                <p className="text-xs text-[#5E626B] max-w-md mx-auto leading-relaxed">
+                  连接 Intervals.icu（支持 Garmin / 高驰 / Wahoo / Zwift）、Strava，或直接上传原始 `.fit` 文件，系统将自动计算连续时间窗功率曲线与室外做功块。
+                </p>
+                <div className="flex items-center justify-center gap-2.5 pt-2 flex-wrap">
+                  {localDevAvailable && onQuickSyncLocalDev && (
+                    <button
+                      type="button"
+                      disabled={syncingReal}
+                      onClick={onQuickSyncLocalDev}
+                      className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
+                    >
+                      {syncingReal ? '正在同步 90 天真实数据…' : '一键同步我的真实数据'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('connections')}
+                    className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
+                  >
+                    前往连接中心
+                  </button>
+                </div>
               </div>
+            ) : (
+              <>
+                <div className="divide-y divide-[#F1F0EB]">
+                  {visibleActivities.map((act) => (
+                    <div key={act.id} className="py-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-3 flex-wrap">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-semibold text-[#111214]">{act.name}</span>
+                            <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
+                              {ORIGIN_LABEL[act.originProvider]}
+                            </span>
+                            {act.countsAsQuality && (
+                              <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#D94E1F]/10 text-[#D94E1F] font-medium">
+                                {STIMULUS_ZH[act.stimulusClass]}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[#5E626B] mt-1.5 flex items-center gap-3 flex-wrap num-tabular">
+                            <span className="text-[#8C9099]">{act.date}</span>
+                            <span>{formatDuration(act.movingSec)}</span>
+                            <span>{act.distanceKm} km</span>
+                            <span>↗ {act.elevationM} m</span>
+                            {act.npWatts > 0 ? (
+                              <>
+                                <span className="text-[#111214] font-semibold">NP {Math.round(act.npWatts)}W</span>
+                                <span>IF {act.intensityFactor.toFixed(2)}</span>
+                                <span>TSS {Math.round(act.tss)}</span>
+                                <span>{act.workKj} kJ</span>
+                              </>
+                            ) : (
+                              <>
+                                {act.avgHr ? <span>均心率 {act.avgHr} bpm</span> : null}
+                                <span className="text-[#8C9099]">无功率数据</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {act.workBlocks.length > 0 && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {act.workBlocks.slice(0, 4).map((b, i) => (
+                            <span
+                              key={i}
+                              className="px-2.5 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E5E4DF] text-[11px] text-[#5E626B] num-tabular"
+                            >
+                              {b.kind} · {Math.round(b.durationSec / 60)}m@{Math.round(b.pctFtp ?? 0)}%
+                              {b.elevationGainM && b.elevationGainM >= 15 ? ` +${Math.round(b.elevationGainM)}m` : ''}
+                              {b.placement === 'late' ? ' · 后程' : ''}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {activities.length > 8 && (
+                  <div className="pt-3 border-t border-[#F1F0EB] text-center">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllActivities((v) => !v)}
+                      className="px-4 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B] font-medium"
+                    >
+                      {showAllActivities ? '收起列表' : `展开其余 ${activities.length - 8} 场活动（共 ${activities.length} 场）`}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -289,7 +408,6 @@ export function DashboardView({
                 )}
               </div>
 
-              {/* Colorful Z1-Z7 WorkoutBarChart */}
               <div className="pt-1">
                 <WorkoutBarChart workout={featuredWorkout} compact ftp={profile.ftp} />
               </div>

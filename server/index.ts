@@ -1,5 +1,5 @@
 /**
- * CyclingHub × AI Coach Domestic BFF API Server.
+ * CyclingHub × AI Coach Domestic BFF API Server (Multi-User Isolated).
  *
  * Run locally: npm run dev:server (listens on http://localhost:3001, proxied by Vite /api)
  * Production: deploy on domestic ICP-filed cloud host; set OVERSEAS_RELAY_URL for
@@ -11,16 +11,34 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getServerConfig } from './config/env.ts';
 import {
+  buildClearSessionCookie,
+  buildSessionCookie,
+  hashPassword,
+  normalizeAccount,
+  normalizePhone,
+  readSessionTokenFromReq,
+  verifyPassword,
+} from './services/auth.ts';
+import {
+  createSessionForUser,
+  createUserAccount,
+  deleteSessionByToken,
   disconnectProvider,
+  findUserByAccount,
+  findUserIdByStravaAthleteId,
+  getEmpiricalPool,
+  getSafeAuthUser,
   getSafeClientState,
-  loadDb,
-  saveDb,
+  getUserState,
+  issueSmsOtp,
+  resolveSessionUser,
+  saveUserState,
+  verifySmsOtp,
+  type StoredUserAccount,
 } from './services/store.ts';
 import { parseFitActivityBuffer } from './services/fitParser.ts';
 import {
   buildHexagonReport,
-  extractRawHexMetrics,
-  isPlausibleBenchmarkSample,
   type CohortFilter,
 } from './engines/hexagonBenchmark.ts';
 import { generateRacePlan } from './engines/racePlanEngine.ts';
@@ -34,6 +52,7 @@ import {
   exchangeIcuOAuthCode,
   exchangeStravaOAuthCode,
   executeRiduckWriteback,
+  refreshEmpiricalBenchmarkForUser,
   syncNativeWorkoutToIcu,
   syncNutritionNoteToIcu,
   syncRealIcuActivities,
@@ -88,12 +107,20 @@ const DOMESTIC_SKUS = {
   pro_year: { price: 68, days: 365, tier: 'pro' as const, label: 'Pro 年卡（365天）' },
 };
 
-function sendJson(res: http.ServerResponse, status: number, payload: unknown, origin: string) {
+function sendJson(
+  res: http.ServerResponse,
+  status: number,
+  payload: unknown,
+  origin: string,
+  extraHeaders?: Record<string, string | string[]>
+) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name',
+    ...(extraHeaders || {}),
   });
   res.end(JSON.stringify(payload));
 }
@@ -116,20 +143,28 @@ async function readJsonBody<T = any>(req: http.IncomingMessage): Promise<T> {
   return JSON.parse(buf.toString('utf-8')) as T;
 }
 
+function getAuthUser(req: http.IncomingMessage): StoredUserAccount | null {
+  const rawToken = readSessionTokenFromReq(req);
+  return resolveSessionUser(rawToken);
+}
+
 const cfg = getServerConfig();
 
 const server = http.createServer(async (req, res) => {
   const reqOrigin = req.headers.origin || cfg.allowedOrigin;
   const allowOrigin =
-    reqOrigin.startsWith('http://localhost:') || reqOrigin === cfg.allowedOrigin
+    reqOrigin.startsWith('http://localhost:') ||
+    reqOrigin.startsWith('http://127.0.0.1:') ||
+    reqOrigin === cfg.allowedOrigin
       ? reqOrigin
       : cfg.allowedOrigin;
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': allowOrigin,
+      'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name',
     });
     res.end();
     return;
@@ -139,7 +174,7 @@ const server = http.createServer(async (req, res) => {
   const pathname = parsedUrl.pathname;
 
   try {
-    // ── Health & Runtime Info (never exposes keys) ────────
+    // ── Public: Health & Runtime Info (never exposes keys) ─
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(
         res,
@@ -166,20 +201,227 @@ const server = http.createServer(async (req, res) => {
       );
     }
 
-    // ── State & Athlete Profile ───────────────────────────
-    if (req.method === 'GET' && pathname === '/api/state') {
-      return sendJson(res, 200, getSafeClientState(), allowOrigin);
+    // ── Authentication Endpoints ──────────────────────────
+    if (req.method === 'GET' && pathname === '/api/auth/me') {
+      const user = getAuthUser(req);
+      return sendJson(
+        res,
+        200,
+        {
+          authenticated: Boolean(user),
+          user: user ? getSafeAuthUser(user) : null,
+        },
+        allowOrigin
+      );
     }
 
+    if (req.method === 'POST' && pathname === '/api/auth/register') {
+      const body = await readJsonBody<{
+        account?: string;
+        password?: string;
+        nickname?: string;
+        gender?: 'M' | 'F';
+        weightKg?: number;
+        ftp?: number;
+      }>(req);
+      const parsed = normalizeAccount(String(body.account || ''));
+      if (!parsed) {
+        return sendJson(res, 400, { error: '请输入有效的中国大陆手机号或邮箱地址' }, allowOrigin);
+      }
+      const password = String(body.password || '');
+      if (password.length < 6) {
+        return sendJson(res, 400, { error: '密码长度至少为 6 位' }, allowOrigin);
+      }
+      const user = createUserAccount({
+        account: parsed.normalized,
+        accountKind: parsed.kind,
+        passwordHash: hashPassword(password),
+        nickname: body.nickname,
+        gender: body.gender,
+        weightKg: body.weightKg ? Number(body.weightKg) : undefined,
+        ftp: body.ftp ? Number(body.ftp) : undefined,
+      });
+      const sessionToken = createSessionForUser(user.id);
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          user: getSafeAuthUser(user),
+          state: getSafeClientState(user.id),
+        },
+        allowOrigin,
+        { 'Set-Cookie': buildSessionCookie(sessionToken) }
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const body = await readJsonBody<{ account?: string; password?: string }>(req);
+      const parsed = normalizeAccount(String(body.account || ''));
+      if (!parsed) {
+        return sendJson(res, 400, { error: '请输入有效的手机号或邮箱' }, allowOrigin);
+      }
+      const user = findUserByAccount(parsed.normalized);
+      if (!user || !verifyPassword(String(body.password || ''), user.passwordHash)) {
+        return sendJson(res, 401, { error: '账号或密码不正确' }, allowOrigin);
+      }
+      const sessionToken = createSessionForUser(user.id);
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          user: getSafeAuthUser(user),
+          state: getSafeClientState(user.id),
+        },
+        allowOrigin,
+        { 'Set-Cookie': buildSessionCookie(sessionToken) }
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/sms/send') {
+      const body = await readJsonBody<{ phone?: string }>(req);
+      const phone = normalizePhone(String(body.phone || ''));
+      if (!phone) {
+        return sendJson(res, 400, { error: '请输入有效的 11 位中国大陆手机号' }, allowOrigin);
+      }
+      const { code, ttlSec } = issueSmsOtp(phone);
+      const isDevMode = process.env.NODE_ENV !== 'production' || !process.env.SMS_PROVIDER_KEY;
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          ttlSec,
+          devMode: isDevMode,
+          ...(isDevMode ? { devCode: code } : {}),
+          message: isDevMode
+            ? `开发模式验证码已生成（5 分钟内有效）`
+            : '短信验证码已发送，请注意查收',
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/sms/login') {
+      const body = await readJsonBody<{ phone?: string; code?: string; nickname?: string }>(req);
+      const phone = normalizePhone(String(body.phone || ''));
+      if (!phone) {
+        return sendJson(res, 400, { error: '请输入有效的 11 位手机号' }, allowOrigin);
+      }
+      const valid = verifySmsOtp(phone, String(body.code || ''));
+      if (!valid) {
+        return sendJson(res, 401, { error: '验证码错误或已过期，请重新获取' }, allowOrigin);
+      }
+      let user = findUserByAccount(phone);
+      let isNewUser = false;
+      if (!user) {
+        user = createUserAccount({
+          account: phone,
+          accountKind: 'phone',
+          nickname: body.nickname,
+        });
+        isNewUser = true;
+      }
+      const sessionToken = createSessionForUser(user.id);
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          isNewUser,
+          user: getSafeAuthUser(user),
+          state: getSafeClientState(user.id),
+        },
+        allowOrigin,
+        { 'Set-Cookie': buildSessionCookie(sessionToken) }
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      const rawToken = readSessionTokenFromReq(req);
+      deleteSessionByToken(rawToken);
+      return sendJson(
+        res,
+        200,
+        { ok: true, authenticated: false },
+        allowOrigin,
+        { 'Set-Cookie': buildClearSessionCookie() }
+      );
+    }
+
+    // ── Strava Webhook (Public endpoint; routes by owner_id) ─
+    if (req.method === 'GET' && pathname === '/api/webhooks/strava') {
+      const mode = parsedUrl.searchParams.get('hub.mode');
+      const token = parsedUrl.searchParams.get('hub.verify_token');
+      const challenge = parsedUrl.searchParams.get('hub.challenge');
+      if (mode === 'subscribe' && token === cfg.stravaWebhookVerifyToken && challenge) {
+        return sendJson(res, 200, { 'hub.challenge': challenge }, allowOrigin);
+      }
+      return sendJson(res, 403, { error: 'Invalid webhook verify token' }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/webhooks/strava') {
+      const event = await readJsonBody<any>(req);
+      if (event?.object_type === 'activity' && (event?.aspect_type === 'create' || event?.aspect_type === 'update')) {
+        const ownerUserId = event.owner_id ? findUserIdByStravaAthleteId(String(event.owner_id)) : null;
+        if (ownerUserId) {
+          const st = getUserState(ownerUserId);
+          st.writebackLogs.unshift({
+            id: `wh_${Date.now()}`,
+            activityId: String(event.object_id || 'unknown'),
+            activityName: `Strava Webhook (${event.aspect_type})`,
+            stravaActivityId: String(event.object_id || ''),
+            template: st.stravaWritebackSettings.template,
+            payloadHash: 'queued',
+            status: 'preview',
+            detail: '已接收 Strava Webhook 事件并进入幂等异步分析队列',
+            timestamp: new Date().toISOString(),
+          });
+          saveUserState(ownerUserId, st);
+        }
+      }
+      return sendJson(res, 200, { received: true }, allowOrigin);
+    }
+
+    // ── Session-Aware State Snapshot (Zero leaks for guests) ─
+    if (req.method === 'GET' && pathname === '/api/state') {
+      const user = getAuthUser(req);
+      if (!user) {
+        return sendJson(res, 200, { authenticated: false, user: null, state: null }, allowOrigin);
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          authenticated: true,
+          user: getSafeAuthUser(user),
+          state: getSafeClientState(user.id),
+        },
+        allowOrigin
+      );
+    }
+
+    // ── Auth Guard: all personal & mutation routes below ──
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return sendJson(res, 401, { error: '请先登录后再继续操作', code: 'AUTH_REQUIRED' }, allowOrigin);
+    }
+    const uid = authUser.id;
+
+    // ── Athlete Profile ───────────────────────────────────
     if (req.method === 'PATCH' && pathname === '/api/profile') {
       const body = await readJsonBody(req);
-      const db = loadDb();
+      const st = getUserState(uid);
       const allowed = ['nickname', 'gender', 'ageGroup', 'weightKg', 'province', 'ftp'] as const;
       for (const k of allowed) {
-        if (body[k] !== undefined) (db.profile as any)[k] = body[k];
+        if (body[k] !== undefined) (st.profile as any)[k] = body[k];
       }
-      saveDb(db);
-      return sendJson(res, 200, { profile: db.profile }, allowOrigin);
+      saveUserState(uid, st);
+      return sendJson(res, 200, { profile: st.profile }, allowOrigin);
     }
 
     // ── Membership: Domestic Payment & Redeem Code ────────
@@ -190,12 +432,12 @@ const server = http.createServer(async (req, res) => {
       if (!spec) {
         return sendJson(res, 400, { error: '无效兑换码（测试可用：CYCLINGPRO2026 / RACE2026 / VIP7DAYS）' }, allowOrigin);
       }
-      const db = loadDb();
+      const st = getUserState(uid);
       const exp = new Date(Date.now() + spec.days * 86400000).toISOString();
-      db.profile.membership = spec.tier;
-      db.profile.proExpiresAt = exp;
-      if (!db.usedRedeemCodes.includes(normalized)) db.usedRedeemCodes.push(normalized);
-      db.orders.unshift({
+      st.profile.membership = spec.tier;
+      st.profile.proExpiresAt = exp;
+      if (!st.usedRedeemCodes.includes(normalized)) st.usedRedeemCodes.push(normalized);
+      st.orders.unshift({
         orderNo: `RDM${Date.now()}`,
         sku: spec.tier === 'pro_race' ? 'pro_race' : 'pro_year',
         channel: 'redeem',
@@ -204,8 +446,8 @@ const server = http.createServer(async (req, res) => {
         createdAt: new Date().toISOString(),
         paidAt: new Date().toISOString(),
       });
-      saveDb(db);
-      return sendJson(res, 200, { ok: true, label: spec.label, profile: db.profile }, allowOrigin);
+      saveUserState(uid, st);
+      return sendJson(res, 200, { ok: true, label: spec.label, profile: st.profile }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/membership/domestic-pay') {
@@ -217,7 +459,7 @@ const server = http.createServer(async (req, res) => {
       const spec = DOMESTIC_SKUS[sku];
       if (!spec) return sendJson(res, 400, { error: '无效会员套餐 SKU' }, allowOrigin);
 
-      const db = loadDb();
+      const st = getUserState(uid);
       const orderNo = `CH${Date.now()}`;
       const order = {
         orderNo,
@@ -228,19 +470,19 @@ const server = http.createServer(async (req, res) => {
         createdAt: new Date().toISOString(),
         paidAt: confirmMockPay ? new Date().toISOString() : undefined,
       };
-      db.orders.unshift(order);
+      st.orders.unshift(order);
       if (confirmMockPay) {
-        db.profile.membership = spec.tier;
-        db.profile.proExpiresAt = new Date(Date.now() + spec.days * 86400000).toISOString();
+        st.profile.membership = spec.tier;
+        st.profile.proExpiresAt = new Date(Date.now() + spec.days * 86400000).toISOString();
       }
-      saveDb(db);
+      saveUserState(uid, st);
       return sendJson(
         res,
         200,
         {
           ok: true,
           order,
-          profile: db.profile,
+          profile: st.profile,
           message: confirmMockPay
             ? `已完成「${spec.label}」国内收款（开发态验证开通）`
             : '已生成待支付订单，接入正式微信/支付宝商户私钥后返回真实收款二维码',
@@ -250,52 +492,31 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/membership/reset-free') {
-      const db = loadDb();
-      db.profile.membership = 'free';
-      db.profile.proExpiresAt = null;
-      saveDb(db);
-      return sendJson(res, 200, { ok: true, profile: db.profile }, allowOrigin);
+      const st = getUserState(uid);
+      st.profile.membership = 'free';
+      st.profile.proExpiresAt = null;
+      saveUserState(uid, st);
+      return sendJson(res, 200, { ok: true, profile: st.profile }, allowOrigin);
     }
 
     // ── .FIT File Upload & Continuous-Window Analysis ─────
     if (req.method === 'POST' && pathname === '/api/activities/upload-fit') {
+      const buf = await readBodyBuffer(req);
+      if (buf.length < 32) return sendJson(res, 400, { error: '请上传有效的 .fit 骑行记录文件' }, allowOrigin);
       const filename = decodeURIComponent(String(req.headers['x-file-name'] || 'upload.fit'));
-      const rawBuf = await readBodyBuffer(req);
-      const db = loadDb();
-      const activity = await parseFitActivityBuffer(rawBuf, {
-        filename,
-        ftp: db.profile.ftp,
-      });
-
-      db.activities.unshift(activity);
-
-      // Contribute non-Strava sample to national empirical pool (strictly isStravaDerived=false)
-      const nonStrava = db.activities.filter((a) => !a.isStravaDerived);
-      const { values } = extractRawHexMetrics(nonStrava, db.profile.weightKg, db.profile.ftp);
-      const candidate = {
-        userId: db.profile.id,
-        gender: db.profile.gender,
-        weightKg: db.profile.weightKg,
-        ageGroup: db.profile.ageGroup,
-        province: db.profile.province,
-        isStravaDerived: false as const,
-        metrics: values,
-      };
-      if (isPlausibleBenchmarkSample(candidate)) {
-        const idx = db.empiricalPool.findIndex((s) => s.userId === db.profile.id);
-        if (idx >= 0) db.empiricalPool[idx] = candidate;
-        else db.empiricalPool.push(candidate);
-      }
-
-      saveDb(db);
+      const st = getUserState(uid);
+      const activity = parseFitActivityBuffer(buf, filename, st.profile.ftp);
+      st.activities.unshift(activity);
+      saveUserState(uid, st);
+      refreshEmpiricalBenchmarkForUser(uid);
       return sendJson(res, 200, { ok: true, activity }, allowOrigin);
     }
 
     // ── 6-Dimension Hexagon Report & National Comparison ──
     if (req.method === 'POST' && pathname === '/api/hexagon/report') {
       const body = await readJsonBody<{ cohort?: Partial<CohortFilter>; withAiAdvice?: boolean }>(req);
-      const db = loadDb();
-      const isPro = db.profile.membership === 'pro' || db.profile.membership === 'pro_race';
+      const st = getUserState(uid);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
       const cohort: CohortFilter = {
         gender: body.cohort?.gender || 'ALL',
         weightBand: body.cohort?.weightBand || 'ALL',
@@ -303,10 +524,10 @@ const server = http.createServer(async (req, res) => {
         province: body.cohort?.province || '全国',
       };
       const report = buildHexagonReport({
-        profile: db.profile,
-        activities: db.activities,
+        profile: st.profile,
+        activities: st.activities,
         cohort,
-        empiricalPool: db.empiricalPool,
+        empiricalPool: getEmpiricalPool(),
         isPro,
       });
 
@@ -324,21 +545,20 @@ const server = http.createServer(async (req, res) => {
     // ── AI Periodized Race Plan Generator ─────────────────
     if (req.method === 'POST' && pathname === '/api/plan/generate') {
       const body = await readJsonBody<{ input: RacePlanInput; withAiBrief?: boolean }>(req);
-      const db = loadDb();
+      const st = getUserState(uid);
       const catalog = loadServerWorkoutCatalog();
 
       const plan = generateRacePlan({
         input: {
           ...body.input,
-          weightKg: body.input.weightKg || db.profile.weightKg,
-          ftp: body.input.ftp || db.profile.ftp,
+          weightKg: body.input.weightKg || st.profile.weightKg,
+          ftp: body.input.ftp || st.profile.ftp,
         },
         catalog,
-        recentActivities: db.activities,
-        gender: db.profile.gender,
+        recentActivities: st.activities,
+        gender: st.profile.gender,
       });
 
-      // Hydrate first 2 weeks of workout blocks so WorkoutBarChart / ICU sync work seamlessly
       plan.days = plan.days.map((d, idx) =>
         d.workout && idx < 21 ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
       );
@@ -349,18 +569,18 @@ const server = http.createServer(async (req, res) => {
         plan.aiModelUsed = brief.model;
       }
 
-      db.activePlan = plan;
-      saveDb(db);
+      st.activePlan = plan;
+      saveUserState(uid, st);
       return sendJson(res, 200, { plan }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/plan/apply-replacement') {
-      const db = loadDb();
-      const alert = db.activePlan?.dynamicAdjustmentAlert;
-      if (!db.activePlan || !alert) {
+      const st = getUserState(uid);
+      const alert = st.activePlan?.dynamicAdjustmentAlert;
+      if (!st.activePlan || !alert) {
         return sendJson(res, 400, { error: '当前没有待处理的动态调课建议' }, allowOrigin);
       }
-      const target = db.activePlan.days.find((d) => d.date === alert.targetReplaceDate);
+      const target = st.activePlan.days.find((d) => d.date === alert.targetReplaceDate);
       if (target) {
         target.dayType = 'easy';
         target.title = '动态调课｜轻松有氧恢复 60m';
@@ -386,45 +606,45 @@ const server = http.createServer(async (req, res) => {
           raw_zwo_file: '',
         };
       }
-      db.activePlan.dynamicAdjustmentAlert = null;
-      saveDb(db);
-      return sendJson(res, 200, { ok: true, plan: db.activePlan }, allowOrigin);
+      st.activePlan.dynamicAdjustmentAlert = null;
+      saveUserState(uid, st);
+      return sendJson(res, 200, { ok: true, plan: st.activePlan }, allowOrigin);
     }
 
     // ── Intervals.icu OAuth & Native %FTP / NOTE Sync ─────
     if (req.method === 'POST' && (pathname === '/api/icu/oauth/token' || pathname === '/api/oauth-token')) {
       const { code } = await readJsonBody<{ code?: string }>(req);
       if (!code) return sendJson(res, 400, { error: '缺少 authorization code' }, allowOrigin);
-      const info = await exchangeIcuOAuthCode(code);
+      const info = await exchangeIcuOAuthCode(uid, code);
       return sendJson(res, 200, { ok: true, ...info }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/icu/connect-key') {
       const { apiKey, athleteId } = await readJsonBody<{ apiKey?: string; athleteId?: string }>(req);
-      const info = await connectIcuWithApiKey(apiKey || '', athleteId);
-      const sync = await syncRealIcuActivities(90);
+      const info = await connectIcuWithApiKey(uid, apiKey || '', athleteId);
+      const sync = await syncRealIcuActivities(uid, 90);
       return sendJson(res, 200, { ok: true, ...info, sync }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/sync/icu') {
       const { days } = await readJsonBody<{ days?: number }>(req);
-      const sync = await syncRealIcuActivities(days || 90);
+      const sync = await syncRealIcuActivities(uid, days || 90);
       return sendJson(res, 200, { ok: true, sync }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/sync/strava') {
       const { days } = await readJsonBody<{ days?: number }>(req);
-      const sync = await syncRealStravaActivities(days || 90);
+      const sync = await syncRealStravaActivities(uid, days || 90);
       return sendJson(res, 200, { ok: true, sync }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/sync/local-dev') {
-      const results = await connectAndSyncFromLocalDevEnv();
+      const results = await connectAndSyncFromLocalDevEnv(uid);
       return sendJson(res, 200, { ok: true, results }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/icu/disconnect') {
-      disconnectProvider('icu');
+      disconnectProvider(uid, 'icu');
       return sendJson(res, 200, { ok: true }, allowOrigin);
     }
 
@@ -440,7 +660,7 @@ const server = http.createServer(async (req, res) => {
       }
       const hydrated = hydrateWorkoutServerSide(workout);
       const overrideBearer = req.headers.authorization?.replace(/^Bearer\s+/i, '');
-      const result = await syncNativeWorkoutToIcu({
+      const result = await syncNativeWorkoutToIcu(uid, {
         workout: hydrated,
         dateYmd: date,
         existingEventId,
@@ -459,7 +679,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: '请先确认营养 NOTE 目标后再写入 Intervals.icu' }, allowOrigin);
       }
       const overrideBearer = req.headers.authorization?.replace(/^Bearer\s+/i, '');
-      const result = await syncNutritionNoteToIcu({
+      const result = await syncNutritionNoteToIcu(uid, {
         note,
         existingNoteEventId,
         overrideBearer,
@@ -467,25 +687,25 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, ...result }, allowOrigin);
     }
 
-    // ── Strava OAuth, Webhook & Riduck Writeback ──────────
+    // ── Strava OAuth & Auto-Description Settings ──────────
     if (req.method === 'POST' && pathname === '/api/strava/oauth/token') {
       const { code } = await readJsonBody<{ code?: string }>(req);
       if (!code) return sendJson(res, 400, { error: '缺少 Strava authorization code' }, allowOrigin);
-      const info = await exchangeStravaOAuthCode(code);
+      const info = await exchangeStravaOAuthCode(uid, code);
       return sendJson(res, 200, { ok: true, ...info }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/strava/disconnect') {
-      disconnectProvider('strava');
+      disconnectProvider(uid, 'strava');
       return sendJson(res, 200, { ok: true }, allowOrigin);
     }
 
     if (req.method === 'PUT' && pathname === '/api/strava/writeback/settings') {
       const body = await readJsonBody(req);
-      const db = loadDb();
-      db.stravaWritebackSettings = { ...db.stravaWritebackSettings, ...body };
-      saveDb(db);
-      return sendJson(res, 200, { ok: true, settings: db.stravaWritebackSettings }, allowOrigin);
+      const st = getUserState(uid);
+      st.stravaWritebackSettings = { ...st.stravaWritebackSettings, ...body };
+      saveUserState(uid, st);
+      return sendJson(res, 200, { ok: true, settings: st.stravaWritebackSettings }, allowOrigin);
     }
 
     if (req.method === 'POST' && (pathname === '/api/strava/writeback/preview' || pathname === '/api/strava/writeback/execute')) {
@@ -494,48 +714,16 @@ const server = http.createServer(async (req, res) => {
         existingDescription?: string;
         forceRewrite?: boolean;
       }>(req);
-      const db = loadDb();
-      const act = db.activities.find((a) => a.id === activityId) || db.activities[0];
-      if (!act) return sendJson(res, 404, { error: '未找到对应骑行记录' }, allowOrigin);
-      const result = await executeRiduckWriteback({
+      const st = getUserState(uid);
+      const act = st.activities.find((a) => a.id === activityId) || st.activities[0];
+      if (!act) return sendJson(res, 404, { error: '还没有已同步的骑行活动，请先连接数据源或上传 .FIT' }, allowOrigin);
+      const result = await executeRiduckWriteback(uid, {
         activity: act,
         existingDescription,
         dryRun: pathname.endsWith('/preview'),
         forceRewrite,
       });
       return sendJson(res, 200, { ok: true, ...result }, allowOrigin);
-    }
-
-    // Strava Webhook handshake (GET) & async event intake (POST)
-    if (req.method === 'GET' && pathname === '/api/webhooks/strava') {
-      const mode = parsedUrl.searchParams.get('hub.mode');
-      const token = parsedUrl.searchParams.get('hub.verify_token');
-      const challenge = parsedUrl.searchParams.get('hub.challenge');
-      if (mode === 'subscribe' && token === cfg.stravaWebhookVerifyToken && challenge) {
-        return sendJson(res, 200, { 'hub.challenge': challenge }, allowOrigin);
-      }
-      return sendJson(res, 403, { error: 'Invalid webhook verify token' }, allowOrigin);
-    }
-
-    if (req.method === 'POST' && pathname === '/api/webhooks/strava') {
-      const event = await readJsonBody<any>(req);
-      // Respond 200 immediately per Strava 2s SLA; enqueue async processing
-      if (event?.object_type === 'activity' && (event?.aspect_type === 'create' || event?.aspect_type === 'update')) {
-        const db = loadDb();
-        db.writebackLogs.unshift({
-          id: `wh_${Date.now()}`,
-          activityId: String(event.object_id || 'unknown'),
-          activityName: `Strava Webhook (${event.aspect_type})`,
-          stravaActivityId: String(event.object_id || ''),
-          template: db.stravaWritebackSettings.template,
-          payloadHash: 'queued',
-          status: 'preview',
-          detail: '已接收 Strava Webhook 事件并进入幂等异步分析队列',
-          timestamp: new Date().toISOString(),
-        });
-        saveDb(db);
-      }
-      return sendJson(res, 200, { received: true }, allowOrigin);
     }
 
     return sendJson(res, 404, { error: `未知接口: ${req.method} ${pathname}` }, allowOrigin);
@@ -545,6 +733,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(cfg.port, () => {
-  console.log(`[CyclingHub BFF] Running on http://localhost:${cfg.port}`);
+  console.log(`[CyclingHub BFF] Multi-user API running on http://localhost:${cfg.port}`);
   console.log(`[CyclingHub BFF] Region: ${cfg.deployRegion} | StepFun LLM: ${cfg.stepfunModel} (${cfg.stepfunSource})`);
 });

@@ -5,9 +5,18 @@ import type {
   NutritionDayPlan,
   RacePlanInput,
   StravaWritebackSettings,
+  StravaWritebackTemplate,
   TrainingPlan,
   Workout,
 } from '../types';
+
+export interface AuthUserInfo {
+  id: string;
+  accountMasked: string;
+  accountKind: 'phone' | 'email';
+  nickname: string;
+  createdAt: string;
+}
 
 export interface ServerHealth {
   ok: boolean;
@@ -27,6 +36,7 @@ export interface ServerHealth {
 }
 
 export interface ClientAppState {
+  user?: AuthUserInfo;
   profile: AthleteProfile;
   isDemoData?: boolean;
   connections: {
@@ -45,7 +55,7 @@ export interface ClientAppState {
     id: string;
     activityId: string;
     activityName: string;
-    template: 'compact' | 'detailed';
+    template: StravaWritebackTemplate;
     payloadHash: string;
     status: 'written' | 'skipped' | 'preview' | 'failed';
     detail: string;
@@ -63,8 +73,15 @@ export interface ClientAppState {
   }>;
 }
 
+export interface StateEnvelope {
+  authenticated: boolean;
+  user: AuthUserInfo | null;
+  state: ClientAppState | null;
+}
+
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
+    credentials: 'include',
     ...init,
     headers: {
       ...(init?.body instanceof ArrayBuffer || init?.body instanceof Uint8Array
@@ -82,7 +99,41 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const apiClient = {
   getHealth: () => apiFetch<ServerHealth>('/api/health'),
-  getState: () => apiFetch<ClientAppState>('/api/state'),
+  getState: () => apiFetch<StateEnvelope>('/api/state'),
+
+  // ── Auth ──────────────────────────────────────────────
+  getMe: () => apiFetch<{ authenticated: boolean; user: AuthUserInfo | null }>('/api/auth/me'),
+
+  register: (payload: { account: string; password: string; nickname?: string; gender?: 'M' | 'F'; weightKg?: number; ftp?: number }) =>
+    apiFetch<{ ok: boolean; authenticated: true; user: AuthUserInfo; state: ClientAppState }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { account: string; password: string }) =>
+    apiFetch<{ ok: boolean; authenticated: true; user: AuthUserInfo; state: ClientAppState }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  sendSmsCode: (phone: string) =>
+    apiFetch<{ ok: boolean; ttlSec: number; devMode?: boolean; devCode?: string; message: string }>('/api/auth/sms/send', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    }),
+
+  loginWithSms: (payload: { phone: string; code: string; nickname?: string }) =>
+    apiFetch<{ ok: boolean; authenticated: true; isNewUser?: boolean; user: AuthUserInfo; state: ClientAppState }>('/api/auth/sms/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  logout: () =>
+    apiFetch<{ ok: boolean; authenticated: false }>('/api/auth/logout', {
+      method: 'POST',
+    }),
+
+  // ── Profile & Membership ──────────────────────────────
   updateProfile: (patch: Partial<AthleteProfile>) =>
     apiFetch<{ profile: AthleteProfile }>('/api/profile', {
       method: 'PATCH',
@@ -106,6 +157,7 @@ export const apiClient = {
       method: 'POST',
     }),
 
+  // ── Activities, Radar & Race Plans ────────────────────
   uploadFitFile: async (file: File) => {
     const buf = await file.arrayBuffer();
     return apiFetch<{ ok: boolean; activity: ActivityRecord }>('/api/activities/upload-fit', {
@@ -140,23 +192,18 @@ export const apiClient = {
       method: 'POST',
     }),
 
-  syncWorkoutToIcu: (workout: Workout, date: string, confirmed: boolean) => {
-    const legacyToken = localStorage.getItem('intervals_icu_access_token');
-    return apiFetch<{ ok: boolean; event: any; verification: any }>('/api/icu/sync-workout', {
+  // ── Platform Connections & Sync ───────────────────────
+  syncWorkoutToIcu: (workout: Workout, date: string, confirmed: boolean) =>
+    apiFetch<{ ok: boolean; event: any; verification: any }>('/api/icu/sync-workout', {
       method: 'POST',
-      headers: legacyToken ? { Authorization: `Bearer ${legacyToken}` } : {},
       body: JSON.stringify({ workout, date, confirmed }),
-    });
-  },
+    }),
 
-  syncNoteToIcu: (note: NutritionDayPlan, confirmed: boolean) => {
-    const legacyToken = localStorage.getItem('intervals_icu_access_token');
-    return apiFetch<{ ok: boolean; event: any; workoutsUnchanged: boolean }>('/api/icu/sync-note', {
+  syncNoteToIcu: (note: NutritionDayPlan, confirmed: boolean) =>
+    apiFetch<{ ok: boolean; event: any; workoutsUnchanged: boolean }>('/api/icu/sync-note', {
       method: 'POST',
-      headers: legacyToken ? { Authorization: `Bearer ${legacyToken}` } : {},
       body: JSON.stringify({ note, confirmed }),
-    });
-  },
+    }),
 
   connectIcuKey: (apiKey: string, athleteId?: string) =>
     apiFetch<{ ok: boolean; athleteId: string; athleteName: string; ftp: number; weightKg: number; sync: any }>(

@@ -1,17 +1,18 @@
 /**
- * Overseas API Relay client for Intervals.icu and Strava.
+ * Overseas API Relay client for Intervals.icu and Strava (strictly scoped per userId).
  * - Supports direct outbound HTTPS in dev OR forwarding via OVERSEAS_RELAY_URL from domestic China servers.
- * - Handles Strava OAuth refresh-token rotation with an in-process mutex + 90s proactive refresh.
+ * - Handles Strava OAuth refresh-token rotation with a per-user in-process mutex + 90s proactive refresh.
  * - Tracks Strava X-RateLimit-Usage / X-ReadRateLimit-Usage headers and throttles at >=80%.
  * - Enforces native Intervals.icu `workout_doc` (%ftp) writes + focused post-write read-back verification.
  * - Enforces separate `NOTE` writes for nutrition (never mutates any WORKOUT).
  */
 import { getServerConfig } from '../config/env.ts';
 import {
-  loadDb,
+  getUserState,
   readConnectionTokens,
   saveConnectionTokens,
-  saveDb,
+  saveUserState,
+  upsertEmpiricalSample,
   upsertRealActivities,
 } from './store.ts';
 import {
@@ -30,12 +31,11 @@ import type { ActivityRecord, NutritionDayPlan, OriginProvider, Workout } from '
 const ICU_BASE = 'https://intervals.icu/api/v1';
 const STRAVA_BASE = 'https://www.strava.com/api/v3';
 
-let stravaRefreshLock: Promise<string> | null = null;
+const stravaRefreshLocks = new Map<string, Promise<string>>();
 
 async function relayFetch(url: string, init: RequestInit): Promise<Response> {
   const cfg = getServerConfig();
   if (cfg.overseasRelayUrl) {
-    // Domestic prod mode: tunnel overseas API requests through lightweight overseas relay
     return fetch(`${cfg.overseasRelayUrl}/proxy`, {
       method: 'POST',
       headers: {
@@ -55,7 +55,7 @@ async function relayFetch(url: string, init: RequestInit): Promise<Response> {
 
 // ── Intervals.icu OAuth & Sync ────────────────────────────
 
-export async function exchangeIcuOAuthCode(code: string) {
+export async function exchangeIcuOAuthCode(userId: string, code: string) {
   const cfg = getServerConfig();
   if (!cfg.icuClientId || !cfg.icuClientSecret) {
     throw new Error('服务端未配置 INTERVALS_ICU_CLIENT_ID / INTERVALS_ICU_CLIENT_SECRET');
@@ -84,7 +84,6 @@ export async function exchangeIcuOAuthCode(code: string) {
   const athleteId = String(data.athlete?.id || '0');
   const athleteName = String(data.athlete?.name || 'Intervals 骑友');
 
-  // Probe FTP gracefully (note: /athlete/0 may return 403 without SETTINGS:READ)
   let fetchedFtp: number | undefined;
   try {
     const pResp = await relayFetch(`${ICU_BASE}/athlete/${athleteId}`, {
@@ -99,7 +98,7 @@ export async function exchangeIcuOAuthCode(code: string) {
     // non-fatal
   }
 
-  saveConnectionTokens('icu', {
+  saveConnectionTokens(userId, 'icu', {
     accessToken: data.access_token,
     athleteId,
     athleteName,
@@ -107,19 +106,19 @@ export async function exchangeIcuOAuthCode(code: string) {
   });
 
   if (fetchedFtp) {
-    const db = loadDb();
-    db.profile.ftp = fetchedFtp;
-    saveDb(db);
+    const st = getUserState(userId);
+    st.profile.ftp = fetchedFtp;
+    saveUserState(userId, st);
   }
 
   return { athleteId, athleteName, ftp: fetchedFtp };
 }
 
-function getIcuAuthContext(overrideBearer?: string): { headers: Record<string, string>; athleteId: string } {
+function getIcuAuthContext(userId: string, overrideBearer?: string): { headers: Record<string, string>; athleteId: string } {
   if (overrideBearer) {
     return { headers: { Authorization: `Bearer ${overrideBearer}` }, athleteId: '0' };
   }
-  const stored = readConnectionTokens('icu');
+  const stored = readConnectionTokens(userId, 'icu');
   if (stored?.accessToken) {
     if (stored.authType === 'api_key') {
       const basic = Buffer.from(`API_KEY:${stored.accessToken}`).toString('base64');
@@ -136,11 +135,7 @@ function getIcuAuthContext(overrideBearer?: string): { headers: Record<string, s
   throw new Error('尚未连接 Intervals.icu，请先前往「连接中心」完成授权或配置 API Key');
 }
 
-/**
- * Connect Intervals.icu via Personal API Key (Basic auth `API_KEY:<key>`).
- * Validates against /athlete/{athleteId||0} and stores encrypted in TokenVault.
- */
-export async function connectIcuWithApiKey(apiKey: string, athleteIdInput?: string) {
+export async function connectIcuWithApiKey(userId: string, apiKey: string, athleteIdInput?: string) {
   const cleanKey = apiKey.trim();
   if (!cleanKey) throw new Error('请输入有效的 Intervals.icu API Key');
   const slug = (athleteIdInput || '0').trim() || '0';
@@ -162,7 +157,7 @@ export async function connectIcuWithApiKey(apiKey: string, athleteIdInput?: stri
   const weight = Number(profile.icu_weight || profile.weight || 0);
   const sex = String(profile.sex || '').toUpperCase();
 
-  saveConnectionTokens('icu', {
+  saveConnectionTokens(userId, 'icu', {
     accessToken: cleanKey,
     authType: 'api_key',
     athleteId: resolvedId,
@@ -170,14 +165,16 @@ export async function connectIcuWithApiKey(apiKey: string, athleteIdInput?: stri
     scopes: 'API_KEY',
   });
 
-  const db = loadDb();
-  if (athleteName && athleteName !== 'Intervals 骑友') db.profile.nickname = athleteName;
-  if (ftp >= 80 && ftp <= 600) db.profile.ftp = ftp;
-  if (weight >= 35 && weight <= 150) db.profile.weightKg = Math.round(weight * 10) / 10;
-  if (sex === 'M' || sex === 'F') db.profile.gender = sex;
-  saveDb(db);
+  const st = getUserState(userId);
+  if (athleteName && athleteName !== 'Intervals 骑友' && (st.profile.nickname === '骑行者' || st.profile.nickname.startsWith('骑友'))) {
+    st.profile.nickname = athleteName;
+  }
+  if (ftp >= 80 && ftp <= 600) st.profile.ftp = ftp;
+  if (weight >= 35 && weight <= 150) st.profile.weightKg = Math.round(weight * 10) / 10;
+  if (sex === 'M' || sex === 'F') st.profile.gender = sex;
+  saveUserState(userId, st);
 
-  return { athleteId: resolvedId, athleteName, ftp: db.profile.ftp, weightKg: db.profile.weightKg };
+  return { athleteId: resolvedId, athleteName, ftp: st.profile.ftp, weightKg: st.profile.weightKg };
 }
 
 function mapIcuOrigin(sourceRaw: string): { origin: OriginProvider; isStrava: boolean } {
@@ -190,38 +187,38 @@ function mapIcuOrigin(sourceRaw: string): { origin: OriginProvider; isStrava: bo
   return { origin: 'fit_upload', isStrava: false };
 }
 
-function refreshEmpiricalBenchmarkFromDb() {
-  const db = loadDb();
-  const nonStrava = db.activities.filter((a) => !a.isStravaDerived && !a.id.startsWith('seed_'));
+export function refreshEmpiricalBenchmarkForUser(userId: string) {
+  const st = getUserState(userId);
+  const nonStrava = st.activities.filter((a) => !a.isStravaDerived);
   if (nonStrava.length === 0) return;
-  const { values } = extractRawHexMetrics(nonStrava, db.profile.weightKg, db.profile.ftp);
+  const { values } = extractRawHexMetrics(nonStrava, st.profile.weightKg, st.profile.ftp);
   const candidate = {
-    userId: db.profile.id,
-    gender: db.profile.gender,
-    weightKg: db.profile.weightKg,
-    ageGroup: db.profile.ageGroup,
-    province: db.profile.province,
+    userId,
+    gender: st.profile.gender,
+    weightKg: st.profile.weightKg,
+    ageGroup: st.profile.ageGroup,
+    province: st.profile.province,
     isStravaDerived: false as const,
     metrics: values,
   };
   if (isPlausibleBenchmarkSample(candidate)) {
-    const idx = db.empiricalPool.findIndex((s) => s.userId === db.profile.id);
-    if (idx >= 0) db.empiricalPool[idx] = candidate;
-    else db.empiricalPool.push(candidate);
-    saveDb(db);
+    upsertEmpiricalSample(userId, {
+      gender: candidate.gender,
+      weightKg: candidate.weightKg,
+      ageGroup: candidate.ageGroup,
+      province: candidate.province,
+      isStravaDerived: false,
+      metrics: candidate.metrics,
+    });
   }
 }
 
-/**
- * Sync real completed cycling rides + 1Hz power streams from Intervals.icu (last N days).
- */
-export async function syncRealIcuActivities(days = 90) {
-  const { headers, athleteId } = getIcuAuthContext();
+export async function syncRealIcuActivities(userId: string, days = 90) {
+  const { headers, athleteId } = getIcuAuthContext(userId);
   const newest = new Date().toISOString().slice(0, 10);
   const oldest = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
 
-  // Pull latest wellness weight if available
-  const db = loadDb();
+  const st = getUserState(userId);
   try {
     const wResp = await relayFetch(
       `${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)}&newest=${newest}`,
@@ -231,8 +228,8 @@ export async function syncRealIcuActivities(days = 90) {
       const wList: any[] = await wResp.json();
       const latestW = [...wList].reverse().find((x) => Number(x.weight) > 35);
       if (latestW) {
-        db.profile.weightKg = Math.round(Number(latestW.weight) * 10) / 10;
-        saveDb(db);
+        st.profile.weightKg = Math.round(Number(latestW.weight) * 10) / 10;
+        saveUserState(userId, st);
       }
     }
   } catch {
@@ -247,7 +244,7 @@ export async function syncRealIcuActivities(days = 90) {
     throw new Error(`拉取 Intervals.icu 活动列表失败 (${resp.status})`);
   }
   const rawList: any[] = await resp.json();
-  const safeFtp = db.profile.ftp || 200;
+  const safeFtp = getUserState(userId).profile.ftp || 200;
 
   const eligible = rawList.filter((a) => {
     const t = String(a.type || '');
@@ -256,10 +253,10 @@ export async function syncRealIcuActivities(days = 90) {
     return isBike && !isStub;
   });
 
-  const existingById = new Map(loadDb().activities.map((x) => [x.id, x]));
+  const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
   const synced: ActivityRecord[] = [];
   let streamFetched = 0;
-  let skippedStravaStubs = rawList.filter((a) => String(a.source || '').toUpperCase() === 'STRAVA' && !a.moving_time).length;
+  const skippedStravaStubs = rawList.filter((a) => String(a.source || '').toUpperCase() === 'STRAVA' && !a.moving_time).length;
 
   for (const a of eligible.slice(0, 45)) {
     const { origin, isStrava } = mapIcuOrigin(a.source);
@@ -283,7 +280,6 @@ export async function syncRealIcuActivities(days = 90) {
     let countsAsQuality = prev?.countsAsQuality || false;
 
     const alreadyHasStreams = Object.keys(cpWindows).length >= 4;
-    // Fetch 1Hz streams for top 12 rides that have power data and aren't cached yet
     if (avgWatts > 20 && !alreadyHasStreams && streamFetched < 12) {
       try {
         const sResp = await relayFetch(
@@ -329,7 +325,7 @@ export async function syncRealIcuActivities(days = 90) {
           }
         }
       } catch {
-        // graceful fallback to summary metrics
+        // non-fatal
       }
     }
 
@@ -377,15 +373,16 @@ export async function syncRealIcuActivities(days = 90) {
       workBlocks,
       stimulusClass,
       countsAsQuality,
-      writebackStatus: 'idle',
+      writebackStatus: prev?.writebackStatus || 'idle',
+      writebackHash: prev?.writebackHash,
     });
   }
 
-  const mergeStats = upsertRealActivities(synced);
-  const freshDb = loadDb();
-  freshDb.connections.icu.lastSyncAt = new Date().toISOString();
-  saveDb(freshDb);
-  refreshEmpiricalBenchmarkFromDb();
+  const mergeStats = upsertRealActivities(userId, synced);
+  const freshSt = getUserState(userId);
+  freshSt.connections.icu.lastSyncAt = new Date().toISOString();
+  saveUserState(userId, freshSt);
+  refreshEmpiricalBenchmarkForUser(userId);
 
   return {
     provider: 'icu' as const,
@@ -396,37 +393,33 @@ export async function syncRealIcuActivities(days = 90) {
   };
 }
 
-/**
- * Sync real completed cycling rides + 1Hz streams from Strava (last N days).
- * Respects Strava API rate limits (caps stream fetches per sync) and strictly sets
- * `isStravaDerived: true` so Strava data NEVER enters cross-user national benchmarks.
- */
-export async function syncRealStravaActivities(days = 90) {
-  if (isStravaRateThrottled()) {
+export async function syncRealStravaActivities(userId: string, days = 90) {
+  if (isStravaRateThrottled(userId)) {
     throw new Error('Strava API 15 分钟或日配额已达 80% 安全线，请稍后再试');
   }
-  const token = await getValidStravaAccessToken();
-  const db = loadDb();
+  const token = await getValidStravaAccessToken(userId);
+  const st = getUserState(userId);
 
-  // Sync athlete profile (name, weight, sex)
   try {
     const pResp = await relayFetch(`${STRAVA_BASE}/athlete`, {
       headers: { Authorization: `Bearer ${token}` },
     });
-    updateStravaRateHeaders(pResp);
+    updateStravaRateHeaders(userId, pResp);
     if (pResp.ok) {
       const ath: any = await pResp.json();
       const fullName = [ath.firstname, ath.lastname].filter(Boolean).join(' ').trim();
       if (fullName) {
-        db.connections.strava.athleteName = fullName;
-        if (db.profile.nickname === '骑行者') db.profile.nickname = fullName;
+        st.connections.strava.athleteName = fullName;
+        if (st.profile.nickname === '骑行者' || st.profile.nickname.startsWith('骑友')) {
+          st.profile.nickname = fullName;
+        }
       }
-      if (ath.id) db.connections.strava.athleteId = String(ath.id);
+      if (ath.id) st.connections.strava.athleteId = String(ath.id);
       if (Number(ath.weight) >= 35 && Number(ath.weight) <= 150) {
-        db.profile.weightKg = Math.round(Number(ath.weight) * 10) / 10;
+        st.profile.weightKg = Math.round(Number(ath.weight) * 10) / 10;
       }
-      if (ath.sex === 'M' || ath.sex === 'F') db.profile.gender = ath.sex;
-      saveDb(db);
+      if (ath.sex === 'M' || ath.sex === 'F') st.profile.gender = ath.sex;
+      saveUserState(userId, st);
     }
   } catch {
     // non-fatal
@@ -437,18 +430,18 @@ export async function syncRealStravaActivities(days = 90) {
     `${STRAVA_BASE}/athlete/activities?after=${afterEpoch}&per_page=60&page=1`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
-  updateStravaRateHeaders(resp);
+  updateStravaRateHeaders(userId, resp);
   if (!resp.ok) {
     throw new Error(`拉取 Strava 活动列表失败 (${resp.status})`);
   }
   const rawList: any[] = await resp.json();
-  const safeFtp = loadDb().profile.ftp || 200;
+  const safeFtp = getUserState(userId).profile.ftp || 200;
 
   const bikeRides = rawList.filter((a) =>
     ['Ride', 'VirtualRide', 'GravelRide', 'MountainBikeRide'].includes(String(a.sport_type || a.type || ''))
   );
 
-  const existingById = new Map(loadDb().activities.map((x) => [x.id, x]));
+  const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
   const synced: ActivityRecord[] = [];
   let streamFetched = 0;
 
@@ -470,13 +463,13 @@ export async function syncRealStravaActivities(days = 90) {
     let countsAsQuality = prev?.countsAsQuality || false;
 
     const alreadyHasStreams = Object.keys(cpWindows).length >= 4;
-    if (a.device_watts && avgWatts > 20 && !alreadyHasStreams && streamFetched < 12 && !isStravaRateThrottled()) {
+    if (a.device_watts && avgWatts > 20 && !alreadyHasStreams && streamFetched < 12 && !isStravaRateThrottled(userId)) {
       try {
         const sResp = await relayFetch(
           `${STRAVA_BASE}/activities/${a.id}/streams?keys=time,watts,heartrate,cadence,altitude,grade_smooth&key_by_type=true`,
           { headers: { Authorization: `Bearer ${token}` } }
         );
-        updateStravaRateHeaders(sResp);
+        updateStravaRateHeaders(userId, sResp);
         if (sResp.ok) {
           const streams: any = await sResp.json();
           const tArr: number[] = streams?.time?.data || [];
@@ -532,7 +525,7 @@ export async function syncRealStravaActivities(days = 90) {
       date: dateYmd,
       sportType: String(a.sport_type || a.type) === 'VirtualRide' ? 'VirtualRide' : 'Ride',
       originProvider: 'strava',
-      isStravaDerived: true, // Strictly barred from national empirical benchmark pool
+      isStravaDerived: true,
       stravaActivityId: String(a.id),
       movingSec,
       distanceKm,
@@ -553,10 +546,10 @@ export async function syncRealStravaActivities(days = 90) {
     });
   }
 
-  const mergeStats = upsertRealActivities(synced);
-  const freshDb = loadDb();
-  freshDb.connections.strava.lastSyncAt = new Date().toISOString();
-  saveDb(freshDb);
+  const mergeStats = upsertRealActivities(userId, synced);
+  const freshSt = getUserState(userId);
+  freshSt.connections.strava.lastSyncAt = new Date().toISOString();
+  saveUserState(userId, freshSt);
 
   return {
     provider: 'strava' as const,
@@ -566,35 +559,31 @@ export async function syncRealStravaActivities(days = 90) {
   };
 }
 
-/**
- * Local dev convenience: connect & sync using in-memory credentials already present in
- * local dev .env / localagent without ever returning or logging any token.
- */
-export async function connectAndSyncFromLocalDevEnv() {
+export async function connectAndSyncFromLocalDevEnv(userId: string) {
   const cfg = getServerConfig();
   const results: any = { icu: null, strava: null };
 
   if (cfg.localDevIcuApiKey) {
     try {
-      const conn = await connectIcuWithApiKey(cfg.localDevIcuApiKey, cfg.localDevIcuAthleteId || '0');
-      const sync = await syncRealIcuActivities(90);
+      const conn = await connectIcuWithApiKey(userId, cfg.localDevIcuApiKey, cfg.localDevIcuAthleteId || '0');
+      const sync = await syncRealIcuActivities(userId, 90);
       results.icu = { connected: true, athleteName: conn.athleteName, ...sync };
     } catch (e: any) {
       results.icu = { connected: false, error: e.message };
     }
   }
 
-  if (readConnectionTokens('strava') || cfg.localDevStravaRefreshToken || cfg.localDevStravaAccessToken) {
+  if (readConnectionTokens(userId, 'strava') || cfg.localDevStravaRefreshToken || cfg.localDevStravaAccessToken) {
     try {
-      if (!readConnectionTokens('strava')) {
-        saveConnectionTokens('strava', {
+      if (!readConnectionTokens(userId, 'strava')) {
+        saveConnectionTokens(userId, 'strava', {
           accessToken: cfg.localDevStravaAccessToken || 'expired',
           refreshToken: cfg.localDevStravaRefreshToken,
           expiresAt: cfg.localDevStravaRefreshToken ? 0 : Math.floor(Date.now() / 1000) + 3600,
           scopes: 'activity:read_all,activity:write',
         });
       }
-      const sync = await syncRealStravaActivities(90);
+      const sync = await syncRealStravaActivities(userId, 90);
       results.strava = { connected: true, ...sync };
     } catch (e: any) {
       results.strava = { connected: false, error: e.message };
@@ -607,16 +596,16 @@ export async function connectAndSyncFromLocalDevEnv() {
   return results;
 }
 
-/**
- * Write one native %ftp WORKOUT to Intervals.icu and run focused post-write read-back verification.
- */
-export async function syncNativeWorkoutToIcu(params: {
-  workout: Workout;
-  dateYmd: string;
-  existingEventId?: string;
-  overrideBearer?: string;
-}): Promise<{ event: any; verification: IcuReadbackVerification }> {
-  const { headers, athleteId } = getIcuAuthContext(params.overrideBearer);
+export async function syncNativeWorkoutToIcu(
+  userId: string,
+  params: {
+    workout: Workout;
+    dateYmd: string;
+    existingEventId?: string;
+    overrideBearer?: string;
+  }
+): Promise<{ event: any; verification: IcuReadbackVerification }> {
+  const { headers, athleteId } = getIcuAuthContext(userId, params.overrideBearer);
   const payload = buildIcuWorkoutPayload(params.workout, params.dateYmd);
 
   const url = params.existingEventId
@@ -636,7 +625,6 @@ export async function syncNativeWorkoutToIcu(params: {
 
   const created = await resp.json();
 
-  // Focused post-write read-back verification (intervals-sync.md step 5 & 6)
   let verification: IcuReadbackVerification = {
     ok: true,
     eventCountOnDate: 1,
@@ -662,17 +650,16 @@ export async function syncNativeWorkoutToIcu(params: {
   return { event: created, verification };
 }
 
-/**
- * Write or update ONE nutrition NOTE per date (strictly never modifies any WORKOUT event).
- */
-export async function syncNutritionNoteToIcu(params: {
-  note: NutritionDayPlan;
-  existingNoteEventId?: string;
-  overrideBearer?: string;
-}): Promise<{ event: any; workoutsUnchanged: boolean }> {
-  const { headers, athleteId } = getIcuAuthContext(params.overrideBearer);
+export async function syncNutritionNoteToIcu(
+  userId: string,
+  params: {
+    note: NutritionDayPlan;
+    existingNoteEventId?: string;
+    overrideBearer?: string;
+  }
+): Promise<{ event: any; workoutsUnchanged: boolean }> {
+  const { headers, athleteId } = getIcuAuthContext(userId, params.overrideBearer);
 
-  // Snapshot existing WORKOUT IDs on this date before writing NOTE
   const beforeResp = await relayFetch(
     `${ICU_BASE}/athlete/${athleteId}/events?oldest=${params.note.date}&newest=${params.note.date}`,
     { headers }
@@ -684,7 +671,6 @@ export async function syncNutritionNoteToIcu(params: {
       .map((e) => [e.id, e.name, e.moving_time, e.icu_training_load])
   );
 
-  // Reuse existing nutrition NOTE on same date if found to prevent duplicates
   const existingNote =
     params.existingNoteEventId ||
     beforeEvents.find((e) => e.category === 'NOTE' && String(e.name || '').startsWith('营养｜'))?.id;
@@ -706,7 +692,6 @@ export async function syncNutritionNoteToIcu(params: {
   }
   const event = await writeResp.json();
 
-  // Read back and verify every WORKOUT is untouched
   const afterResp = await relayFetch(
     `${ICU_BASE}/athlete/${athleteId}/events?oldest=${params.note.date}&newest=${params.note.date}`,
     { headers }
@@ -723,7 +708,7 @@ export async function syncNutritionNoteToIcu(params: {
 
 // ── Strava OAuth, Rate-Limit Telemetry & Riduck Writeback ──
 
-function updateStravaRateHeaders(resp: Response) {
+function updateStravaRateHeaders(userId: string, resp: Response) {
   const limitHeader = resp.headers.get('X-ReadRateLimit-Limit') || resp.headers.get('X-RateLimit-Limit');
   const usageHeader = resp.headers.get('X-ReadRateLimit-Usage') || resp.headers.get('X-RateLimit-Usage');
   if (!limitHeader || !usageHeader) return;
@@ -731,27 +716,27 @@ function updateStravaRateHeaders(resp: Response) {
   const [shortLimit, dailyLimit] = limitHeader.split(',').map(Number);
   const [shortUsage, dailyUsage] = usageHeader.split(',').map(Number);
   if (Number.isFinite(shortLimit) && Number.isFinite(shortUsage)) {
-    const db = loadDb();
-    db.stravaRateLimit = {
+    const st = getUserState(userId);
+    st.stravaRateLimit = {
       shortUsage,
       shortLimit,
-      dailyUsage: Number.isFinite(dailyUsage) ? dailyUsage : db.stravaRateLimit.dailyUsage,
-      dailyLimit: Number.isFinite(dailyLimit) ? dailyLimit : db.stravaRateLimit.dailyLimit,
+      dailyUsage: Number.isFinite(dailyUsage) ? dailyUsage : st.stravaRateLimit.dailyUsage,
+      dailyLimit: Number.isFinite(dailyLimit) ? dailyLimit : st.stravaRateLimit.dailyLimit,
       updatedAt: new Date().toISOString(),
     };
-    saveDb(db);
+    saveUserState(userId, st);
   }
 }
 
-function isStravaRateThrottled(): boolean {
-  const { stravaRateLimit } = loadDb();
+function isStravaRateThrottled(userId: string): boolean {
+  const { stravaRateLimit } = getUserState(userId);
   return (
     stravaRateLimit.shortUsage >= stravaRateLimit.shortLimit * 0.8 ||
     stravaRateLimit.dailyUsage >= stravaRateLimit.dailyLimit * 0.85
   );
 }
 
-export async function exchangeStravaOAuthCode(code: string) {
+export async function exchangeStravaOAuthCode(userId: string, code: string) {
   const cfg = getServerConfig();
   if (!cfg.stravaClientId || !cfg.stravaClientSecret) {
     throw new Error('服务端未配置 STRAVA_CLIENT_ID / STRAVA_CLIENT_SECRET');
@@ -775,7 +760,7 @@ export async function exchangeStravaOAuthCode(code: string) {
 
   const data: any = await resp.json();
   const athleteName = [data.athlete?.firstname, data.athlete?.lastname].filter(Boolean).join(' ') || 'Strava 骑友';
-  saveConnectionTokens('strava', {
+  saveConnectionTokens(userId, 'strava', {
     accessToken: data.access_token,
     refreshToken: data.refresh_token,
     expiresAt: data.expires_at,
@@ -786,17 +771,18 @@ export async function exchangeStravaOAuthCode(code: string) {
   return { athleteId: String(data.athlete?.id || ''), athleteName };
 }
 
-async function getValidStravaAccessToken(): Promise<string> {
-  const stored = readConnectionTokens('strava');
-  if (!stored) throw new Error('尚未连接 Strava，请先授权 activity:read_all + activity:write');
+async function getValidStravaAccessToken(userId: string): Promise<string> {
+  const stored = readConnectionTokens(userId, 'strava');
+  if (!stored) throw new Error('尚未连接 Strava，请先完成授权');
   const nowSec = Math.floor(Date.now() / 1000);
   if (stored.accessToken && stored.expiresAt > nowSec + 90) {
     return stored.accessToken;
   }
 
-  if (stravaRefreshLock) return stravaRefreshLock;
+  const existingLock = stravaRefreshLocks.get(userId);
+  if (existingLock) return existingLock;
 
-  stravaRefreshLock = (async () => {
+  const refreshPromise = (async () => {
     try {
       const cfg = getServerConfig();
       const resp = await relayFetch('https://www.strava.com/oauth/token', {
@@ -811,7 +797,7 @@ async function getValidStravaAccessToken(): Promise<string> {
       });
       if (!resp.ok) throw new Error(`Strava Token 刷新失败 (${resp.status})`);
       const data: any = await resp.json();
-      saveConnectionTokens('strava', {
+      saveConnectionTokens(userId, 'strava', {
         accessToken: data.access_token,
         refreshToken: data.refresh_token,
         expiresAt: data.expires_at,
@@ -819,27 +805,26 @@ async function getValidStravaAccessToken(): Promise<string> {
       });
       return String(data.access_token);
     } finally {
-      stravaRefreshLock = null;
+      stravaRefreshLocks.delete(userId);
     }
   })();
 
-  return stravaRefreshLock;
+  stravaRefreshLocks.set(userId, refreshPromise);
+  return refreshPromise;
 }
 
-/**
- * Execute Riduck-style Strava activity description writeback.
- * Supports dry-run preview (when Strava not connected or dryRun=true) AND live idempotent PUT.
- */
-export async function executeRiduckWriteback(params: {
-  activity: ActivityRecord;
-  existingDescription?: string;
-  dryRun?: boolean;
-  forceRewrite?: boolean;
-}) {
-  const db = loadDb();
-  const settings = db.stravaWritebackSettings;
+export async function executeRiduckWriteback(
+  userId: string,
+  params: {
+    activity: ActivityRecord;
+    existingDescription?: string;
+    dryRun?: boolean;
+    forceRewrite?: boolean;
+  }
+) {
+  const st = getUserState(userId);
+  const settings = st.stravaWritebackSettings;
 
-  // Generate AI one-liner via StepFun (only for detailed template on non-Strava-raw summary)
   let aiOneLiner: string | undefined;
   if (settings.template === 'detailed') {
     const blockSummary = params.activity.workBlocks
@@ -862,9 +847,9 @@ export async function executeRiduckWriteback(params: {
     aiOneLiner,
   });
 
-  if (params.dryRun || !db.connections.strava.connected || !params.activity.stravaActivityId || params.activity.stravaActivityId.startsWith('demo_')) {
+  if (params.dryRun || !st.connections.strava.connected || !params.activity.stravaActivityId) {
     const merge = mergeStravaDescription({
-      existingDescription: params.existingDescription ?? '今天和车友一起拉了一趟周末长坡，天气太舒服了！',
+      existingDescription: params.existingDescription ?? '今天和车友一起拉了一趟周末长坡，后半程顶住了。',
       blockText,
       payloadHash,
       position: settings.position,
@@ -882,18 +867,17 @@ export async function executeRiduckWriteback(params: {
     };
   }
 
-  if (isStravaRateThrottled()) {
-    throw new Error('Strava API 配额已达 80% 安全阈值，本次回写已自动延迟入队保护');
+  if (isStravaRateThrottled(userId)) {
+    throw new Error('Strava API 配额已达 80% 安全阈值，本次写入已自动延迟入队保护');
   }
 
-  const token = await getValidStravaAccessToken();
+  const token = await getValidStravaAccessToken(userId);
   const stravaId = params.activity.stravaActivityId;
 
-  // 1) Always GET latest description first so user's own text is NEVER overwritten
   const getResp = await relayFetch(`${STRAVA_BASE}/activities/${stravaId}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  updateStravaRateHeaders(getResp);
+  updateStravaRateHeaders(userId, getResp);
   if (!getResp.ok) throw new Error(`读取 Strava 活动失败 (${getResp.status})`);
   const liveAct: any = await getResp.json();
 
@@ -906,8 +890,9 @@ export async function executeRiduckWriteback(params: {
     forceRewrite: params.forceRewrite,
   });
 
+  const latestSt = getUserState(userId);
   if (!merge.changed) {
-    db.writebackLogs.unshift({
+    latestSt.writebackLogs.unshift({
       id: `wb_${Date.now()}`,
       activityId: params.activity.id,
       activityName: params.activity.name,
@@ -915,14 +900,16 @@ export async function executeRiduckWriteback(params: {
       template: settings.template,
       payloadHash,
       status: 'skipped',
-      detail: merge.skippedReason === 'user_removed_block' ? '检测到用户手动移除了报告块，已尊重偏好跳过' : '内容无变化，幂等跳过（防止死循环）',
+      detail:
+        merge.skippedReason === 'user_removed_block'
+          ? '检测到用户手动移除了报告块，已尊重偏好跳过'
+          : '内容无变化，幂等跳过',
       timestamp: new Date().toISOString(),
     });
-    saveDb(db);
+    saveUserState(userId, latestSt);
     return { mode: 'live' as const, ...merge, blockText, aiOneLiner };
   }
 
-  // 2) PUT merged description back to Strava
   const putResp = await relayFetch(`${STRAVA_BASE}/activities/${stravaId}`, {
     method: 'PUT',
     headers: {
@@ -931,15 +918,15 @@ export async function executeRiduckWriteback(params: {
     },
     body: JSON.stringify({ description: merge.mergedDescription }),
   });
-  updateStravaRateHeaders(putResp);
-  if (!putResp.ok) throw new Error(`回写 Strava Description 失败 (${putResp.status})`);
+  updateStravaRateHeaders(userId, putResp);
+  if (!putResp.ok) throw new Error(`写入 Strava 简介失败 (${putResp.status})`);
 
-  const actIdx = db.activities.findIndex((a) => a.id === params.activity.id);
+  const actIdx = latestSt.activities.findIndex((a) => a.id === params.activity.id);
   if (actIdx >= 0) {
-    db.activities[actIdx].writebackStatus = 'written';
-    db.activities[actIdx].writebackHash = payloadHash;
+    latestSt.activities[actIdx].writebackStatus = 'written';
+    latestSt.activities[actIdx].writebackHash = payloadHash;
   }
-  db.writebackLogs.unshift({
+  latestSt.writebackLogs.unshift({
     id: `wb_${Date.now()}`,
     activityId: params.activity.id,
     activityName: params.activity.name,
@@ -947,10 +934,10 @@ export async function executeRiduckWriteback(params: {
     template: settings.template,
     payloadHash,
     status: 'written',
-    detail: '已安全合并回写至 Strava Description（原文本完整保留）',
+    detail: '已安全合并写入 Strava 简介（原手写文本完整保留）',
     timestamp: new Date().toISOString(),
   });
-  saveDb(db);
+  saveUserState(userId, latestSt);
 
   return { mode: 'live' as const, ...merge, blockText, aiOneLiner };
 }

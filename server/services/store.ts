@@ -1,11 +1,12 @@
 /**
- * Persistent local JSON datastore for CyclingHub BFF (server/data/db.json, gitignored).
- * Designed with clean repository interfaces so swapping to PostgreSQL in production is 1:1.
- *
- * Includes realistic non-Strava seed rides so the Hexagon Radar, Outdoor Work-Blocks,
- * Riduck Writeback preview, and AI Race Plan work immediately on first launch while
- * clearly marking seed vs user-synced data.
+ * Multi-user isolated JSON datastore for CyclingHub BFF (server/data/users-db.json, gitignored).
+ * - Strict per-user isolation: every user has their own profile, encrypted OAuth/API tokens,
+ *   activities, Strava auto-summary preferences, training plan, and payment orders.
+ * - Unauthenticated visitors NEVER receive any personal profile, FTP, weight, or ride records.
+ * - Anonymized cross-user `empiricalPool` stores ONLY non-Strava benchmark metrics (hashed userId).
+ * - Clean repository surface so swapping to PostgreSQL in production is 1:1.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,10 +19,16 @@ import type {
 } from '../../src/types.ts';
 import type { BenchmarkSample } from '../engines/hexagonBenchmark.ts';
 import { encryptSecret, decryptSecret } from './tokenVault.ts';
+import {
+  generateSessionToken,
+  hashSessionToken,
+  maskAccount,
+  SESSION_TTL_SECONDS,
+} from './auth.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = path.resolve(__dirname, '..', 'data');
-const dbFile = path.join(dataDir, 'db.json');
+const dbFile = path.join(dataDir, 'users-db.json');
 
 export interface StoredConnection {
   provider: 'icu' | 'strava';
@@ -32,7 +39,7 @@ export interface StoredConnection {
   scopes?: string;
   encryptedAccessToken?: string;
   encryptedRefreshToken?: string;
-  expiresAt?: number; // epoch seconds
+  expiresAt?: number;
   connectedAt?: string;
   lastSyncAt?: string;
 }
@@ -59,7 +66,7 @@ export interface DomesticPaymentOrder {
   paidAt?: string;
 }
 
-export interface DbState {
+export interface UserTenantState {
   profile: AthleteProfile;
   connections: Record<'icu' | 'strava', StoredConnection>;
   stravaWritebackSettings: StravaWritebackSettings;
@@ -72,202 +79,55 @@ export interface DbState {
   };
   writebackLogs: WritebackLogEntry[];
   activities: ActivityRecord[];
-  empiricalPool: BenchmarkSample[];
   activePlan: TrainingPlan | null;
   orders: DomesticPaymentOrder[];
   usedRedeemCodes: string[];
 }
 
-function buildSeedActivities(): ActivityRecord[] {
-  const now = new Date();
-  const fmt = (daysAgo: number) => {
-    const d = new Date(now.getTime() - daysAgo * 86400000);
-    return d.toISOString().slice(0, 10);
-  };
-
-  return [
-    {
-      id: 'seed_climb_01',
-      name: '周末长坡爬坡拉练（示例 · Garmin 经 ICU 同步）',
-      date: fmt(2),
-      sportType: 'Ride',
-      originProvider: 'icu_garmin',
-      isStravaDerived: false,
-      stravaActivityId: 'demo_strava_1001',
-      movingSec: 8940, // 2h29m
-      distanceKm: 64.2,
-      elevationM: 1260,
-      avgWatts: 172,
-      npWatts: 196,
-      intensityFactor: 0.91,
-      tss: 198,
-      workKj: 1538,
-      avgHr: 158,
-      decouplingPct: 3.6,
-      cpWindows: {
-        '5': { durationSec: 5, watts: 645, startSec: 1820, endSec: 1825, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
-        '15': { durationSec: 15, watts: 560, startSec: 1820, endSec: 1835, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
-        '30': { durationSec: 30, watts: 445, startSec: 2210, endSec: 2240, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
-        '60': { durationSec: 60, watts: 358, startSec: 2210, endSec: 2270, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
-        '300': { durationSec: 300, watts: 268, startSec: 3200, endSec: 3500, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
-        '1200': { durationSec: 1200, watts: 226, startSec: 3100, endSec: 4300, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
-        '2700': { durationSec: 2700, watts: 204, startSec: 2800, endSec: 5500, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
-        '3600': { durationSec: 3600, watts: 196, startSec: 2400, endSec: 6000, activityId: 'seed_climb_01', activityDate: fmt(2), activityName: '周末长坡爬坡拉练' },
-      },
-      workBlocks: [
-        {
-          startSec: 2180,
-          endSec: 2900,
-          durationSec: 720,
-          avgWatts: 214,
-          pctFtp: 99.5,
-          weightedWatts: 220,
-          avgHr: 168,
-          maxHr: 179,
-          avgCadence: 80,
-          elevationGainM: 285,
-          avgGradePct: 6.4,
-          kind: '爬坡高强度段',
-          score: 713,
-          placement: 'fresh',
-        },
-        {
-          startSec: 3200,
-          endSec: 3560,
-          durationSec: 360,
-          avgWatts: 256,
-          pctFtp: 119.1,
-          weightedWatts: 261,
-          avgHr: 176,
-          maxHr: 184,
-          avgCadence: 77,
-          elevationGainM: 172,
-          avgGradePct: 7.9,
-          kind: '爬坡高强度段',
-          score: 510,
-          placement: 'mid',
-        },
-        {
-          startSec: 5400,
-          endSec: 6180,
-          durationSec: 780,
-          avgWatts: 206,
-          pctFtp: 95.8,
-          weightedWatts: 211,
-          avgHr: 171,
-          maxHr: 181,
-          avgCadence: 75,
-          elevationGainM: 310,
-          avgGradePct: 6.8,
-          kind: '爬坡高强度段',
-          score: 716,
-          placement: 'late',
-        },
-      ],
-      stimulusClass: 'vo2_climb',
-      countsAsQuality: true,
-      writebackStatus: 'idle',
-    },
-    {
-      id: 'seed_endurance_02',
-      name: '周中 Zwift 有氧耐力 90m（示例 · Zwift 经 ICU）',
-      date: fmt(5),
-      sportType: 'VirtualRide',
-      originProvider: 'icu_zwift',
-      isStravaDerived: false,
-      stravaActivityId: 'demo_strava_1002',
-      movingSec: 5400,
-      distanceKm: 52.5,
-      elevationM: 320,
-      avgWatts: 152,
-      npWatts: 156,
-      intensityFactor: 0.73,
-      tss: 79,
-      workKj: 821,
-      avgHr: 141,
-      decouplingPct: 2.1,
-      cpWindows: {
-        '300': { durationSec: 300, watts: 172, startSec: 1200, endSec: 1500, activityId: 'seed_endurance_02', activityDate: fmt(5), activityName: '周中 Zwift 有氧耐力 90m' },
-        '1200': { durationSec: 1200, watts: 162, startSec: 1000, endSec: 2200, activityId: 'seed_endurance_02', activityDate: fmt(5), activityName: '周中 Zwift 有氧耐力 90m' },
-        '3600': { durationSec: 3600, watts: 155, startSec: 900, endSec: 4500, activityId: 'seed_endurance_02', activityDate: fmt(5), activityName: '周中 Zwift 有氧耐力 90m' },
-      },
-      workBlocks: [],
-      stimulusClass: 'endurance',
-      countsAsQuality: false,
-      writebackStatus: 'written',
-    },
-    {
-      id: 'seed_threshold_03',
-      name: '高驰 COROS 3×15m 甜区阈值（示例 · COROS 经 ICU）',
-      date: fmt(8),
-      sportType: 'Ride',
-      originProvider: 'icu_coros',
-      isStravaDerived: false,
-      movingSec: 4800,
-      distanceKm: 44.0,
-      elevationM: 410,
-      avgWatts: 184,
-      npWatts: 194,
-      intensityFactor: 0.90,
-      tss: 108,
-      workKj: 883,
-      avgHr: 161,
-      decouplingPct: 3.1,
-      cpWindows: {
-        '60': { durationSec: 60, watts: 318, startSec: 900, endSec: 960, activityId: 'seed_threshold_03', activityDate: fmt(8), activityName: '高驰 3×15m 甜区阈值' },
-        '1200': { durationSec: 1200, watts: 215, startSec: 1100, endSec: 2300, activityId: 'seed_threshold_03', activityDate: fmt(8), activityName: '高驰 3×15m 甜区阈值' },
-      },
-      workBlocks: [
-        {
-          startSec: 900,
-          endSec: 1800,
-          durationSec: 900,
-          avgWatts: 205,
-          pctFtp: 95.3,
-          weightedWatts: 207,
-          avgHr: 164,
-          maxHr: 171,
-          avgCadence: 88,
-          elevationGainM: 120,
-          avgGradePct: 3.1,
-          kind: '阈值/节奏段',
-          score: 817,
-          placement: 'fresh',
-        },
-        {
-          startSec: 2100,
-          endSec: 3000,
-          durationSec: 900,
-          avgWatts: 208,
-          pctFtp: 96.7,
-          weightedWatts: 210,
-          avgHr: 167,
-          maxHr: 174,
-          avgCadence: 87,
-          elevationGainM: 135,
-          avgGradePct: 3.4,
-          kind: '阈值/节奏段',
-          score: 842,
-          placement: 'mid',
-        },
-      ],
-      stimulusClass: 'tempo_threshold',
-      countsAsQuality: true,
-      writebackStatus: 'idle',
-    },
-  ];
+export interface StoredUserAccount {
+  id: string;
+  account: string; // normalized phone or email
+  accountKind: 'phone' | 'email';
+  passwordHash?: string;
+  createdAt: string;
+  state: UserTenantState;
 }
 
-function defaultState(): DbState {
+export interface SessionRecord {
+  userId: string;
+  createdAt: string;
+  expiresAt: number; // epoch ms
+}
+
+export interface SmsOtpRecord {
+  code: string;
+  expiresAt: number;
+  sentAt: number;
+  attempts: number;
+}
+
+export interface MultiUserDb {
+  version: 2;
+  users: Record<string, StoredUserAccount>;
+  accountIndex: Record<string, string>; // normalized account -> userId
+  sessions: Record<string, SessionRecord>; // sha256(token) -> SessionRecord
+  smsCodes: Record<string, SmsOtpRecord>; // phone -> SmsOtpRecord
+  empiricalPool: BenchmarkSample[]; // anonymized non-Strava cross-user samples
+}
+
+function defaultUserTenantState(
+  userId: string,
+  opts?: { nickname?: string; gender?: 'M' | 'F'; weightKg?: number; ftp?: number; province?: string }
+): UserTenantState {
   return {
     profile: {
-      id: 'local_rider_1',
-      nickname: '骑行者',
-      gender: 'F',
+      id: userId,
+      nickname: opts?.nickname?.trim() || '骑行者',
+      gender: opts?.gender || 'M',
       ageGroup: '30-39',
-      weightKg: 54,
-      province: '浙江',
-      ftp: 215,
+      weightKg: opts?.weightKg && opts.weightKg >= 35 ? opts.weightKg : 65,
+      province: opts?.province || '浙江',
+      ftp: opts?.ftp && opts.ftp >= 80 ? opts.ftp : 200,
       membership: 'free',
       proExpiresAt: null,
     },
@@ -276,8 +136,8 @@ function defaultState(): DbState {
       strava: { provider: 'strava', connected: false },
     },
     stravaWritebackSettings: {
-      enabled: true,
-      template: 'detailed',
+      enabled: false,
+      template: 'compact',
       position: 'append',
       onlyCycling: true,
       includeSignature: true,
@@ -291,42 +151,231 @@ function defaultState(): DbState {
       updatedAt: new Date().toISOString(),
     },
     writebackLogs: [],
-    activities: buildSeedActivities(),
-    empiricalPool: [],
+    activities: [], // Clean empty state until the user connects a real data source or uploads .FIT
     activePlan: null,
     orders: [],
     usedRedeemCodes: [],
   };
 }
 
-let cachedState: DbState | null = null;
+function emptyDb(): MultiUserDb {
+  return {
+    version: 2,
+    users: {},
+    accountIndex: {},
+    sessions: {},
+    smsCodes: {},
+    empiricalPool: [],
+  };
+}
 
-export function loadDb(): DbState {
-  if (cachedState) return cachedState;
+let cachedDb: MultiUserDb | null = null;
+
+export function loadMultiUserDb(): MultiUserDb {
+  if (cachedDb) return cachedDb;
   fs.mkdirSync(dataDir, { recursive: true });
   if (fs.existsSync(dbFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(dbFile, 'utf-8'));
-      cachedState = { ...defaultState(), ...parsed };
-      return cachedState!;
+      if (parsed && parsed.version === 2 && parsed.users) {
+        cachedDb = { ...emptyDb(), ...parsed };
+        return cachedDb!;
+      }
     } catch {
-      // fall through to recreate clean store
+      // fall through to clean db
     }
   }
-  cachedState = defaultState();
-  saveDb(cachedState);
-  return cachedState;
+  cachedDb = emptyDb();
+  saveMultiUserDb(cachedDb);
+  return cachedDb;
 }
 
-export function saveDb(state: DbState): void {
-  cachedState = state;
+export function saveMultiUserDb(db: MultiUserDb): void {
+  cachedDb = db;
   fs.mkdirSync(dataDir, { recursive: true });
   const tmp = `${dbFile}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, dbFile);
 }
 
+// ── User Accounts & Sessions ──────────────────────────────
+
+export function findUserByAccount(normalizedAccount: string): StoredUserAccount | null {
+  const db = loadMultiUserDb();
+  const uid = db.accountIndex[normalizedAccount];
+  return uid ? db.users[uid] || null : null;
+}
+
+export function findUserById(userId: string): StoredUserAccount | null {
+  const db = loadMultiUserDb();
+  return db.users[userId] || null;
+}
+
+export function findUserIdByStravaAthleteId(stravaAthleteId: string): string | null {
+  const db = loadMultiUserDb();
+  for (const user of Object.values(db.users)) {
+    if (user.state.connections.strava.athleteId === stravaAthleteId) {
+      return user.id;
+    }
+  }
+  return null;
+}
+
+export function createUserAccount(params: {
+  account: string;
+  accountKind: 'phone' | 'email';
+  passwordHash?: string;
+  nickname?: string;
+  gender?: 'M' | 'F';
+  weightKg?: number;
+  ftp?: number;
+}): StoredUserAccount {
+  const db = loadMultiUserDb();
+  if (db.accountIndex[params.account]) {
+    throw new Error('该手机号或邮箱已注册，请直接登录');
+  }
+  const id = `u_${crypto.randomBytes(8).toString('hex')}`;
+  const defaultNick =
+    params.nickname?.trim() ||
+    (params.accountKind === 'phone' ? `骑友${params.account.slice(-4)}` : params.account.split('@')[0]);
+
+  const user: StoredUserAccount = {
+    id,
+    account: params.account,
+    accountKind: params.accountKind,
+    passwordHash: params.passwordHash,
+    createdAt: new Date().toISOString(),
+    state: defaultUserTenantState(id, {
+      nickname: defaultNick,
+      gender: params.gender,
+      weightKg: params.weightKg,
+      ftp: params.ftp,
+    }),
+  };
+
+  db.users[id] = user;
+  db.accountIndex[params.account] = id;
+  saveMultiUserDb(db);
+  return user;
+}
+
+export function createSessionForUser(userId: string): string {
+  const db = loadMultiUserDb();
+  const rawToken = generateSessionToken();
+  const tokenHash = hashSessionToken(rawToken);
+  const now = Date.now();
+  // Prune expired sessions opportunistically
+  for (const [h, s] of Object.entries(db.sessions)) {
+    if (s.expiresAt < now) delete db.sessions[h];
+  }
+  db.sessions[tokenHash] = {
+    userId,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: now + SESSION_TTL_SECONDS * 1000,
+  };
+  saveMultiUserDb(db);
+  return rawToken;
+}
+
+export function resolveSessionUser(rawToken: string | null): StoredUserAccount | null {
+  if (!rawToken) return null;
+  const db = loadMultiUserDb();
+  const tokenHash = hashSessionToken(rawToken);
+  const sess = db.sessions[tokenHash];
+  if (!sess) return null;
+  if (sess.expiresAt < Date.now()) {
+    delete db.sessions[tokenHash];
+    saveMultiUserDb(db);
+    return null;
+  }
+  return db.users[sess.userId] || null;
+}
+
+export function deleteSessionByToken(rawToken: string | null): void {
+  if (!rawToken) return;
+  const db = loadMultiUserDb();
+  const tokenHash = hashSessionToken(rawToken);
+  if (db.sessions[tokenHash]) {
+    delete db.sessions[tokenHash];
+    saveMultiUserDb(db);
+  }
+}
+
+export function issueSmsOtp(phone: string): { code: string; ttlSec: number } {
+  const db = loadMultiUserDb();
+  const existing = db.smsCodes[phone];
+  const now = Date.now();
+  if (existing && now - existing.sentAt < 30_000) {
+    const wait = Math.ceil((30_000 - (now - existing.sentAt)) / 1000);
+    throw new Error(`发送过于频繁，请 ${wait} 秒后再试`);
+  }
+  const code = String(crypto.randomInt(100000, 999999));
+  db.smsCodes[phone] = {
+    code,
+    sentAt: now,
+    expiresAt: now + 5 * 60_000,
+    attempts: 0,
+  };
+  saveMultiUserDb(db);
+  return { code, ttlSec: 300 };
+}
+
+export function verifySmsOtp(phone: string, code: string): boolean {
+  const db = loadMultiUserDb();
+  const rec = db.smsCodes[phone];
+  if (!rec) return false;
+  if (Date.now() > rec.expiresAt) {
+    delete db.smsCodes[phone];
+    saveMultiUserDb(db);
+    return false;
+  }
+  rec.attempts += 1;
+  if (rec.attempts > 5) {
+    delete db.smsCodes[phone];
+    saveMultiUserDb(db);
+    return false;
+  }
+  if (rec.code !== code.trim()) {
+    saveMultiUserDb(db);
+    return false;
+  }
+  delete db.smsCodes[phone];
+  saveMultiUserDb(db);
+  return true;
+}
+
+// ── Per-User Isolated Tenant Accessors ────────────────────
+
+export function getUserState(userId: string): UserTenantState {
+  const user = findUserById(userId);
+  if (!user) throw new Error('用户不存在或登录已失效');
+  return user.state;
+}
+
+export function saveUserState(userId: string, state: UserTenantState): void {
+  const db = loadMultiUserDb();
+  if (!db.users[userId]) throw new Error('用户不存在');
+  db.users[userId].state = state;
+  saveMultiUserDb(db);
+}
+
+export function getEmpiricalPool(): BenchmarkSample[] {
+  return loadMultiUserDb().empiricalPool;
+}
+
+export function upsertEmpiricalSample(userId: string, sample: Omit<BenchmarkSample, 'userId'>): void {
+  const db = loadMultiUserDb();
+  // Anonymize userId inside cross-user empirical pool via SHA-256
+  const anonId = crypto.createHash('sha256').update(`bench:${userId}`).digest('hex').slice(0, 16);
+  const full: BenchmarkSample = { ...sample, userId: anonId };
+  const idx = db.empiricalPool.findIndex((s) => s.userId === anonId);
+  if (idx >= 0) db.empiricalPool[idx] = full;
+  else db.empiricalPool.push(full);
+  saveMultiUserDb(db);
+}
+
 export function saveConnectionTokens(
+  userId: string,
   provider: 'icu' | 'strava',
   tokens: {
     accessToken: string;
@@ -338,32 +387,37 @@ export function saveConnectionTokens(
     authType?: 'oauth' | 'api_key';
   }
 ) {
-  const db = loadDb();
-  db.connections[provider] = {
+  const state = getUserState(userId);
+  state.connections[provider] = {
     provider,
     connected: true,
-    authType: tokens.authType || db.connections[provider]?.authType || 'oauth',
-    athleteId: tokens.athleteId || db.connections[provider]?.athleteId,
-    athleteName: tokens.athleteName || db.connections[provider]?.athleteName,
-    scopes: tokens.scopes || db.connections[provider]?.scopes,
+    authType: tokens.authType || state.connections[provider]?.authType || 'oauth',
+    athleteId: tokens.athleteId || state.connections[provider]?.athleteId,
+    athleteName: tokens.athleteName || state.connections[provider]?.athleteName,
+    scopes: tokens.scopes || state.connections[provider]?.scopes,
     encryptedAccessToken: encryptSecret(tokens.accessToken),
-    encryptedRefreshToken: tokens.refreshToken ? encryptSecret(tokens.refreshToken) : db.connections[provider]?.encryptedRefreshToken,
-    expiresAt: tokens.expiresAt ?? db.connections[provider]?.expiresAt,
-    connectedAt: db.connections[provider]?.connectedAt || new Date().toISOString(),
-    lastSyncAt: db.connections[provider]?.lastSyncAt,
+    encryptedRefreshToken: tokens.refreshToken
+      ? encryptSecret(tokens.refreshToken)
+      : state.connections[provider]?.encryptedRefreshToken,
+    expiresAt: tokens.expiresAt ?? state.connections[provider]?.expiresAt,
+    connectedAt: state.connections[provider]?.connectedAt || new Date().toISOString(),
+    lastSyncAt: state.connections[provider]?.lastSyncAt,
   };
-  saveDb(db);
+  saveUserState(userId, state);
 }
 
-export function readConnectionTokens(provider: 'icu' | 'strava'): {
+export function readConnectionTokens(
+  userId: string,
+  provider: 'icu' | 'strava'
+): {
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
   athleteId?: string;
   authType: 'oauth' | 'api_key';
 } | null {
-  const db = loadDb();
-  const conn = db.connections[provider];
+  const state = getUserState(userId);
+  const conn = state.connections[provider];
   if (!conn?.connected || !conn.encryptedAccessToken) return null;
   return {
     accessToken: decryptSecret(conn.encryptedAccessToken),
@@ -375,15 +429,17 @@ export function readConnectionTokens(provider: 'icu' | 'strava'): {
 }
 
 /**
- * Merge newly synced real activities into DB:
- * - Automatically strips demo seed activities (`seed_*`) on first real activity.
- * - Deduplicates overlapping rides across ICU & Strava by (date + movingSec ±8% + distanceKm ±5%),
+ * Merge newly synced real activities into this user's isolated store:
+ * - Deduplicates overlapping rides across ICU & Strava by (date + movingSec ±8% + distanceKm ±6%),
  *   always prioritizing non-Strava source (icu or fit_upload) for benchmark eligibility while
- *   keeping stravaActivityId attached for Riduck writeback!
+ *   keeping stravaActivityId attached for Riduck auto-summary!
  */
-export function upsertRealActivities(incoming: ActivityRecord[]): { added: number; updated: number; totalReal: number } {
-  const db = loadDb();
-  const existingReal = db.activities.filter((a) => !a.id.startsWith('seed_'));
+export function upsertRealActivities(
+  userId: string,
+  incoming: ActivityRecord[]
+): { added: number; updated: number; totalReal: number } {
+  const state = getUserState(userId);
+  const existingReal = [...state.activities];
   let added = 0;
   let updated = 0;
 
@@ -400,10 +456,10 @@ export function upsertRealActivities(incoming: ActivityRecord[]): { added: numbe
       continue;
     }
 
-    // Cross-platform dedup fingerprint: same date, similar moving time & distance
     const dupIdx = existingReal.findIndex((e) => {
       if (e.date !== act.date) return false;
-      const durDiff = Math.abs(e.movingSec - act.movingSec) / Math.max(60, Math.min(e.movingSec, act.movingSec));
+      const durDiff =
+        Math.abs(e.movingSec - act.movingSec) / Math.max(60, Math.min(e.movingSec, act.movingSec));
       const distDiff =
         e.distanceKm > 1 && act.distanceKm > 1
           ? Math.abs(e.distanceKm - act.distanceKm) / Math.max(1, Math.min(e.distanceKm, act.distanceKm))
@@ -413,8 +469,8 @@ export function upsertRealActivities(incoming: ActivityRecord[]): { added: numbe
 
     if (dupIdx >= 0) {
       const prev = existingReal[dupIdx];
-      // Prefer richer stream / non-Strava source while retaining stravaActivityId link for writeback
-      const incomingHasRicherStreams = Object.keys(act.cpWindows || {}).length > Object.keys(prev.cpWindows || {}).length;
+      const incomingHasRicherStreams =
+        Object.keys(act.cpWindows || {}).length > Object.keys(prev.cpWindows || {}).length;
       if (prev.isStravaDerived && !act.isStravaDerived) {
         existingReal[dupIdx] = {
           ...act,
@@ -427,7 +483,7 @@ export function upsertRealActivities(incoming: ActivityRecord[]): { added: numbe
           ...prev,
           stravaActivityId: prev.stravaActivityId || act.stravaActivityId,
           cpWindows: incomingHasRicherStreams ? act.cpWindows : prev.cpWindows,
-          workBlocks: prev.workBlocks.length > 0 ? prev.workBlocks : act.workBlocks,
+          workBlocks: act.workBlocks.length > 0 ? act.workBlocks : prev.workBlocks,
         };
       }
       updated++;
@@ -438,53 +494,63 @@ export function upsertRealActivities(incoming: ActivityRecord[]): { added: numbe
   }
 
   existingReal.sort((a, b) => b.date.localeCompare(a.date));
-  if (existingReal.length > 0) {
-    db.activities = existingReal;
-  }
-  saveDb(db);
+  state.activities = existingReal;
+  saveUserState(userId, state);
   return { added, updated, totalReal: existingReal.length };
 }
 
-export function disconnectProvider(provider: 'icu' | 'strava') {
-  const db = loadDb();
-  db.connections[provider] = { provider, connected: false };
-  saveDb(db);
+export function disconnectProvider(userId: string, provider: 'icu' | 'strava') {
+  const state = getUserState(userId);
+  state.connections[provider] = { provider, connected: false };
+  saveUserState(userId, state);
+}
+
+export function getSafeAuthUser(user: StoredUserAccount) {
+  return {
+    id: user.id,
+    accountMasked: maskAccount(user.account),
+    accountKind: user.accountKind,
+    nickname: user.state.profile.nickname,
+    createdAt: user.createdAt,
+  };
 }
 
 /**
- * Sanitized client snapshot (strictly strips all encrypted tokens before sending to browser).
+ * Sanitized client snapshot for one authenticated user (strictly strips all encrypted tokens).
  */
-export function getSafeClientState() {
-  const db = loadDb();
-  const hasRealActivities = db.activities.some((a) => !a.id.startsWith('seed_'));
+export function getSafeClientState(userId: string) {
+  const user = findUserById(userId);
+  if (!user) throw new Error('用户不存在');
+  const st = user.state;
   return {
-    profile: db.profile,
-    isDemoData: !hasRealActivities,
+    user: getSafeAuthUser(user),
+    profile: st.profile,
+    isDemoData: false,
     connections: {
       icu: {
-        provider: 'icu',
-        connected: db.connections.icu.connected,
-        authType: db.connections.icu.authType,
-        athleteId: db.connections.icu.athleteId,
-        athleteName: db.connections.icu.athleteName,
-        connectedAt: db.connections.icu.connectedAt,
-        lastSyncAt: db.connections.icu.lastSyncAt,
+        provider: 'icu' as const,
+        connected: st.connections.icu.connected,
+        authType: st.connections.icu.authType,
+        athleteId: st.connections.icu.athleteId,
+        athleteName: st.connections.icu.athleteName,
+        connectedAt: st.connections.icu.connectedAt,
+        lastSyncAt: st.connections.icu.lastSyncAt,
       },
       strava: {
-        provider: 'strava',
-        connected: db.connections.strava.connected,
-        athleteId: db.connections.strava.athleteId,
-        athleteName: db.connections.strava.athleteName,
-        scopes: db.connections.strava.scopes,
-        connectedAt: db.connections.strava.connectedAt,
-        lastSyncAt: db.connections.strava.lastSyncAt,
+        provider: 'strava' as const,
+        connected: st.connections.strava.connected,
+        athleteId: st.connections.strava.athleteId,
+        athleteName: st.connections.strava.athleteName,
+        scopes: st.connections.strava.scopes,
+        connectedAt: st.connections.strava.connectedAt,
+        lastSyncAt: st.connections.strava.lastSyncAt,
       },
     },
-    stravaWritebackSettings: db.stravaWritebackSettings,
-    stravaRateLimit: db.stravaRateLimit,
-    writebackLogs: db.writebackLogs.slice(0, 20),
-    activities: db.activities,
-    activePlan: db.activePlan,
-    orders: db.orders.slice(0, 10),
+    stravaWritebackSettings: st.stravaWritebackSettings,
+    stravaRateLimit: st.stravaRateLimit,
+    writebackLogs: st.writebackLogs.slice(0, 20),
+    activities: st.activities,
+    activePlan: st.activePlan,
+    orders: st.orders.slice(0, 10),
   };
 }

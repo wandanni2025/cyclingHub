@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { apiClient } from '../services/apiClient';
 
-const STORAGE_KEY_ATHLETE = 'intervals_icu_athlete';
 const OAUTH_STATE_KEY = 'intervals_icu_oauth_state';
 
 export interface AthleteInfo {
@@ -11,21 +10,12 @@ export interface AthleteInfo {
 }
 
 /**
- * Intervals.icu OAuth2 hook — tokens stay encrypted in backend TokenVault (never logged or kept plaintext in localStorage).
+ * Intervals.icu OAuth2 hook — strictly scoped to the authenticated user's session.
+ * Never caches another user's identity in localStorage across logouts.
  */
 export function useIntervalsOAuth() {
   const [connected, setConnected] = useState(false);
-  const [athlete, setAthleteState] = useState<AthleteInfo | null>(() => {
-    const stored = localStorage.getItem(STORAGE_KEY_ATHLETE);
-    if (stored) {
-      try {
-        return JSON.parse(stored);
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  });
+  const [athlete, setAthleteState] = useState<AthleteInfo | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [authorizeUrl] = useState<string | null>(null);
@@ -33,31 +23,27 @@ export function useIntervalsOAuth() {
   const syncFromStorage = useCallback(() => {
     apiClient
       .getState()
-      .then((state) => {
-        const icu = state.connections.icu;
+      .then((env) => {
+        if (!env.authenticated || !env.state) {
+          setConnected(false);
+          setAthleteState(null);
+          return;
+        }
+        const icu = env.state.connections.icu;
         setConnected(Boolean(icu.connected));
         if (icu.connected && icu.athleteId) {
-          const info: AthleteInfo = {
+          setAthleteState({
             id: icu.athleteId,
             name: icu.athleteName || 'Intervals 骑友',
-            ftp: state.profile.ftp,
-          };
-          setAthleteState(info);
-          localStorage.setItem(STORAGE_KEY_ATHLETE, JSON.stringify(info));
+            ftp: env.state.profile.ftp,
+          });
         } else {
-          // Fallback check for legacy localStorage token during smooth migration
-          const legacy = localStorage.getItem('intervals_icu_access_token');
-          if (!legacy) {
-            setAthleteState(null);
-            localStorage.removeItem(STORAGE_KEY_ATHLETE);
-          } else {
-            setConnected(true);
-          }
+          setAthleteState(null);
         }
       })
       .catch(() => {
-        const legacy = localStorage.getItem('intervals_icu_access_token');
-        setConnected(Boolean(legacy));
+        setConnected(false);
+        setAthleteState(null);
       });
   }, []);
 
@@ -74,8 +60,6 @@ export function useIntervalsOAuth() {
     } catch {
       // ignore offline error
     }
-    localStorage.removeItem('intervals_icu_access_token');
-    localStorage.removeItem(STORAGE_KEY_ATHLETE);
     setConnected(false);
     setAthleteState(null);
   }, []);
@@ -84,7 +68,7 @@ export function useIntervalsOAuth() {
     const clientId = (import.meta as any).env?.VITE_INTERVALS_ICU_CLIENT_ID;
     const redirectUri = `${window.location.origin}/oauth/callback`;
     if (!clientId) {
-      setError('请先在 .env 中配置 VITE_INTERVALS_ICU_CLIENT_ID 与服务端 SECRET');
+      setError('请先在 .env 中配置 VITE_INTERVALS_ICU_CLIENT_ID 与服务端 SECRET（或使用 API Key 连接）');
       return;
     }
     const state = crypto.randomUUID();
@@ -113,21 +97,20 @@ export function useIntervalsOAuth() {
     try {
       const resp = await fetch('/api/icu/oauth/token', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || `Token 交换失败 (${resp.status})`);
 
-      const info: AthleteInfo = {
+      sessionStorage.removeItem(OAUTH_STATE_KEY);
+      localStorage.removeItem(OAUTH_STATE_KEY);
+      setAthleteState({
         id: String(data.athleteId || '0'),
         name: data.athleteName || 'Intervals 骑友',
         ftp: data.ftp,
-      };
-      localStorage.setItem(STORAGE_KEY_ATHLETE, JSON.stringify(info));
-      sessionStorage.removeItem(OAUTH_STATE_KEY);
-      localStorage.removeItem(OAUTH_STATE_KEY);
-      setAthleteState(info);
+      });
       setConnected(true);
       setConnecting(false);
       return true;

@@ -1,18 +1,18 @@
 import { useState, useMemo, useEffect, useCallback, lazy, Suspense } from 'react';
 import type { AppRoute, AthleteProfile, TrainingPlan, Workout } from './types';
-import { useFTP } from './hooks/useFTP';
 import { useFilters } from './hooks/useFilters';
 import { useIntervalsOAuth } from './hooks/useIntervalsOAuth';
 import { useFavorites } from './hooks/useFavorites';
 import { useCustomWorkouts } from './hooks/useCustomWorkouts';
 import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
-import { apiClient, type ClientAppState, type ServerHealth } from './services/apiClient';
+import { apiClient, type AuthUserInfo, type ClientAppState, type ServerHealth } from './services/apiClient';
 import { WorkoutCard } from './components/WorkoutCard';
 import { WorkoutModal } from './components/WorkoutModal';
 import { FilterBar } from './components/FilterBar';
 import { OAuthCallback } from './components/OAuthCallback';
 import { DashboardView } from './components/DashboardView';
 import { ProUpgradeDialog } from './components/ProUpgradeDialog';
+import { AuthModal } from './components/AuthModal';
 
 const CustomWorkoutForm = lazy(() =>
   import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }))
@@ -51,24 +51,66 @@ const NAV_ITEMS: Array<{ route: AppRoute; label: string }> = [
   { route: 'connections', label: '连接中心' },
 ];
 
+function AuthGateCard({
+  title,
+  description,
+  onLogin,
+  onBrowseLibrary,
+}: {
+  title: string;
+  description: string;
+  onLogin: () => void;
+  onBrowseLibrary: () => void;
+}) {
+  return (
+    <div className="max-w-xl mx-auto my-10 bg-white border border-[#E5E4DF] rounded-2xl p-8 text-center space-y-4">
+      <div className="text-[11px] font-medium tracking-wider uppercase text-[#D94E1F]">需要登录账号</div>
+      <h2 className="font-editorial text-2xl font-bold text-[#111214]">{title}</h2>
+      <p className="text-xs text-[#5E626B] leading-relaxed max-w-md mx-auto">{description}</p>
+      <div className="flex items-center justify-center gap-3 pt-2 flex-wrap">
+        <button
+          type="button"
+          onClick={onLogin}
+          className="px-5 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+        >
+          登录 / 注册
+        </button>
+        <button
+          type="button"
+          onClick={onBrowseLibrary}
+          className="px-4 py-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors"
+        >
+          先浏览免费课表库
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function App() {
-  const { ftp, setFtp } = useFTP();
   const oauth = useIntervalsOAuth();
   const { toggleFavorite, isFavorite, applyFavorites } = useFavorites();
   const { customWorkouts, addCustomWorkout, deleteCustomWorkout } = useCustomWorkouts();
 
   const [route, setRoute] = useState<AppRoute>(() => pathToRoute(window.location.pathname));
-  const [ftpInput, setFtpInput] = useState(String(ftp));
-  const [weightInput, setWeightInput] = useState('54');
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthUserInfo | null>(null);
+  const [appState, setAppState] = useState<ClientAppState | null>(null);
+
+  // Only populated & rendered when authenticated; guests see neutral 200W inside public workout cards
+  const [ftpInput, setFtpInput] = useState('');
+  const [weightInput, setWeightInput] = useState('');
+
   const [selectedWorkout, setSelectedWorkout] = useState<Workout | null>(null);
   const [search, setSearch] = useState('');
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [copiedWorkout, setCopiedWorkout] = useState<Workout | null>(null);
   const [showProDialog, setShowProDialog] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
 
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
-  const [appState, setAppState] = useState<ClientAppState | null>(null);
   const [health, setHealth] = useState<ServerHealth | null>(null);
   const [syncingReal, setSyncingReal] = useState(false);
 
@@ -78,6 +120,7 @@ function App() {
 
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next);
+    setShowUserMenu(false);
     const targetPath = ROUTE_TO_PATH[next];
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
@@ -91,19 +134,33 @@ function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  const applyAuthenticatedState = useCallback((user: AuthUserInfo | null, state: ClientAppState | null) => {
+    setAuthUser(user);
+    setAppState(state);
+    if (state?.profile) {
+      setFtpInput(String(state.profile.ftp));
+      setWeightInput(String(state.profile.weightKg));
+    } else {
+      setFtpInput('');
+      setWeightInput('');
+    }
+  }, []);
+
   const refreshBackendState = useCallback(() => {
-    apiClient
+    return apiClient
       .getState()
-      .then((s) => {
-        setAppState(s);
-        setWeightInput(String(s.profile.weightKg));
-        if (s.profile.ftp) {
-          setFtp(s.profile.ftp);
-          setFtpInput(String(s.profile.ftp));
+      .then((env) => {
+        if (env.authenticated && env.state) {
+          applyAuthenticatedState(env.user, env.state);
+        } else {
+          applyAuthenticatedState(null, null);
         }
       })
-      .catch(() => {});
-  }, [setFtp]);
+      .catch(() => {
+        applyAuthenticatedState(null, null);
+      })
+      .finally(() => setAuthLoading(false));
+  }, [applyAuthenticatedState]);
 
   useEffect(() => {
     if (isOAuthCallback) return;
@@ -113,9 +170,7 @@ function App() {
 
     loadWorkoutCatalogIndex()
       .then((list) => setCatalogWorkouts(list))
-      .catch(() => {
-        setCatalogWorkouts([]);
-      })
+      .catch(() => setCatalogWorkouts([]))
       .finally(() => setCatalogLoading(false));
   }, [isOAuthCallback]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -155,14 +210,14 @@ function App() {
     TAG_DISPLAY_LABELS,
   } = useFilters(searchedWorkouts);
 
-  useEffect(() => {
-    setFtpInput(String(ftp));
-  }, [ftp]);
+  const isAuthenticated = Boolean(authUser && appState);
+  const profile = appState?.profile || null;
+  const activeFtp = profile?.ftp || 200;
 
   const handleFtpSubmit = () => {
+    if (!isAuthenticated) return;
     const val = parseInt(ftpInput, 10);
     if (!isNaN(val) && val >= 50 && val <= 600) {
-      setFtp(val);
       apiClient
         .updateProfile({ ftp: val })
         .then((r) => setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev)))
@@ -171,6 +226,7 @@ function App() {
   };
 
   const handleWeightSubmit = () => {
+    if (!isAuthenticated) return;
     const val = parseFloat(weightInput);
     if (!isNaN(val) && val >= 35 && val <= 150) {
       apiClient
@@ -178,6 +234,17 @@ function App() {
         .then((r) => setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev)))
         .catch(() => {});
     }
+  };
+
+  const handleLogout = async () => {
+    setShowUserMenu(false);
+    try {
+      await apiClient.logout();
+    } catch {
+      // ignore
+    }
+    applyAuthenticatedState(null, null);
+    oauth.syncFromStorage();
   };
 
   const handleJumpToWorkoutsByTags = useCallback(
@@ -201,26 +268,13 @@ function App() {
 
   const handleProfileUpdated = useCallback((p: AthleteProfile) => {
     setAppState((prev) => (prev ? { ...prev, profile: p } : prev));
+    setFtpInput(String(p.ftp));
+    setWeightInput(String(p.weightKg));
   }, []);
 
   const handlePlanUpdated = useCallback((plan: TrainingPlan) => {
     setAppState((prev) => (prev ? { ...prev, activePlan: plan } : prev));
   }, []);
-
-  if (isOAuthCallback) {
-    return <OAuthCallback />;
-  }
-
-  const profile: AthleteProfile = appState?.profile || {
-    id: 'guest',
-    nickname: '骑行者',
-    gender: 'F',
-    ageGroup: '30-39',
-    weightKg: parseFloat(weightInput) || 54,
-    province: '浙江',
-    ftp,
-    membership: 'free',
-  };
 
   const featuredWorkout = useMemo(() => {
     return (
@@ -234,23 +288,31 @@ function App() {
   }, [catalogWorkouts]);
 
   const handleQuickSyncLocalDev = useCallback(async () => {
+    if (!isAuthenticated) {
+      setShowAuthModal(true);
+      return;
+    }
     setSyncingReal(true);
     try {
       await apiClient.syncLocalDevCredentials();
-      refreshBackendState();
+      await refreshBackendState();
+      oauth.syncFromStorage();
     } finally {
       setSyncingReal(false);
     }
-  }, [refreshBackendState]);
+  }, [isAuthenticated, refreshBackendState, oauth]);
 
-  const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
+  if (isOAuthCallback) {
+    return <OAuthCallback />;
+  }
+
+  const isPro = Boolean(profile && (profile.membership === 'pro' || profile.membership === 'pro_race'));
 
   return (
     <div className="min-h-screen bg-[#F6F6F3] text-[#111214]">
       {/* Swiss Editorial Light Sticky Top Bar */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E5E4DF]">
         <div className="max-w-7xl mx-auto px-5 h-14 flex items-center justify-between gap-4">
-          {/* Left Wordmark */}
           <button
             type="button"
             onClick={() => navigate('dashboard')}
@@ -259,7 +321,6 @@ function App() {
             CyclingHub
           </button>
 
-          {/* Center Clean Text Tabs with thin terracotta underline */}
           <nav className="flex items-center gap-1 sm:gap-6 h-full overflow-x-auto" aria-label="主导航">
             {NAV_ITEMS.map((item) => {
               const active = route === item.route;
@@ -281,44 +342,108 @@ function App() {
             })}
           </nav>
 
-          {/* Right: Crisp Tabular FTP/Weight + Minimal Black Pro Pill */}
-          <div className="flex items-center gap-3 shrink-0">
-            <div className="hidden sm:flex items-center text-xs text-[#5E626B] gap-1 num-tabular bg-[#FAF9F6] border border-[#E5E4DF] rounded-full px-3 py-1">
-              <input
-                type="number"
-                value={ftpInput}
-                onChange={(e) => setFtpInput(e.target.value)}
-                onBlur={handleFtpSubmit}
-                onKeyDown={(e) => e.key === 'Enter' && handleFtpSubmit()}
-                aria-label="FTP 瓦数"
-                className="w-9 bg-transparent text-[#111214] font-semibold text-right focus:outline-none"
-              />
-              <span>W</span>
-              <span className="text-[#D0CEC7] mx-1">·</span>
-              <input
-                type="number"
-                step="0.5"
-                value={weightInput}
-                onChange={(e) => setWeightInput(e.target.value)}
-                onBlur={handleWeightSubmit}
-                onKeyDown={(e) => e.key === 'Enter' && handleWeightSubmit()}
-                aria-label="体重公斤"
-                className="w-8 bg-transparent text-[#111214] font-semibold text-right focus:outline-none"
-              />
-              <span>kg</span>
-            </div>
+          {/* Right: Strictly Guest Login CTA OR Logged-in User Profile Pill + Account Menu */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            {isAuthenticated && profile ? (
+              <>
+                <div className="hidden sm:flex items-center text-xs text-[#5E626B] gap-1 num-tabular bg-[#FAF9F6] border border-[#E5E4DF] rounded-full px-3 py-1">
+                  <input
+                    type="number"
+                    value={ftpInput}
+                    onChange={(e) => setFtpInput(e.target.value)}
+                    onBlur={handleFtpSubmit}
+                    onKeyDown={(e) => e.key === 'Enter' && handleFtpSubmit()}
+                    aria-label="FTP 瓦数"
+                    className="w-9 bg-transparent text-[#111214] font-semibold text-right focus:outline-none"
+                  />
+                  <span>W</span>
+                  <span className="text-[#D0CEC7] mx-1">·</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={weightInput}
+                    onChange={(e) => setWeightInput(e.target.value)}
+                    onBlur={handleWeightSubmit}
+                    onKeyDown={(e) => e.key === 'Enter' && handleWeightSubmit()}
+                    aria-label="体重公斤"
+                    className="w-8 bg-transparent text-[#111214] font-semibold text-right focus:outline-none"
+                  />
+                  <span>kg</span>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => setShowProDialog(true)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors ${
-                isPro
-                  ? 'bg-[#F6F6F3] text-[#111214] border border-[#D0CEC7] hover:bg-[#ECEAE3]'
-                  : 'bg-[#111214] hover:bg-[#2A2C30] text-white'
-              }`}
-            >
-              {isPro ? 'Pro ✓' : 'Pro'}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setShowProDialog(true)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                    isPro
+                      ? 'bg-[#F6F6F3] text-[#111214] border border-[#D0CEC7] hover:bg-[#ECEAE3]'
+                      : 'bg-[#D94E1F] hover:bg-[#BF4117] text-white'
+                  }`}
+                >
+                  {isPro ? 'Pro ✓' : 'Pro'}
+                </button>
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowUserMenu((v) => !v)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs font-medium text-[#111214]"
+                  >
+                    <span className="w-4 h-4 rounded-full bg-[#111214] text-white text-[10px] flex items-center justify-center">
+                      {(profile.nickname || '骑').slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="max-w-[76px] truncate">{profile.nickname}</span>
+                  </button>
+
+                  {showUserMenu && (
+                    <div className="absolute right-0 mt-2 w-52 rounded-xl bg-white border border-[#E5E4DF] shadow-lg p-1.5 z-50 text-xs">
+                      <div className="px-3 py-2 border-b border-[#F1F0EB]">
+                        <div className="font-semibold text-[#111214] truncate">{profile.nickname}</div>
+                        <div className="text-[11px] text-[#8C9099] num-tabular mt-0.5">
+                          {authUser?.accountMasked}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowUserMenu(false);
+                          navigate('connections');
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#FAF9F6] text-[#111214]"
+                      >
+                        数据源与同步设置
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowUserMenu(false);
+                          setShowProDialog(true);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#FAF9F6] text-[#111214]"
+                      >
+                        {isPro ? '会员与订单管理' : '升级 Pro 会员'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleLogout}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#FEF2F0] text-[#B42318]"
+                      >
+                        退出登录
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={authLoading}
+                onClick={() => setShowAuthModal(true)}
+                className="px-4 py-1.5 rounded-full bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors disabled:opacity-50"
+              >
+                {authLoading ? '…' : '登录 / 注册'}
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -327,13 +452,15 @@ function App() {
       <main className="max-w-7xl mx-auto px-5 py-7">
         {route === 'dashboard' && (
           <DashboardView
+            authenticated={isAuthenticated}
+            authLoading={authLoading}
             profile={profile}
             activities={appState?.activities || []}
-            isDemoData={Boolean(appState?.isDemoData)}
             localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
             icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
             stravaConnected={Boolean(appState?.connections.strava.connected)}
             onNavigate={navigate}
+            onOpenAuth={() => setShowAuthModal(true)}
             onOpenPro={() => setShowProDialog(true)}
             onSelectWorkout={setSelectedWorkout}
             featuredWorkout={featuredWorkout}
@@ -345,8 +472,8 @@ function App() {
 
         {route === 'library' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex-1 min-w-[240px] max-w-md">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex-1 max-w-lg">
                 <input
                   type="text"
                   placeholder="搜索 1,390+ 课表名称、阈值、甜区、VO2max…"
@@ -398,7 +525,7 @@ function App() {
                   <div key={w.id} className={idx >= 12 ? 'workout-card-deferred' : undefined}>
                     <WorkoutCard
                       workout={w}
-                      ftp={ftp}
+                      ftp={activeFtp}
                       onSelect={setSelectedWorkout}
                       isFavorite={isFavorite(w.id)}
                       onToggleFavorite={toggleFavorite}
@@ -413,48 +540,72 @@ function App() {
         )}
 
         <Suspense fallback={<div className="py-16 text-center text-sm text-[#8C9099]">正在加载模块…</div>}>
-          {route === 'radar' && (
-            <HexagonRadarView
-              profile={profile}
-              onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
-              onOpenPro={() => setShowProDialog(true)}
-            />
-          )}
+          {route === 'radar' &&
+            (isAuthenticated && profile ? (
+              <HexagonRadarView
+                profile={profile}
+                onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
+                onOpenPro={() => setShowProDialog(true)}
+              />
+            ) : (
+              <AuthGateCard
+                title="六边形能力图与全国对比"
+                description="登录后连接 Intervals.icu / Strava 或上传 .FIT 骑行记录，系统将基于连续时间窗功率曲线生成你的专属 6 维雷达与全国同组百分位。"
+                onLogin={() => setShowAuthModal(true)}
+                onBrowseLibrary={() => navigate('library')}
+              />
+            ))}
 
-          {route === 'plan' && (
-            <RacePlanView
-              profile={profile}
-              activePlan={appState?.activePlan || null}
-              icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
-              onPlanUpdated={handlePlanUpdated}
-              onEditWorkoutInCustomForm={handleCopyAndEdit}
-              onOpenPro={() => setShowProDialog(true)}
-              onGoConnect={() => navigate('connections')}
-            />
-          )}
+          {route === 'plan' &&
+            (isAuthenticated && profile ? (
+              <RacePlanView
+                profile={profile}
+                activePlan={appState?.activePlan || null}
+                icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
+                onPlanUpdated={handlePlanUpdated}
+                onEditWorkoutInCustomForm={handleCopyAndEdit}
+                onOpenPro={() => setShowProDialog(true)}
+                onGoConnect={() => navigate('connections')}
+              />
+            ) : (
+              <AuthGateCard
+                title="AI 周期备赛计划"
+                description="登录后即可按你的目标赛事、FTP 与近期骑行负荷，自动生成多周结构化训练计划与每日营养目标，并一键同步到 Intervals.icu / 码表。"
+                onLogin={() => setShowAuthModal(true)}
+                onBrowseLibrary={() => navigate('library')}
+              />
+            ))}
 
-          {route === 'connections' && appState && (
-            <ConnectionsView
-              appState={appState}
-              localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
-              icuOauth={oauth}
-              onStateRefresh={refreshBackendState}
-              onOpenPro={() => setShowProDialog(true)}
-            />
-          )}
+          {route === 'connections' &&
+            (isAuthenticated && appState ? (
+              <ConnectionsView
+                appState={appState}
+                localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
+                icuOauth={oauth}
+                onStateRefresh={refreshBackendState}
+                onOpenPro={() => setShowProDialog(true)}
+              />
+            ) : (
+              <AuthGateCard
+                title="多平台连接中心"
+                description="登录后即可在你的独立加密账号空间内绑定 Intervals.icu、Strava，配置 Riduck 风格简介模板，或上传 Garmin 国行 / 迈金 / 高驰的 .FIT 原文件。"
+                onLogin={() => setShowAuthModal(true)}
+                onBrowseLibrary={() => navigate('library')}
+              />
+            ))}
         </Suspense>
       </main>
 
       {selectedWorkout && (
         <WorkoutModal
           workout={selectedWorkout}
-          ftp={ftp}
-          icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
+          ftp={activeFtp}
+          icuConnected={isAuthenticated && (oauth.connected || Boolean(appState?.connections.icu.connected))}
           onClose={() => setSelectedWorkout(null)}
           isFavorite={isFavorite(selectedWorkout.id)}
           onToggleFavorite={toggleFavorite}
           onCopyAndEdit={handleCopyAndEdit}
-          onGoConnect={() => navigate('connections')}
+          onGoConnect={() => (isAuthenticated ? navigate('connections') : setShowAuthModal(true))}
         />
       )}
 
@@ -479,12 +630,23 @@ function App() {
         </Suspense>
       )}
 
-      <ProUpgradeDialog
-        open={showProDialog}
-        profile={profile}
-        onClose={() => setShowProDialog(false)}
-        onProfileUpdated={handleProfileUpdated}
+      <AuthModal
+        open={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        onAuthenticated={(user, state) => {
+          applyAuthenticatedState(user, state);
+          oauth.syncFromStorage();
+        }}
       />
+
+      {isAuthenticated && profile && (
+        <ProUpgradeDialog
+          open={showProDialog}
+          profile={profile}
+          onClose={() => setShowProDialog(false)}
+          onProfileUpdated={handleProfileUpdated}
+        />
+      )}
     </div>
   );
 }
