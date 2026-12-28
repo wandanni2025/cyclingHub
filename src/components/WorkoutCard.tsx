@@ -12,15 +12,17 @@ interface WorkoutCardProps {
   onDeleteCustom?: (id: string) => void;
 }
 
-export const WorkoutCard = memo(function WorkoutCard({ workout, ftp: _ftp, onSelect, isFavorite, onToggleFavorite, isCustom, onDeleteCustom }: WorkoutCardProps) {
+export const WorkoutCard = memo(function WorkoutCard({
+  workout,
+  ftp: _ftp,
+  onSelect,
+  isFavorite,
+  onToggleFavorite,
+  isCustom,
+  onDeleteCustom,
+}: WorkoutCardProps) {
   const intensity = getIntensityLevel(workout.normalized_power_pct);
   const npPct = Math.round(workout.normalized_power_pct * 100);
-
-  const intensityStyles = {
-    easy: 'text-green-400',
-    medium: 'text-yellow-400',
-    hard: 'text-red-400',
-  };
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -30,15 +32,15 @@ export const WorkoutCard = memo(function WorkoutCard({ workout, ftp: _ftp, onSel
   return (
     <div
       onClick={() => onSelect(workout)}
-      className="bg-gray-800/80 border border-gray-700/50 rounded-xl p-4 cursor-pointer hover:border-gray-600 hover:bg-gray-800 transition-all group relative"
+      className="bg-white border border-[#E5E4DF] rounded-2xl p-4 cursor-pointer hover:border-[#BDBAB0] hover:shadow-[0_4px_20px_rgba(17,18,20,0.04)] transition-all group relative"
     >
       {/* Favorite button */}
       <button
         onClick={handleFavoriteClick}
-        className={`absolute top-3 right-3 z-10 w-8 h-8 flex items-center justify-center rounded-full transition-all ${
+        className={`absolute top-3 right-3 z-10 w-7 h-7 flex items-center justify-center rounded-full transition-colors ${
           isFavorite
-            ? 'text-yellow-400 hover:text-yellow-300'
-            : 'text-gray-600 hover:text-yellow-400'
+            ? 'text-[#D94E1F] bg-[#FAF9F6]'
+            : 'text-[#C2C0B8] hover:text-[#111214] bg-white/80'
         }`}
         title={isFavorite ? '取消收藏' : '收藏'}
       >
@@ -47,8 +49,8 @@ export const WorkoutCard = memo(function WorkoutCard({ workout, ftp: _ftp, onSel
           viewBox="0 0 24 24"
           fill={isFavorite ? 'currentColor' : 'none'}
           stroke="currentColor"
-          strokeWidth={2}
-          className="w-5 h-5"
+          strokeWidth={1.8}
+          className="w-4 h-4"
         >
           <path
             strokeLinecap="round"
@@ -57,39 +59,49 @@ export const WorkoutCard = memo(function WorkoutCard({ workout, ftp: _ftp, onSel
           />
         </svg>
       </button>
-      {/* Bar chart thumbnail */}
-      <div className="mb-3 h-[80px]">
+
+      {/* Colorful Z1-Z7 bar chart thumbnail (explicitly preserved per user request) */}
+      <div className="mb-3.5 h-[80px]">
         <WorkoutBarChart workout={workout} compact />
       </div>
 
       {/* Info */}
-      <h3 className="text-sm font-semibold text-white truncate group-hover:text-blue-400 transition-colors">
+      <h3 className="text-sm font-semibold text-[#111214] truncate group-hover:text-[#D94E1F] transition-colors tracking-tight">
         {workout.name}
       </h3>
 
-      <div className="flex items-center gap-3 mt-1.5 text-xs text-gray-400">
-        <span className="inline-flex items-center gap-1">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="w-3.5 h-3.5"><path fillRule="evenodd" d="M8 1a.75.75 0 01.75.75v6.5a.75.75 0 01-1.5 0v-6.5A.75.75 0 018 1zM8 11a1 1 0 100 2 1 1 0 000-2z" clipRule="evenodd" /><path fillRule="evenodd" d="M8 15A7 7 0 108 1a7 7 0 000 14zm0-1.5a5.5 5.5 0 100-11 5.5 5.5 0 000 11z" clipRule="evenodd" /></svg>
-          {formatDuration(workout.duration_seconds)}
-        </span>
-        <span className={intensityStyles[intensity]}>
-          {intensity === 'easy' ? <span className="inline-block w-2 h-2 rounded-full bg-green-500" /> : intensity === 'medium' ? <span className="inline-block w-2 h-2 rounded-full bg-yellow-500" /> : <span className="inline-block w-2 h-2 rounded-full bg-red-500" />} {npPct}% FTP
+      <div className="flex items-center justify-between mt-2 text-xs text-[#5E626B] num-tabular">
+        <span>{formatDuration(workout.duration_seconds)}</span>
+        <span className="inline-flex items-center gap-1.5 font-medium text-[#111214]">
+          <span
+            className={`inline-block w-1.5 h-1.5 rounded-full ${
+              intensity === 'easy'
+                ? 'bg-[#22C55E]'
+                : intensity === 'medium'
+                  ? 'bg-[#EAB308]'
+                  : 'bg-[#D94E1F]'
+            }`}
+          />
+          {npPct}% FTP
         </span>
       </div>
 
-      <div className="flex items-center gap-1.5 mt-2">
+      <div className="flex items-center gap-1.5 mt-2.5 pt-2.5 border-t border-[#F1F0EB]">
         {isCustom && (
-          <span className="px-1.5 py-0.5 bg-blue-600/30 text-blue-300 text-[10px] rounded border border-blue-500/30">
+          <span className="px-2 py-0.5 bg-[#111214] text-white text-[10px] rounded-md font-medium">
             自定义
           </span>
         )}
-        <span className="px-1.5 py-0.5 bg-gray-700/50 text-gray-400 text-[10px] rounded">
+        <span className="px-2 py-0.5 bg-[#F6F6F3] text-[#5E626B] text-[10px] rounded-md border border-[#ECEBE6]">
           {workout.category}
         </span>
         {isCustom && onDeleteCustom && (
           <button
-            onClick={(e) => { e.stopPropagation(); onDeleteCustom(workout.id); }}
-            className="ml-auto px-1.5 py-0.5 text-[10px] text-gray-500 hover:text-red-400 transition-colors"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteCustom(workout.id);
+            }}
+            className="ml-auto px-1.5 py-0.5 text-[11px] text-[#8C9099] hover:text-[#D94E1F] transition-colors"
             title="删除自定义课程"
           >
             删除

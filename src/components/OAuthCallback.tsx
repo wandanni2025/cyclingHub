@@ -65,44 +65,40 @@ export function OAuthCallback() {
 
   const providerLabel = isStrava ? 'Strava' : 'Intervals.icu';
 
-  if (status === 'success') {
-    return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center">
-        <div className="text-center space-y-2">
-          <div className="text-4xl">✅</div>
-          <h1 className="text-xl font-bold text-white">{providerLabel} 连接成功！</h1>
-          <p className="text-xs text-gray-400">Token 已安全加密存入服务端 TokenVault，即将返回连接中心...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (status === 'error') {
-    return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center p-4">
-        <div className="text-center max-w-md space-y-3">
-          <div className="text-4xl">❌</div>
-          <h1 className="text-xl font-bold text-white">{providerLabel} 连接失败</h1>
-          <p className="text-sm text-gray-400">{errorMsg || icuError || '授权过程中出现错误'}</p>
-          <button
-            type="button"
-            onClick={() => {
-              window.location.href = '/connections';
-            }}
-            className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-medium rounded-lg"
-          >
-            返回连接中心
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center">
-      <div className="text-center">
-        <span className="inline-block w-8 h-8 border-2 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin mb-4" />
-        <h1 className="text-lg font-bold text-white">正在安全连接 {providerLabel}...</h1>
+    <div className="min-h-screen bg-[#F6F6F3] text-[#111214] flex items-center justify-center p-4">
+      <div className="w-full max-w-sm rounded-2xl bg-white border border-[#E5E4DF] p-8 text-center space-y-3 shadow-sm">
+        {status === 'success' ? (
+          <>
+            <div className="w-10 h-10 mx-auto rounded-full bg-[#111214] text-white flex items-center justify-center text-base">
+              ✓
+            </div>
+            <h1 className="text-lg font-semibold text-[#111214]">{providerLabel} 连接成功</h1>
+            <p className="text-xs text-[#5E626B]">Token 已安全加密存入服务端 TokenVault，即将返回连接中心…</p>
+          </>
+        ) : status === 'error' ? (
+          <>
+            <div className="w-10 h-10 mx-auto rounded-full bg-[#FEF2F0] text-[#D94E1F] flex items-center justify-center text-base font-bold">
+              !
+            </div>
+            <h1 className="text-lg font-semibold text-[#111214]">{providerLabel} 连接失败</h1>
+            <p className="text-xs text-[#5E626B]">{errorMsg || icuError || '授权过程中出现错误'}</p>
+            <button
+              type="button"
+              onClick={() => {
+                window.location.href = '/connections';
+              }}
+              className="mt-2 px-4 py-2 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg"
+            >
+              返回连接中心
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="inline-block w-7 h-7 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+            <h1 className="text-base font-semibold text-[#111214]">正在安全连接 {providerLabel}…</h1>
+          </>
+        )}
       </div>
     </div>
   );

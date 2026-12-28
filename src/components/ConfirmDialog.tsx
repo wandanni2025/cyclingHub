@@ -13,10 +13,7 @@ interface ConfirmDialogProps {
 }
 
 /**
- * Native <dialog> modal following Modern Web Guidance:
- * - Uses showModal() for native top-layer, inert background, Esc dismiss & focus return.
- * - No redundant role="dialog" / aria-modal.
- * - Includes pointer outside fallback for Safari where closedby="any" is unsupported.
+ * Native <dialog> modal in Swiss Editorial Light styling.
  */
 export function ConfirmDialog({
   open,
@@ -24,7 +21,7 @@ export function ConfirmDialog({
   children,
   confirmLabel = '确认执行',
   cancelLabel = '取消',
-  confirmTone = 'emerald',
+  confirmTone = 'primary',
   busy = false,
   onConfirm,
   onCancel,
@@ -35,14 +32,10 @@ export function ConfirmDialog({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
+    if (open && !dialog.open) dialog.showModal();
+    else if (!open && dialog.open) dialog.close();
   }, [open]);
 
-  // Safari fallback for light-dismiss when closedBy is not natively supported
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
@@ -67,10 +60,8 @@ export function ConfirmDialog({
 
   const toneClass =
     confirmTone === 'amber'
-      ? 'bg-amber-500 hover:bg-amber-400 text-gray-950'
-      : confirmTone === 'primary'
-        ? 'bg-cyan-500 hover:bg-cyan-400 text-gray-950'
-        : 'bg-emerald-500 hover:bg-emerald-400 text-gray-950';
+      ? 'bg-[#D94E1F] hover:bg-[#BF4117] text-white'
+      : 'bg-[#111214] hover:bg-[#2A2C30] text-white';
 
   return (
     <dialog
@@ -84,28 +75,28 @@ export function ConfirmDialog({
       onClose={() => {
         if (open) onCancel();
       }}
-      className="m-auto w-[min(92vw,32rem)] rounded-2xl border border-gray-700 bg-gray-900 p-0 text-gray-100 shadow-2xl"
+      className="m-auto w-[min(92vw,31rem)] rounded-2xl border border-[#E5E4DF] bg-white p-0 text-[#111214] shadow-xl"
     >
-      <div className="px-6 pt-5 pb-4 border-b border-gray-800 flex items-center justify-between gap-4">
-        <h1 id={titleId} className="text-lg font-bold text-white">
+      <div className="px-6 pt-5 pb-4 border-b border-[#E5E4DF] flex items-center justify-between gap-4">
+        <h1 id={titleId} className="text-base font-semibold text-[#111214] tracking-tight">
           {title}
         </h1>
         <button
           type="button"
           onClick={onCancel}
           aria-label="关闭弹窗"
-          className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-white hover:bg-gray-800"
+          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8C9099] hover:text-[#111214] hover:bg-[#F6F6F3] transition-colors"
         >
           ✕
         </button>
       </div>
-      <div className="px-6 py-4 text-sm text-gray-300 space-y-3">{children}</div>
-      <div className="px-6 py-4 border-t border-gray-800 flex items-center justify-end gap-2">
+      <div className="px-6 py-5 text-sm text-[#5E626B] space-y-3 leading-relaxed">{children}</div>
+      <div className="px-6 py-4 border-t border-[#E5E4DF] bg-[#FAF9F6] flex items-center justify-end gap-2">
         <button
           type="button"
           autoFocus
           onClick={onCancel}
-          className="px-4 py-2 rounded-lg text-sm text-gray-300 hover:text-white hover:bg-gray-800 transition-colors"
+          className="px-4 py-2 rounded-lg text-sm text-[#5E626B] hover:text-[#111214] hover:bg-[#EFECE6] transition-colors"
         >
           {cancelLabel}
         </button>
@@ -113,7 +104,7 @@ export function ConfirmDialog({
           type="button"
           disabled={busy}
           onClick={onConfirm}
-          className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors disabled:opacity-50 ${toneClass}`}
+          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 ${toneClass}`}
         >
           {busy ? '处理中...' : confirmLabel}
         </button>

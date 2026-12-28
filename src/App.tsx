@@ -44,11 +44,11 @@ function pathToRoute(pathname: string): AppRoute {
   return 'dashboard';
 }
 
-const NAV_ITEMS: Array<{ route: AppRoute; label: string; badge?: string }> = [
+const NAV_ITEMS: Array<{ route: AppRoute; label: string }> = [
   { route: 'dashboard', label: '总览' },
   { route: 'library', label: '课表库' },
-  { route: 'radar', label: '能力雷达', badge: 'PRO' },
-  { route: 'plan', label: 'AI 备赛', badge: 'PRO' },
+  { route: 'radar', label: '能力雷达' },
+  { route: 'plan', label: 'AI 备赛' },
   { route: 'connections', label: '连接中心' },
 ];
 
@@ -67,11 +67,8 @@ function App() {
   const [copiedWorkout, setCopiedWorkout] = useState<Workout | null>(null);
   const [showProDialog, setShowProDialog] = useState(false);
 
-  // Lazy-loaded slim workout catalog (first-load JS reduced from 3.4MB to ~300KB!)
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>(shimenMountainWorkouts);
   const [catalogLoading, setCatalogLoading] = useState(true);
-
-  // BFF App State + Domestic StepFun LLM Health
   const [appState, setAppState] = useState<ClientAppState | null>(null);
   const [health, setHealth] = useState<ServerHealth | null>(null);
 
@@ -105,9 +102,7 @@ function App() {
           setFtpInput(String(s.profile.ftp));
         }
       })
-      .catch(() => {
-        // BFF offline fallback keeps free workout library fully functional
-      });
+      .catch(() => {});
   }, [setFtp]);
 
   useEffect(() => {
@@ -168,24 +163,25 @@ function App() {
     const val = parseInt(ftpInput, 10);
     if (!isNaN(val) && val >= 50 && val <= 600) {
       setFtp(val);
-      apiClient.updateProfile({ ftp: val }).then((r) => {
-        setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev));
-      }).catch(() => {});
+      apiClient
+        .updateProfile({ ftp: val })
+        .then((r) => setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev)))
+        .catch(() => {});
     }
   };
 
   const handleWeightSubmit = () => {
     const val = parseFloat(weightInput);
     if (!isNaN(val) && val >= 35 && val <= 150) {
-      apiClient.updateProfile({ weightKg: val }).then((r) => {
-        setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev));
-      }).catch(() => {});
+      apiClient
+        .updateProfile({ weightKg: val })
+        .then((r) => setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev)))
+        .catch(() => {});
     }
   };
 
   const handleJumpToWorkoutsByTags = useCallback(
     (tags: string[]) => {
-      // Clear currently active tags then activate target limiter tags
       for (const existing of Array.from(selectedTags)) {
         toggleTag(existing);
       }
@@ -228,111 +224,89 @@ function App() {
 
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
   const llmStatus = health?.llm.configured
-    ? `国产模型 ${health.llm.provider} · ${health.llm.model}`
-    : '规则引擎（配置 StepFun Key 启用大模型解读）';
+    ? `${health.llm.provider} · ${health.llm.model}`
+    : '规则教练引擎';
 
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100">
-      {/* Unified Sticky Top Bar */}
-      <header className="sticky top-0 z-40 bg-gray-950/92 backdrop-blur-md border-b border-gray-800">
-        <div className="max-w-7xl mx-auto px-4 py-3">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            {/* Brand + Nav */}
-            <div className="flex items-center gap-5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => navigate('dashboard')}
-                className="flex items-center gap-2 text-left shrink-0"
-              >
-                <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-400 to-emerald-500 text-gray-950 font-black text-sm flex items-center justify-center">
-                  CH
-                </span>
-                <div>
-                  <div className="text-sm font-extrabold text-white leading-tight">
-                    CyclingHub <span className="text-cyan-400">× AI Coach</span>
-                  </div>
-                  <div className="text-[10px] text-gray-500 leading-tight">国内骑友功率课表与 AI 私教</div>
-                </div>
-              </button>
+    <div className="min-h-screen bg-[#F6F6F3] text-[#111214]">
+      {/* Swiss Editorial Light Sticky Top Bar */}
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E5E4DF]">
+        <div className="max-w-7xl mx-auto px-5 h-14 flex items-center justify-between gap-4">
+          {/* Left Wordmark */}
+          <button
+            type="button"
+            onClick={() => navigate('dashboard')}
+            className="font-display text-lg font-bold tracking-tight text-[#111214] shrink-0"
+          >
+            CyclingHub
+          </button>
 
-              <nav className="flex items-center gap-1" aria-label="主导航">
-                {NAV_ITEMS.map((item) => {
-                  const active = route === item.route;
-                  return (
-                    <button
-                      key={item.route}
-                      type="button"
-                      onClick={() => navigate(item.route)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 ${
-                        active
-                          ? 'bg-gray-800 text-white border border-gray-700'
-                          : 'text-gray-400 hover:text-white hover:bg-gray-900'
-                      }`}
-                    >
-                      <span>{item.label}</span>
-                      {item.badge && (
-                        <span
-                          className={`px-1 py-0.2 rounded text-[9px] font-bold ${
-                            isPro
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-amber-500/20 text-amber-300'
-                          }`}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
+          {/* Center Clean Text Tabs with thin terracotta underline */}
+          <nav className="flex items-center gap-1 sm:gap-6 h-full overflow-x-auto" aria-label="主导航">
+            {NAV_ITEMS.map((item) => {
+              const active = route === item.route;
+              return (
+                <button
+                  key={item.route}
+                  type="button"
+                  onClick={() => navigate(item.route)}
+                  className={`relative h-full px-1.5 text-[13px] transition-colors shrink-0 flex items-center ${
+                    active ? 'text-[#111214] font-semibold' : 'text-[#5E626B] hover:text-[#111214]'
+                  }`}
+                >
+                  {item.label}
+                  {active && (
+                    <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#D94E1F] rounded-full" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Crisp Tabular FTP/Weight + Minimal Black Pro Pill */}
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="hidden sm:flex items-center text-xs text-[#5E626B] gap-1 num-tabular bg-[#FAF9F6] border border-[#E5E4DF] rounded-full px-3 py-1">
+              <input
+                type="number"
+                value={ftpInput}
+                onChange={(e) => setFtpInput(e.target.value)}
+                onBlur={handleFtpSubmit}
+                onKeyDown={(e) => e.key === 'Enter' && handleFtpSubmit()}
+                aria-label="FTP 瓦数"
+                className="w-9 bg-transparent text-[#111214] font-semibold text-right focus:outline-none"
+              />
+              <span>W</span>
+              <span className="text-[#D0CEC7] mx-1">·</span>
+              <input
+                type="number"
+                step="0.5"
+                value={weightInput}
+                onChange={(e) => setWeightInput(e.target.value)}
+                onBlur={handleWeightSubmit}
+                onKeyDown={(e) => e.key === 'Enter' && handleWeightSubmit()}
+                aria-label="体重公斤"
+                className="w-8 bg-transparent text-[#111214] font-semibold text-right focus:outline-none"
+              />
+              <span>kg</span>
             </div>
 
-            {/* Right Controls: FTP + Weight + Pro Badge */}
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <div className="flex items-center bg-gray-900 border border-gray-800 rounded-lg px-2 py-1 text-xs gap-1.5">
-                <span className="text-gray-500">FTP</span>
-                <input
-                  type="number"
-                  value={ftpInput}
-                  onChange={(e) => setFtpInput(e.target.value)}
-                  onBlur={handleFtpSubmit}
-                  onKeyDown={(e) => e.key === 'Enter' && handleFtpSubmit()}
-                  aria-label="FTP 瓦数"
-                  className="w-12 bg-transparent text-white text-right font-mono focus:outline-none"
-                />
-                <span className="text-gray-500">W</span>
-                <span className="text-gray-700">|</span>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={weightInput}
-                  onChange={(e) => setWeightInput(e.target.value)}
-                  onBlur={handleWeightSubmit}
-                  onKeyDown={(e) => e.key === 'Enter' && handleWeightSubmit()}
-                  aria-label="体重公斤"
-                  className="w-10 bg-transparent text-white text-right font-mono focus:outline-none"
-                />
-                <span className="text-gray-500">kg</span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowProDialog(true)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  isPro
-                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25'
-                    : 'bg-amber-500 hover:bg-amber-400 text-gray-950'
-                }`}
-              >
-                {isPro ? 'PRO 会员 ✓' : '升级 Pro'}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowProDialog(true)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                isPro
+                  ? 'bg-[#F6F6F3] text-[#111214] border border-[#D0CEC7] hover:bg-[#ECEAE3]'
+                  : 'bg-[#111214] hover:bg-[#2A2C30] text-white'
+              }`}
+            >
+              {isPro ? 'Pro ✓' : 'Pro'}
+            </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="max-w-7xl mx-auto px-4 py-5">
+      {/* Main Canvas */}
+      <main className="max-w-7xl mx-auto px-5 py-7">
         {route === 'dashboard' && (
           <DashboardView
             profile={profile}
@@ -343,6 +317,7 @@ function App() {
             llmStatus={llmStatus}
             onNavigate={navigate}
             onOpenPro={() => setShowProDialog(true)}
+            onSelectWorkout={setSelectedWorkout}
           />
         )}
 
@@ -352,10 +327,10 @@ function App() {
               <div className="flex-1 min-w-[240px] max-w-md">
                 <input
                   type="text"
-                  placeholder="搜索 1,396+ 训练名称、石门山、阈值、VO2max..."
+                  placeholder="搜索 1,396+ 课表名称、石门山、阈值、VO2max…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  className="w-full px-4 py-2 bg-gray-900 border border-gray-700 rounded-xl text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500"
+                  className="w-full px-4 py-2 bg-white border border-[#E5E4DF] rounded-xl text-sm text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214]"
                 />
               </div>
               <button
@@ -364,9 +339,9 @@ function App() {
                   setShowCustomForm(true);
                   setCopiedWorkout(null);
                 }}
-                className="px-3.5 py-2 bg-cyan-500 hover:bg-cyan-400 text-gray-950 text-xs font-bold rounded-xl transition-colors"
+                className="px-4 py-2 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-xl transition-colors"
               >
-                + 自定义拖拽课程
+                + 自定义课程
               </button>
             </div>
 
@@ -392,14 +367,11 @@ function App() {
             />
 
             {catalogLoading && workouts.length <= 4 ? (
-              <div className="text-center py-16 text-gray-400 text-sm">正在极速加载课表索引...</div>
+              <div className="text-center py-16 text-[#8C9099] text-sm">正在加载课表索引…</div>
             ) : filtered.length === 0 ? (
-              <div className="text-center py-20 text-gray-500">
-                <p className="text-3xl mb-2">🔍</p>
-                <p>没有匹配的训练课程，请调整筛选条件</p>
-              </div>
+              <div className="text-center py-20 text-[#8C9099] text-sm">没有匹配的训练课程，请调整筛选条件</div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
                 {filtered.map((w, idx) => (
                   <div key={w.id} className={idx >= 12 ? 'workout-card-deferred' : undefined}>
                     <WorkoutCard
@@ -418,7 +390,7 @@ function App() {
           </div>
         )}
 
-        <Suspense fallback={<div className="py-16 text-center text-sm text-gray-400">正在加载模块...</div>}>
+        <Suspense fallback={<div className="py-16 text-center text-sm text-[#8C9099]">正在加载模块…</div>}>
           {route === 'radar' && (
             <HexagonRadarView
               profile={profile}
@@ -450,7 +422,6 @@ function App() {
         </Suspense>
       </main>
 
-      {/* Workout Detail Modal */}
       {selectedWorkout && (
         <WorkoutModal
           workout={selectedWorkout}
@@ -464,7 +435,6 @@ function App() {
         />
       )}
 
-      {/* Custom Workout Editor (preserves repeat groups for native ICU workout_doc) */}
       {showCustomForm && (
         <Suspense fallback={null}>
           <CustomWorkoutForm
@@ -486,7 +456,6 @@ function App() {
         </Suspense>
       )}
 
-      {/* Pro Upgrade & Domestic Payment Modal */}
       <ProUpgradeDialog
         open={showProDialog}
         profile={profile}

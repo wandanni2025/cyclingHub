@@ -77,7 +77,7 @@ export const WorkoutBarChart = memo(function WorkoutBarChart({ workout, compact 
   const totalDuration = expandedBlocks.reduce((sum, b) => sum + b.duration, 0);
 
   if (totalDuration <= 0 || expandedBlocks.length === 0) {
-    return <div className="h-full bg-gray-800 rounded" />;
+    return <div className="h-full bg-[#F2F1EC] rounded-lg" />;
   }
 
   // Find the max power across all blocks for relative height scaling
@@ -95,7 +95,7 @@ export const WorkoutBarChart = memo(function WorkoutBarChart({ workout, compact 
   return (
     <>
       <div
-        className={`flex w-full items-end rounded overflow-hidden bg-gray-800/50`}
+        className={`flex w-full items-end rounded-lg overflow-hidden bg-[#F2F1EC]`}
         style={{ height: `${containerHeight}px` }}
         title={compact ? `${workout.name} - ${formatMin(totalDuration)}` : undefined}
       >
@@ -170,8 +170,8 @@ export const WorkoutBarChart = memo(function WorkoutBarChart({ workout, compact 
 
             {/* Original CSS tooltip for compact mode only */}
             {compact && (
-              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 px-2 py-1 bg-gray-900 text-white text-xs rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 border border-gray-600">
-                <div>{isFreeRide ? '🆓 FreeRide · ' : ''}{blockMin} · {powerLabel}</div>
+              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 px-2.5 py-1 bg-[#111214] text-white text-xs rounded-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 shadow-md">
+                <div>{isFreeRide ? 'FreeRide · ' : ''}{blockMin} · {powerLabel}</div>
                 {isRamp && (
                   <div>
                     {Math.round(powerLow * 100)}% → {Math.round(powerHigh * 100)}%
@@ -188,17 +188,17 @@ export const WorkoutBarChart = memo(function WorkoutBarChart({ workout, compact 
       {/* Floating tooltip that follows the mouse cursor */}
       {!compact && tooltip && (
         <div
-          className="fixed pointer-events-none z-[9999] px-2 py-1 bg-gray-900 text-white text-xs rounded shadow-lg border border-gray-600 whitespace-nowrap"
+          className="fixed pointer-events-none z-[9999] px-2.5 py-1.5 bg-[#111214] text-white text-xs rounded-md shadow-lg whitespace-nowrap"
           style={{
             left: `${Math.min(tooltip.x + 12, window.innerWidth - 160)}px`,
             top: `${Math.max(tooltip.y - 48, 4)}px`,
           }}
         >
-          <div className="font-medium">
+          <div className="font-medium num-tabular">
             {Math.round(tooltip.power * 100)}% FTP
             {ftp && ` · ${Math.round(tooltip.power * ftp)}W`}
           </div>
-          <div className="text-gray-400">{tooltip.blockMin}</div>
+          <div className="text-gray-300">{tooltip.blockMin}</div>
         </div>
       )}
     </>
@@ -220,8 +220,8 @@ export function ZoneDistribution({ workout }: { workout: Workout; ftp?: number }
 
   return (
     <div className="space-y-2">
-      <h4 className="text-sm font-semibold text-gray-300">Zone 分布</h4>
-      <div className="space-y-1">
+      <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5E626B]">Zone 分布</h4>
+      <div className="space-y-1.5">
         {(Object.entries(dist) as [Zone, number][])
           .filter(([, v]) => v > 0)
           .sort(([, a], [, b]) => b - a)
@@ -229,15 +229,15 @@ export function ZoneDistribution({ workout }: { workout: Workout; ftp?: number }
             const pct = total > 0 ? (seconds / total) * 100 : 0;
             const label = zone === 'Z1' ? 'Z1 恢复' : zone === 'Z2' ? 'Z2 耐力' : zone === 'Z3' ? 'Z3 节奏' : zone === 'Z4' ? 'Z4 阈值' : zone === 'Z5' ? 'Z5 VO2max' : zone === 'Z6' ? 'Z6 无氧' : 'Z7 神经肌肉';
             return (
-              <div key={zone} className="flex items-center gap-2 text-xs">
-                <div className="w-16 text-gray-400">{label}</div>
-                <div className="flex-1 h-3 bg-gray-700 rounded overflow-hidden">
+              <div key={zone} className="flex items-center gap-2.5 text-xs">
+                <div className="w-16 text-[#5E626B] font-medium">{label}</div>
+                <div className="flex-1 h-2.5 bg-[#F1F0EB] rounded-full overflow-hidden">
                   <div
-                    className="h-full rounded"
+                    className="h-full rounded-full"
                     style={{ width: `${pct}%`, backgroundColor: ZONE_COLORS[zone] }}
                   />
                 </div>
-                <div className="w-16 text-right text-gray-400">
+                <div className="w-20 text-right text-[#5E626B] num-tabular">
                   {formatMin(seconds)} ({pct.toFixed(0)}%)
                 </div>
               </div>

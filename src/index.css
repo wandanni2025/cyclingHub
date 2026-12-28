@@ -1,10 +1,43 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+  --bg-canvas: #F6F6F3;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F1F0EB;
+  --border-hairline: #E5E4DF;
+  --border-strong: #D0CEC7;
+  --ink: #111214;
+  --ink-secondary: #5E626B;
+  --ink-muted: #8C9099;
+  --accent: #D94E1F;
+  --accent-hover: #BF4117;
+  --accent-soft: rgba(217, 78, 31, 0.08);
+  --font-sans: 'Inter', 'PingFang SC', 'HarmonyOS Sans SC', 'Hiragino Sans GB', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: 'Space Grotesk', 'DIN Alternate', 'Inter', 'PingFang SC', -apple-system, sans-serif;
 }
 
-/* Custom scrollbar for dark theme */
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
+}
+
+.num-tabular {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+
+/* Editorial quiet scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -13,16 +46,14 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #374151;
-  border-radius: 3px;
+  background: #D5D3CC;
+  border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #4B5563;
+  background: #B4B1A8;
 }
-
-/* Smooth transitions */
 * {
-  scrollbar-color: #374151 transparent;
+  scrollbar-color: #D5D3CC transparent;
 }
 
 /* Number input no spinner */
@@ -42,12 +73,12 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(0, 0, 0, 0.72);
+  background: rgba(17, 18, 20, 0.42);
   backdrop-filter: blur(4px);
 }
 
 /* Defer off-screen rendering for workout cards below the initial fold */
 .workout-card-deferred {
   content-visibility: auto;
-  contain-intrinsic-size: auto none auto 208px;
+  contain-intrinsic-size: auto none auto 212px;
 }

@@ -276,17 +276,17 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={onCancel}>
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
+      <div className="absolute inset-0 bg-[#111214]/40 backdrop-blur-[3px]" />
       <div
-        className="relative w-full max-w-3xl max-h-[90vh] bg-gray-900 border border-gray-700 rounded-xl shadow-2xl overflow-hidden flex flex-col"
+        className="relative w-full max-w-3xl max-h-[90vh] bg-white border border-[#E5E4DF] rounded-2xl shadow-2xl overflow-hidden flex flex-col text-[#111214]"
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 pt-5 pb-4 border-b border-gray-800 flex items-center justify-between">
-          <h2 className="text-xl font-bold text-white">自定义课程</h2>
+        <div className="px-6 pt-5 pb-4 border-b border-[#E5E4DF] flex items-center justify-between">
+          <h2 className="text-lg font-bold text-[#111214] tracking-tight">自定义结构化课程</h2>
           <button
             onClick={onCancel}
-            className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg hover:bg-gray-700 text-gray-400 hover:text-white transition-colors"
+            className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[#F6F6F3] text-[#8C9099] hover:text-[#111214] transition-colors"
           >
             ✕
           </button>
@@ -297,23 +297,23 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
           {/* Name & Description */}
           <div className="space-y-3">
             <div>
-              <label className="block text-sm font-medium text-gray-300 mb-1">课程名称 *</label>
+              <label className="block text-xs font-medium text-[#5E626B] mb-1">课程名称 *</label>
               <input
                 type="text"
                 value={name}
                 onChange={e => setName(e.target.value)}
                 placeholder="例如：5组 VO2max 间歇"
-                className="w-full px-4 py-2 bg-gray-800/60 border border-gray-700 rounded-lg text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 transition-colors"
+                className="w-full px-3.5 py-2 bg-[#FAF9F6] border border-[#E5E4DF] rounded-xl text-sm text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214] transition-colors"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-300 mb-1">描述 / 目标</label>
+              <label className="block text-xs font-medium text-[#5E626B] mb-1">描述 / 目标</label>
               <textarea
                 value={description}
                 onChange={e => setDescription(e.target.value)}
                 placeholder="训练目标、注意事项..."
                 rows={2}
-                className="w-full px-4 py-2 bg-gray-800/60 border border-gray-700 rounded-lg text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 transition-colors resize-none"
+                className="w-full px-3.5 py-2 bg-[#FAF9F6] border border-[#E5E4DF] rounded-xl text-sm text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214] transition-colors resize-none"
               />
             </div>
           </div>
@@ -321,25 +321,19 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
           {/* Blocks Input */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <h4 className="text-sm font-semibold text-gray-300">训练段 (Blocks)</h4>
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5E626B]">训练段 (Blocks)</h4>
               <div className="flex items-center gap-2">
                 <button
                   onClick={addBlock}
-                  className="px-3 py-1 text-xs bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors flex items-center gap-1"
+                  className="px-3 py-1.5 text-xs bg-[#111214] hover:bg-[#2A2C30] text-white rounded-lg transition-colors flex items-center gap-1"
                 >
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
-                    <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
-                  </svg>
-                  添加段
+                  + 添加段
                 </button>
                 {blocks.length >= 2 && !groupingState.active && (
                   <button
                     onClick={() => setGroupingState({ active: true, selectedIndices: [] })}
-                    className="px-3 py-1 text-xs bg-purple-600 hover:bg-purple-500 text-white rounded-lg transition-colors flex items-center gap-1"
+                    className="px-3 py-1.5 text-xs bg-white hover:bg-[#F6F6F3] border border-[#E5E4DF] text-[#111214] rounded-lg transition-colors"
                   >
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
-                      <path fillRule="evenodd" d="M4 2a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2V4a2 2 0 00-2-2H4zm3 3a1 1 0 000 2h6a1 1 0 100-2H7zm0 4a1 1 0 100 2h6a1 1 0 100-2H7z" clipRule="evenodd" />
-                    </svg>
                     组合重复
                   </button>
                 )}
@@ -354,13 +348,13 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
                         setGroupingState({ active: false, selectedIndices: [] });
                       }}
                       disabled={groupingState.selectedIndices.length < 2}
-                      className="px-3 py-1 text-xs bg-purple-600 hover:bg-purple-500 disabled:bg-gray-600 disabled:cursor-not-allowed text-white rounded-lg transition-colors flex items-center gap-1"
+                      className="px-3 py-1.5 text-xs bg-[#D94E1F] hover:bg-[#BF4117] disabled:bg-[#E5E4DF] disabled:text-[#8C9099] text-white rounded-lg transition-colors"
                     >
                       确认组合 ({groupingState.selectedIndices.length})
                     </button>
                     <button
                       onClick={() => setGroupingState({ active: false, selectedIndices: [] })}
-                      className="px-3 py-1 text-xs bg-gray-700 hover:bg-gray-600 text-gray-300 rounded-lg transition-colors"
+                      className="px-3 py-1.5 text-xs bg-[#F6F6F3] hover:bg-[#EAE8E1] text-[#5E626B] rounded-lg transition-colors"
                     >
                       取消
                     </button>
@@ -401,10 +395,10 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
           {/* Preview */}
           {blocks.length > 0 && totalDuration > 0 && (
             <div>
-              <h4 className="text-sm font-semibold text-gray-300 mb-2">训练预览</h4>
-              <div className="bg-gray-800/50 rounded-lg p-3 space-y-3">
-                <div className="flex items-center gap-4 text-sm text-gray-400">
-                  <span>{formatDuration(totalDuration)}</span>
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5E626B] mb-2">彩色功率图预览</h4>
+              <div className="bg-[#FAF9F6] border border-[#E5E4DF] rounded-xl p-3.5 space-y-3">
+                <div className="flex items-center gap-4 text-xs text-[#5E626B] num-tabular">
+                  <span className="font-semibold text-[#111214]">{formatDuration(totalDuration)}</span>
                   <span>{Math.round(normalizedPowerPct * 100)}% FTP</span>
                   <span>{expandBlocks(workoutBlocks).length} 段 (展开后)</span>
                 </div>
@@ -415,21 +409,21 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-800 flex items-center justify-between">
-          <div className="text-xs text-gray-500">
-            保存后将自动加入收藏
+        <div className="px-6 py-4 border-t border-[#E5E4DF] bg-[#FAF9F6] flex items-center justify-between">
+          <div className="text-xs text-[#8C9099]">
+            保存后自动收藏，并保留重复组用于原生 %FTP 下发
           </div>
           <div className="flex items-center gap-2">
             <button
               onClick={onCancel}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors"
+              className="px-4 py-2 text-sm text-[#5E626B] hover:text-[#111214] transition-colors"
             >
               取消
             </button>
             <button
               onClick={handleSave}
               disabled={!isValid}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-gray-600 disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors"
+              className="px-4 py-2 bg-[#111214] hover:bg-[#2A2C30] disabled:bg-[#E5E4DF] disabled:text-[#8C9099] text-white text-sm font-medium rounded-lg transition-colors"
             >
               保存课程
             </button>
@@ -555,8 +549,8 @@ function BlockGroupRenderer({
                   onClick={() => onToggleSelect(idx)}
                   className={`shrink-0 w-5 h-5 flex items-center justify-center rounded border transition-colors ${
                     isSelected
-                      ? 'bg-purple-600 border-purple-400 text-white'
-                      : 'bg-gray-800 border-gray-600 hover:border-purple-400'
+                      ? 'bg-[#D94E1F] border-[#D94E1F] text-white'
+                      : 'bg-white border-[#D0CEC7] hover:border-[#111214]'
                   }`}
                   title={isSelected ? '取消选择' : '选择此段'}
                 >
@@ -581,7 +575,7 @@ function BlockGroupRenderer({
               {!groupingState.active && idx < blocks.length - 1 && !blocks[idx].groupId && !blocks[idx + 1].groupId && (
                 <button
                   onClick={() => onGroup(idx, idx + 1)}
-                  className="shrink-0 w-6 h-6 flex items-center justify-center rounded text-gray-600 hover:text-purple-400 hover:bg-gray-800 transition-colors"
+                  className="shrink-0 w-6 h-6 flex items-center justify-center rounded text-[#8C9099] hover:text-[#111214] hover:bg-[#F1F0EB] transition-colors"
                   title="与下一段组合"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
@@ -595,7 +589,7 @@ function BlockGroupRenderer({
               <div className="flex justify-center -my-1.5">
                 <button
                   onClick={() => onInsert(idx)}
-                  className="w-5 h-5 flex items-center justify-center rounded-full text-gray-600 hover:text-blue-400 hover:bg-gray-800 transition-colors"
+                  className="w-5 h-5 flex items-center justify-center rounded-full text-[#8C9099] hover:text-[#111214] hover:bg-[#F1F0EB] transition-colors"
                   title="在此段后插入新段"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
@@ -619,13 +613,13 @@ function BlockGroupRenderer({
             <SortableItem key={`g-${si}`} id={`group-${groupId}`}>
               {(dragHandleProps) => (
             <>
-            <div className="border border-purple-500/40 rounded-lg overflow-hidden">
+            <div className="border border-[#D0CEC7] rounded-xl overflow-hidden bg-white">
               {/* Group header */}
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-purple-900/30 text-xs">
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-[#FAF9F6] border-b border-[#E5E4DF] text-xs">
                 {/* Drag handle for group */}
                 {!groupingState.active && (
                   <button
-                    className="shrink-0 cursor-grab active:cursor-grabbing text-gray-600 hover:text-gray-400 p-0.5"
+                    className="shrink-0 cursor-grab active:cursor-grabbing text-[#8C9099] hover:text-[#111214] p-0.5"
                     title="拖拽排序"
                     {...dragHandleProps}
                   >
@@ -634,44 +628,39 @@ function BlockGroupRenderer({
                     </svg>
                   </button>
                 )}
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 text-purple-400">
-                  <path fillRule="evenodd" d="M4 2a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2V4a2 2 0 00-2-2H4zm3 3a1 1 0 000 2h6a1 1 0 100-2H7zm0 4a1 1 0 100 2h6a1 1 0 100-2H7z" clipRule="evenodd" />
-                </svg>
-                <span className="text-purple-300 font-medium">重复组</span>
-                <span className="text-gray-400">{indices.length} 段 x</span>
+                <span className="text-[#111214] font-semibold">重复组</span>
+                <span className="text-[#5E626B]">{indices.length} 段 ×</span>
                 <button
                   onClick={() => onSetGroupRepeat(groupId, repeatCount - 1)}
                   disabled={repeatCount <= 1}
-                  className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-xs font-bold text-purple-300 bg-purple-900/50 hover:bg-purple-800/60 border border-purple-500/30 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                  className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-xs font-bold text-[#111214] bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                   title="减少重复"
                 >
                   −
                 </button>
-                <span className="text-purple-300 font-mono text-sm min-w-[1.25rem] text-center">{repeatCount}</span>
+                <span className="text-[#111214] num-tabular text-sm font-semibold min-w-[1.25rem] text-center">{repeatCount}</span>
                 <button
                   onClick={() => onSetGroupRepeat(groupId, repeatCount + 1)}
-                  className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-xs font-bold text-purple-300 bg-purple-900/50 hover:bg-purple-800/60 border border-purple-500/30 transition-colors"
+                  className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-xs font-bold text-[#111214] bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] transition-colors"
                   title="增加重复"
                 >
                   +
                 </button>
-                <span className="text-gray-400">次</span>
+                <span className="text-[#5E626B]">次</span>
                 <button
                   onClick={() => onDuplicateGroup(groupId)}
-                  className="shrink-0 h-5 px-1.5 flex items-center justify-center rounded text-[10px] font-bold text-purple-400 bg-purple-900/50 hover:bg-purple-800/60 border border-purple-500/30 hover:border-purple-400 transition-colors"
+                  className="shrink-0 h-5 px-1.5 flex items-center justify-center rounded text-[10px] font-semibold text-[#111214] bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] transition-colors"
                   title="复制整组"
                 >
                   +1
                 </button>
-                <span className="text-gray-500 ml-auto">{formatDuration(groupDuration)}</span>
+                <span className="text-[#8C9099] ml-auto num-tabular">{formatDuration(groupDuration)}</span>
                 <button
                   onClick={() => onUngroup(groupId)}
-                  className="text-gray-500 hover:text-red-400 transition-colors p-0.5"
+                  className="text-[#8C9099] hover:text-[#D94E1F] transition-colors p-0.5"
                   title="取消组合"
                 >
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
-                    <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
-                  </svg>
+                  ✕
                 </button>
               </div>
               {/* Group blocks */}
@@ -717,7 +706,7 @@ function BlockGroupRenderer({
               <div className="flex justify-center -my-1.5">
                 <button
                   onClick={() => onInsert(indices[indices.length - 1])}
-                  className="w-5 h-5 flex items-center justify-center rounded-full text-gray-600 hover:text-blue-400 hover:bg-gray-800 transition-colors"
+                  className="w-5 h-5 flex items-center justify-center rounded-full text-[#8C9099] hover:text-[#111214] hover:bg-[#F1F0EB] transition-colors"
                   title="在此组后插入新段"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
@@ -821,26 +810,24 @@ function BlockEditor({
   };
 
   return (
-    <div className={`bg-gray-800/60 border border-gray-700/50 rounded-lg p-3 ${compact ? 'p-2' : 'space-y-2'}`}>
+    <div className={`bg-[#FAF9F6] border border-[#E5E4DF] rounded-xl p-3 ${compact ? 'p-2' : 'space-y-2'}`}>
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="w-2 h-6 rounded-sm" style={{ backgroundColor: zoneColor }} />
-          <span className="text-sm font-medium text-gray-300">段 {index + 1}</span>
-          <span className="text-xs text-gray-500">
+          <div className="w-1.5 h-5 rounded-full" style={{ backgroundColor: zoneColor }} />
+          <span className="text-xs font-semibold text-[#111214]">段 {index + 1}</span>
+          <span className="text-xs text-[#5E626B] num-tabular">
             {avgPower > 0 ? `${Math.round(avgPower)}% FTP` : '未设功率'} · {formatDuration((block.duration === '' ? 0 : block.duration) * (block.repeat === '' ? 1 : block.repeat))}
           </span>
-          {isRamp && <span className="text-xs text-yellow-500">渐变</span>}
-          {typeof block.repeat === 'number' && block.repeat > 1 && !block.groupId && <span className="text-xs text-purple-400">x{block.repeat}</span>}
+          {isRamp && <span className="text-[11px] text-[#D94E1F]">渐变</span>}
+          {typeof block.repeat === 'number' && block.repeat > 1 && !block.groupId && <span className="text-[11px] text-[#111214] font-semibold">×{block.repeat}</span>}
         </div>
         {total > 1 && (
           <button
             onClick={onRemove}
-            className="text-gray-500 hover:text-red-400 transition-colors p-1"
+            className="text-[#8C9099] hover:text-[#D94E1F] transition-colors p-1 text-xs"
             title="删除此段"
           >
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
-              <path fillRule="evenodd" d="M8.75 1A2.75 2.75 0 006 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 10.23 1.482l.149-.022.841 10.518A2.75 2.75 0 007.596 19h4.807a2.75 2.75 0 002.742-2.53l.841-10.519.149.023a.75.75 0 00.23-1.482A41.03 41.03 0 0014 4.193V3.75A2.75 2.75 0 0011.25 1h-2.5zM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4zM8.58 7.72a.75.75 0 00-1.5.06l.3 7.5a.75.75 0 101.5-.06l-.3-7.5zm4.34.06a.75.75 0 10-1.5-.06l-.3 7.5a.75.75 0 101.5.06l.3-7.5z" clipRule="evenodd" />
-            </svg>
+            ✕
           </button>
         )}
       </div>
@@ -848,7 +835,7 @@ function BlockEditor({
       <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
         {/* Duration - Minutes */}
         <div>
-          <label className="block text-[10px] text-gray-500 mb-0.5">分钟</label>
+          <label className="block text-[10px] text-[#8C9099] mb-0.5">分钟</label>
           <input
             type="number"
             min={0}
@@ -856,13 +843,13 @@ function BlockEditor({
             step={1}
             value={durationMin}
             onChange={e => handleDurationMinChange(e.target.value)}
-            className="w-full px-2 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-gray-300 focus:outline-none focus:border-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            className="w-full px-2 py-1 text-xs bg-white border border-[#E5E4DF] rounded-lg text-[#111214] focus:outline-none focus:border-[#111214] num-tabular"
           />
         </div>
 
         {/* Duration - Seconds */}
         <div>
-          <label className="block text-[10px] text-gray-500 mb-0.5">秒</label>
+          <label className="block text-[10px] text-[#8C9099] mb-0.5">秒</label>
           <input
             type="number"
             min={0}
@@ -870,13 +857,13 @@ function BlockEditor({
             step={5}
             value={durationSec}
             onChange={e => handleDurationSecChange(e.target.value)}
-            className="w-full px-2 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-gray-300 focus:outline-none focus:border-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            className="w-full px-2 py-1 text-xs bg-white border border-[#E5E4DF] rounded-lg text-[#111214] focus:outline-none focus:border-[#111214] num-tabular"
           />
         </div>
 
         {/* Power Low */}
         <div>
-          <label className="block text-[10px] text-gray-500 mb-0.5">起始功率 %FTP</label>
+          <label className="block text-[10px] text-[#8C9099] mb-0.5">起始 %FTP</label>
           <input
             type="number"
             min={0}
@@ -887,14 +874,14 @@ function BlockEditor({
               const val = e.target.value;
               onChange('powerLow', val === '' ? '' : (parseInt(val) || 0));
             }}
-            placeholder="如70"
-            className="w-full px-2 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-gray-300 placeholder-gray-600 focus:outline-none focus:border-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            placeholder="如 70"
+            className="w-full px-2 py-1 text-xs bg-white border border-[#E5E4DF] rounded-lg text-[#111214] placeholder-[#B4B1A8] focus:outline-none focus:border-[#111214] num-tabular"
           />
         </div>
 
         {/* Power High */}
         <div>
-          <label className="block text-[10px] text-gray-500 mb-0.5">结束功率 %FTP</label>
+          <label className="block text-[10px] text-[#8C9099] mb-0.5">结束 %FTP</label>
           <input
             type="number"
             min={0}
@@ -905,14 +892,14 @@ function BlockEditor({
               const val = e.target.value;
               onChange('powerHigh', val === '' ? '' : (parseInt(val) || 0));
             }}
-            placeholder="如70"
-            className="w-full px-2 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-gray-300 placeholder-gray-600 focus:outline-none focus:border-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            placeholder="如 70"
+            className="w-full px-2 py-1 text-xs bg-white border border-[#E5E4DF] rounded-lg text-[#111214] placeholder-[#B4B1A8] focus:outline-none focus:border-[#111214] num-tabular"
           />
         </div>
 
         {/* Cadence */}
         <div>
-          <label className="block text-[10px] text-gray-500 mb-0.5">踏频 (rpm)</label>
+          <label className="block text-[10px] text-[#8C9099] mb-0.5">踏频 (rpm)</label>
           <input
             type="number"
             min={0}
@@ -924,13 +911,13 @@ function BlockEditor({
               onChange('cadence', val === '' ? '' : (parseInt(val) || 0));
             }}
             placeholder="不限"
-            className="w-full px-2 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-gray-300 placeholder-gray-600 focus:outline-none focus:border-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            className="w-full px-2 py-1 text-xs bg-white border border-[#E5E4DF] rounded-lg text-[#111214] placeholder-[#B4B1A8] focus:outline-none focus:border-[#111214] num-tabular"
           />
         </div>
 
         {/* Repeat */}
         <div>
-          <label className="block text-[10px] text-gray-500 mb-0.5">重复次数</label>
+          <label className="block text-[10px] text-[#8C9099] mb-0.5">重复次数</label>
           <div className="flex items-center gap-1">
             <input
               type="number"
@@ -942,12 +929,12 @@ function BlockEditor({
                 const val = e.target.value;
                 onChange('repeat', val === '' ? '' : Math.max(1, parseInt(val) || 1));
               }}
-              className="w-full px-2 py-1 text-xs bg-gray-900 border border-gray-600 rounded text-gray-300 focus:outline-none focus:border-purple-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              className="w-full px-2 py-1 text-xs bg-white border border-[#E5E4DF] rounded-lg text-[#111214] focus:outline-none focus:border-[#111214] num-tabular"
             />
             {onDuplicate && (
               <button
                 onClick={onDuplicate}
-                className="shrink-0 h-[26px] px-1.5 flex items-center justify-center rounded text-[10px] font-bold text-blue-400 bg-blue-900/40 hover:bg-blue-800/50 border border-blue-500/30 hover:border-blue-400 transition-colors"
+                className="shrink-0 h-[26px] px-1.5 flex items-center justify-center rounded-md text-[10px] font-semibold text-[#111214] bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] transition-colors"
                 title="复制此段"
               >
                 +1

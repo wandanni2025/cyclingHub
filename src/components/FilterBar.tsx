@@ -24,15 +24,15 @@ interface FilterBarProps {
 
 const DURATION_OPTIONS: { key: DurationFilter; label: string }[] = [
   { key: 'short', label: '< 60m' },
-  { key: 'medium', label: '60-90m' },
-  { key: 'long', label: '90-120m' },
+  { key: 'medium', label: '60–90m' },
+  { key: 'long', label: '90–120m' },
   { key: 'extralong', label: '120m+' },
 ];
 
-const INTENSITY_OPTIONS: { key: IntensityLevel; label: string; color: string }[] = [
-  { key: 'easy', label: 'Easy (60-70%)', color: 'text-green-400 border-green-700 bg-green-900/30' },
-  { key: 'medium', label: 'Medium (70-85%)', color: 'text-yellow-400 border-yellow-700 bg-yellow-900/30' },
-  { key: 'hard', label: 'Hard (>85%)', color: 'text-red-400 border-red-700 bg-red-900/30' },
+const INTENSITY_OPTIONS: { key: IntensityLevel; label: string }[] = [
+  { key: 'easy', label: 'Easy (<55%)' },
+  { key: 'medium', label: 'Medium (55–85%)' },
+  { key: 'hard', label: 'Hard (>85%)' },
 ];
 
 export const FilterBar = memo(function FilterBar({
@@ -55,149 +55,142 @@ export const FilterBar = memo(function FilterBar({
   onSetSortMode,
   onSetShowFavoritesOnly,
 }: FilterBarProps) {
-  return (
-    <div className="space-y-3">
-      {/* Favorites filter */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-xs text-gray-500 font-medium w-8 shrink-0">收藏</span>
-        <button
-          onClick={() => onSetShowFavoritesOnly(!showFavoritesOnly)}
-          className={`px-3 py-1 text-xs rounded-full border transition-colors flex items-center gap-1.5 ${
-            showFavoritesOnly
-              ? 'bg-yellow-600/30 border-yellow-500 text-yellow-300'
-              : 'bg-gray-800/50 border-gray-700 text-gray-400 hover:border-gray-500'
-          }`}
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3">
-            <path fillRule="evenodd" d="M10.868 2.884c-.321-.772-1.415-.772-1.736 0l-1.83 4.401-4.753.381c-.833.067-1.171 1.107-.536 1.651l3.62 3.102-1.106 4.637c-.194.813.691 1.456 1.405 1.02L10 15.591l4.069 2.485c.713.436 1.598-.207 1.404-1.02l-1.106-4.637 3.62-3.102c.635-.544.297-1.584-.536-1.65l-4.752-.382-1.831-4.401z" clipRule="evenodd" />
-          </svg>
-          {showFavoritesOnly ? '仅收藏' : '收藏'}
-        </button>
-      </div>
+  const pillCls = (active: boolean) =>
+    active
+      ? 'bg-[#111214] border-[#111214] text-white font-medium'
+      : 'bg-white border-[#E5E4DF] text-[#5E626B] hover:border-[#BDBAB0] hover:text-[#111214]';
 
-      {/* Duration filters */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-xs text-gray-500 font-medium w-8 shrink-0">时长</span>
-        {DURATION_OPTIONS.map(opt => {
-          const active = selectedDurations.has(opt.key);
-          return (
+  return (
+    <div className="bg-white border border-[#E5E4DF] rounded-2xl p-4 space-y-3">
+      {/* Row 1: Favorites + Duration + Intensity */}
+      <div className="flex items-center gap-4 flex-wrap">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-[#8C9099] font-medium w-8 shrink-0">筛选</span>
+          <button
+            type="button"
+            onClick={() => onSetShowFavoritesOnly(!showFavoritesOnly)}
+            className={`px-3 py-1 text-xs rounded-full border transition-colors ${
+              showFavoritesOnly
+                ? 'bg-[#D94E1F] border-[#D94E1F] text-white font-medium'
+                : 'bg-white border-[#E5E4DF] text-[#5E626B] hover:border-[#BDBAB0]'
+            }`}
+          >
+            ★ {showFavoritesOnly ? '仅看收藏' : '收藏'}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] text-[#8C9099] font-medium">时长</span>
+          {DURATION_OPTIONS.map((opt) => (
             <button
               key={opt.key}
+              type="button"
               onClick={() => onToggleDuration(opt.key)}
-              className={`px-3 py-1 text-xs rounded-full border transition-colors ${
-                active
-                  ? 'bg-blue-600/30 border-blue-500 text-blue-300'
-                  : 'bg-gray-800/50 border-gray-700 text-gray-400 hover:border-gray-500'
-              }`}
+              className={`px-3 py-1 text-xs rounded-full border transition-colors num-tabular ${pillCls(
+                selectedDurations.has(opt.key)
+              )}`}
             >
               {opt.label}
-              <span className="ml-1 text-gray-500">{counts.duration[opt.key]}</span>
+              <span className="ml-1 opacity-60">{counts.duration[opt.key]}</span>
             </button>
-          );
-        })}
-      </div>
+          ))}
+        </div>
 
-      {/* Intensity filters */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-xs text-gray-500 font-medium w-8 shrink-0">强度</span>
-        {INTENSITY_OPTIONS.map(opt => {
-          const active = selectedIntensities.has(opt.key);
-          return (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] text-[#8C9099] font-medium">强度</span>
+          {INTENSITY_OPTIONS.map((opt) => (
             <button
               key={opt.key}
+              type="button"
               onClick={() => onToggleIntensity(opt.key)}
-              className={`px-3 py-1 text-xs rounded-full border transition-colors ${
-                active
-                  ? opt.color
-                  : 'bg-gray-800/50 border-gray-700 text-gray-400 hover:border-gray-500'
-              }`}
+              className={`px-3 py-1 text-xs rounded-full border transition-colors num-tabular ${pillCls(
+                selectedIntensities.has(opt.key)
+              )}`}
             >
               {opt.label}
               <span className="ml-1 opacity-60">{counts.intensity[opt.key]}</span>
             </button>
-          );
-        })}
+          ))}
+        </div>
       </div>
 
-      {/* Tag filters */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-xs text-gray-500 font-medium w-8 shrink-0">标签</span>
-        {allTagKeys.map(key => {
+      {/* Row 2: Tags */}
+      <div className="flex items-center gap-1.5 flex-wrap">
+        <span className="text-[11px] text-[#8C9099] font-medium w-8 shrink-0">标签</span>
+        {allTagKeys.map((key) => {
           const active = selectedTags.has(key);
           const count = counts.tags[key] || 0;
           const label = tagDisplayLabels[key] || key.charAt(0).toUpperCase() + key.slice(1);
           return (
             <button
               key={key}
+              type="button"
               onClick={() => onToggleTag(key)}
-              className={`px-3 py-1 text-xs rounded-full border transition-colors ${
-                active
-                  ? 'bg-purple-600/30 border-purple-500 text-purple-300'
-                  : 'bg-gray-800/50 border-gray-700 text-gray-400 hover:border-gray-500'
-              }`}
+              className={`px-2.5 py-1 text-xs rounded-full border transition-colors ${pillCls(active)}`}
             >
               {label}
-              <span className="ml-1 text-gray-500">{count}</span>
+              <span className="ml-1 opacity-55 num-tabular">{count}</span>
             </button>
           );
         })}
       </div>
 
-      {/* Intensity range input */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-xs text-gray-500 font-medium w-8 shrink-0">范围</span>
-        <div className="flex items-center gap-1.5">
-          <input
-            type="number"
-            step="5"
-            min="0"
-            max="300"
-            placeholder="最低%"
-            value={intensityRange[0] === null ? '' : Math.round(intensityRange[0] * 100)}
-            onChange={e => {
-              const v = e.target.value;
-              onSetIntensityMin(v === '' ? null : parseFloat(v) / 100);
-            }}
-            className="w-16 px-2 py-1 text-xs bg-gray-800/60 border border-gray-700 rounded text-gray-300 placeholder-gray-600 focus:outline-none focus:border-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-          />
-          <span className="text-xs text-gray-500">-</span>
-          <input
-            type="number"
-            step="5"
-            min="0"
-            max="300"
-            placeholder="最高%"
-            value={intensityRange[1] === null ? '' : Math.round(intensityRange[1] * 100)}
-            onChange={e => {
-              const v = e.target.value;
-              onSetIntensityMax(v === '' ? null : parseFloat(v) / 100);
-            }}
-            className="w-16 px-2 py-1 text-xs bg-gray-800/60 border border-gray-700 rounded text-gray-300 placeholder-gray-600 focus:outline-none focus:border-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-          />
-          <span className="text-xs text-gray-500">%FTP</span>
-        </div>
-      </div>
+      {/* Row 3: Custom range + Sort + Total count */}
+      <div className="flex items-center justify-between gap-3 flex-wrap pt-2.5 border-t border-[#F1F0EB]">
+        <div className="flex items-center gap-4 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-[#8C9099] font-medium">范围</span>
+            <input
+              type="number"
+              step="5"
+              min="0"
+              max="300"
+              placeholder="最低%"
+              value={intensityRange[0] === null ? '' : Math.round(intensityRange[0] * 100)}
+              onChange={(e) => {
+                const v = e.target.value;
+                onSetIntensityMin(v === '' ? null : parseFloat(v) / 100);
+              }}
+              className="w-16 px-2 py-1 text-xs bg-[#FAF9F6] border border-[#E5E4DF] rounded-lg text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214] num-tabular"
+            />
+            <span className="text-xs text-[#8C9099]">–</span>
+            <input
+              type="number"
+              step="5"
+              min="0"
+              max="300"
+              placeholder="最高%"
+              value={intensityRange[1] === null ? '' : Math.round(intensityRange[1] * 100)}
+              onChange={(e) => {
+                const v = e.target.value;
+                onSetIntensityMax(v === '' ? null : parseFloat(v) / 100);
+              }}
+              className="w-16 px-2 py-1 text-xs bg-[#FAF9F6] border border-[#E5E4DF] rounded-lg text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214] num-tabular"
+            />
+            <span className="text-[11px] text-[#8C9099]">%FTP</span>
+          </div>
 
-      {/* Sort & count */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-gray-500">排序</span>
-          {(['default', 'intensity', 'duration', 'favorite'] as SortMode[]).map(mode => (
-            <button
-              key={mode}
-              onClick={() => onSetSortMode(mode)}
-              className={`px-2 py-0.5 text-xs rounded transition-colors ${
-                sortMode === mode
-                  ? 'bg-gray-700 text-white'
-                  : 'text-gray-500 hover:text-gray-300'
-              }`}
-            >
-              {mode === 'default' ? '默认' : mode === 'intensity' ? '强度↓' : mode === 'duration' ? '时长↑' : '收藏↓'}
-            </button>
-          ))}
+          <div className="flex items-center gap-1">
+            <span className="text-[11px] text-[#8C9099] mr-1">排序</span>
+            {(['default', 'intensity', 'duration', 'favorite'] as SortMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onSetSortMode(mode)}
+                className={`px-2.5 py-1 text-xs rounded-lg transition-colors ${
+                  sortMode === mode
+                    ? 'bg-[#F1F0EB] text-[#111214] font-semibold'
+                    : 'text-[#8C9099] hover:text-[#111214]'
+                }`}
+              >
+                {mode === 'default' ? '默认' : mode === 'intensity' ? '强度↓' : mode === 'duration' ? '时长↑' : '收藏↓'}
+              </button>
+            ))}
+          </div>
         </div>
-        <span className="text-xs text-gray-500">
-          显示 {totalFiltered} / {totalAll}
+
+        <span className="text-xs text-[#8C9099] num-tabular">
+          显示 <strong className="text-[#111214]">{totalFiltered}</strong> / {totalAll} 节
         </span>
       </div>
     </div>
