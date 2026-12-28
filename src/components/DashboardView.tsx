@@ -71,7 +71,7 @@ export function DashboardView({
               </>
             )}
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#111214] tracking-tight">
+          <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#111214]">
             {profile.nickname}，欢迎回到训练实验室
           </h1>
         </div>
@@ -166,7 +166,7 @@ export function DashboardView({
           <div>
             <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#F1F0EB]">
               <div>
-                <h2 className="text-base font-bold text-[#111214] tracking-tight">近期骑行与室外真实做功块</h2>
+                <h2 className="font-editorial text-lg font-semibold text-[#111214]">近期骑行与室外真实做功块</h2>
                 <p className="text-xs text-[#8C9099] mt-0.5">
                   跳过整场均瓦干扰，直接拆解真实连续做功段与刺激归类
                 </p>
@@ -242,7 +242,7 @@ export function DashboardView({
               </span>
             </div>
             <div>
-              <h3 className="text-base font-bold text-[#111214] tracking-tight">{featuredWorkout.name}</h3>
+              <h3 className="font-editorial text-lg font-semibold text-[#111214]">{featuredWorkout.name}</h3>
               <p className="text-xs text-[#5E626B] mt-1 leading-relaxed line-clamp-2">
                 {featuredWorkout.description}
               </p>

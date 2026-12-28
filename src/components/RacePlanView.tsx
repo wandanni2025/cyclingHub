@@ -176,7 +176,7 @@ export function RacePlanView({
       <section className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-5">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div>
-            <h1 className="text-xl font-bold text-[#111214] tracking-tight">AI 周期化比赛计划</h1>
+            <h1 className="font-editorial text-2xl font-bold text-[#111214]">AI 周期化比赛计划</h1>
             <p className="text-xs text-[#8C9099] mt-1">
               Capacity → Specificity → Simulation → Taper · 联动 1,396 课表库、动态调课与每日 kJ 营养
             </p>
@@ -363,7 +363,7 @@ export function RacePlanView({
           {/* Clean 4-Phase Horizontal Timeline */}
           <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-4">
             <div className="flex items-baseline justify-between flex-wrap gap-2">
-              <h2 className="text-lg font-bold text-[#111214] tracking-tight">
+              <h2 className="font-editorial text-xl font-bold text-[#111214]">
                 {activePlan.input.raceName} · {activePlan.input.distanceKm} km / ↗{activePlan.input.elevationM} m
               </h2>
               <span className="text-xs text-[#8C9099] num-tabular">

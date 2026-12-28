@@ -66,6 +66,15 @@ function App() {
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [copiedWorkout, setCopiedWorkout] = useState<Workout | null>(null);
   const [showProDialog, setShowProDialog] = useState(false);
+  const [fontStyle, setFontStyle] = useState<'editorial' | 'sans'>(() => {
+    const saved = localStorage.getItem('chub_font_style');
+    return saved === 'sans' ? 'sans' : 'editorial';
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-font-style', fontStyle);
+    localStorage.setItem('chub_font_style', fontStyle);
+  }, [fontStyle]);
 
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>(shimenMountainWorkouts);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -289,6 +298,15 @@ function App() {
               />
               <span>kg</span>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setFontStyle((prev) => (prev === 'editorial' ? 'sans' : 'editorial'))}
+              title={fontStyle === 'editorial' ? '当前：思源宋体标题 + MiSans 正文（点击切纯 MiSans 无衬线）' : '当前：全站 MiSans 无衬线（点击切思源宋体杂志风）'}
+              className="px-2.5 py-1 rounded-full text-[11px] bg-[#FAF9F6] hover:bg-[#EFECE6] border border-[#E5E4DF] text-[#5E626B] hover:text-[#111214] transition-colors"
+            >
+              {fontStyle === 'editorial' ? '宋体·杂志' : 'MiSans·黑体'}
+            </button>
 
             <button
               type="button"

@@ -13,8 +13,9 @@
   --accent: #D94E1F;
   --accent-hover: #BF4117;
   --accent-soft: rgba(217, 78, 31, 0.08);
-  --font-sans: 'Inter', 'PingFang SC', 'HarmonyOS Sans SC', 'Hiragino Sans GB', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-display: 'Space Grotesk', 'DIN Alternate', 'Inter', 'PingFang SC', -apple-system, sans-serif;
+  --font-sans: 'Inter', 'MiSans', 'PingFang SC', 'HarmonyOS Sans SC', 'Hiragino Sans GB', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif-zh: 'Noto Serif SC', 'Songti SC', 'STSong', 'Source Han Serif SC', serif;
+  --font-display: 'Space Grotesk', 'Inter', 'MiSans', -apple-system, sans-serif;
 }
 
 body {
@@ -24,6 +25,19 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Editorial Chinese Serif headings (Rapha Mondial / Kinfolk magazine aesthetic) */
+.font-editorial {
+  font-family: var(--font-serif-zh);
+  letter-spacing: -0.015em;
+}
+
+/* Allow instant toggle to pure MiSans clean neo-grotesk mode */
+html[data-font-style="sans"] .font-editorial {
+  font-family: var(--font-sans);
+  letter-spacing: -0.025em;
 }
 
 .font-display {

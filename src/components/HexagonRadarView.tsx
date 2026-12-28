@@ -261,7 +261,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
         <div className="lg:col-span-6 bg-white border border-[#E5E4DF] rounded-2xl p-6 flex flex-col justify-between space-y-5">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h1 className="text-2xl font-bold text-[#111214] tracking-tight">
+              <h1 className="font-editorial text-2xl sm:text-[26px] font-bold text-[#111214]">
                 {isLocked ? '山地 / 耐力潜力型' : report.riderType}
               </h1>
               <p className="text-xs text-[#8C9099] mt-1">
@@ -289,7 +289,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
         <div className="lg:col-span-6 space-y-5">
           <div className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-5">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-[#111214] tracking-tight">能力维度数据</h2>
+              <h2 className="font-editorial text-lg font-semibold text-[#111214]">能力维度数据</h2>
               <span className="text-[11px] text-[#8C9099]">连续时间窗 CP1–CP60</span>
             </div>
 
@@ -400,7 +400,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
       <section className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div>
-            <h3 className="text-base font-bold text-[#111214] tracking-tight">晒图卡片导出（小红书 / 微信 / Strava）</h3>
+            <h3 className="font-editorial text-lg font-semibold text-[#111214]">晒图卡片导出（小红书 / 微信 / Strava）</h3>
             <p className="text-xs text-[#8C9099] mt-0.5">支持极简纸白与暗黑碳纤双版式，一键导出 2x 高清 PNG</p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -469,7 +469,7 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
                 <div className={`text-[10px] uppercase tracking-[0.16em] font-semibold ${posterTheme === 'dark' ? 'text-[#C9F24D]' : 'text-[#D94E1F]'}`}>
                   CYCLINGHUB
                 </div>
-                <div className="text-lg font-bold mt-0.5 tracking-tight">
+                <div className="font-editorial text-lg font-bold mt-0.5">
                   {profile.nickname} · {isLocked ? '骑行潜力画像' : report.riderType}
                 </div>
               </div>
