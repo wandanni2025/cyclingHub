@@ -17,14 +17,75 @@ interface HexagonRadarViewProps {
 const PROVINCES = ['全国', '浙江', '上海', '北京', '广东', '江苏', '四川', '云南', '福建', '山东'];
 const FREE_VISIBLE_KEYS: Set<HexagonDimensionKey> = new Set(['threshold', 'durability']);
 
-const CARD_QUOTES = [
-  '每一公里爬升，都在悄悄算数',
-  '别人掉速的第三小时，才是你的主场',
-  '风阻很大，但你更稳',
-  '配速稳如机器，山顶只留背影',
-  '把心跳推到红区，才听得见风的声音',
-  '长路漫漫，双腿自会给出答案',
-];
+const ARCHETYPE_QUOTES: Record<string, string[]> = {
+  Sprinter: [
+    '最后两百米，空气归你，终点线归我',
+    '前面尽管拉扯，收官由我接管',
+    '摇车起身那一刻，胜负已经提前揭晓',
+    '集团最怕的，是终点前还跟着你的轮子',
+  ],
+  Puncheur: [
+    '陡坡与变速，才是打破平静的开关',
+    '把心跳推到红区，才听得见风的声音',
+    '别人刚缓过气，下一波进攻已经开始',
+    '起伏路越乱，越是你的狩猎场',
+  ],
+  'Pure Climber': [
+    '坡度越陡，世界越安静，山顶只留背影',
+    '每一公里爬升，都在悄悄算数',
+    '重力对所有人公平，除了轻盈的爬坡手',
+    '把每一次呼吸，都换成海拔的刻度',
+  ],
+  'GC Contender': [
+    '从平路巡航到高山决战，全程都在掌控之中',
+    '不止赢在一个坡，而是赢在每一公里',
+    '稳态输出与山顶突围，一个都不缺席',
+    '长路漫漫，总成绩由双腿写下答案',
+  ],
+  'TT Specialist': [
+    '配速稳如机器，风阻只是背景音',
+    '不靠运气与跟风，每一瓦都直面逆风',
+    '只要节奏咬住，时间就会站在你这边',
+    '趴低身姿，把整条公路踩成一条直线',
+  ],
+  'Rouleur / Diesel': [
+    '风阻很大，但你更稳',
+    '顶风领骑十公里，呼吸依然平稳如常',
+    '别人靠爆发抢镜，你靠稳定拖垮整个集团',
+    '百公里巡航，越到后程越见真章',
+  ],
+  'Endurance Randonneur': [
+    '别人掉速的第三小时，才是你的主场',
+    '越往后程走，双腿反而越清醒',
+    '耐力是最沉默的武器，总在最后显露锋芒',
+    '长路漫漫，双腿自会给出答案',
+  ],
+  'All-Rounder': [
+    '六维均衡无短板，什么赛道都能接得住',
+    '能冲、能爬、也能稳，节奏永远握在自己手里',
+    '没有偏科的标签，只有最难缠的全面',
+    '从出发到终点，每一种剧本都能从容应对',
+  ],
+  'All-Terrain Attack': [
+    '无论平路拉扯还是关键坡段，总能主动出击',
+    '把心跳推到红区，在最难的一公里甩开对手',
+    '地形越复杂，越看得出你的掌控力',
+    '敢在关键时刻提速的人，才配改写比赛走向',
+  ],
+};
+
+function getQuotesForReport(report: HexagonReport): string[] {
+  const direct = ARCHETYPE_QUOTES[report.riderTypeEn];
+  if (direct && direct.length > 0) return direct;
+  const key = report.strength?.key;
+  if (key === 'sprint') return ARCHETYPE_QUOTES.Sprinter;
+  if (key === 'anaerobic') return ARCHETYPE_QUOTES.Puncheur;
+  if (key === 'climbing') return ARCHETYPE_QUOTES['Pure Climber'];
+  if (key === 'durability') return ARCHETYPE_QUOTES['Endurance Randonneur'];
+  if (key === 'threshold') return ARCHETYPE_QUOTES['TT Specialist'];
+  if (key === 'vo2max') return ARCHETYPE_QUOTES['All-Terrain Attack'];
+  return ARCHETYPE_QUOTES['All-Rounder'];
+}
 
 function scoreToGrade(score: number): string {
   if (score >= 90) return 'S+';
@@ -49,16 +110,6 @@ function getCardAchievements(report: HexagonReport, locked: boolean): string[] {
     else if (d.key === 'anaerobic') badges.push('突围爆破手');
   }
   return badges.length >= 2 ? badges.slice(0, 2) : ['稳态节奏', '持续进化'];
-}
-
-function getDefaultQuoteIndex(report: HexagonReport): number {
-  const key = report.strength?.key;
-  if (key === 'climbing') return 0;
-  if (key === 'durability') return 1;
-  if (key === 'threshold') return 2;
-  if (key === 'vo2max') return 4;
-  if (key === 'sprint' || key === 'anaerobic') return 3;
-  return 0;
 }
 
 function EditorialRadarSvg({
@@ -346,8 +397,9 @@ export function HexagonRadarView({
   const isLocked = report.lockedForFree;
   const overallGrade = scoreToGrade(report.overallScore);
   const achievements = getCardAchievements(report, isLocked);
-  const activeQuoteIdx = quoteIdx ?? getDefaultQuoteIndex(report);
-  const activeQuote = CARD_QUOTES[activeQuoteIdx % CARD_QUOTES.length];
+  const archetypeQuotes = getQuotesForReport(report);
+  const activeQuoteIdx = quoteIdx ?? 0;
+  const activeQuote = archetypeQuotes[activeQuoteIdx % archetypeQuotes.length];
   const isDarkPoster = posterTheme === 'dark';
   const posterAspectClass =
     posterFormat === 'xhs'
@@ -566,7 +618,7 @@ export function HexagonRadarView({
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => setQuoteIdx(((activeQuoteIdx + 1) % CARD_QUOTES.length))}
+              onClick={() => setQuoteIdx((activeQuoteIdx + 1) % archetypeQuotes.length)}
               className="px-2.5 py-1.5 rounded-lg text-xs border bg-white border-[#E5E4DF] text-[#5E626B] hover:text-[#111214] hover:border-[#B8B6AE] transition-colors"
               title="切换卡片底部金句"
             >
