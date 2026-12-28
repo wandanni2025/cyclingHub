@@ -19,6 +19,7 @@ import {
 import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } from '../hexagonBenchmark.ts';
 import { mergeStravaDescription, renderRiduckBlock, MARKER_START } from '../stravaWriteback.ts';
 import { generateRacePlan } from '../racePlanEngine.ts';
+import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -278,6 +279,14 @@ assert.ok(plan.totalWeeks >= 8);
 assert.ok(plan.phases.some((p) => p.phase === 'Taper'));
 assert.ok(plan.dynamicAdjustmentAlert !== null, 'Recent hard outdoor ride should trigger dynamic re-plan suggestion');
 assert.ok(plan.days.some((d) => d.nutrition.longRideRuleApplied), '10h/wk plan should include >=3h long ride triggering formula rule');
+
+// 7b. 30-day training audit summary for AI Coach intake
+const audit30d = buildLast30DaysAudit([sampleActivity], 205, 52, Date.UTC(2026, 11, 28, 12, 0, 0));
+assert.equal(audit30d.totalRides, 1);
+assert.equal(audit30d.qualityCount, 1);
+assert.equal(audit30d.longestRideMin, 120);
+assert.equal(audit30d.weeklyBuckets.length, 4);
+assert.ok(formatAudit30dForPrompt(audit30d).includes('周末长坡爬坡拉练'));
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log('✅ ALL 7 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including Python cp_windows.py & outdoor_blocks.py parity)!');

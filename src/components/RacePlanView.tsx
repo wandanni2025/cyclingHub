@@ -8,6 +8,7 @@ import type {
   PlanDayItem,
   RacePlanInput,
   RaceType,
+  TrainingAudit30d,
   TrainingPlan,
   Workout,
 } from '../types';
@@ -47,9 +48,9 @@ const WEEKDAY_LABELS = [
 ] as const;
 
 const CHAT_STARTERS = [
-  '2个月后有场 120km 格兰芬多（爬升 1600m），每周能练 8 小时，工作日最多 1 小时骑行台，周六固定跟车队团练',
-  '想用 8 周把爬坡阈值练上去，每周二、四、六、日能骑，周三力量训练，最近膝盖有点累首周别太猛',
-  '暂时没有明确比赛，想减脂同时稳住 FTP，每周练 4 天共 7 小时，没有团练自己练',
+  '先帮我深度分析最近 30 天的训练负荷、强弱项与疲劳状态，再建议下一阶段怎么练',
+  '2个月后有场 120km 格兰芬多（爬升 1600m），工作日最多 1 小时骑行台，周六固定跟车队团练',
+  '想用 8 周把爬坡阈值练上去，每周二、四、六、日能骑，最近有点累首周别太猛',
 ];
 
 function defaultFutureDate(daysAhead: number): string {
@@ -77,12 +78,30 @@ export function RacePlanView({
   const [weekendHardRide, setWeekendHardRide] = useState(activePlan?.input.weekendHardRide ?? true);
   const [coachNotes, setCoachNotes] = useState(activePlan?.input.coachNotes || '');
 
-  // Conversational AI Coach intake state
-  const buildWelcomeMsg = (): PlanChatMessage => ({
-    role: 'assistant',
-    content: `你好，我是你的 AI 备赛教练（已读取当前参数：FTP ${profile.ftp}W · 体重 ${profile.weightKg}kg）。直接告诉我你的目标赛事或想提升的方向、大致日期、每周能练几天/几小时，以及有没有周末团练、出差或伤病限制——聊清楚后我会自动帮你填好右侧参数并生成计划。`,
-  });
-  const [chatMessages, setChatMessages] = useState<PlanChatMessage[]>(() => [buildWelcomeMsg()]);
+  // Last 30 days physiological training audit (read BEFORE coaching)
+  const [audit30d, setAudit30d] = useState<TrainingAudit30d | null>(null);
+  const [auditLoading, setAuditLoading] = useState(true);
+
+  const buildWelcomeMsg = (audit?: TrainingAudit30d | null): PlanChatMessage => {
+    if (audit && audit.totalRides > 0) {
+      const cpStr = audit.cpPeaks
+        .filter((c) => c.key === '300' || c.key === '1200')
+        .map((c) => `${c.label} ${c.watts}W`)
+        .join(' / ');
+      return {
+        role: 'assistant',
+        content: `我已先读完你最近 30 天的真实训练数据（${audit.startDate}–${audit.endDate}）：${audit.coachOpeningInsight}${
+          cpStr ? ` 近 30 天关键峰值：${cpStr}。` : ''
+        }\n\n你可以直接让我先深度复盘这 30 天的强弱项，或者告诉我你的目标赛事、日期与时间约束，我结合你当前的真实底盘来定制计划。`,
+      };
+    }
+    return {
+      role: 'assistant',
+      content: `你好，我是你的 AI 备赛教练（当前参数：FTP ${profile.ftp}W · 体重 ${profile.weightKg}kg）。近 30 天暂未读到已同步骑行记录；你可以先同步 Strava / Intervals.icu，或直接告诉我你的近一个月骑量与目标赛事，我来帮你配置计划。`,
+    };
+  };
+
+  const [chatMessages, setChatMessages] = useState<PlanChatMessage[]>(() => [buildWelcomeMsg(null)]);
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [syncedFromChat, setSyncedFromChat] = useState(false);
@@ -95,6 +114,31 @@ export function RacePlanView({
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
+
+  useEffect(() => {
+    let active = true;
+    setAuditLoading(true);
+    apiClient
+      .getTrainingAudit30d()
+      .then((res) => {
+        if (!active) return;
+        setAudit30d(res.audit);
+        setChatMessages((prev) =>
+          prev.length === 1 && prev[0].role === 'assistant' ? [buildWelcomeMsg(res.audit)] : prev
+        );
+        if (!activePlan && res.audit.avgWeeklyHours >= 3) {
+          const suggested = Math.min(20, Math.max(4, Math.round(res.audit.avgWeeklyHours * 2) / 2));
+          setWeeklyHours(suggested);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setAuditLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile.ftp, profile.weightKg]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const el = chatScrollRef.current;
@@ -137,6 +181,7 @@ export function RacePlanView({
         },
       });
 
+      if (res.audit) setAudit30d(res.audit);
       const p = res.extractedPatch || {};
       let patched = false;
       if (p.raceName) { setRaceName(p.raceName); patched = true; }
@@ -291,13 +336,101 @@ export function RacePlanView({
               <button
                 type="button"
                 onClick={() => {
-                  setChatMessages([buildWelcomeMsg()]);
+                  setChatMessages([buildWelcomeMsg(audit30d)]);
                   setSyncedFromChat(false);
                 }}
                 className="text-[11px] text-[#8C9099] hover:text-[#111214] shrink-0"
               >
                 重新沟通
               </button>
+            )}
+          </div>
+
+          {/* Real Last-30-Days Training Context Strip (read BEFORE coaching) */}
+          <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold text-[#111214]">已读取近 30 天训练底盘</span>
+                {audit30d && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                      audit30d.totalRides > 0
+                        ? 'bg-[#FFF9F7] border border-[#F5C2B3] text-[#D94E1F]'
+                        : 'bg-white border border-[#E5E4DF] text-[#8C9099]'
+                    }`}
+                  >
+                    {audit30d.statusTag}
+                  </span>
+                )}
+              </div>
+              {audit30d && audit30d.totalRides === 0 ? (
+                <button
+                  type="button"
+                  onClick={onGoConnect}
+                  className="text-[11px] text-[#D94E1F] hover:underline font-medium"
+                >
+                  去同步近期骑行 →
+                </button>
+              ) : (
+                <span className="text-[10px] text-[#8C9099] num-tabular">
+                  {audit30d ? `${audit30d.startDate} ~ ${audit30d.endDate}` : ''}
+                </span>
+              )}
+            </div>
+
+            {auditLoading && !audit30d ? (
+              <div className="text-[11px] text-[#8C9099]">正在分析最近 30 天骑行负荷与做功块…</div>
+            ) : audit30d && audit30d.totalRides > 0 ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-3 flex-wrap text-[11px] text-[#5E626B] num-tabular">
+                  <span>
+                    <strong className="text-[#111214]">{audit30d.totalRides}</strong> 场
+                  </span>
+                  <span>
+                    周均 <strong className="text-[#111214]">{audit30d.avgWeeklyHours}h</strong>
+                  </span>
+                  <span>
+                    累计 <strong className="text-[#111214]">{audit30d.totalTss}</strong> TSS
+                  </span>
+                  <span>
+                    质量刺激 <strong className="text-[#111214]">{audit30d.qualityCount}</strong> 次
+                  </span>
+                  <span>
+                    最长单骑 <strong className="text-[#111214]">{Math.round(audit30d.longestRideMin)}m</strong>
+                  </span>
+                  {audit30d.avgDecouplingPct !== null && (
+                    <span>
+                      均解耦 <strong className="text-[#111214]">{audit30d.avgDecouplingPct}%</strong>
+                    </span>
+                  )}
+                </div>
+
+                {/* 4-Week Rolling Load Mini Bars */}
+                <div className="grid grid-cols-4 gap-2 pt-1">
+                  {audit30d.weeklyBuckets.map((wk, wi) => {
+                    const maxH = Math.max(1, ...audit30d.weeklyBuckets.map((b) => b.hours));
+                    const pct = Math.round((wk.hours / maxH) * 100);
+                    return (
+                      <div key={wk.label} className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] text-[#8C9099] num-tabular">
+                          <span>{wk.label}</span>
+                          <span className="text-[#111214] font-medium">{wk.hours}h</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-[#E9E7DF] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${wi === 3 ? 'bg-[#D94E1F]' : 'bg-[#111214]'}`}
+                            style={{ width: `${Math.max(wk.hours > 0 ? 10 : 0, pct)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="text-[11px] text-[#8C9099]">
+                最近 30 天暂无已同步骑行记录；连接 Strava / Intervals.icu 后，教练将自动读取并分析你的真实训练趋势。
+              </div>
             )}
           </div>
 

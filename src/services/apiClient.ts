@@ -11,6 +11,7 @@ import type {
   RacePlanInput,
   StravaWritebackSettings,
   StravaWritebackTemplate,
+  TrainingAudit30d,
   TrainingPlan,
   Workout,
 } from '../types';
@@ -214,12 +215,16 @@ export const apiClient = {
       body: JSON.stringify({ cohort, withAiAdvice }),
     }),
 
+  getTrainingAudit30d: () =>
+    apiFetch<{ ok: boolean; audit: TrainingAudit30d }>('/api/plan/training-audit'),
+
   chatForPlan: (payload: {
     messages: Array<{ role: 'user' | 'assistant'; content: string }>;
     currentInput: Partial<RacePlanInput>;
   }) =>
     apiFetch<{
       ok: boolean;
+      audit?: TrainingAudit30d;
       reply: string;
       extractedPatch: Partial<RacePlanInput>;
       patchSummary: string[];

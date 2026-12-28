@@ -329,6 +329,56 @@ export interface PlanChatMessage {
   readyToGenerate?: boolean;
 }
 
+export interface TrainingAudit30d {
+  startDate: string;
+  endDate: string;
+  totalRides: number;
+  totalHours: number;
+  avgWeeklyHours: number;
+  totalDistanceKm: number;
+  totalElevationM: number;
+  totalKj: number;
+  totalTss: number;
+  avgWeeklyTss: number;
+  qualityCount: number;
+  longestRideMin: number;
+  avgDecouplingPct: number | null;
+  statusTag: string;
+  coachOpeningInsight: string;
+  weeklyBuckets: Array<{
+    label: string;
+    rides: number;
+    hours: number;
+    tss: number;
+    quality: number;
+  }>;
+  stimulusBreakdown: Record<string, number>;
+  cpPeaks: Array<{
+    key: string;
+    label: string;
+    watts: number;
+    wKg: number;
+    pctFtp: number;
+    date: string;
+  }>;
+  keyRides: Array<{
+    id: string;
+    date: string;
+    name: string;
+    durationMin: number;
+    distanceKm: number;
+    elevationM: number;
+    npWatts: number;
+    intensityFactor: number;
+    tss: number;
+    workKj: number;
+    stimulusClass: string;
+    countsAsQuality: boolean;
+    decouplingPct: number | null;
+    workBlockSummary: string;
+  }>;
+}
+
 export interface PlanDayItem {
   date: string; // YYYY-MM-DD
   weekday: number; // 1-7

@@ -44,6 +44,7 @@ import {
   type CohortFilter,
 } from './engines/hexagonBenchmark.ts';
 import { generateRacePlan } from './engines/racePlanEngine.ts';
+import { buildLast30DaysAudit } from './engines/trainingAudit.ts';
 import {
   generateHexagonCoachAdvice,
   generateNutritionAiAdvice,
@@ -1026,7 +1027,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { report, aiAdvice, aiModel }, allowOrigin);
     }
 
-    // ── AI Periodized Race Plan Chat & Generator ──────────
+    // ── AI Periodized Race Plan 30-Day Audit, Chat & Generator ──
+    if (req.method === 'GET' && pathname === '/api/plan/training-audit') {
+      const st = getUserState(uid);
+      const audit = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg);
+      return sendJson(res, 200, { ok: true, audit }, allowOrigin);
+    }
+
     if (req.method === 'POST' && pathname === '/api/plan/chat') {
       const body = await readJsonBody<{
         messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -1035,6 +1042,7 @@ const server = http.createServer(async (req, res) => {
       const msgs = Array.isArray(body.messages) ? body.messages.filter((m) => m?.content?.trim()) : [];
       if (msgs.length === 0) return sendJson(res, 400, { error: '请输入你想和教练沟通的内容' }, allowOrigin);
       const st = getUserState(uid);
+      const audit = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg);
       const chatRes = await chatForRacePlanIntake({
         messages: msgs,
         currentInput: body.currentInput || {},
@@ -1043,13 +1051,14 @@ const server = http.createServer(async (req, res) => {
         recentActivities: st.activities,
         activePlan: st.activePlan,
       });
-      return sendJson(res, 200, { ok: true, ...chatRes }, allowOrigin);
+      return sendJson(res, 200, { ok: true, audit, ...chatRes }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/plan/generate') {
       const body = await readJsonBody<{ input: RacePlanInput; withAiBrief?: boolean }>(req);
       const st = getUserState(uid);
       const catalog = loadServerWorkoutCatalog();
+      const audit30d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg);
 
       const plan = generateRacePlan({
         input: {
@@ -1068,7 +1077,7 @@ const server = http.createServer(async (req, res) => {
       );
 
       if (body.withAiBrief !== false) {
-        const brief = await generateRaceCoachBrief(plan);
+        const brief = await generateRaceCoachBrief(plan, audit30d);
         plan.aiCoachBrief = brief.text;
         plan.aiModelUsed = brief.model;
       }

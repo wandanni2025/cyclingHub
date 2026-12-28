@@ -10,6 +10,7 @@
  */
 import { getServerConfig } from '../config/env.ts';
 import { fallbackParseChineseMeal } from '../engines/nutrition.ts';
+import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../engines/trainingAudit.ts';
 import type {
   ActivityRecord,
   DailyNutritionDashboard,
@@ -19,6 +20,7 @@ import type {
   PlanChatMessage,
   RacePlanInput,
   RaceType,
+  TrainingAudit30d,
   TrainingPlan,
 } from '../../src/types.ts';
 
@@ -83,7 +85,10 @@ export async function callStepFunChat(params: {
   }
 }
 
-export async function generateRaceCoachBrief(plan: TrainingPlan): Promise<{ text: string; model: string; live: boolean }> {
+export async function generateRaceCoachBrief(
+  plan: TrainingPlan,
+  audit30d?: TrainingAudit30d
+): Promise<{ text: string; model: string; live: boolean }> {
   const phaseSummary = plan.phases
     .map((p) => `${p.label}(${p.weeks}周)：${p.focus}`)
     .join('；');
@@ -97,12 +102,13 @@ export async function generateRaceCoachBrief(plan: TrainingPlan): Promise<{ text
   const userPrompt = [
     `目标赛事：${plan.input.raceName}（${plan.input.raceDate}），距离 ${plan.input.distanceKm} km，爬升 ${plan.input.elevationM} m。`,
     `车手基础：FTP ${plan.input.ftp}W，体重 ${plan.input.weightKg}kg（${(plan.input.ftp / plan.input.weightKg).toFixed(2)} W/kg），每周可用 ${plan.input.weeklyHours} 小时，周末高强度团练：${plan.input.weekendHardRide ? '是（替换不叠加）' : '否'}。`,
+    audit30d ? formatAudit30dForPrompt(audit30d) : '',
     `周期划分（共 ${plan.totalWeeks} 周）：${phaseSummary}。`,
     plan.input.coachNotes ? `用户在对话中明确的个人诉求与约束：${plan.input.coachNotes}` : '',
     matchedLibraryNames ? `已优先从 CyclingHub 950+ 精选课表库匹配的代表课表：${matchedLibraryNames}。` : '',
     `包含 ≥3h 长骑营养日：${longDays} 天。`,
     plan.dynamicAdjustmentAlert ? `近期外骑动态提醒：${plan.dynamicAdjustmentAlert.suggestedAction}` : '',
-    '请用 3 条简明中文要点（总共 180–250 字）给出：1) 本次备赛最关键的能量系统发力点（优先结合上面已从课表库匹配出的具体课程名称，并正面回应用户提出的个人诉求/约束）；2) 周末团练/长骑与周中质量课的恢复平衡原则；3) 比赛周补给与配速纪律。语气专业克制，不要编造未提供的数据。',
+    '请先结合用户近 30 天的真实骑量、负荷趋势与强度底盘，再用 3 条简明中文要点（总共 200–280 字）给出：1) 基于近 30 天底盘的周期发力点（明确衔接用户现有周均骑量与强弱项，优先结合上面已匹配出的具体课程名称，并正面回应用户提出的个人诉求/约束）；2) 周末团练/长骑与周中质量课的恢复平衡原则；3) 比赛周补给与配速纪律。语气专业克制，不要编造未提供的数据。',
   ]
     .filter(Boolean)
     .join('\n');
@@ -416,16 +422,8 @@ export async function chatForRacePlanIntake(params: {
   const todayYmd = todayChina.toISOString().slice(0, 10);
   const weekdayZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][todayChina.getUTCDay()];
 
-  const recentSummary =
-    params.recentActivities.length > 0
-      ? params.recentActivities
-          .slice(0, 6)
-          .map(
-            (a) =>
-              `${a.date} ${a.name}(${Math.round(a.movingSec / 60)}m, ${a.distanceKm}km${a.npWatts > 0 ? `, NP ${Math.round(a.npWatts)}W, TSS ${Math.round(a.tss)}` : ''})`
-          )
-          .join('；')
-      : '暂无近期同步骑行记录';
+  const audit30d = buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
+  const auditPromptText = formatAudit30dForPrompt(audit30d);
 
   const historyLines = params.messages
     .slice(-10)
@@ -433,32 +431,32 @@ export async function chatForRacePlanIntake(params: {
     .join('\n');
 
   const systemPrompt = [
-    '你是 CyclingHub 的资深功率训练学 AI 骑行教练，正在通过对话充分了解车手的备赛目标与生活约束，帮 ta 定制最贴合现实的周期化训练计划。',
+    '你是 CyclingHub 的资深功率训练学 AI 骑行教练，必须先基于车手【近 30 天真实训练审计】分析其近一个月的周均时长、4 周负荷趋势、质量刺激密度、最长单骑、连续窗 CP 峰值与有氧解耦，再结合对话里的目标与生活约束给出专业、量身定制的建议。',
     '输出必须是严格合法的 JSON 对象（不要输出 markdown 代码块或额外解释），格式如下：',
     '{',
-    '  "reply": "给车手的自然中文回复（80-180字）：先简短共情/确认你听懂了什么；若关键信息（目标赛事或训练方向、目标日期/周期、每周大致时长与可练星期、团练/出差/伤病限制）还不全，温和追问1-2个最关键的问题；若信息已经够用，明确总结即将生成的计划思路并告诉 ta 可以直接点「按沟通结果生成计划」",',
+    '  "reply": "给车手的自然中文回复（120-260字）：1) 必须先明确引用并分析车手近 30 天真实训练底盘（如周均时长、近4周趋势、质量刺激次数、最长单骑或解耦情况），判断其当前体能/疲劳状态以及目标骑量是否过激；2) 若关键需求（目标赛事/日期、每周可用时间、伤病/出差/团练限制）还不全，温和追问1-2个最关键问题；3) 若信息已足够，给出结合近30天底盘的排课建议并提示可点「按以上沟通生成备赛计划」",',
     '  "extractedPatch": {',
     '    "raceName": "仅当用户提到具体赛事/路线/目标名称时填写",',
     '    "raceDate": "YYYY-MM-DD，仅当用户提到具体日期或几个月/几周后时基于今天精确推算",',
     '    "raceType": "climb | gran_fondo | lake_endurance | criterium，仅当可判断时填写",',
     '    "distanceKm": 数字（可选）,',
     '    "elevationM": 数字（可选）,',
-    '    "weeklyHours": 数字 3-25（可选）,',
+    '    "weeklyHours": 数字 3-25（可选；若用户未明确写小时数但让你按近30天底盘定，可温和上浮 10-15% 给出合理建议）,',
     '    "availableDays": [1到7的整数数组，1=周一..7=周日，仅当用户明确了可练/不可练星期时填写],',
     '    "strengthDays": [1到7整数数组，仅当用户提到力量训练日时填写],',
     '    "weekendHardRide": true或false（仅当用户明确提到周末团练/外骑拉扯与否时填写）,',
     '    "coachNotes": "把用户到目前为止提到的所有特殊需求/限制合并成一句精炼中文备忘（如：工作日最多60m骑行台、下周三四出差、左膝不适避免低踏频站摇、兼顾减脂）"',
     '  },',
-    '  "patchSummary": ["用简短词条列出本轮新识别/更新的参数，如：每周 8 小时、目标爬坡赛、已记入膝盖保护需求"],',
-    '  "readyToGenerate": true或false（当已有明确目标类型/日期和大致每周时长或可练日时设为 true）',
+    '  "patchSummary": ["用简短词条列出本轮新识别/更新的参数，如：每周 8 小时、目标爬坡赛、已结合近30天底盘"],',
+    '  "readyToGenerate": true或false（当已有明确目标方向/日期和大致每周时长或可练日时设为 true）',
     '}',
-    '严禁提及任何底层模型或厂商名；只修改用户实际提到或明确要求调整的字段，不要胡乱覆盖未提及的字段。',
+    '严禁编造近 30 天审计里不存在的骑行数据；严禁提及任何底层模型或厂商名；只修改用户实际提到或同意调整的字段。',
   ].join('\n');
 
   const userPrompt = [
     `今天日期：${todayYmd}（${weekdayZh}）`,
     `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
-    `近期骑行：${recentSummary}`,
+    auditPromptText,
     `当前表单草稿：${JSON.stringify({
       raceName: params.currentInput.raceName,
       raceDate: params.currentInput.raceDate,
