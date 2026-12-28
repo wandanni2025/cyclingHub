@@ -13,6 +13,7 @@ import { OAuthCallback } from './components/OAuthCallback';
 import { DashboardView } from './components/DashboardView';
 import { ProUpgradeDialog } from './components/ProUpgradeDialog';
 import { AuthModal } from './components/AuthModal';
+import { PrivacyView } from './components/PrivacyView';
 
 const CustomWorkoutForm = lazy(() =>
   import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }))
@@ -33,6 +34,7 @@ const ROUTE_TO_PATH: Record<AppRoute, string> = {
   radar: '/radar',
   plan: '/plan',
   connections: '/connections',
+  privacy: '/privacy',
 };
 
 function pathToRoute(pathname: string): AppRoute {
@@ -40,6 +42,7 @@ function pathToRoute(pathname: string): AppRoute {
   if (pathname.startsWith('/radar')) return 'radar';
   if (pathname.startsWith('/plan')) return 'plan';
   if (pathname.startsWith('/connections')) return 'connections';
+  if (pathname.startsWith('/privacy')) return 'privacy';
   return 'dashboard';
 }
 
@@ -595,7 +598,27 @@ function App() {
               />
             ))}
         </Suspense>
+        {route === 'privacy' && <PrivacyView onBack={() => navigate('dashboard')} />}
       </main>
+
+      <footer className="max-w-7xl mx-auto px-5 py-6 mt-6 border-t border-[#E5E4DF] flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-[#8C9099]">
+        <div className="flex items-center gap-3 flex-wrap">
+          <span className="font-display font-semibold text-[#5E626B]">CyclingHub</span>
+          <span>·</span>
+          <button
+            type="button"
+            onClick={() => navigate('privacy')}
+            className="hover:text-[#111214] underline underline-offset-2"
+          >
+            隐私政策与数据合规
+          </button>
+        </div>
+        <div className="flex items-center gap-3 flex-wrap">
+          <span>Powered by Strava</span>
+          <span>·</span>
+          <span>Compatible with Intervals.icu</span>
+        </div>
+      </footer>
 
       {selectedWorkout && (
         <WorkoutModal

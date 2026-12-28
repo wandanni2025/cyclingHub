@@ -27,7 +27,7 @@ import {
 } from './auth.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const dataDir = path.resolve(__dirname, '..', 'data');
+const dataDir = process.env.DATA_DIR || path.resolve(__dirname, '..', 'data');
 const dbFile = path.join(dataDir, 'users-db.json');
 
 export interface StoredConnection {
@@ -590,6 +590,10 @@ export function upsertRealActivities(
 export function disconnectProvider(userId: string, provider: 'icu' | 'strava') {
   const state = getUserState(userId);
   state.connections[provider] = { provider, connected: false };
+  if (provider === 'strava') {
+    // Comply with Strava API agreement: remove cached Strava-derived activities on disconnect/deauth
+    state.activities = state.activities.filter((a) => !a.isStravaDerived);
+  }
   saveUserState(userId, state);
 }
 

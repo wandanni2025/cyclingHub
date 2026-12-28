@@ -144,7 +144,7 @@ export function previewBarsToBlocks(bars: PreviewBarTuple[]): WorkoutBlock[] {
 
 // ── CyclingHub × AI Coach 领域模型 ─────────────────────────
 
-export type AppRoute = 'dashboard' | 'library' | 'radar' | 'plan' | 'connections';
+export type AppRoute = 'dashboard' | 'library' | 'radar' | 'plan' | 'connections' | 'privacy';
 
 export type MembershipTier = 'free' | 'pro_race' | 'pro';
 

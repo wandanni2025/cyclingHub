@@ -65,7 +65,9 @@ import {
 import type { RacePlanInput, Workout } from '../src/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, '..');
+const repoRoot = fs.existsSync(path.join(process.cwd(), 'public', 'data'))
+  ? process.cwd()
+  : path.resolve(__dirname, '..');
 
 let catalogCache: Workout[] | null = null;
 function loadServerWorkoutCatalog(): Workout[] {
@@ -473,6 +475,18 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/webhooks/strava') {
       const event = await readJsonBody<any>(req);
+      // Strava Deauthorization compliance: immediately disconnect & purge Strava data when athlete revokes access
+      if (
+        event?.object_type === 'athlete' &&
+        event?.aspect_type === 'update' &&
+        String(event?.updates?.authorized) === 'false'
+      ) {
+        const ownerUserId = event.owner_id ? findUserIdByStravaAthleteId(String(event.owner_id)) : null;
+        if (ownerUserId) {
+          disconnectProvider(ownerUserId, 'strava');
+        }
+        return sendJson(res, 200, { received: true, deauthorized: true }, allowOrigin);
+      }
       if (event?.object_type === 'activity' && (event?.aspect_type === 'create' || event?.aspect_type === 'update')) {
         const ownerUserId = event.owner_id ? findUserIdByStravaAthleteId(String(event.owner_id)) : null;
         if (ownerUserId) {

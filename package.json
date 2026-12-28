@@ -9,7 +9,8 @@
     "dev:server": "tsx watch server/index.ts",
     "dev:scf": "tsx api/local-dev-server.ts",
     "build:catalog": "node scripts/build-workout-catalog.mjs",
-    "build": "npm run build:catalog && tsc -b && vite build",
+    "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" --outfile=dist-server/index.mjs",
+    "build": "npm run build:catalog && tsc -b && vite build && npm run build:server",
     "test:engines": "tsx server/engines/__tests__/verifyEngines.ts",
     "lint": "eslint .",
     "preview": "vite preview"
