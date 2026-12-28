@@ -62,7 +62,10 @@ export function DashboardView({
 
   if (authLoading) {
     return (
-      <div className="py-24 text-center text-sm text-[#8C9099]">正在加载个人训练实验室…</div>
+      <div className="py-24 flex flex-col items-center justify-center gap-3 text-xs text-[#8C9099]">
+        <span className="inline-block w-6 h-6 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+        <span>正在加载…</span>
+      </div>
     );
   }
 

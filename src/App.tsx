@@ -60,6 +60,15 @@ const NAV_ITEMS: Array<{ route: AppRoute; label: string }> = [
   { route: 'connections', label: '连接中心' },
 ];
 
+function PageAuthLoading() {
+  return (
+    <div className="py-24 flex flex-col items-center justify-center gap-3 text-xs text-[#8C9099]">
+      <span className="inline-block w-6 h-6 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+      <span>正在加载…</span>
+    </div>
+  );
+}
+
 function AuthGateCard({
   title,
   description,
@@ -361,7 +370,12 @@ function App() {
 
           {/* Right: Strictly Guest Login CTA OR Logged-in User Profile Pill + Account Menu */}
           <div className="flex items-center gap-2.5 shrink-0">
-            {isAuthenticated && profile ? (
+            {authLoading ? (
+              <div className="flex items-center gap-2">
+                <div className="hidden sm:block w-28 h-7 rounded-full bg-[#EFECE6] animate-pulse" />
+                <div className="w-20 h-7 rounded-full bg-[#EFECE6] animate-pulse" />
+              </div>
+            ) : isAuthenticated && profile ? (
               <>
                 <div className="relative">
                   <button
@@ -556,11 +570,10 @@ function App() {
             ) : (
               <button
                 type="button"
-                disabled={authLoading}
                 onClick={() => setShowAuthModal(true)}
-                className="px-4 py-1.5 rounded-full bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors disabled:opacity-50"
+                className="px-4 py-1.5 rounded-full bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
               >
-                {authLoading ? '…' : '登录 / 注册'}
+                登录 / 注册
               </button>
             )}
           </div>
@@ -658,9 +671,11 @@ function App() {
           </div>
         )}
 
-        <Suspense fallback={<div className="py-16 text-center text-sm text-[#8C9099]">正在加载模块…</div>}>
+        <Suspense fallback={<PageAuthLoading />}>
           {route === 'nutrition' &&
-            (isAuthenticated && profile ? (
+            (authLoading ? (
+              <PageAuthLoading />
+            ) : isAuthenticated && profile ? (
               <NutritionView profile={profile} activities={appState?.activities || []} />
             ) : (
               <AuthGateCard
@@ -672,7 +687,9 @@ function App() {
             ))}
 
           {route === 'radar' &&
-            (isAuthenticated && profile ? (
+            (authLoading ? (
+              <PageAuthLoading />
+            ) : isAuthenticated && profile ? (
               <HexagonRadarView
                 profile={profile}
                 onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
@@ -688,7 +705,9 @@ function App() {
             ))}
 
           {route === 'plan' &&
-            (isAuthenticated && profile ? (
+            (authLoading ? (
+              <PageAuthLoading />
+            ) : isAuthenticated && profile ? (
               <RacePlanView
                 profile={profile}
                 activePlan={appState?.activePlan || null}
@@ -708,7 +727,9 @@ function App() {
             ))}
 
           {route === 'connections' &&
-            (isAuthenticated && appState ? (
+            (authLoading ? (
+              <PageAuthLoading />
+            ) : isAuthenticated && appState ? (
               <ConnectionsView
                 appState={appState}
                 localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
