@@ -58,8 +58,10 @@ export function OAuthCallback() {
 
   useEffect(() => {
     if (status !== 'success') return;
+    const returnTo = sessionStorage.getItem('chub_oauth_return_to') || '/connections';
+    sessionStorage.removeItem('chub_oauth_return_to');
     const timer = setTimeout(() => {
-      window.location.href = '/connections';
+      window.location.href = returnTo;
     }, 900);
     return () => clearTimeout(timer);
   }, [status]);

@@ -20,11 +20,13 @@ import {
   verifyPassword,
 } from './services/auth.ts';
 import {
+  bindEmailAndPassword,
   createSessionForUser,
   createUserAccount,
   deleteSessionByToken,
   disconnectProvider,
   findUserByAccount,
+  findUserById,
   findUserIdByStravaAthleteId,
   getEmpiricalPool,
   getSafeAuthUser,
@@ -52,6 +54,8 @@ import {
   exchangeIcuOAuthCode,
   exchangeStravaOAuthCode,
   executeRiduckWriteback,
+  loginWithIcuApiKey,
+  loginWithLocalDevCredentials,
   refreshEmpiricalBenchmarkForUser,
   syncNativeWorkoutToIcu,
   syncNutritionNoteToIcu,
@@ -190,7 +194,9 @@ const server = http.createServer(async (req, res) => {
           },
           oauth: {
             icuConfigured: Boolean(cfg.icuClientId && cfg.icuClientSecret),
+            icuClientId: cfg.icuClientId || undefined,
             stravaConfigured: Boolean(cfg.stravaClientId && cfg.stravaClientSecret),
+            stravaClientId: cfg.stravaClientId || undefined,
             overseasRelayEnabled: Boolean(cfg.overseasRelayUrl),
             localDevCredentialsAvailable: Boolean(
               cfg.localDevIcuApiKey || cfg.localDevStravaRefreshToken || cfg.localDevStravaAccessToken
@@ -263,8 +269,19 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: '请输入有效的手机号或邮箱' }, allowOrigin);
       }
       const user = findUserByAccount(parsed.normalized);
-      if (!user || !verifyPassword(String(body.password || ''), user.passwordHash)) {
-        return sendJson(res, 401, { error: '账号或密码不正确' }, allowOrigin);
+      if (!user) {
+        return sendJson(res, 401, { error: '该邮箱尚未注册，请先注册或使用 Intervals.icu / Strava 一键登录' }, allowOrigin);
+      }
+      if (!user.passwordHash) {
+        return sendJson(
+          res,
+          401,
+          { error: '该邮箱通过骑行平台一键登录创建，请先使用 Intervals.icu / Strava 登录，或注册时设置密码' },
+          allowOrigin
+        );
+      }
+      if (!verifyPassword(String(body.password || ''), user.passwordHash)) {
+        return sendJson(res, 401, { error: '邮箱或密码不正确' }, allowOrigin);
       }
       const sessionToken = createSessionForUser(user.id);
       return sendJson(
@@ -353,6 +370,96 @@ const server = http.createServer(async (req, res) => {
       );
     }
 
+    // ── 1-Click Cycling Platform Login (ICU OAuth / Strava OAuth / ICU API Key / Local Dev) ─
+    if (req.method === 'POST' && (pathname === '/api/icu/oauth/token' || pathname === '/api/oauth-token')) {
+      const { code } = await readJsonBody<{ code?: string }>(req);
+      if (!code) return sendJson(res, 400, { error: '缺少 authorization code' }, allowOrigin);
+      const currentUser = getAuthUser(req);
+      const info = await exchangeIcuOAuthCode(currentUser?.id || null, code);
+      const targetUser = findUserById(info.userId)!;
+      const extraHeaders: Record<string, string> = {};
+      if (!currentUser) {
+        extraHeaders['Set-Cookie'] = buildSessionCookie(createSessionForUser(targetUser.id));
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          user: getSafeAuthUser(targetUser),
+          state: getSafeClientState(targetUser.id),
+          ...info,
+        },
+        allowOrigin,
+        extraHeaders
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/strava/oauth/token') {
+      const { code } = await readJsonBody<{ code?: string }>(req);
+      if (!code) return sendJson(res, 400, { error: '缺少 Strava authorization code' }, allowOrigin);
+      const currentUser = getAuthUser(req);
+      const info = await exchangeStravaOAuthCode(currentUser?.id || null, code);
+      const targetUser = findUserById(info.userId)!;
+      const extraHeaders: Record<string, string> = {};
+      if (!currentUser) {
+        extraHeaders['Set-Cookie'] = buildSessionCookie(createSessionForUser(targetUser.id));
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          user: getSafeAuthUser(targetUser),
+          state: getSafeClientState(targetUser.id),
+          ...info,
+        },
+        allowOrigin,
+        extraHeaders
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/icu-key') {
+      const { apiKey, athleteId } = await readJsonBody<{ apiKey?: string; athleteId?: string }>(req);
+      const info = await loginWithIcuApiKey(apiKey || '', athleteId);
+      const sessionToken = createSessionForUser(info.user.id);
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          isNewUser: info.isNewUser,
+          user: getSafeAuthUser(info.user),
+          state: getSafeClientState(info.user.id),
+          sync: info.sync,
+        },
+        allowOrigin,
+        { 'Set-Cookie': buildSessionCookie(sessionToken) }
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/local-dev') {
+      const info = await loginWithLocalDevCredentials();
+      const sessionToken = createSessionForUser(info.user.id);
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          isNewUser: info.isNewUser,
+          user: getSafeAuthUser(info.user),
+          state: getSafeClientState(info.user.id),
+          results: info.results,
+        },
+        allowOrigin,
+        { 'Set-Cookie': buildSessionCookie(sessionToken) }
+      );
+    }
+
     // ── Strava Webhook (Public endpoint; routes by owner_id) ─
     if (req.method === 'GET' && pathname === '/api/webhooks/strava') {
       const mode = parsedUrl.searchParams.get('hub.mode');
@@ -412,7 +519,19 @@ const server = http.createServer(async (req, res) => {
     }
     const uid = authUser.id;
 
-    // ── Athlete Profile ───────────────────────────────────
+    // ── Athlete Profile & Account Email/Password Binding ──
+    if (req.method === 'POST' && pathname === '/api/auth/set-email-password') {
+      const body = await readJsonBody<{ email?: string; password?: string }>(req);
+      if (body.password && body.password.length < 6) {
+        return sendJson(res, 400, { error: '密码长度至少为 6 位' }, allowOrigin);
+      }
+      const updated = bindEmailAndPassword(uid, {
+        email: body.email,
+        passwordHash: body.password ? hashPassword(body.password) : undefined,
+      });
+      return sendJson(res, 200, { ok: true, user: getSafeAuthUser(updated) }, allowOrigin);
+    }
+
     if (req.method === 'PATCH' && pathname === '/api/profile') {
       const body = await readJsonBody(req);
       const st = getUserState(uid);
@@ -611,14 +730,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, plan: st.activePlan }, allowOrigin);
     }
 
-    // ── Intervals.icu OAuth & Native %FTP / NOTE Sync ─────
-    if (req.method === 'POST' && (pathname === '/api/icu/oauth/token' || pathname === '/api/oauth-token')) {
-      const { code } = await readJsonBody<{ code?: string }>(req);
-      if (!code) return sendJson(res, 400, { error: '缺少 authorization code' }, allowOrigin);
-      const info = await exchangeIcuOAuthCode(uid, code);
-      return sendJson(res, 200, { ok: true, ...info }, allowOrigin);
-    }
-
+    // ── Intervals.icu Native %FTP / NOTE Sync ─────────────
     if (req.method === 'POST' && pathname === '/api/icu/connect-key') {
       const { apiKey, athleteId } = await readJsonBody<{ apiKey?: string; athleteId?: string }>(req);
       const info = await connectIcuWithApiKey(uid, apiKey || '', athleteId);
@@ -687,14 +799,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, ...result }, allowOrigin);
     }
 
-    // ── Strava OAuth & Auto-Description Settings ──────────
-    if (req.method === 'POST' && pathname === '/api/strava/oauth/token') {
-      const { code } = await readJsonBody<{ code?: string }>(req);
-      if (!code) return sendJson(res, 400, { error: '缺少 Strava authorization code' }, allowOrigin);
-      const info = await exchangeStravaOAuthCode(uid, code);
-      return sendJson(res, 200, { ok: true, ...info }, allowOrigin);
-    }
-
+    // ── Strava Disconnect & Auto-Description Settings ─────
     if (req.method === 'POST' && pathname === '/api/strava/disconnect') {
       disconnectProvider(uid, 'strava');
       return sendJson(res, 200, { ok: true }, allowOrigin);

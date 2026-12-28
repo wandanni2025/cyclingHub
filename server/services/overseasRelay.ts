@@ -8,6 +8,8 @@
  */
 import { getServerConfig } from '../config/env.ts';
 import {
+  findOrCreateOAuthUser,
+  findUserById,
   getUserState,
   readConnectionTokens,
   saveConnectionTokens,
@@ -55,7 +57,7 @@ async function relayFetch(url: string, init: RequestInit): Promise<Response> {
 
 // ── Intervals.icu OAuth & Sync ────────────────────────────
 
-export async function exchangeIcuOAuthCode(userId: string, code: string) {
+export async function exchangeIcuOAuthCode(existingUserId: string | null, code: string) {
   const cfg = getServerConfig();
   if (!cfg.icuClientId || !cfg.icuClientSecret) {
     throw new Error('服务端未配置 INTERVALS_ICU_CLIENT_ID / INTERVALS_ICU_CLIENT_SECRET');
@@ -85,17 +87,43 @@ export async function exchangeIcuOAuthCode(userId: string, code: string) {
   const athleteName = String(data.athlete?.name || 'Intervals 骑友');
 
   let fetchedFtp: number | undefined;
+  let fetchedWeight: number | undefined;
+  let fetchedSex: 'M' | 'F' | undefined;
+  let fetchedEmail: string | undefined = typeof data.athlete?.email === 'string' ? data.athlete.email : undefined;
   try {
     const pResp = await relayFetch(`${ICU_BASE}/athlete/${athleteId}`, {
       headers: { Authorization: `Bearer ${data.access_token}` },
     });
     if (pResp.ok) {
       const profile: any = await pResp.json();
+      if (typeof profile.email === 'string' && profile.email.includes('@')) {
+        fetchedEmail = profile.email;
+      }
       const ftp = profile.ftp ?? profile.threshold_power;
       if (typeof ftp === 'number' && ftp > 50) fetchedFtp = Math.round(ftp);
+      const w = Number(profile.icu_weight || profile.weight || 0);
+      if (w >= 35 && w <= 150) fetchedWeight = Math.round(w * 10) / 10;
+      const sx = String(profile.sex || '').toUpperCase();
+      if (sx === 'M' || sx === 'F') fetchedSex = sx;
     }
   } catch {
     // non-fatal
+  }
+
+  let userId = existingUserId;
+  let isNewUser = false;
+  if (!userId) {
+    const resolved = findOrCreateOAuthUser({
+      provider: 'icu',
+      athleteId: athleteId !== '0' ? athleteId : `oauth_${Date.now()}`,
+      email: fetchedEmail,
+      nickname: athleteName,
+      ftp: fetchedFtp,
+      weightKg: fetchedWeight,
+      gender: fetchedSex,
+    });
+    userId = resolved.user.id;
+    isNewUser = resolved.isNewUser;
   }
 
   saveConnectionTokens(userId, 'icu', {
@@ -105,13 +133,129 @@ export async function exchangeIcuOAuthCode(userId: string, code: string) {
     scopes: 'ACTIVITY:READ,CALENDAR:WRITE,WELLNESS:READ',
   });
 
-  if (fetchedFtp) {
-    const st = getUserState(userId);
-    st.profile.ftp = fetchedFtp;
-    saveUserState(userId, st);
+  const st = getUserState(userId);
+  if (fetchedFtp) st.profile.ftp = fetchedFtp;
+  if (fetchedWeight) st.profile.weightKg = fetchedWeight;
+  if (fetchedSex) st.profile.gender = fetchedSex;
+  if (athleteName && athleteName !== 'Intervals 骑友' && st.profile.nickname === '骑行者') {
+    st.profile.nickname = athleteName;
+  }
+  saveUserState(userId, st);
+
+  // Pull initial 90-day rides automatically on login/connect
+  let sync: any = null;
+  try {
+    sync = await syncRealIcuActivities(userId, 90);
+  } catch {
+    // non-fatal; user can retry sync anytime
   }
 
-  return { athleteId, athleteName, ftp: fetchedFtp };
+  return { userId, isNewUser, athleteId, athleteName, ftp: fetchedFtp, sync };
+}
+
+/**
+ * 1-click sign-in (or account creation) using an Intervals.icu Personal API Key.
+ */
+export async function loginWithIcuApiKey(apiKey: string, athleteIdInput?: string) {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) throw new Error('请输入有效的 Intervals.icu API Key');
+  const slug = (athleteIdInput || '0').trim() || '0';
+  const basic = Buffer.from(`API_KEY:${cleanKey}`).toString('base64');
+
+  const resp = await relayFetch(`${ICU_BASE}/athlete/${slug}`, {
+    headers: { Authorization: `Basic ${basic}`, Accept: 'application/json' },
+  });
+  if (!resp.ok) {
+    throw new Error(`Intervals.icu 验证失败 (${resp.status})，请检查 API Key 或 Athlete ID`);
+  }
+  const profile: any = await resp.json();
+  const resolvedId = String(profile.id || slug);
+  const athleteName = String(profile.name || 'Intervals 骑友');
+  const athleteEmail = typeof profile.email === 'string' && profile.email.includes('@') ? profile.email : undefined;
+  const rideSettings = Array.isArray(profile.sportSettings)
+    ? profile.sportSettings.find((s: any) => Array.isArray(s.types) && s.types.includes('Ride'))
+    : null;
+  const ftp = Math.round(Number(rideSettings?.ftp || profile.ftp || profile.threshold_power || 0));
+  const weight = Number(profile.icu_weight || profile.weight || 0);
+  const sexRaw = String(profile.sex || '').toUpperCase();
+  const gender: 'M' | 'F' | undefined = sexRaw === 'M' || sexRaw === 'F' ? sexRaw : undefined;
+
+  const { user, isNewUser } = findOrCreateOAuthUser({
+    provider: 'icu',
+    athleteId: resolvedId,
+    email: athleteEmail,
+    nickname: athleteName,
+    ftp: ftp >= 80 && ftp <= 600 ? ftp : undefined,
+    weightKg: weight >= 35 && weight <= 150 ? Math.round(weight * 10) / 10 : undefined,
+    gender,
+  });
+
+  saveConnectionTokens(user.id, 'icu', {
+    accessToken: cleanKey,
+    authType: 'api_key',
+    athleteId: resolvedId,
+    athleteName,
+    scopes: 'API_KEY',
+  });
+
+  const st = getUserState(user.id);
+  if (ftp >= 80 && ftp <= 600) st.profile.ftp = ftp;
+  if (weight >= 35 && weight <= 150) st.profile.weightKg = Math.round(weight * 10) / 10;
+  if (gender) st.profile.gender = gender;
+  saveUserState(user.id, st);
+
+  const sync = await syncRealIcuActivities(user.id, 90);
+  return { user: findUserById(user.id)!, isNewUser, athleteId: resolvedId, athleteName, sync };
+}
+
+/**
+ * Local dev convenience: 1-click sign-in using in-memory Intervals.icu / Strava credentials.
+ */
+export async function loginWithLocalDevCredentials() {
+  const cfg = getServerConfig();
+  if (!cfg.localDevIcuApiKey && !cfg.localDevStravaRefreshToken && !cfg.localDevStravaAccessToken) {
+    throw new Error('未检测到本机开发凭据');
+  }
+
+  let userId: string | null = null;
+  let isNewUser = false;
+  const results: any = { icu: null, strava: null };
+
+  if (cfg.localDevIcuApiKey) {
+    const icuLogin = await loginWithIcuApiKey(cfg.localDevIcuApiKey, cfg.localDevIcuAthleteId || '0');
+    userId = icuLogin.user.id;
+    isNewUser = icuLogin.isNewUser;
+    results.icu = { connected: true, athleteName: icuLogin.athleteName, ...icuLogin.sync };
+  }
+
+  if (cfg.localDevStravaRefreshToken || cfg.localDevStravaAccessToken) {
+    if (!userId) {
+      const created = findOrCreateOAuthUser({
+        provider: 'strava',
+        athleteId: 'local_dev_strava',
+        nickname: 'Strava 骑友',
+      });
+      userId = created.user.id;
+      isNewUser = created.isNewUser;
+    }
+    try {
+      if (!readConnectionTokens(userId, 'strava')) {
+        saveConnectionTokens(userId, 'strava', {
+          accessToken: cfg.localDevStravaAccessToken || 'expired',
+          refreshToken: cfg.localDevStravaRefreshToken,
+          expiresAt: cfg.localDevStravaRefreshToken ? 0 : Math.floor(Date.now() / 1000) + 3600,
+          scopes: 'activity:read_all,activity:write',
+        });
+      }
+      const sync = await syncRealStravaActivities(userId, 90);
+      results.strava = { connected: true, ...sync };
+    } catch (e: any) {
+      results.strava = { connected: false, error: e.message };
+    }
+  }
+
+  const user = findUserById(userId!)!;
+  return { user, isNewUser, results };
 }
 
 function getIcuAuthContext(userId: string, overrideBearer?: string): { headers: Record<string, string>; athleteId: string } {
@@ -736,7 +880,7 @@ function isStravaRateThrottled(userId: string): boolean {
   );
 }
 
-export async function exchangeStravaOAuthCode(userId: string, code: string) {
+export async function exchangeStravaOAuthCode(existingUserId: string | null, code: string) {
   const cfg = getServerConfig();
   if (!cfg.stravaClientId || !cfg.stravaClientSecret) {
     throw new Error('服务端未配置 STRAVA_CLIENT_ID / STRAVA_CLIENT_SECRET');
@@ -759,16 +903,44 @@ export async function exchangeStravaOAuthCode(userId: string, code: string) {
   }
 
   const data: any = await resp.json();
+  const athleteId = String(data.athlete?.id || '');
   const athleteName = [data.athlete?.firstname, data.athlete?.lastname].filter(Boolean).join(' ') || 'Strava 骑友';
+  const athleteEmail = typeof data.athlete?.email === 'string' && data.athlete.email.includes('@') ? data.athlete.email : undefined;
+  const weight = Number(data.athlete?.weight || 0);
+  const sex = data.athlete?.sex === 'M' || data.athlete?.sex === 'F' ? data.athlete.sex : undefined;
+
+  let userId = existingUserId;
+  let isNewUser = false;
+  if (!userId) {
+    const resolved = findOrCreateOAuthUser({
+      provider: 'strava',
+      athleteId: athleteId || `strava_${Date.now()}`,
+      email: athleteEmail,
+      nickname: athleteName,
+      weightKg: weight >= 35 && weight <= 150 ? Math.round(weight * 10) / 10 : undefined,
+      gender: sex,
+    });
+    userId = resolved.user.id;
+    isNewUser = resolved.isNewUser;
+  }
+
   saveConnectionTokens(userId, 'strava', {
     accessToken: data.access_token,
     refreshToken: data.refresh_token,
     expiresAt: data.expires_at,
-    athleteId: String(data.athlete?.id || ''),
+    athleteId,
     athleteName,
     scopes: 'activity:read_all,activity:write',
   });
-  return { athleteId: String(data.athlete?.id || ''), athleteName };
+
+  let sync: any = null;
+  try {
+    sync = await syncRealStravaActivities(userId, 90);
+  } catch {
+    // non-fatal
+  }
+
+  return { userId, isNewUser, athleteId, athleteName, sync };
 }
 
 async function getValidStravaAccessToken(userId: string): Promise<string> {

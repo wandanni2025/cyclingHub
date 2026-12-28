@@ -581,6 +581,7 @@ function App() {
               <ConnectionsView
                 appState={appState}
                 localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
+                stravaClientId={health?.oauth.stravaClientId}
                 icuOauth={oauth}
                 onStateRefresh={refreshBackendState}
                 onOpenPro={() => setShowProDialog(true)}
@@ -632,6 +633,7 @@ function App() {
 
       <AuthModal
         open={showAuthModal}
+        oauthConfig={health?.oauth}
         onClose={() => setShowAuthModal(false)}
         onAuthenticated={(user, state) => {
           applyAuthenticatedState(user, state);

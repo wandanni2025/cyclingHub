@@ -13,7 +13,9 @@ import type {
 export interface AuthUserInfo {
   id: string;
   accountMasked: string;
-  accountKind: 'phone' | 'email';
+  emailMasked?: string;
+  hasPassword?: boolean;
+  accountKind: 'phone' | 'email' | 'icu' | 'strava';
   nickname: string;
   createdAt: string;
 }
@@ -29,7 +31,9 @@ export interface ServerHealth {
   };
   oauth: {
     icuConfigured: boolean;
+    icuClientId?: string;
     stravaConfigured: boolean;
+    stravaClientId?: string;
     overseasRelayEnabled: boolean;
     localDevCredentialsAvailable?: boolean;
   };
@@ -116,14 +120,26 @@ export const apiClient = {
       body: JSON.stringify(payload),
     }),
 
-  sendSmsCode: (phone: string) =>
-    apiFetch<{ ok: boolean; ttlSec: number; devMode?: boolean; devCode?: string; message: string }>('/api/auth/sms/send', {
-      method: 'POST',
-      body: JSON.stringify({ phone }),
-    }),
+  loginWithIcuKey: (apiKey: string, athleteId?: string) =>
+    apiFetch<{ ok: boolean; authenticated: true; isNewUser?: boolean; user: AuthUserInfo; state: ClientAppState; sync: any }>(
+      '/api/auth/icu-key',
+      {
+        method: 'POST',
+        body: JSON.stringify({ apiKey, athleteId }),
+      }
+    ),
 
-  loginWithSms: (payload: { phone: string; code: string; nickname?: string }) =>
-    apiFetch<{ ok: boolean; authenticated: true; isNewUser?: boolean; user: AuthUserInfo; state: ClientAppState }>('/api/auth/sms/login', {
+  loginWithLocalDev: () =>
+    apiFetch<{ ok: boolean; authenticated: true; isNewUser?: boolean; user: AuthUserInfo; state: ClientAppState; results: any }>(
+      '/api/auth/local-dev',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    ),
+
+  setEmailPassword: (payload: { email?: string; password?: string }) =>
+    apiFetch<{ ok: boolean; user: AuthUserInfo }>('/api/auth/set-email-password', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

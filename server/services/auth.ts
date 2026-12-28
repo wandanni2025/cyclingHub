@@ -100,6 +100,8 @@ export function normalizeAccount(raw: string): { normalized: string; kind: 'phon
 }
 
 export function maskAccount(account: string): string {
+  if (account.startsWith('icu:')) return `Intervals.icu #${account.slice(4)}`;
+  if (account.startsWith('strava:')) return `Strava #${account.slice(7)}`;
   if (/^1[3-9]\d{9}$/.test(account)) {
     return `${account.slice(0, 3)}****${account.slice(7)}`;
   }

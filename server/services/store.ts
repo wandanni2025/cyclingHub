@@ -86,8 +86,9 @@ export interface UserTenantState {
 
 export interface StoredUserAccount {
   id: string;
-  account: string; // normalized phone or email
-  accountKind: 'phone' | 'email';
+  account: string; // primary display/index account (normalized email if known, else icu:<id> / strava:<id>)
+  accountKind: 'phone' | 'email' | 'icu' | 'strava';
+  email?: string; // normalized email (populated from registration OR Intervals.icu profile)
   passwordHash?: string;
   createdAt: string;
   state: UserTenantState;
@@ -221,9 +222,90 @@ export function findUserIdByStravaAthleteId(stravaAthleteId: string): string | n
   return null;
 }
 
+export function findUserByProviderAthleteId(
+  provider: 'icu' | 'strava',
+  athleteId: string
+): StoredUserAccount | null {
+  if (!athleteId || athleteId === '0') return null;
+  const db = loadMultiUserDb();
+  const byIndex = db.accountIndex[`${provider}:${athleteId}`];
+  if (byIndex && db.users[byIndex]) return db.users[byIndex];
+  for (const user of Object.values(db.users)) {
+    if (user.state.connections[provider].athleteId === athleteId) {
+      return user;
+    }
+  }
+  return null;
+}
+
+export function findOrCreateOAuthUser(params: {
+  provider: 'icu' | 'strava';
+  athleteId: string;
+  email?: string;
+  nickname?: string;
+  gender?: 'M' | 'F';
+  weightKg?: number;
+  ftp?: number;
+}): { user: StoredUserAccount; isNewUser: boolean } {
+  const db = loadMultiUserDb();
+  const normalizedEmail =
+    params.email && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(params.email.trim().toLowerCase())
+      ? params.email.trim().toLowerCase()
+      : undefined;
+
+  // 1) Match by provider athleteId first
+  let existing = findUserByProviderAthleteId(params.provider, params.athleteId);
+
+  // 2) Otherwise merge by email if an account with the same email already exists
+  if (!existing && normalizedEmail) {
+    existing = findUserByAccount(normalizedEmail);
+  }
+
+  if (existing) {
+    let dirty = false;
+    const providerKey = `${params.provider}:${params.athleteId}`;
+    if (params.athleteId && params.athleteId !== '0' && !db.accountIndex[providerKey]) {
+      db.accountIndex[providerKey] = existing.id;
+      dirty = true;
+    }
+    if (normalizedEmail && !existing.email) {
+      existing.email = normalizedEmail;
+      if (!db.accountIndex[normalizedEmail]) db.accountIndex[normalizedEmail] = existing.id;
+      if (existing.account.startsWith('icu:') || existing.account.startsWith('strava:')) {
+        existing.account = normalizedEmail;
+        existing.accountKind = 'email';
+      }
+      dirty = true;
+    }
+    if (dirty) saveMultiUserDb(db);
+    return { user: existing, isNewUser: false };
+  }
+
+  const primaryAccount = normalizedEmail || `${params.provider}:${params.athleteId}`;
+  const user = createUserAccount({
+    account: primaryAccount,
+    accountKind: normalizedEmail ? 'email' : params.provider,
+    email: normalizedEmail,
+    nickname: params.nickname || (params.provider === 'icu' ? 'Intervals 骑友' : 'Strava 骑友'),
+    gender: params.gender,
+    weightKg: params.weightKg,
+    ftp: params.ftp,
+  });
+
+  // Also index by provider:athleteId so future OAuth logins always find the same user
+  if (params.athleteId && params.athleteId !== '0') {
+    const fresh = loadMultiUserDb();
+    fresh.accountIndex[`${params.provider}:${params.athleteId}`] = user.id;
+    saveMultiUserDb(fresh);
+  }
+
+  return { user, isNewUser: true };
+}
+
 export function createUserAccount(params: {
   account: string;
-  accountKind: 'phone' | 'email';
+  accountKind: 'phone' | 'email' | 'icu' | 'strava';
+  email?: string;
   passwordHash?: string;
   nickname?: string;
   gender?: 'M' | 'F';
@@ -232,17 +314,22 @@ export function createUserAccount(params: {
 }): StoredUserAccount {
   const db = loadMultiUserDb();
   if (db.accountIndex[params.account]) {
-    throw new Error('该手机号或邮箱已注册，请直接登录');
+    throw new Error('该邮箱或账号已注册，请直接登录');
   }
   const id = `u_${crypto.randomBytes(8).toString('hex')}`;
   const defaultNick =
     params.nickname?.trim() ||
-    (params.accountKind === 'phone' ? `骑友${params.account.slice(-4)}` : params.account.split('@')[0]);
+    (params.accountKind === 'phone'
+      ? `骑友${params.account.slice(-4)}`
+      : params.accountKind === 'email'
+        ? params.account.split('@')[0]
+        : '骑行者');
 
   const user: StoredUserAccount = {
     id,
     account: params.account,
     accountKind: params.accountKind,
+    email: params.email || (params.accountKind === 'email' ? params.account : undefined),
     passwordHash: params.passwordHash,
     createdAt: new Date().toISOString(),
     state: defaultUserTenantState(id, {
@@ -255,6 +342,7 @@ export function createUserAccount(params: {
 
   db.users[id] = user;
   db.accountIndex[params.account] = id;
+  if (user.email) db.accountIndex[user.email] = id;
   saveMultiUserDb(db);
   return user;
 }
@@ -505,10 +593,40 @@ export function disconnectProvider(userId: string, provider: 'icu' | 'strava') {
   saveUserState(userId, state);
 }
 
+export function bindEmailAndPassword(
+  userId: string,
+  params: { email?: string; passwordHash?: string }
+): StoredUserAccount {
+  const db = loadMultiUserDb();
+  const user = db.users[userId];
+  if (!user) throw new Error('用户不存在');
+  if (params.email) {
+    const clean = params.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) {
+      throw new Error('请输入有效的邮箱地址');
+    }
+    const taken = db.accountIndex[clean];
+    if (taken && taken !== userId) {
+      throw new Error('该邮箱已绑定到其他账号');
+    }
+    user.email = clean;
+    user.account = clean;
+    user.accountKind = 'email';
+    db.accountIndex[clean] = userId;
+  }
+  if (params.passwordHash) {
+    user.passwordHash = params.passwordHash;
+  }
+  saveMultiUserDb(db);
+  return user;
+}
+
 export function getSafeAuthUser(user: StoredUserAccount) {
   return {
     id: user.id,
-    accountMasked: maskAccount(user.account),
+    accountMasked: maskAccount(user.email || user.account),
+    emailMasked: user.email ? maskAccount(user.email) : undefined,
+    hasPassword: Boolean(user.passwordHash),
     accountKind: user.accountKind,
     nickname: user.state.profile.nickname,
     createdAt: user.createdAt,

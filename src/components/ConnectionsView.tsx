@@ -5,6 +5,7 @@ import type { StravaWritebackSettings } from '../types';
 interface ConnectionsViewProps {
   appState: ClientAppState;
   localDevAvailable?: boolean;
+  stravaClientId?: string;
   icuOauth: {
     connected: boolean;
     athlete: { id: string; name: string; ftp?: number } | null;
@@ -67,7 +68,7 @@ const PLATFORM_MATRIX = [
   },
 ];
 
-export function ConnectionsView({ appState, localDevAvailable = false, icuOauth, onStateRefresh, onOpenPro }: ConnectionsViewProps) {
+export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, icuOauth, onStateRefresh, onOpenPro }: ConnectionsViewProps) {
   const [settings, setSettings] = useState<StravaWritebackSettings>(appState.stravaWritebackSettings);
   const [sampleUserNote, setSampleUserNote] = useState('今天和车友一起拉了一趟周末长坡，后半程顶住了。');
   const [selectedActivityId, setSelectedActivityId] = useState(appState.activities[0]?.id || '');
@@ -81,6 +82,9 @@ export function ConnectionsView({ appState, localDevAvailable = false, icuOauth,
   const [showApiKeyBox, setShowApiKeyBox] = useState(false);
   const [icuApiKeyInput, setIcuApiKeyInput] = useState('');
   const [icuAthleteIdInput, setIcuAthleteIdInput] = useState('');
+  const [bindEmailInput, setBindEmailInput] = useState('');
+  const [bindPasswordInput, setBindPasswordInput] = useState('');
+  const [savingAccount, setSavingAccount] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const isPro = appState.profile.membership === 'pro' || appState.profile.membership === 'pro_race';
@@ -127,14 +131,15 @@ export function ConnectionsView({ appState, localDevAvailable = false, icuOauth,
   }, [selectedActivityId, settings.template, settings.position, settings.includeSignature, settings.includeShareLink]);
 
   const handleStravaConnect = () => {
-    const clientId = (import.meta as any).env?.VITE_STRAVA_CLIENT_ID;
+    const clientId = stravaClientId || (import.meta as any).env?.VITE_STRAVA_CLIENT_ID;
     if (!clientId) {
       setStatusMsg({
         type: 'err',
-        text: '请先在 .env 配置 VITE_STRAVA_CLIENT_ID 与服务端 STRAVA_CLIENT_SECRET（下方可免费体验 Riduck 无损回写实时预览）。',
+        text: '请先在 .env 配置 STRAVA_CLIENT_ID 与服务端 STRAVA_CLIENT_SECRET。',
       });
       return;
     }
+    sessionStorage.setItem('chub_oauth_return_to', '/connections');
     const redirectUri = `${window.location.origin}/oauth/strava/callback`;
     const params = new URLSearchParams({
       client_id: clientId,
@@ -595,6 +600,65 @@ export function ConnectionsView({ appState, localDevAvailable = false, icuOauth,
             onChange={(e) => handleFitUpload(e.target.files?.[0])}
           />
         </label>
+      </section>
+
+      {/* Account Email & Password Binding */}
+      <section className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
+        <div className="flex items-start justify-between gap-2 flex-wrap">
+          <div>
+            <h3 className="text-sm font-bold text-[#111214]">登录邮箱与密码设置</h3>
+            <p className="text-xs text-[#5E626B] mt-0.5">
+              当前账号：{appState.user?.emailMasked || appState.user?.accountMasked || '已登录'}
+              {appState.user?.hasPassword ? ' · 已设置邮箱密码登录' : ' · 补充密码后可同时使用邮箱 + 密码登录'}
+            </p>
+          </div>
+        </div>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!bindEmailInput.trim() && !bindPasswordInput.trim()) return;
+            setSavingAccount(true);
+            setStatusMsg(null);
+            try {
+              await apiClient.setEmailPassword({
+                email: bindEmailInput.trim() || undefined,
+                password: bindPasswordInput || undefined,
+              });
+              setBindEmailInput('');
+              setBindPasswordInput('');
+              onStateRefresh();
+              setStatusMsg({ type: 'ok', text: '登录邮箱 / 密码已更新，后续可直接用邮箱 + 密码或骑行平台一键登录。' });
+            } catch (err: any) {
+              setStatusMsg({ type: 'err', text: err.message });
+            } finally {
+              setSavingAccount(false);
+            }
+          }}
+          className="flex flex-col sm:flex-row gap-2 text-xs"
+        >
+          <input
+            type="email"
+            value={bindEmailInput}
+            onChange={(e) => setBindEmailInput(e.target.value)}
+            placeholder={appState.user?.emailMasked ? `更换邮箱（当前 ${appState.user.emailMasked}）` : '绑定邮箱地址'}
+            className="flex-1 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+          />
+          <input
+            type="password"
+            minLength={6}
+            value={bindPasswordInput}
+            onChange={(e) => setBindPasswordInput(e.target.value)}
+            placeholder={appState.user?.hasPassword ? '设置新密码（选填，≥6位）' : '设置登录密码（≥6位）'}
+            className="flex-1 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+          />
+          <button
+            type="submit"
+            disabled={savingAccount || (!bindEmailInput.trim() && bindPasswordInput.length < 6)}
+            className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white font-medium shrink-0 disabled:opacity-45"
+          >
+            {savingAccount ? '保存中…' : '保存账号设置'}
+          </button>
+        </form>
       </section>
 
       {/* Platform Matrix */}
