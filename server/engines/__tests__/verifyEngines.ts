@@ -11,16 +11,19 @@ import { bestContinuousWindow, computeCpCurve } from '../cpWindows.ts';
 import { analyzeOutdoorWorkBlocks } from '../outdoorBlocks.ts';
 import { buildIcuWorkoutPayload, verifyIcuWorkoutReadback } from '../icuWorkoutDoc.ts';
 import {
+  buildRaceCarbLoadPlan,
   calculateDailyNutrition,
   calculateGoalAwareDailyBudget,
   fallbackParseChineseMeal,
   matchCustomFoodsFromMealText,
+  suggestGapFillMeals,
 } from '../nutrition.ts';
 import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } from '../hexagonBenchmark.ts';
 import { mergeStravaDescription, renderRiduckBlock, MARKER_START } from '../stravaWriteback.ts';
 import { generateRacePlan } from '../racePlanEngine.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
+import { buildProgressCompareReport } from '../progressCompare.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -313,5 +316,51 @@ const ftpEmpty = estimateCurrentFtp({
 assert.equal(ftpEmpty.estimatedFtp, null, 'Must never hallucinate FTP with zero rides');
 assert.equal(ftpEmpty.confidence, 'insufficient');
 
+// 9. Multi-period CP & Aerobic Efficiency progress comparison
+const olderActivity: ActivityRecord = {
+  ...sampleActivity,
+  id: 'act_old',
+  name: '前月有氧爬坡',
+  date: '2026-11-10',
+  avgHr: 158,
+  decouplingPct: 5.2,
+  cpWindows: {
+    '300': { durationSec: 300, watts: 242, startSec: 0, endSec: 300, activityId: 'act_old', activityDate: '2026-11-10', activityName: '前月有氧爬坡' },
+    '1200': { durationSec: 1200, watts: 200, startSec: 0, endSec: 1200, activityId: 'act_old', activityDate: '2026-11-10', activityName: '前月有氧爬坡' },
+  },
+};
+const newerActivity: ActivityRecord = {
+  ...sampleActivity,
+  avgHr: 150,
+  decouplingPct: 2.9,
+};
+const progress = buildProgressCompareReport({
+  activities: [newerActivity, olderActivity],
+  currentFtp: 205,
+  weightKg: 52,
+  recentDays: 30,
+  baselineDays: 60,
+  nowMs: Date.UTC(2026, 11, 28, 12, 0, 0),
+});
+const row20 = progress.cpRows.find((r) => r.key === '1200');
+assert.ok(row20 && row20.deltaWatts !== null && row20.deltaWatts >= 10, `Expected 20m gain >=10W, got ${row20?.deltaWatts}`);
+assert.ok(progress.efDeltaPct !== null && progress.efDeltaPct > 0, 'Lower HR at same NP should show positive EF gain');
+assert.ok(progress.highlights.length >= 2);
+
+// 10. Nutrition Gap-Filler (custom-food-first) & Race 3-Day Carb Load Plan
+const gapPlan = suggestGapFillMeals({
+  remaining: { kcal: 720, carbG: 105, proteinG: 36, fatG: 12 },
+  customFoods: [
+    { id: 'cf1', name: '熟米饭', unit: '100g', kcal: 116, carbG: 26, proteinG: 2.6, fatG: 0.3, updatedAt: '' },
+    { id: 'cf2', name: '鸡胸肉', unit: '100g', kcal: 130, carbG: 0, proteinG: 24, fatG: 3, updatedAt: '' },
+  ],
+  goal: 'maintain',
+});
+assert.ok(gapPlan.options.length >= 2, 'Should produce custom-priority and standard options');
+assert.ok(gapPlan.options[0].items.some((x) => x.fromCustom), 'Option A should prioritize custom food library');
+const raceCarb = buildRaceCarbLoadPlan({ weightKg: 50, raceDurationMin: 95, gelCarbEachG: 35 });
+assert.equal(raceCarb.days.length, 4);
+assert.ok(raceCarb.gelPlan.recommendedGels >= 2);
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 8 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including Python cp_windows.py, outdoor_blocks.py & eFTP parity)!');
+console.log('✅ ALL 10 TRAINING SCIENCE ENGINE ASSERTIONS PASSED!');

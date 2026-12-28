@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import { apiClient } from '../services/apiClient';
 import type { AthleteProfile, HexagonDimensionKey, HexagonReport } from '../types';
+import { ProgressCompareSection } from './ProgressCompareSection';
 
 interface HexagonRadarViewProps {
   profile: AthleteProfile;
@@ -692,6 +693,9 @@ export function HexagonRadarView({ profile, onJumpToWorkoutsByTags, onOpenPro }:
           </div>
         </div>
       </section>
+
+      {/* Multi-Period CP & Aerobic Efficiency Progress Comparison */}
+      <ProgressCompareSection />
     </div>
   );
 }

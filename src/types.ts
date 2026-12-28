@@ -602,3 +602,119 @@ export interface FtpSyncResponse {
     error?: string;
   };
 }
+
+export interface CoachMemoryProfile {
+  workSchedule: 'standard' | 'big_small_week' | 'flexible';
+  outdoorStyle: 'feel_outdoor_structured_indoor' | 'structured_everywhere' | 'mostly_indoor';
+  taperPreference: 'keep_sharpness' | 'standard_taper';
+  minHardIntervalHours: number;
+  strengthDays: number[];
+  allowTwoRidesPerDay: boolean;
+  cycleSensitive: boolean;
+  customNotes: string;
+  updatedAt?: string;
+}
+
+export interface TodayCoachRecommendation {
+  date: string;
+  readinessLevel: 'go' | 'adjust' | 'recover' | 'outdoor_flex';
+  readinessLabel: string;
+  verdictTitle: string;
+  difficultyScore: number; // 1-10
+  expectedLegFeel: string;
+  coachRationale: string;
+  outdoorTip?: string | null;
+  plannedTitle?: string | null;
+  recommendedWorkouts: Workout[];
+}
+
+export interface ProgressCpComparisonRow {
+  key: string;
+  label: string;
+  recentWatts: number | null;
+  recentWKg: number | null;
+  recentDate?: string;
+  recentActivityName?: string;
+  baselineWatts: number | null;
+  baselineWKg: number | null;
+  baselineDate?: string;
+  deltaWatts: number | null;
+  deltaPct: number | null;
+  isNewHigh: boolean;
+}
+
+export interface ProgressCompareReport {
+  recentLabel: string;
+  baselineLabel: string;
+  recentRange: string;
+  baselineRange: string;
+  recentRides: number;
+  baselineRides: number;
+  recentWeeklyHours: number;
+  baselineWeeklyHours: number;
+  recentEFtp: number | null;
+  baselineEFtp: number | null;
+  eFtpDeltaWatts: number | null;
+  recentEf: number | null; // NP / avgHr aerobic efficiency
+  baselineEf: number | null;
+  efDeltaPct: number | null;
+  recentAvgDecoupling: number | null;
+  baselineAvgDecoupling: number | null;
+  highlights: string[];
+  summary: string;
+  cpRows: ProgressCpComparisonRow[];
+}
+
+export interface NutritionGapSuggestionOption {
+  title: string;
+  tag: string;
+  items: Array<{
+    name: string;
+    portionLabel: string;
+    kcal: number;
+    carbG: number;
+    proteinG: number;
+    fatG: number;
+    fromCustom?: boolean;
+  }>;
+  totalKcal: number;
+  totalCarbG: number;
+  totalProteinG: number;
+  totalFatG: number;
+  note: string;
+}
+
+export interface NutritionGapFillPlan {
+  remaining: {
+    kcal: number;
+    carbG: number;
+    proteinG: number;
+    fatG: number;
+  };
+  headline: string;
+  options: NutritionGapSuggestionOption[];
+}
+
+export interface RaceCarbLoadDay {
+  dayLabel: string;
+  timing: string;
+  carbGPerKg: string;
+  carbG: number;
+  proteinG: number;
+  fatG: number;
+  totalKcal: number;
+  focus: string;
+}
+
+export interface RaceCarbLoadPlan {
+  weightKg: number;
+  raceDurationMin: number;
+  days: RaceCarbLoadDay[];
+  gelPlan: {
+    carbPerHourG: number;
+    totalRideCarbG: number;
+    gelCarbEachG: number;
+    recommendedGels: number;
+    schedule: string[];
+  };
+}

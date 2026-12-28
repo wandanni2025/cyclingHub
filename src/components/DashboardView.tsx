@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import type { ActivityRecord, AppRoute, AthleteProfile, Workout } from '../types';
+import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, Workout } from '../types';
 import { formatDuration } from '../types';
 import { WorkoutBarChart } from './WorkoutBarChart';
+import { TodayCoachCard } from './TodayCoachCard';
 
 interface DashboardViewProps {
   authenticated: boolean;
   authLoading?: boolean;
   profile: AthleteProfile | null;
+  coachMemory?: CoachMemoryProfile;
   activities: ActivityRecord[];
   localDevAvailable?: boolean;
   icuConnected: boolean;
@@ -17,6 +19,7 @@ interface DashboardViewProps {
   onOpenAuth: () => void;
   onOpenPro: () => void;
   onOpenFtpEstimator?: () => void;
+  onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
   onSelectWorkout?: (w: Workout) => void;
   onSelectActivity?: (a: ActivityRecord) => void;
   onQuickSyncConnected?: () => Promise<void>;
@@ -48,6 +51,7 @@ export function DashboardView({
   authenticated,
   authLoading = false,
   profile,
+  coachMemory,
   activities,
   localDevAvailable = false,
   icuConnected,
@@ -58,6 +62,7 @@ export function DashboardView({
   onOpenAuth,
   onOpenPro,
   onOpenFtpEstimator,
+  onMemoryUpdated,
   onSelectWorkout,
   onSelectActivity,
   onQuickSyncConnected,
@@ -292,6 +297,16 @@ export function DashboardView({
           </button>
         </div>
       </section>
+
+      {/* Today On-Demand AI Coach + Persistent Memory */}
+      <TodayCoachCard
+        profile={profile}
+        coachMemory={coachMemory}
+        icuConnected={icuConnected}
+        onSelectWorkout={onSelectWorkout}
+        onMemoryUpdated={onMemoryUpdated}
+        onGoConnect={() => onNavigate('connections')}
+      />
 
       {/* Main 2-Column Editorial Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">

@@ -28,6 +28,7 @@ import {
   findUserByAccount,
   findUserById,
   findUserIdByStravaAthleteId,
+  getDefaultCoachMemory,
   getEmpiricalPool,
   getSafeAuthUser,
   getSafeClientState,
@@ -46,18 +47,22 @@ import {
 import { generateRacePlan } from './engines/racePlanEngine.ts';
 import { buildLast30DaysAudit } from './engines/trainingAudit.ts';
 import { estimateCurrentFtp } from './engines/ftpEstimator.ts';
+import { buildProgressCompareReport } from './engines/progressCompare.ts';
 import {
   generateHexagonCoachAdvice,
   generateNutritionAiAdvice,
   generateRaceCoachBrief,
   generateSingleRideAiReview,
+  generateTodayCoachDecision,
   chatForRacePlanIntake,
   parseMealWithAi,
 } from './services/stepfunClient.ts';
 import {
+  buildRaceCarbLoadPlan,
   calculateGoalAwareDailyBudget,
   fallbackParseChineseMeal,
   matchCustomFoodsFromMealText,
+  suggestGapFillMeals,
 } from './engines/nutrition.ts';
 import {
   connectAndSyncFromLocalDevEnv,
@@ -69,6 +74,7 @@ import {
   getIcuFtpSyncStatus,
   loginWithIcuApiKey,
   loginWithLocalDevCredentials,
+  processStravaWebhookActivity,
   refreshEmpiricalBenchmarkForUser,
   syncFtpToIcu,
   syncNativeWorkoutToIcu,
@@ -510,20 +516,10 @@ const server = http.createServer(async (req, res) => {
       }
       if (event?.object_type === 'activity' && (event?.aspect_type === 'create' || event?.aspect_type === 'update')) {
         const ownerUserId = event.owner_id ? findUserIdByStravaAthleteId(String(event.owner_id)) : null;
-        if (ownerUserId) {
-          const st = getUserState(ownerUserId);
-          st.writebackLogs.unshift({
-            id: `wh_${Date.now()}`,
-            activityId: String(event.object_id || 'unknown'),
-            activityName: `Strava Webhook (${event.aspect_type})`,
-            stravaActivityId: String(event.object_id || ''),
-            template: st.stravaWritebackSettings.template,
-            payloadHash: 'queued',
-            status: 'preview',
-            detail: '已接收 Strava Webhook 事件并进入幂等异步分析队列',
-            timestamp: new Date().toISOString(),
-          });
-          saveUserState(ownerUserId, st);
+        const objectId = String(event.object_id || '');
+        if (ownerUserId && objectId) {
+          // Respond to Strava within <2s, then pull activity + 1Hz stream + auto-writeback in background
+          void processStravaWebhookActivity(ownerUserId, objectId, event.aspect_type);
         }
       }
       return sendJson(res, 200, { received: true }, allowOrigin);
@@ -1008,6 +1004,32 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, advice: advice.text, dashboard }, allowOrigin);
     }
 
+    if (req.method === 'POST' && pathname === '/api/nutrition/gap-fill') {
+      const body = await readJsonBody<{ date?: string; extraKj?: number; extraMin?: number }>(req);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const dateYmd = body.date || todayYmd;
+      const st = getUserState(uid);
+      const dashboard = buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0);
+      const plan = suggestGapFillMeals({
+        remaining: dashboard.remaining,
+        customFoods: st.customFoods || [],
+        goal: st.nutritionGoal || 'maintain',
+      });
+      return sendJson(res, 200, { ok: true, plan }, allowOrigin);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/nutrition/race-carb') {
+      const st = getUserState(uid);
+      const durMin = Number(parsedUrl.searchParams.get('durationMin') || '90');
+      const gelCarbG = Number(parsedUrl.searchParams.get('gelCarbG') || '30');
+      const plan = buildRaceCarbLoadPlan({
+        weightKg: st.profile.weightKg,
+        raceDurationMin: Number.isFinite(durMin) ? durMin : 90,
+        gelCarbEachG: Number.isFinite(gelCarbG) ? gelCarbG : 30,
+      });
+      return sendJson(res, 200, { ok: true, plan }, allowOrigin);
+    }
+
     // ── .FIT File Upload & Continuous-Window Analysis ─────
     if (req.method === 'POST' && pathname === '/api/activities/upload-fit') {
       const buf = await readBodyBuffer(req);
@@ -1105,6 +1127,120 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { report, aiAdvice, aiModel }, allowOrigin);
     }
 
+    // ── Today AI Coach, Persistent Coach Memory & Progress Compare ─
+    if (req.method === 'GET' && pathname === '/api/coach/memory') {
+      const st = getUserState(uid);
+      return sendJson(
+        res,
+        200,
+        { ok: true, coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) } },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/coach/memory') {
+      const body = await readJsonBody<any>(req);
+      const st = getUserState(uid);
+      const prev = { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) };
+      const next = {
+        ...prev,
+        ...(body.workSchedule ? { workSchedule: body.workSchedule } : {}),
+        ...(body.outdoorStyle ? { outdoorStyle: body.outdoorStyle } : {}),
+        ...(body.taperPreference ? { taperPreference: body.taperPreference } : {}),
+        ...(typeof body.minHardIntervalHours === 'number'
+          ? { minHardIntervalHours: Math.max(24, Math.min(96, Math.round(body.minHardIntervalHours))) }
+          : {}),
+        ...(Array.isArray(body.strengthDays)
+          ? {
+              strengthDays: Array.from(
+                new Set(body.strengthDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 1 && d <= 7))
+              ).sort((a: any, b: any) => a - b) as number[],
+            }
+          : {}),
+        ...(typeof body.allowTwoRidesPerDay === 'boolean' ? { allowTwoRidesPerDay: body.allowTwoRidesPerDay } : {}),
+        ...(typeof body.cycleSensitive === 'boolean' ? { cycleSensitive: body.cycleSensitive } : {}),
+        ...(typeof body.customNotes === 'string' ? { customNotes: body.customNotes.trim().slice(0, 300) } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      st.coachMemory = next;
+      saveUserState(uid, st);
+      return sendJson(res, 200, { ok: true, coachMemory: next }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/today') {
+      const body = await readJsonBody<{
+        quickTags?: string[];
+        note?: string;
+        availableMin?: number | null;
+      }>(req);
+      const st = getUserState(uid);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const todayPlan = st.activePlan?.days.find((d) => d.date === todayYmd) || null;
+      const quickTags = Array.isArray(body.quickTags) ? body.quickTags.map(String).slice(0, 8) : [];
+      const note = String(body.note || '').trim().slice(0, 300);
+
+      let maxMin = body.availableMin && body.availableMin >= 30 ? Math.round(body.availableMin) : 95;
+      if (quickTags.some((t) => /60/.test(t)) || /60\s*分|1\s*小时|一小时/.test(note)) {
+        maxMin = Math.min(maxMin, 65);
+      }
+      const minSec = Math.max(1800, (maxMin - 35) * 60);
+      const maxSec = (maxMin + 10) * 60;
+
+      const catalog = loadServerWorkoutCatalog();
+      const inRange = catalog.filter((w) => w.duration_seconds >= minSec && w.duration_seconds <= maxSec);
+      const pool = inRange.length >= 8 ? inRange : catalog.filter((w) => w.duration_seconds <= maxSec + 1800);
+
+      const pickBy = (pred: (w: Workout) => boolean, limit: number): Workout[] => {
+        const hits = pool.filter(pred);
+        if (hits.length <= limit) return hits;
+        const step = Math.max(1, Math.floor(hits.length / limit));
+        const resList: Workout[] = [];
+        for (let i = 0; i < hits.length && resList.length < limit; i += step) {
+          resList.push(hits[i]);
+        }
+        return resList;
+      };
+
+      const rawCandidates = [
+        ...pickBy((w) => w.normalized_power_pct <= 0.68, 2),
+        ...pickBy((w) => w.normalized_power_pct > 0.68 && w.normalized_power_pct <= 0.78, 2),
+        ...pickBy((w) => w.normalized_power_pct > 0.78 && w.normalized_power_pct <= 0.88, 2),
+        ...pickBy((w) => w.normalized_power_pct > 0.88 || w.category === 'vo2max' || w.category === 'threshold', 2),
+      ];
+      const uniqueCandidates = Array.from(new Map(rawCandidates.map((w) => [w.id, w])).values())
+        .slice(0, 8)
+        .map((w) => hydrateWorkoutServerSide(w));
+
+      const recommendation = await generateTodayCoachDecision({
+        ftp: st.profile.ftp,
+        weightKg: st.profile.weightKg,
+        recentActivities: st.activities,
+        coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+        todayPlannedTitle: todayPlan?.title || null,
+        todayPlannedPurpose: todayPlan?.purpose || null,
+        quickTags,
+        userNote: note,
+        availableMin: body.availableMin || null,
+        candidates: uniqueCandidates,
+      });
+
+      return sendJson(res, 200, { ok: true, recommendation }, allowOrigin);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/progress/compare') {
+      const st = getUserState(uid);
+      const recentDays = Number(parsedUrl.searchParams.get('recentDays') || '30');
+      const baselineDays = Number(parsedUrl.searchParams.get('baselineDays') || '60');
+      const report = buildProgressCompareReport({
+        activities: st.activities,
+        currentFtp: st.profile.ftp,
+        weightKg: st.profile.weightKg,
+        recentDays: Number.isFinite(recentDays) ? recentDays : 30,
+        baselineDays: Number.isFinite(baselineDays) ? baselineDays : 60,
+      });
+      return sendJson(res, 200, { ok: true, report }, allowOrigin);
+    }
+
     // ── AI Periodized Race Plan 30-Day Audit, Chat & Generator ──
     if (req.method === 'GET' && pathname === '/api/plan/training-audit') {
       const st = getUserState(uid);
@@ -1128,6 +1264,7 @@ const server = http.createServer(async (req, res) => {
         weightKg: st.profile.weightKg,
         recentActivities: st.activities,
         activePlan: st.activePlan,
+        coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
       });
       return sendJson(res, 200, { ok: true, audit, ...chatRes }, allowOrigin);
     }

@@ -34,6 +34,7 @@ const ICU_BASE = 'https://intervals.icu/api/v1';
 const STRAVA_BASE = 'https://www.strava.com/api/v3';
 
 const stravaRefreshLocks = new Map<string, Promise<string>>();
+const stravaWebhookInFlight = new Set<string>();
 
 async function relayFetch(url: string, init: RequestInit): Promise<Response> {
   const cfg = getServerConfig();
@@ -1198,38 +1199,52 @@ export async function executeRiduckWriteback(
     forceRewrite?: boolean;
   }
 ) {
+  let activity = params.activity;
+  if (
+    !params.dryRun &&
+    activity.npWatts > 0 &&
+    Object.keys(activity.cpWindows || {}).length < 3
+  ) {
+    try {
+      const enriched = await enrichActivityDetailOnDemand(userId, activity.id, false);
+      activity = enriched.activity;
+    } catch {
+      // proceed with existing summary metrics
+    }
+  }
+
   const st = getUserState(userId);
   const settings = st.stravaWritebackSettings;
 
   let aiOneLiner: string | undefined;
   if (settings.template === 'detailed') {
-    const blockSummary = params.activity.workBlocks
+    const blockSummary = activity.workBlocks
       .slice(0, 2)
       .map((b) => `${Math.round(b.durationSec / 60)}m@${Math.round(b.pctFtp ?? 90)}%`)
       .join(' + ');
     const aiRes = await generateRiduckOneLiner({
-      name: params.activity.name,
-      npWatts: params.activity.npWatts,
-      intensityFactor: params.activity.intensityFactor,
-      tss: params.activity.tss,
-      workKj: params.activity.workKj,
-      stimulusClass: params.activity.stimulusClass,
+      name: activity.name,
+      npWatts: activity.npWatts,
+      intensityFactor: activity.intensityFactor,
+      tss: activity.tss,
+      workKj: activity.workKj,
+      stimulusClass: activity.stimulusClass,
       blockSummary,
     });
     aiOneLiner = aiRes.text;
   }
 
-  const { blockText, payloadHash } = renderRiduckBlock(params.activity, settings, {
+  const { blockText, payloadHash } = renderRiduckBlock(activity, settings, {
     aiOneLiner,
   });
 
-  if (params.dryRun || !st.connections.strava.connected || !params.activity.stravaActivityId) {
+  if (params.dryRun || !st.connections.strava.connected || !activity.stravaActivityId) {
     const merge = mergeStravaDescription({
       existingDescription: params.existingDescription ?? '今天和车友一起拉了一趟周末长坡，后半程顶住了。',
       blockText,
       payloadHash,
       position: settings.position,
-      previouslyWrittenHash: params.activity.writebackHash,
+      previouslyWrittenHash: activity.writebackHash,
       forceRewrite: params.forceRewrite,
     });
     return {
@@ -1248,7 +1263,7 @@ export async function executeRiduckWriteback(
   }
 
   const token = await getValidStravaAccessToken(userId);
-  const stravaId = params.activity.stravaActivityId;
+  const stravaId = activity.stravaActivityId;
 
   const getResp = await relayFetch(`${STRAVA_BASE}/activities/${stravaId}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -1262,7 +1277,7 @@ export async function executeRiduckWriteback(
     blockText,
     payloadHash,
     position: settings.position,
-    previouslyWrittenHash: params.activity.writebackHash,
+    previouslyWrittenHash: activity.writebackHash,
     forceRewrite: params.forceRewrite,
   });
 
@@ -1270,8 +1285,8 @@ export async function executeRiduckWriteback(
   if (!merge.changed) {
     latestSt.writebackLogs.unshift({
       id: `wb_${Date.now()}`,
-      activityId: params.activity.id,
-      activityName: params.activity.name,
+      activityId: activity.id,
+      activityName: activity.name,
       stravaActivityId: stravaId,
       template: settings.template,
       payloadHash,
@@ -1282,6 +1297,7 @@ export async function executeRiduckWriteback(
           : '内容无变化，幂等跳过',
       timestamp: new Date().toISOString(),
     });
+    latestSt.writebackLogs = latestSt.writebackLogs.slice(0, 30);
     saveUserState(userId, latestSt);
     return { mode: 'live' as const, ...merge, blockText, aiOneLiner };
   }
@@ -1297,15 +1313,15 @@ export async function executeRiduckWriteback(
   updateStravaRateHeaders(userId, putResp);
   if (!putResp.ok) throw new Error(`写入 Strava 简介失败 (${putResp.status})`);
 
-  const actIdx = latestSt.activities.findIndex((a) => a.id === params.activity.id);
+  const actIdx = latestSt.activities.findIndex((a) => a.id === activity.id);
   if (actIdx >= 0) {
     latestSt.activities[actIdx].writebackStatus = 'written';
     latestSt.activities[actIdx].writebackHash = payloadHash;
   }
   latestSt.writebackLogs.unshift({
     id: `wb_${Date.now()}`,
-    activityId: params.activity.id,
-    activityName: params.activity.name,
+    activityId: activity.id,
+    activityName: activity.name,
     stravaActivityId: stravaId,
     template: settings.template,
     payloadHash,
@@ -1313,9 +1329,193 @@ export async function executeRiduckWriteback(
     detail: '已安全合并写入 Strava 简介（原手写文本完整保留）',
     timestamp: new Date().toISOString(),
   });
+  latestSt.writebackLogs = latestSt.writebackLogs.slice(0, 30);
   saveUserState(userId, latestSt);
 
   return { mode: 'live' as const, ...merge, blockText, aiOneLiner };
+}
+
+/**
+ * Real asynchronous Strava Webhook processor (runs after HTTP 200 ack to Strava):
+ * 1. Fetches the new/updated cycling activity & 1Hz stream from Strava.
+ * 2. Computes continuous CP curve, Outdoor Work-Blocks, Z1-Z7 zones, and upserts to user's dashboard.
+ * 3. On `create` events when user has enabled Riduck auto-writeback, writes back idempotently
+ *    without ever overwriting the athlete's own description.
+ */
+export async function processStravaWebhookActivity(
+  userId: string,
+  stravaActivityId: string,
+  aspectType: 'create' | 'update'
+): Promise<void> {
+  const dedupKey = `${userId}:${stravaActivityId}`;
+  if (stravaWebhookInFlight.has(dedupKey)) return;
+  stravaWebhookInFlight.add(dedupKey);
+
+  try {
+    const st = getUserState(userId);
+    if (!st.connections.strava.connected || isStravaRateThrottled(userId)) return;
+
+    const token = await getValidStravaAccessToken(userId);
+    const actResp = await relayFetch(`${STRAVA_BASE}/activities/${stravaActivityId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    updateStravaRateHeaders(userId, actResp);
+    if (!actResp.ok) {
+      throw new Error(`拉取 Webhook 活动失败 (${actResp.status})`);
+    }
+    const a: any = await actResp.json();
+    const sport = String(a.sport_type || a.type || '');
+    const isBike = ['Ride', 'VirtualRide', 'GravelRide', 'MountainBikeRide', 'EBikeRide'].includes(sport);
+    if (!isBike) return;
+
+    const safeFtp = Math.max(80, getUserState(userId).profile.ftp || 200);
+    const actId = `strava_${a.id}`;
+    const prev = getUserState(userId).activities.find((x) => x.id === actId);
+    const dateYmd = String(a.start_date_local || '').slice(0, 10) || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    const movingSec = Math.round(Number(a.moving_time || 0));
+    const distanceKm = Math.round((Number(a.distance || 0) / 1000) * 10) / 10;
+    const elevationM = Math.round(Number(a.total_elevation_gain || 0));
+    let avgWatts = Math.round(Number(a.average_watts || 0));
+    let npWatts = Math.round(Number(a.weighted_average_watts || avgWatts));
+    let workKj = Math.round(Number(a.kilojoules || 0)) || Math.round((avgWatts * movingSec) / 1000);
+    let decouplingPct: number | null = prev?.decouplingPct ?? null;
+    let cpWindows: ActivityRecord['cpWindows'] = prev?.cpWindows || {};
+    let workBlocks: ActivityRecord['workBlocks'] = prev?.workBlocks || [];
+    let streamPreview: ActivityRecord['streamPreview'] = prev?.streamPreview;
+    let zoneSeconds: ActivityRecord['zoneSeconds'] = prev?.zoneSeconds;
+    let stimulusClass: ActivityRecord['stimulusClass'] = prev?.stimulusClass || 'endurance';
+    let countsAsQuality = prev?.countsAsQuality || false;
+
+    if (!isStravaRateThrottled(userId)) {
+      try {
+        const sResp = await relayFetch(
+          `${STRAVA_BASE}/activities/${a.id}/streams?keys=time,watts,heartrate,cadence,altitude,grade_smooth&key_by_type=true`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        updateStravaRateHeaders(userId, sResp);
+        if (sResp.ok) {
+          const streams: any = await sResp.json();
+          const tArr: number[] = streams?.time?.data || [];
+          const wArr: number[] = streams?.watts?.data || [];
+          if (tArr.length >= 30 && wArr.length === tArr.length) {
+            cpWindows = computeCpCurve([
+              { id: actId, date: dateYmd, name: String(a.name || 'Strava 骑行'), time: tArr, watts: wArr },
+            ]);
+            const streamPayload = {
+              time: tArr,
+              watts: wArr,
+              heartrate: streams?.heartrate?.data,
+              cadence: streams?.cadence?.data,
+              altitude: streams?.altitude?.data,
+              grade_smooth: streams?.grade_smooth?.data,
+            };
+            const ob = analyzeOutdoorWorkBlocks(streamPayload, { ftp: safeFtp });
+            const extra = buildStreamSummary(streamPayload, safeFtp);
+            avgWatts = Math.round(ob.avgWatts);
+            npWatts = Math.round(ob.npWatts);
+            workKj = ob.workKj;
+            decouplingPct = ob.decouplingPct;
+            workBlocks = ob.workBlocks;
+            streamPreview = extra.streamPreview;
+            zoneSeconds = extra.zoneSeconds;
+            stimulusClass = ob.stimulusClass;
+            countsAsQuality = ob.countsAsQuality;
+          } else if (tArr.length >= 30 && (streams?.heartrate?.data?.length === tArr.length || streams?.altitude?.data?.length === tArr.length)) {
+            const extra = buildStreamSummary(
+              {
+                time: tArr,
+                watts: new Array(tArr.length).fill(0),
+                heartrate: streams?.heartrate?.data,
+                altitude: streams?.altitude?.data,
+              },
+              safeFtp
+            );
+            streamPreview = extra.streamPreview;
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const intensityFactor =
+      safeFtp > 0 && npWatts > 0 ? Math.round((npWatts / safeFtp) * 100) / 100 : 0.65;
+    const tss =
+      npWatts > 0
+        ? Math.round(((movingSec * npWatts * intensityFactor) / (safeFtp * 3600)) * 100)
+        : Math.round((movingSec / 3600) * 45);
+
+    if (workBlocks.length === 0) {
+      if (intensityFactor < 0.62) stimulusClass = 'recovery';
+      else if (intensityFactor >= 0.85) {
+        stimulusClass = 'tempo_threshold';
+        countsAsQuality = true;
+      }
+    }
+
+    const record: ActivityRecord = {
+      id: actId,
+      name: String(a.name || `Strava 骑行 (${dateYmd})`),
+      date: dateYmd,
+      sportType: sport === 'VirtualRide' ? 'VirtualRide' : 'Ride',
+      originProvider: 'strava',
+      isStravaDerived: true,
+      stravaActivityId: String(a.id),
+      movingSec,
+      distanceKm,
+      elevationM,
+      avgWatts,
+      npWatts,
+      intensityFactor,
+      tss,
+      workKj,
+      avgHr: a.average_heartrate ? Math.round(Number(a.average_heartrate)) : null,
+      decouplingPct,
+      cpWindows,
+      workBlocks,
+      streamPreview,
+      zoneSeconds,
+      stimulusClass,
+      countsAsQuality,
+      writebackStatus: prev?.writebackStatus || 'idle',
+      writebackHash: prev?.writebackHash,
+    };
+
+    upsertRealActivities(userId, [record]);
+    const latestSt = getUserState(userId);
+    latestSt.connections.strava.lastSyncAt = new Date().toISOString();
+    saveUserState(userId, latestSt);
+
+    // Only auto-writeback on newly created rides when user explicitly enabled Riduck writeback
+    if (aspectType === 'create' && latestSt.stravaWritebackSettings.enabled) {
+      await executeRiduckWriteback(userId, {
+        activity: record,
+        dryRun: false,
+        forceRewrite: false,
+      });
+    }
+  } catch (err: any) {
+    try {
+      const latestSt = getUserState(userId);
+      latestSt.writebackLogs.unshift({
+        id: `wh_err_${Date.now()}`,
+        activityId: `strava_${stravaActivityId}`,
+        activityName: `Strava 活动 #${stravaActivityId}`,
+        stravaActivityId,
+        template: latestSt.stravaWritebackSettings.template,
+        payloadHash: 'error',
+        status: 'failed',
+        detail: `自动同步/回写异常：${err?.message || '未知错误'}`,
+        timestamp: new Date().toISOString(),
+      });
+      latestSt.writebackLogs = latestSt.writebackLogs.slice(0, 30);
+      saveUserState(userId, latestSt);
+    } catch {
+      // ignore logging error
+    }
+  } finally {
+    stravaWebhookInFlight.delete(dedupKey);
+  }
 }
 
 /**

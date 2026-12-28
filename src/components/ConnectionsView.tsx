@@ -574,6 +574,44 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             </pre>
           </div>
         </div>
+
+        {appState.writebackLogs.length > 0 && (
+          <div className="pt-3 border-t border-[#F1F0EB] space-y-2">
+            <div className="text-[11px] font-medium text-[#8C9099]">最近简介回写记录</div>
+            <div className="divide-y divide-[#F1F0EB] rounded-xl border border-[#E5E4DF] overflow-hidden text-xs">
+              {appState.writebackLogs.slice(0, 5).map((log) => (
+                <div key={log.id} className="px-3.5 py-2 bg-[#FAF9F6]/60 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-medium text-[#111214]">{log.activityName}</span>
+                    <span className="text-[11px] text-[#5E626B] ml-2">{log.detail}</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                        log.status === 'written'
+                          ? 'bg-[#ECFDF3] text-[#067647]'
+                          : log.status === 'failed'
+                          ? 'bg-[#FEF2F0] text-[#B42318]'
+                          : 'bg-[#F6F6F3] text-[#5E626B]'
+                      }`}
+                    >
+                      {log.status === 'written'
+                        ? '已写入'
+                        : log.status === 'skipped'
+                        ? '已跳过'
+                        : log.status === 'failed'
+                        ? '失败'
+                        : '预览'}
+                    </span>
+                    <span className="text-[10px] text-[#8C9099] num-tabular">
+                      {log.timestamp.slice(5, 16).replace('T', ' ')}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* .FIT Upload Strip */}

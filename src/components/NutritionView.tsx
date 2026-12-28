@@ -6,7 +6,9 @@ import type {
   CustomFoodItem,
   DailyNutritionDashboard,
   MealSlot,
+  NutritionGapFillPlan,
   NutritionGoal,
+  RaceCarbLoadPlan,
 } from '../types';
 import { formatDuration } from '../types';
 
@@ -111,7 +113,46 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
   const [aiAdvice, setAiAdvice] = useState('');
   const [askingAi, setAskingAi] = useState(false);
 
+  // Reverse macro gap-filler & Race 3-day gram-level carb load card
+  const [gapFill, setGapFill] = useState<NutritionGapFillPlan | null>(null);
+  const [loadingGapFill, setLoadingGapFill] = useState(false);
+  const [showRaceCarb, setShowRaceCarb] = useState(false);
+  const [raceDurMin, setRaceDurMin] = useState(90);
+  const [gelCarbG, setGelCarbG] = useState(30);
+  const [raceCarbPlan, setRaceCarbPlan] = useState<RaceCarbLoadPlan | null>(null);
+  const [loadingRaceCarb, setLoadingRaceCarb] = useState(false);
+
   const [error, setError] = useState<string | null>(null);
+
+  const handleLoadGapFill = async () => {
+    setLoadingGapFill(true);
+    setError(null);
+    try {
+      const res = await apiClient.getNutritionGapFill({
+        date: selectedDate,
+        extraKj,
+        extraMin,
+      });
+      setGapFill(res.plan);
+    } catch (err: any) {
+      setError(err?.message || '倒推凑餐失败');
+    } finally {
+      setLoadingGapFill(false);
+    }
+  };
+
+  const handleLoadRaceCarb = async (dur = raceDurMin, gel = gelCarbG) => {
+    setLoadingRaceCarb(true);
+    setError(null);
+    try {
+      const res = await apiClient.getRaceCarbLoadPlan(dur, gel);
+      setRaceCarbPlan(res.plan);
+    } catch (err: any) {
+      setError(err?.message || '生成赛前充碳表失败');
+    } finally {
+      setLoadingRaceCarb(false);
+    }
+  };
 
   const recentRideDates = useMemo(() => {
     const seen = new Set<string>();
@@ -982,6 +1023,163 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
                       )}
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Practical Tools Row: Reverse Gap-Fill Meals + Race 3-Day Gram Carb Load */}
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Reverse Gap-Fill Meals */}
+            <div className="lg:col-span-7 bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div>
+                  <h3 className="font-editorial text-lg font-semibold text-[#111214]">
+                    还差多少，怎么凑餐？（精确到熟重 / 生重）
+                  </h3>
+                  <p className="text-xs text-[#8C9099] mt-0.5">
+                    按今日剩余碳蛋脂缺口自动倒推克重组合，优先调用你保存的自定义食物表
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingGapFill}
+                  onClick={handleLoadGapFill}
+                  className="px-3.5 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium shrink-0 disabled:opacity-50"
+                >
+                  {loadingGapFill ? '计算中…' : gapFill ? '重新倒推方案' : '一键倒推凑餐'}
+                </button>
+              </div>
+
+              {gapFill ? (
+                <div className="space-y-3">
+                  <div className="text-xs font-medium text-[#111214] bg-[#FAF9F6] border border-[#E5E4DF] rounded-xl px-3.5 py-2.5 num-tabular">
+                    {gapFill.headline}
+                  </div>
+                  {gapFill.options.map((opt, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-semibold text-[#111214]">{opt.title}</span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-[#E5E4DF] text-[10px] text-[#5E626B] num-tabular">
+                          {opt.totalKcal} kcal · 碳 {opt.totalCarbG}g · 蛋 {opt.totalProteinG}g · 脂 {opt.totalFatG}g
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {opt.items.map((it, j) => (
+                          <div
+                            key={j}
+                            className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white border border-[#F1F0EB] num-tabular"
+                          >
+                            <span className="text-[#111214] font-medium">
+                              {it.name}
+                              <span className="text-[#D94E1F] font-semibold ml-1.5">{it.portionLabel}</span>
+                              {it.fromCustom && (
+                                <span className="ml-1.5 px-1.5 py-0.2 rounded bg-[#FFF4F0] text-[#D94E1F] text-[9px]">
+                                  自定义表
+                                </span>
+                              )}
+                            </span>
+                            <span className="text-[11px] text-[#5E626B]">
+                              {it.kcal} kcal · 碳 {it.carbG}g · 蛋 {it.proteinG}g
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="text-[11px] text-[#5E626B]">{opt.note}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="py-6 text-center text-xs text-[#8C9099] bg-[#FAF9F6] rounded-xl border border-dashed border-[#E5E4DF]">
+                  记录完早午餐后点右上角「一键倒推凑餐」，直接告诉你晚餐熟米饭 + 生重红薯 / 鸡胸肉各吃多少克。
+                </div>
+              )}
+            </div>
+
+            {/* Race-Week 3-Day Gram-Level Carb Load & Gel Timing */}
+            <div className="lg:col-span-5 bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div>
+                  <h3 className="font-editorial text-lg font-semibold text-[#111214]">
+                    赛前 3 天克重充碳 & 补胶表
+                  </h3>
+                  <p className="text-xs text-[#8C9099] mt-0.5 num-tabular">
+                    按你的体重 {profile.weightKg}kg 量化到每日碳蛋脂克重与赛中能量胶节点
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingRaceCarb}
+                  onClick={() => {
+                    setShowRaceCarb(true);
+                    handleLoadRaceCarb(raceDurMin, gelCarbG);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium shrink-0"
+                >
+                  {loadingRaceCarb ? '计算中…' : raceCarbPlan ? '刷新克重表' : '生成赛前克重表'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#5E626B]">预计完赛时长（分钟）</span>
+                  <input
+                    type="number"
+                    min={30}
+                    max={480}
+                    step={15}
+                    value={raceDurMin}
+                    onChange={(e) => setRaceDurMin(Number(e.target.value) || 90)}
+                    className="w-full px-3 py-1.5 rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] num-tabular"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#5E626B]">单根能量胶碳水（g）</span>
+                  <input
+                    type="number"
+                    min={20}
+                    max={50}
+                    step={5}
+                    value={gelCarbG}
+                    onChange={(e) => setGelCarbG(Number(e.target.value) || 30)}
+                    className="w-full px-3 py-1.5 rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] num-tabular"
+                  />
+                </label>
+              </div>
+
+              {showRaceCarb && raceCarbPlan ? (
+                <div className="space-y-3 text-xs">
+                  <div className="divide-y divide-[#F1F0EB] border border-[#E5E4DF] rounded-xl overflow-hidden">
+                    {raceCarbPlan.days.map((d, idx) => (
+                      <div key={idx} className="p-2.5 bg-[#FAF9F6]/60 space-y-1">
+                        <div className="flex items-center justify-between gap-2 num-tabular">
+                          <span className="font-semibold text-[#111214]">{d.dayLabel}</span>
+                          <span className="text-[#D94E1F] font-semibold">
+                            碳 {d.carbG}g ({d.carbGPerKg}) · 蛋 {d.proteinG}g · 脂 {d.fatG}g
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#5E626B]">{d.focus}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-[#FFF9F7] border border-[#F5C2B3] space-y-1.5">
+                    <div className="font-semibold text-[#111214] num-tabular">
+                      赛中补胶建议：共带 {raceCarbPlan.gelPlan.recommendedGels} 根（每小时约 {raceCarbPlan.gelPlan.carbPerHourG}g 碳水）
+                    </div>
+                    <ul className="space-y-1 text-[11px] text-[#3C3F46]">
+                      {raceCarbPlan.gelPlan.schedule.map((line, i) => (
+                        <li key={i}>• {line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              ) : (
+                <div className="py-5 text-center text-xs text-[#8C9099] bg-[#FAF9F6] rounded-xl border border-dashed border-[#E5E4DF]">
+                  填入比赛预计时长和每根能量胶碳水克重，一键生成称重友好的赛前 3 天克重清单与补胶时间点。
                 </div>
               )}
             </div>

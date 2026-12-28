@@ -1,6 +1,7 @@
 import type {
   ActivityRecord,
   AthleteProfile,
+  CoachMemoryProfile,
   CustomFoodItem,
   DailyNutritionDashboard,
   FtpEstimateReport,
@@ -10,10 +11,14 @@ import type {
   MealLogEntry,
   MealSlot,
   NutritionDayPlan,
+  NutritionGapFillPlan,
   NutritionGoal,
+  ProgressCompareReport,
+  RaceCarbLoadPlan,
   RacePlanInput,
   StravaWritebackSettings,
   StravaWritebackTemplate,
+  TodayCoachRecommendation,
   TrainingAudit30d,
   TrainingPlan,
   Workout,
@@ -76,6 +81,7 @@ export interface ClientAppState {
   }>;
   activities: ActivityRecord[];
   activePlan: TrainingPlan | null;
+  coachMemory?: CoachMemoryProfile;
   orders: Array<{
     orderNo: string;
     sku: string;
@@ -175,6 +181,37 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // ── Today AI Coach, Memory & Progress Compare ─────────
+  getCoachMemory: () => apiFetch<{ ok: boolean; coachMemory: CoachMemoryProfile }>('/api/coach/memory'),
+
+  updateCoachMemory: (patch: Partial<CoachMemoryProfile>) =>
+    apiFetch<{ ok: boolean; coachMemory: CoachMemoryProfile }>('/api/coach/memory', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  askTodayCoach: (payload: { quickTags: string[]; note: string; availableMin?: number | null }) =>
+    apiFetch<{ ok: boolean; recommendation: TodayCoachRecommendation }>('/api/coach/today', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getProgressCompare: (recentDays = 30, baselineDays = 60) =>
+    apiFetch<{ ok: boolean; report: ProgressCompareReport }>(
+      `/api/progress/compare?recentDays=${recentDays}&baselineDays=${baselineDays}`
+    ),
+
+  getNutritionGapFill: (payload: { date: string; extraKj?: number; extraMin?: number }) =>
+    apiFetch<{ ok: boolean; plan: NutritionGapFillPlan }>('/api/nutrition/gap-fill', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getRaceCarbLoadPlan: (durationMin = 90, gelCarbG = 30) =>
+    apiFetch<{ ok: boolean; plan: RaceCarbLoadPlan }>(
+      `/api/nutrition/race-carb?durationMin=${durationMin}&gelCarbG=${gelCarbG}`
+    ),
 
   redeemCode: (code: string) =>
     apiFetch<{ ok: boolean; label: string; profile: AthleteProfile }>('/api/membership/redeem', {

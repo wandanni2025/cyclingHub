@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   ActivityRecord,
   AthleteProfile,
+  CoachMemoryProfile,
   CustomFoodItem,
   MealLogEntry,
   NutritionGoal,
@@ -87,6 +88,7 @@ export interface UserTenantState {
   customDeficitKcal?: number | null;
   nutritionLogs: Record<string, MealLogEntry[]>;
   customFoods?: CustomFoodItem[];
+  coachMemory?: CoachMemoryProfile;
   orders: DomesticPaymentOrder[];
   usedRedeemCodes: string[];
 }
@@ -165,6 +167,7 @@ function defaultUserTenantState(
     customDeficitKcal: null,
     nutritionLogs: {},
     customFoods: [],
+    coachMemory: getDefaultCoachMemory(),
     orders: [],
     usedRedeemCodes: [],
   };
@@ -700,6 +703,20 @@ export function getSafeClientState(userId: string) {
     writebackLogs: st.writebackLogs.slice(0, 20),
     activities: st.activities,
     activePlan: st.activePlan,
+    coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
     orders: st.orders.slice(0, 10),
+  };
+}
+
+export function getDefaultCoachMemory(): CoachMemoryProfile {
+  return {
+    workSchedule: 'standard',
+    outdoorStyle: 'feel_outdoor_structured_indoor',
+    taperPreference: 'keep_sharpness',
+    minHardIntervalHours: 48,
+    strengthDays: [],
+    allowTwoRidesPerDay: false,
+    cycleSensitive: false,
+    customNotes: '',
   };
 }

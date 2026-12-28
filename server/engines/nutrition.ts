@@ -13,8 +13,12 @@ import type {
   DayType,
   FoodItemEstimate,
   NutritionDayPlan,
+  NutritionGapFillPlan,
+  NutritionGapSuggestionOption,
   NutritionGoal,
   PlanDayItem,
+  RaceCarbLoadDay,
+  RaceCarbLoadPlan,
 } from '../../src/types.ts';
 
 function round50(val: number): number {
@@ -564,4 +568,337 @@ export function fallbackParseChineseMeal(rawText: string): FoodItemEstimate[] {
     });
   }
   return items;
+}
+
+/**
+ * Reverse-calculates practical Chinese meals (with cooked/raw gram weights!) to fill
+ * today's remaining Carb + Protein + Calorie gap, prioritizing the user's own Custom Food Library.
+ */
+export function suggestGapFillMeals(params: {
+  remaining: { kcal: number; carbG: number; proteinG: number; fatG: number };
+  customFoods: CustomFoodItem[];
+  goal: NutritionGoal;
+}): NutritionGapFillPlan {
+  const remCarb = Math.max(0, Math.round(params.remaining.carbG));
+  const remProt = Math.max(0, Math.round(params.remaining.proteinG));
+  const remFat = Math.max(0, Math.round(params.remaining.fatG));
+  const remKcal = Math.max(0, Math.round(params.remaining.kcal));
+
+  if (remKcal < 100 && remCarb < 18 && remProt < 12) {
+    return {
+      remaining: { kcal: remKcal, carbG: remCarb, proteinG: remProt, fatG: remFat },
+      headline: '今日热量与碳蛋脂基本已达标，无需再刻意加餐；如果略饿，一杯无糖酸奶或半根香蕉即可。',
+      options: [],
+    };
+  }
+
+  const options: NutritionGapSuggestionOption[] = [];
+
+  // Helper to format custom food portion smoothly
+  const scaleCustom = (food: CustomFoodItem, multRaw: number) => {
+    const mult = Math.max(0.5, Math.min(4, Math.round(multRaw * 2) / 2));
+    const unitWeight = food.unit.match(/^(\d+(?:\.\d+)?)\s*(g|克|ml|毫升)$/i);
+    const portionLabel = unitWeight
+      ? `${Math.round(parseFloat(unitWeight[1]) * mult)}${unitWeight[2]}`
+      : `${mult}${food.unit}`;
+    return {
+      name: food.name,
+      portionLabel,
+      kcal: Math.round(food.kcal * mult),
+      carbG: Math.round(food.carbG * mult),
+      proteinG: Math.round(food.proteinG * mult),
+      fatG: Math.round(food.fatG * mult),
+      fromCustom: true,
+    };
+  };
+
+  // Option A: Custom Food Library Priority (if user saved custom foods with carb/protein)
+  if (params.customFoods.length > 0) {
+    const carbSources = [...params.customFoods]
+      .filter((f) => f.carbG >= 15)
+      .sort((a, b) => b.carbG / Math.max(1, b.kcal) - a.carbG / Math.max(1, a.kcal));
+    const protSources = [...params.customFoods]
+      .filter((f) => f.proteinG >= 10)
+      .sort((a, b) => b.proteinG / Math.max(1, b.kcal) - a.proteinG / Math.max(1, a.kcal));
+
+    const items: NutritionGapSuggestionOption['items'] = [];
+    let leftC = remCarb;
+    let leftP = remProt;
+
+    if (leftP >= 12 && protSources.length > 0) {
+      const pf = protSources[0];
+      const m = Math.min(3, Math.max(0.5, leftP / Math.max(1, pf.proteinG)));
+      const scaled = scaleCustom(pf, m);
+      items.push(scaled);
+      leftC = Math.max(0, leftC - scaled.carbG);
+      leftP = Math.max(0, leftP - scaled.proteinG);
+    }
+
+    if (leftC >= 18 && carbSources.length > 0) {
+      const cf = carbSources.find((f) => !items.some((x) => x.name === f.name)) || carbSources[0];
+      const m = Math.min(3.5, Math.max(0.5, leftC / Math.max(1, cf.carbG)));
+      const scaled = scaleCustom(cf, m);
+      items.push(scaled);
+      leftC = Math.max(0, leftC - scaled.carbG);
+    }
+
+    if (items.length > 0) {
+      const totalKcal = items.reduce((s, x) => s + x.kcal, 0);
+      const totalCarbG = items.reduce((s, x) => s + x.carbG, 0);
+      const totalProteinG = items.reduce((s, x) => s + x.proteinG, 0);
+      const totalFatG = items.reduce((s, x) => s + x.fatG, 0);
+      options.push({
+        title: '方案 A · 优先按你的自定义食物表凑餐',
+        tag: '自定义表优先',
+        items,
+        totalKcal,
+        totalCarbG,
+        totalProteinG,
+        totalFatG,
+        note: `按你保存的常用食物精确反推，补齐后还剩约 ${Math.max(0, remCarb - totalCarbG)}g 碳水 / ${Math.max(0, remProt - totalProteinG)}g 蛋白。`,
+      });
+    }
+  }
+
+  // Option B: Classic Clean Chinese Rider Dinner (Cooked Rice + Raw Sweet Potato + Lean Protein)
+  {
+    const items: NutritionGapSuggestionOption['items'] = [];
+    let needC = remCarb;
+    let needP = remProt;
+
+    // Protein first (100g cooked chicken breast / lean beef ≈ 24g P, 130 kcal, 3g F)
+    if (needP >= 14) {
+      const meatGrams = Math.min(220, Math.max(60, Math.round((needP / 0.23) / 10) * 10));
+      const p = Math.round(meatGrams * 0.23);
+      const f = Math.round(meatGrams * 0.035);
+      const kcal = Math.round(meatGrams * 1.32);
+      items.push({
+        name: params.goal === 'fat_loss' ? '鸡胸肉 / 虾仁（熟重）' : '瘦牛肉 / 鸡胸肉（熟重）',
+        portionLabel: `${meatGrams}g`,
+        kcal,
+        carbG: 0,
+        proteinG: p,
+        fatG: f,
+      });
+      needP = Math.max(0, needP - p);
+    } else if (needP >= 7) {
+      items.push({
+        name: '水煮鸡蛋（或内酯豆腐 150g）',
+        portionLabel: '1–2 颗',
+        kcal: 110,
+        carbG: 2,
+        proteinG: 10,
+        fatG: 7,
+      });
+    }
+
+    // Carbs split neatly between cooked rice (26g C / 100g cooked) and raw sweet potato (20g C / 100g raw)
+    if (needC >= 65) {
+      const riceG = Math.min(220, Math.max(100, Math.round(((needC * 0.55) / 0.26) / 10) * 10));
+      const riceC = Math.round(riceG * 0.26);
+      items.push({
+        name: '白米饭（熟重）',
+        portionLabel: `${riceG}g`,
+        kcal: Math.round(riceG * 1.16),
+        carbG: riceC,
+        proteinG: Math.round(riceG * 0.026),
+        fatG: 0,
+      });
+      const leftC = Math.max(20, needC - riceC);
+      const spRawG = Math.min(350, Math.max(80, Math.round((leftC / 0.2) / 10) * 10));
+      items.push({
+        name: '红薯 / 紫薯（生重，蒸烤皆可）',
+        portionLabel: `${spRawG}g 生重`,
+        kcal: Math.round(spRawG * 0.86),
+        carbG: Math.round(spRawG * 0.2),
+        proteinG: Math.round(spRawG * 0.015),
+        fatG: 0,
+      });
+    } else if (needC >= 18) {
+      const riceG = Math.min(250, Math.max(70, Math.round((needC / 0.26) / 10) * 10));
+      items.push({
+        name: '白米饭（熟重，可等价换算生重红薯 ×1.3）',
+        portionLabel: `${riceG}g 熟重`,
+        kcal: Math.round(riceG * 1.16),
+        carbG: Math.round(riceG * 0.26),
+        proteinG: Math.round(riceG * 0.026),
+        fatG: 0,
+      });
+    }
+
+    const totalKcal = items.reduce((s, x) => s + x.kcal, 0);
+    const totalCarbG = items.reduce((s, x) => s + x.carbG, 0);
+    const totalProteinG = items.reduce((s, x) => s + x.proteinG, 0);
+    const totalFatG = items.reduce((s, x) => s + x.fatG, 0);
+    if (items.length > 0) {
+      options.push({
+        title: options.length > 0 ? '方案 B · 称重友好（米饭 + 生重红薯 + 瘦肉）' : '方案 A · 称重友好（米饭 + 生重红薯 + 瘦肉）',
+        tag: '精准克重',
+        items,
+        totalKcal,
+        totalCarbG,
+        totalProteinG,
+        totalFatG,
+        note: '低油高饱腹，不靠高脂凑热量，适合训练日补足肌糖原或减脂期防下午/晚间饥饿。',
+      });
+    }
+  }
+
+  // Option C: Quick Snack / Pre-Sleep Light Option (Low-fat Yogurt + Banana / Bread)
+  {
+    const items: NutritionGapSuggestionOption['items'] = [];
+    if (remCarb >= 25) {
+      const breadSlices = Math.min(3, Math.max(1, Math.round(remCarb / 24)));
+      items.push({
+        name: '低油欧包 / 吐司 / 馒头',
+        portionLabel: `${breadSlices} 份（约 ${breadSlices * 50}g）`,
+        kcal: breadSlices * 125,
+        carbG: breadSlices * 24,
+        proteinG: breadSlices * 4,
+        fatG: breadSlices * 1,
+      });
+    }
+    if (remProt >= 10) {
+      items.push({
+        name: '无蔗糖希腊酸奶 / 脱脂奶',
+        portionLabel: '200ml',
+        kcal: 120,
+        carbG: 10,
+        proteinG: 12,
+        fatG: 3,
+      });
+    } else if (remCarb >= 20) {
+      items.push({
+        name: '香蕉 / 芭乐',
+        portionLabel: '1 根 / 1 个',
+        kcal: 95,
+        carbG: 23,
+        proteinG: 1,
+        fatG: 0,
+      });
+    }
+    if (items.length > 0) {
+      const totalKcal = items.reduce((s, x) => s + x.kcal, 0);
+      const totalCarbG = items.reduce((s, x) => s + x.carbG, 0);
+      const totalProteinG = items.reduce((s, x) => s + x.proteinG, 0);
+      const totalFatG = items.reduce((s, x) => s + x.fatG, 0);
+      options.push({
+        title: options.length === 2 ? '方案 C · 轻食快补（适合上班加餐 / 睡前不撑胃）' : '方案 B · 轻食快补（适合上班加餐 / 睡前不撑胃）',
+        tag: '低脂好消化',
+        items,
+        totalKcal,
+        totalCarbG,
+        totalProteinG,
+        totalFatG,
+        note: '脂肪极低、胃排空快，适合骑前 1–2 小时或明早有强度课的晚间轻补碳。',
+      });
+    }
+  }
+
+  return {
+    remaining: { kcal: remKcal, carbG: remCarb, proteinG: remProt, fatG: remFat },
+    headline: `今日剩余缺口：约 ${remKcal} kcal（碳水 ${remCarb}g · 蛋白 ${remProt}g · 脂肪 ${remFat}g）`,
+    options,
+  };
+}
+
+/**
+ * Generates a race-week 3-day gram-level carbohydrate loading & ride gel timing card
+ * based on body weight and expected race duration (honoring riders who weigh food by grams).
+ */
+export function buildRaceCarbLoadPlan(params: {
+  weightKg: number;
+  raceDurationMin: number;
+  gelCarbEachG?: number;
+}): RaceCarbLoadPlan {
+  const w = Math.max(35, Math.min(130, Number(params.weightKg || 60)));
+  const durMin = Math.max(30, Math.min(480, Math.round(params.raceDurationMin || 90)));
+  const gelCarbEachG = Math.max(20, Math.min(50, Math.round(params.gelCarbEachG || 30)));
+  const isLongRace = durMin >= 150;
+
+  const mkDay = (dayLabel: string, timing: string, cPerKg: number, pPerKg: number, fPerKg: number, focus: string): RaceCarbLoadDay => {
+    const carbG = round5(w * cPerKg);
+    const proteinG = round5(w * pPerKg);
+    const fatG = round5(w * fPerKg);
+    const totalKcal = round50(carbG * 4 + proteinG * 4 + fatG * 9);
+    return {
+      dayLabel,
+      timing,
+      carbGPerKg: `${cPerKg.toFixed(1)} g/kg`,
+      carbG,
+      proteinG,
+      fatG,
+      totalKcal,
+      focus,
+    };
+  };
+
+  const days: RaceCarbLoadDay[] = [
+    mkDay(
+      '赛前 3 天 (D-3)',
+      '正常收量日',
+      isLongRace ? 5.5 : 4.5,
+      1.8,
+      1.0,
+      '平稳进食，无需刻意暴吃高碳；减少高脂油炸与生冷粗纤维'
+    ),
+    mkDay(
+      '赛前 2 天 (D-2)',
+      '温和充碳启动',
+      isLongRace ? 7.0 : 5.5,
+      1.7,
+      0.9,
+      '主食略增量（白米饭/馒头/面条），低油低纤维减轻肠道负担'
+    ),
+    mkDay(
+      '赛前 1 天 (D-1)',
+      '糖原满仓日',
+      isLongRace ? 8.5 : 6.8,
+      1.6,
+      0.8,
+      '按克重精准补齐碳水并多喝电解质水（储水增重 0.5–1kg 属正常糖原信号）'
+    ),
+    mkDay(
+      '比赛日早餐',
+      '发枪前 2.5–3h（若仅剩 1h 则减半改为能量胶/白面包）',
+      isLongRace ? 2.5 : 2.0,
+      0.35,
+      0.2,
+      '易消化纯碳水为主（白米粥/馒头/吐司+蜂蜜），蛋白质留到赛后再补，避免胃部负担'
+    ),
+  ];
+
+  // Ride fuelling gel timeline
+  const carbPerHourG = durMin <= 75 ? 50 : durMin <= 150 ? 70 : 85;
+  const effectiveHours = Math.max(0.5, (durMin - 15) / 60);
+  const totalRideCarbG = durMin <= 65 ? round5(gelCarbEachG * 1.5) : round5(carbPerHourG * effectiveHours);
+  const recommendedGels = Math.max(1, Math.min(8, Math.ceil(totalRideCarbG / gelCarbEachG)));
+
+  const schedule: string[] = [];
+  if (durMin <= 75) {
+    schedule.push(`发枪前 10 分钟：半根或 1 根普通胶（提前垫糖，避免起步掉糖）`);
+    schedule.push(`骑行第 25–30 分钟：第 2 根（如带咖啡因胶可放在此处，冲刺/主坡前 20m 起效）`);
+  } else {
+    const intervalMin = Math.max(25, Math.min(40, Math.round((durMin - 20) / recommendedGels)));
+    for (let i = 0; i < recommendedGels; i++) {
+      const atMin = Math.min(durMin - 15, (i + 1) * intervalMin);
+      const isCaff = i === recommendedGels - 1 && recommendedGels >= 2;
+      schedule.push(
+        `第 ${atMin} 分钟：第 ${i + 1} 根能量胶（${gelCarbEachG}g 碳水${isCaff ? '，建议选咖啡因款用于后程主坡/拉扯' : ''}）+ 喝 2–3 口水`
+      );
+    }
+  }
+
+  return {
+    weightKg: w,
+    raceDurationMin: durMin,
+    days,
+    gelPlan: {
+      carbPerHourG,
+      totalRideCarbG,
+      gelCarbEachG,
+      recommendedGels,
+      schedule,
+    },
+  };
 }

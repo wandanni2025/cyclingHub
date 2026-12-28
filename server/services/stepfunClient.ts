@@ -13,6 +13,7 @@ import { fallbackParseChineseMeal } from '../engines/nutrition.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../engines/trainingAudit.ts';
 import type {
   ActivityRecord,
+  CoachMemoryProfile,
   DailyNutritionDashboard,
   FoodItemEstimate,
   HexagonReport,
@@ -20,8 +21,10 @@ import type {
   PlanChatMessage,
   RacePlanInput,
   RaceType,
+  TodayCoachRecommendation,
   TrainingAudit30d,
   TrainingPlan,
+  Workout,
 } from '../../src/types.ts';
 
 interface ChatCompletionResponse {
@@ -400,6 +403,32 @@ export async function generateSingleRideAiReview(params: {
   };
 }
 
+export function formatCoachMemoryForPrompt(mem?: CoachMemoryProfile | null): string {
+  if (!mem) return '';
+  const parts: string[] = [];
+  if (mem.workSchedule === 'big_small_week') parts.push('工作作息：大小周（周末骑行日不固定，需弹性安排）');
+  else if (mem.workSchedule === 'flexible') parts.push('工作作息：弹性排班');
+  if (mem.outdoorStyle === 'feel_outdoor_structured_indoor') {
+    parts.push('训练偏好：户外爬坡/团练按感觉骑不塞死板 ERG 组数；结构化高强度放室内骑行台做');
+  } else if (mem.outdoorStyle === 'mostly_indoor') {
+    parts.push('训练偏好：以室内骑行台结构化课表为主');
+  }
+  if (mem.taperPreference === 'keep_sharpness') {
+    parts.push('赛前减量偏好：不喜欢过度减量导致脚感发软，倾向保留适度短刺激维持敏锐度');
+  } else {
+    parts.push('赛前减量偏好：标准渐进减量，追求充沛恢复');
+  }
+  parts.push(`强度课最小恢复间隔：${mem.minHardIntervalHours || 48} 小时`);
+  if (mem.strengthDays?.length) {
+    const names = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    parts.push(`常规力量日：${mem.strengthDays.map((d) => names[d] || d).join('、')}`);
+  }
+  if (mem.allowTwoRidesPerDay) parts.push('接受时间长时拆分为一天两骑');
+  if (mem.cycleSensitive) parts.push('关注生理周期/黄体期对 HRV、静息心率与体感的影响');
+  if (mem.customNotes?.trim()) parts.push(`个人补充偏好：${mem.customNotes.trim()}`);
+  return `【车手长期教练记忆档案】\n- ${parts.join('\n- ')}`;
+}
+
 /**
  * Multi-turn conversational intake for AI Race Training Plan generation.
  * Understands rider goals, schedule constraints, travel/injury notes, indoor/outdoor habits,
@@ -412,6 +441,7 @@ export async function chatForRacePlanIntake(params: {
   weightKg: number;
   recentActivities: ActivityRecord[];
   activePlan?: TrainingPlan | null;
+  coachMemory?: CoachMemoryProfile | null;
 }): Promise<{
   reply: string;
   extractedPatch: Partial<RacePlanInput>;
@@ -453,10 +483,13 @@ export async function chatForRacePlanIntake(params: {
     '严禁编造近 30 天审计里不存在的骑行数据；严禁提及任何底层模型或厂商名；只修改用户实际提到或同意调整的字段。',
   ].join('\n');
 
+  const memoryPromptText = formatCoachMemoryForPrompt(params.coachMemory);
+
   const userPrompt = [
     `今天日期：${todayYmd}（${weekdayZh}）`,
     `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
     auditPromptText,
+    memoryPromptText,
     `当前表单草稿：${JSON.stringify({
       raceName: params.currentInput.raceName,
       raceDate: params.currentInput.raceDate,
@@ -601,6 +634,191 @@ export async function chatForRacePlanIntake(params: {
     extractedPatch: patch,
     patchSummary: summary,
     readyToGenerate: true,
+  };
+}
+
+/**
+ * Daily On-Demand AI Coach ("今天练什么 / 动态调课"):
+ * Reads past-30d audit, user's persistent Coach Memory, today's scheduled workout (if any),
+ * and real-time life/body signals (sleep, HRV, leg soreness, period, tight time, outdoor ride),
+ * then picks 1-2 matching workouts from the real 956-workout catalog with a 1-10 difficulty rating
+ * and empathetic, guilt-free rationale.
+ */
+export async function generateTodayCoachDecision(params: {
+  ftp: number;
+  weightKg: number;
+  recentActivities: ActivityRecord[];
+  coachMemory?: CoachMemoryProfile | null;
+  todayPlannedTitle?: string | null;
+  todayPlannedPurpose?: string | null;
+  quickTags: string[];
+  userNote: string;
+  availableMin?: number | null;
+  candidates: Workout[];
+}): Promise<TodayCoachRecommendation> {
+  const todayChina = new Date(Date.now() + 8 * 3600_000);
+  const todayYmd = todayChina.toISOString().slice(0, 10);
+  const weekdayZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][todayChina.getUTCDay()];
+
+  const audit30d = buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
+  const auditPrompt = formatAudit30dForPrompt(audit30d);
+  const memoryPrompt = formatCoachMemoryForPrompt(params.coachMemory);
+
+  const signalStr = [...params.quickTags, params.userNote.trim()].filter(Boolean).join('；');
+  const wantsRecover = /睡不好|HRV|生理期|经期|黄体|腿酸|累|困|状态差|发烧|烫伤|休息|恢复/.test(signalStr);
+  const wantsOutdoor = /户外|爬坡|团练|外骑/.test(signalStr);
+  const wantsHard = /状态极佳|状态很好|加量|刺激|冲|间歇|阈值|vo2/i.test(signalStr) && !wantsRecover;
+
+  const candidateLines = params.candidates
+    .map(
+      (w) =>
+        `- id="${w.id}" | 名称="${w.name}" | 分类=${w.category} | 时长=${Math.round(w.duration_seconds / 60)}m | 强度=${Math.round(w.normalized_power_pct * 100)}%FTP | 标签=${w.tags.slice(0, 4).join(',')}`
+    )
+    .join('\n');
+
+  const systemPrompt = [
+    '你是 CyclingHub 的随身 AI 骑行私教，负责帮车手做【今日动态调课】决策。',
+    '核心原则：',
+    '1. 严禁居高临下说教，严禁建议去看心理医生；若车手因生理期/睡眠差/腿酸/HRV低/加班需要减量或换轻松课，必须结合近30天真实数据明确肯定这是“科学恢复而不是偷懒”，消除内疚感。',
+    '2. 尊重车手的长期教练记忆（如户外按感觉骑不塞死板组数、强度至少隔48h、支持拆一天两骑等）。',
+    '3. 必须量化给出本次推荐课程的 1–10 分难度标尺（1=纯恢复荡腿，5=稳健有氧/甜区，8=高强度阈值/VO2，10=比赛极限）以及预期腿感，让车手心中有数。',
+    '4. 必须从给定的候选课表 ID 中严格挑选 1–2 节真实课表（绝对不能编造不存在的 ID）。',
+    '输出必须是严格合法 JSON（不带代码块）：',
+    '{',
+    '  "readinessLevel": "go | adjust | recover | outdoor_flex",',
+    '  "readinessLabel": "4-6字状态短标签，如：科学恢复 / 建议降阶 / 户外弹性 / 状态在线",',
+    '  "verdictTitle": "一句有力度的中文决策结论（14-28字）",',
+    '  "difficultyScore": 1到10的整数,',
+    '  "expectedLegFeel": "12-28字描述预期腿感，例如：轻盈微热，下车后腿部比上车更松",',
+    '  "coachRationale": "80-170字中文建议：先引用近30天真实负荷或近7天趋势，再解释今天为什么要这样练/调，并给1条可执行细节（如心率上限、关ERG体感执行或补碳提示）",',
+    '  "outdoorTip": "仅当车手提到户外/团练或偏好户外弹性时给1句户外执行边界（否则为null）",',
+    '  "selectedWorkoutIds": ["候选列表里的1到2个真实id"]',
+    '}',
+  ].join('\n');
+
+  const userPrompt = [
+    `今天日期：${todayYmd}（${weekdayZh}）`,
+    `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
+    auditPrompt,
+    memoryPrompt,
+    params.todayPlannedTitle
+      ? `今日原计划：${params.todayPlannedTitle}${params.todayPlannedPurpose ? `（${params.todayPlannedPurpose}）` : ''}`
+      : '今日原计划：暂无已排定课表',
+    `车手今日实时状态标签：${params.quickTags.length ? params.quickTags.join('、') : '未点选'}`,
+    `车手补充说明：${params.userNote.trim() || '无'}`,
+    params.availableMin ? `今日可用时长上限：约 ${params.availableMin} 分钟` : '',
+    `可选本地课表库候选（只能从以下 id 中选 1-2 个）：\n${candidateLines}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const res = await callStepFunChat({
+    system: systemPrompt,
+    user: userPrompt,
+    maxTokens: 2400,
+    timeoutMs: 24000,
+  });
+
+  const byId = new Map(params.candidates.map((w) => [w.id, w]));
+
+  if (res.live && res.text) {
+    try {
+      const cleaned = res.text.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
+      const first = cleaned.indexOf('{');
+      const last = cleaned.lastIndexOf('}');
+      if (first >= 0 && last > first) {
+        const parsed = JSON.parse(cleaned.slice(first, last + 1));
+        const picked = Array.isArray(parsed.selectedWorkoutIds)
+          ? parsed.selectedWorkoutIds
+              .map((id: any) => byId.get(String(id)))
+              .filter(Boolean) as Workout[]
+          : [];
+        const validLevels = ['go', 'adjust', 'recover', 'outdoor_flex'] as const;
+        const level = validLevels.includes(parsed.readinessLevel)
+          ? parsed.readinessLevel
+          : wantsRecover
+          ? 'recover'
+          : wantsOutdoor
+          ? 'outdoor_flex'
+          : 'adjust';
+        const diff = Math.min(10, Math.max(1, Math.round(Number(parsed.difficultyScore) || (wantsRecover ? 3 : 6))));
+        return {
+          date: todayYmd,
+          readinessLevel: level,
+          readinessLabel: String(parsed.readinessLabel || (wantsRecover ? '科学恢复' : '动态微调')).slice(0, 14),
+          verdictTitle: String(parsed.verdictTitle || '已结合近期负荷为你微调今日训练').slice(0, 48),
+          difficultyScore: diff,
+          expectedLegFeel: String(parsed.expectedLegFeel || '呼吸平稳、腿部可控，不强撑掉频').slice(0, 48),
+          coachRationale: String(parsed.coachRationale || '').trim() || audit30d.coachOpeningInsight,
+          outdoorTip: typeof parsed.outdoorTip === 'string' && parsed.outdoorTip.trim() ? parsed.outdoorTip.trim() : null,
+          plannedTitle: params.todayPlannedTitle || null,
+          recommendedWorkouts: picked.length > 0 ? picked.slice(0, 2) : params.candidates.slice(0, 2),
+        };
+      }
+    } catch {
+      // fall through to deterministic coach fallback
+    }
+  }
+
+  if (wantsRecover) {
+    const easyPicks = params.candidates.filter((w) => w.normalized_power_pct <= 0.72).slice(0, 2);
+    return {
+      date: todayYmd,
+      readinessLevel: 'recover',
+      readinessLabel: '科学恢复',
+      verdictTitle: '今天改做轻松有氧排酸，这是科学恢复不是偷懒',
+      difficultyScore: 3,
+      expectedLegFeel: '双腿轻盈微热，下车后反而比上车更松快',
+      coachRationale: `你近 30 天已累计完成 ${audit30d.totalRides} 场骑行（周均 ${audit30d.avgWeeklyHours}h，${audit30d.qualityCount} 次质量刺激）。在睡眠偏少、腿酸或生理期波动时强顶高强度只会透支恢复，把今天降阶为 Z1–Z2 轻松踩踏（控制呼吸可顺畅对话、心率保持低位），能把前期的训练适应真正“落袋为安”。`,
+      outdoorTip: wantsOutdoor ? '如果出门骑车，建议选平路咖啡骑，遇到坡稳住轻齿比高踏频，不拉扯。' : null,
+      plannedTitle: params.todayPlannedTitle || null,
+      recommendedWorkouts: easyPicks.length > 0 ? easyPicks : params.candidates.slice(0, 2),
+    };
+  }
+
+  if (wantsOutdoor) {
+    const picks = params.candidates.slice(0, 2);
+    return {
+      date: todayYmd,
+      readinessLevel: 'outdoor_flex',
+      readinessLabel: '户外弹性',
+      verdictTitle: '户外按体感自由发挥，长坡控节奏不盲目追死瓦数',
+      difficultyScore: 6,
+      expectedLegFeel: '上坡有扎实发力感，后半程仍留有余力',
+      coachRationale: `你近 30 天周均 ${audit30d.avgWeeklyHours}h（${audit30d.statusTag}）。户外骑行不必被死板 ERG 组数绑住：平路巡航保持 Z2 省体能，遇到主坡再按 88–98% FTP 体感稳步推进，并记得每小时补足 60g 碳水；如果临时改室内，可直接选用下方两节对应课表。`,
+      outdoorTip: '前 30 分钟充分热身不猛拉；爬坡按体感稳定输出，避免前段起步过猛掏空无氧。',
+      plannedTitle: params.todayPlannedTitle || null,
+      recommendedWorkouts: picks,
+    };
+  }
+
+  if (wantsHard) {
+    const hardPicks = params.candidates.filter((w) => w.normalized_power_pct >= 0.8).slice(0, 2);
+    return {
+      date: todayYmd,
+      readinessLevel: 'go',
+      readinessLabel: '状态在线',
+      verdictTitle: '状态在线！适合安排一节高质量甜区 / 阈值或 VO2 刺激',
+      difficultyScore: 8,
+      expectedLegFeel: '中后段大腿有明显酸胀感，但能咬住踏频稳步收官',
+      coachRationale: `近 30 天共 ${audit30d.totalRides} 场（周均 ${audit30d.avgWeeklyHours}h，${audit30d.qualityCount} 次质量刺激），当前基础足以承接一次高质量课。建议做好 15 分钟渐进热身，并在课中补充碳水；练完确保接下来至少留出 ${params.coachMemory?.minHardIntervalHours || 48} 小时轻骑或休息间隔。`,
+      outdoorTip: null,
+      plannedTitle: params.todayPlannedTitle || null,
+      recommendedWorkouts: hardPicks.length > 0 ? hardPicks : params.candidates.slice(0, 2),
+    };
+  }
+
+  return {
+    date: todayYmd,
+    readinessLevel: 'adjust',
+    readinessLabel: '稳健推进',
+    verdictTitle: '用一节结构清晰的中等有氧 / 甜区课稳步积累',
+    difficultyScore: 5,
+    expectedLegFeel: '呼吸略深但可控，练完不会透支明天状态',
+    coachRationale: `结合你近 30 天底盘（${audit30d.totalRides} 场 / 周均 ${audit30d.avgWeeklyHours}h / ${audit30d.statusTag}）与今天的可用时间，优先选一节节奏流畅、疲劳性价比高的课表稳住周训练量；如果上车热身 15 分钟后感觉腿特别沉，可随时降低 5% 强度转为纯 Z2。`,
+    outdoorTip: null,
+    plannedTitle: params.todayPlannedTitle || null,
+    recommendedWorkouts: params.candidates.slice(0, 2),
   };
 }
 

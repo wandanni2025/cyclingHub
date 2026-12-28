@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useCallback, Suspense } from 'react';
-import type { ActivityRecord, AppRoute, AthleteProfile, TrainingPlan, Workout } from './types';
+import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, TrainingPlan, Workout } from './types';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useFilters } from './hooks/useFilters';
@@ -310,6 +310,10 @@ function App() {
 
   const handlePlanUpdated = useCallback((plan: TrainingPlan) => {
     setAppState((prev) => (prev ? { ...prev, activePlan: plan } : prev));
+  }, []);
+
+  const handleMemoryUpdated = useCallback((coachMemory: CoachMemoryProfile) => {
+    setAppState((prev) => (prev ? { ...prev, coachMemory } : prev));
   }, []);
 
   const handleActivityUpdated = useCallback((updated: ActivityRecord) => {
@@ -634,6 +638,7 @@ function App() {
             authenticated={isAuthenticated}
             authLoading={authLoading}
             profile={profile}
+            coachMemory={appState?.coachMemory}
             activities={appState?.activities || []}
             localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
             icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
@@ -642,6 +647,7 @@ function App() {
             onOpenAuth={() => setShowAuthModal(true)}
             onOpenPro={() => setShowProDialog(true)}
             onOpenFtpEstimator={() => setShowFtpEstimator(true)}
+            onMemoryUpdated={handleMemoryUpdated}
             onSelectWorkout={setSelectedWorkout}
             onSelectActivity={setSelectedActivity}
             featuredWorkout={featuredWorkout}
