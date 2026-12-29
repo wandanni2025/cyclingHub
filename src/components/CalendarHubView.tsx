@@ -550,7 +550,7 @@ export function CalendarHubView({
           </div>
         </div>
 
-        {subtab === 'calendar' && (
+        {subtab === 'calendar' ? (
           <div className="flex items-center gap-2.5 flex-wrap">
             <div className="inline-flex items-center gap-2.5 px-3 h-8.5 rounded-[9px] bg-white text-[13px]">
               <button
@@ -612,11 +612,22 @@ export function CalendarHubView({
               + 排入课表
             </button>
           </div>
+        ) : (
+          profile.membership === 'free' && (
+            <button
+              type="button"
+              onClick={() => onOpenPro('plan_header')}
+              className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 self-start sm:self-auto"
+            >
+              第 1 周免费 · <span className="text-[#D94E1F]">Pro 全周期</span>
+            </button>
+          )
         )}
       </section>
 
       {subtab === 'studio' ? (
         <RacePlanView
+          embedded
           profile={profile}
           activePlan={activePlan}
           icuConnected={icuConnected}

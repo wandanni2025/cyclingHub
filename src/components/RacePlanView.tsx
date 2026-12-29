@@ -19,6 +19,7 @@ interface RacePlanViewProps {
   profile: AthleteProfile;
   activePlan: TrainingPlan | null;
   icuConnected: boolean;
+  embedded?: boolean;
   onPlanUpdated: (plan: TrainingPlan) => void;
   onEditWorkoutInCustomForm: (workout: Workout) => void;
   onSelectWorkout?: (workout: Workout, defaultDate?: string) => void;
@@ -73,6 +74,7 @@ export function RacePlanView({
   profile,
   activePlan,
   icuConnected,
+  embedded = false,
   onPlanUpdated,
   onEditWorkoutInCustomForm,
   onSelectWorkout,
@@ -346,19 +348,21 @@ export function RacePlanView({
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      {/* Compact Header + Real 30-Day Baseline Strip */}
-      <section className="flex items-center justify-between gap-3 flex-wrap">
-        <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">AI 周期化备赛</h1>
-        {!isPro && (
-          <button
-            type="button"
-            onClick={() => onOpenPro('plan_header')}
-            className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium"
-          >
-            第 1 周免费 · <span className="text-[#D94E1F]">Pro 全周期</span>
-          </button>
-        )}
-      </section>
+      {/* Standalone Header (omitted when embedded inside CalendarHubView to avoid duplicate <h1>) */}
+      {!embedded && (
+        <section className="flex items-center justify-between gap-3 flex-wrap">
+          <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">AI 周期化备赛</h1>
+          {!isPro && (
+            <button
+              type="button"
+              onClick={() => onOpenPro('plan_header')}
+              className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium"
+            >
+              第 1 周免费 · <span className="text-[#D94E1F]">Pro 全周期</span>
+            </button>
+          )}
+        </section>
+      )}
 
       {/* Shared 30-Day Baseline Telemetry Bar */}
       <section className="p-4 sm:px-5 rounded-[20px] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
