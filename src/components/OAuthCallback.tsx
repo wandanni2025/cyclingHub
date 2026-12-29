@@ -153,15 +153,15 @@ export function OAuthCallback() {
   const providerLabel = isStrava ? 'Strava' : 'Intervals.icu';
 
   return (
-    <div translate="no" className="notranslate min-h-screen bg-[#F6F6F3] text-[#111214] flex items-center justify-center p-4">
-      <div className="w-full max-w-sm rounded-2xl bg-white border border-[#E5E4DF] p-8 text-center space-y-3 shadow-sm">
+    <div translate="no" className="notranslate min-h-screen bg-[#F7F7F5] text-[#18181B] flex items-center justify-center p-4">
+      <div className="w-full max-w-sm rounded-[22px] bg-white p-8 text-center space-y-3">
         {status === 'success' ? (
           <>
-            <div className="w-10 h-10 mx-auto rounded-full bg-[#111214] text-white flex items-center justify-center text-base">
+            <div className="w-10 h-10 mx-auto rounded-full bg-[#F0FDF4] text-[#15803D] flex items-center justify-center text-base font-bold">
               ✓
             </div>
-            <h1 className="text-lg font-semibold text-[#111214]">{providerLabel} 登录成功</h1>
-            <p className="text-xs text-[#5E626B]">
+            <h1 className="text-lg font-semibold text-[#18181B]">{providerLabel} 登录成功</h1>
+            <p className="text-xs text-[#71717A]">
               授权已完成，近 1 年骑行与功率数据将在后台自动加速同步，马上进入…
             </p>
           </>
@@ -170,8 +170,8 @@ export function OAuthCallback() {
             <div className="w-10 h-10 mx-auto rounded-full bg-[#FEF2F0] text-[#D94E1F] flex items-center justify-center text-base font-bold">
               !
             </div>
-            <h1 className="text-lg font-semibold text-[#111214]">{providerLabel} 连接失败</h1>
-            <p className="text-xs text-[#5E626B] leading-relaxed">
+            <h1 className="text-lg font-semibold text-[#18181B]">{providerLabel} 连接失败</h1>
+            <p className="text-xs text-[#71717A] leading-relaxed">
               {errorMsg || icuError || '授权过程中出现错误'}
             </p>
             <button
@@ -181,16 +181,16 @@ export function OAuthCallback() {
                 clearReturnPath();
                 window.location.href = returnTo;
               }}
-              className="mt-2 px-4 py-2 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg"
+              className="btn-primary mt-2 px-4 py-2 text-xs font-medium rounded-lg"
             >
               返回重新登录
             </button>
           </>
         ) : (
           <>
-            <span className="inline-block w-7 h-7 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
-            <h1 className="text-base font-semibold text-[#111214]">正在验证 {providerLabel} 授权…</h1>
-            <p className="text-xs text-[#8C9099] leading-relaxed">
+            <span className="inline-block w-7 h-7 border-2 border-[#E5E4DF] border-t-[#18181B] rounded-full animate-spin" />
+            <h1 className="text-base font-semibold text-[#18181B]">正在验证 {providerLabel} 授权…</h1>
+            <p className="text-xs text-[#A1A1AA] leading-relaxed">
               {slowWait
                 ? '正在等待海外接口响应，最多 20 秒自动超时；验证通过后将秒进主页并在后台同步历史骑行。'
                 : '验证身份通常仅需 2–4 秒，历史骑行数据会在进入后后台自动同步'}
@@ -203,7 +203,7 @@ export function OAuthCallback() {
                   clearReturnPath();
                   window.location.href = returnTo;
                 }}
-                className="mt-2 px-3.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#5E626B]"
+                className="btn-surface mt-2 px-3.5 py-1.5 rounded-lg text-[11px]"
               >
                 取消并返回主页
               </button>

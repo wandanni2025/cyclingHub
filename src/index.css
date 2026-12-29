@@ -100,7 +100,7 @@ body {
 
 .chip-selectable {
   background-color: #F4F4F0;
-  color: #52525B;
+  color: #71717A;
   border: none;
   transition: background-color 140ms ease-out, color 140ms ease-out;
 }
@@ -109,27 +109,49 @@ body {
   color: #18181B;
 }
 .chip-selected {
-  background-color: #FFFFFF;
+  background-color: #E7E7E1;
   color: #18181B;
   font-weight: 600;
   border: none;
-  box-shadow: inset 0 0 0 1.5px #18181B;
+  box-shadow: none;
 }
 
 .card-selectable {
   background-color: #F7F7F5;
   border: none;
   color: #71717A;
-  transition: background-color 140ms ease-out, box-shadow 140ms ease-out;
+  transition: background-color 140ms ease-out;
 }
 .card-selectable:hover {
   background-color: #F0F0EC;
 }
 .card-selected {
-  background-color: #FFFFFF;
+  background-color: #ECECE7;
   border: none;
   color: #18181B;
-  box-shadow: inset 0 0 0 1.5px #18181B;
+  box-shadow: none;
+}
+
+/* Borderless flat form inputs, selects, and textareas */
+.field {
+  background-color: #F5F5F2;
+  color: #18181B;
+  border: none;
+  transition: background-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+.field::placeholder {
+  color: #A1A1AA;
+}
+.field:focus {
+  outline: none;
+  background-color: #FFFFFF;
+  box-shadow: inset 0 0 0 1px rgba(24, 24, 27, 0.22);
+}
+
+/* Primary borderless gallery sheet */
+.sheet {
+  background-color: #FFFFFF;
+  border-radius: 20px;
 }
 
 /* Editorial Chinese Serif headings (Rapha Mondial / Kinfolk magazine aesthetic) */

@@ -471,22 +471,20 @@ export function ActivityDetailModal({
       <div className="absolute inset-0 bg-[#111214]/45 backdrop-blur-[3px]" />
 
       <div
-        className="relative w-full max-w-4xl max-h-[92vh] bg-[#FAF9F6] border border-[#E5E4DF] rounded-2xl shadow-2xl overflow-hidden flex flex-col text-[#111214]"
+        className="relative w-full max-w-4xl max-h-[92vh] bg-[#F7F7F5] rounded-[22px] shadow-2xl overflow-hidden flex flex-col text-[#18181B]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 bg-white border-b border-[#E5E4DF] flex items-start justify-between gap-4">
+        <div className="px-6 py-4 bg-white border-b border-[#F2F2EE] flex items-start justify-between gap-4">
           <div className="min-w-0 space-y-1.5">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs text-[#8C9099] num-tabular">{act.date}</span>
-              <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
-                {ORIGIN_LABEL[act.originProvider]}
-              </span>
+            <div className="flex items-center gap-2 flex-wrap text-xs">
+              <span className="text-[#A1A1AA] num-tabular">{act.date}</span>
+              <span className="text-[#D4D4D8]">·</span>
+              <span className="text-[#71717A]">{ORIGIN_LABEL[act.originProvider]}</span>
+              <span className="text-[#D4D4D8]">·</span>
               <span
-                className={`px-2 py-0.5 text-[10px] rounded-md font-medium ${
-                  act.countsAsQuality
-                    ? 'bg-[#D94E1F]/10 text-[#D94E1F]'
-                    : 'bg-[#F6F6F3] text-[#5E626B]'
+                className={`font-medium ${
+                  act.countsAsQuality ? 'text-[#D94E1F]' : 'text-[#71717A]'
                 }`}
               >
                 {STIMULUS_ZH[act.stimulusClass]}
@@ -507,14 +505,14 @@ export function ActivityDetailModal({
                 </>
               )}
             </div>
-            <h2 className="font-editorial text-xl sm:text-2xl font-bold text-[#111214] truncate">{act.name}</h2>
+            <h2 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B] truncate">{act.name}</h2>
           </div>
 
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭"
-            className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-[#8C9099] hover:text-[#111214] hover:bg-[#F6F6F3] transition-colors"
+            className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors"
           >
             ✕
           </button>
@@ -524,77 +522,77 @@ export function ActivityDetailModal({
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
           {/* 6 Telemetry Summary Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
-              <div className="text-[10px] text-[#8C9099]">时长 / 距离</div>
-              <div className="text-base font-bold text-[#111214] num-tabular mt-1">{formatDuration(act.movingSec)}</div>
-              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">
+            <div className="bg-white rounded-2xl p-3.5">
+              <div className="text-[11px] text-[#A1A1AA]">时长 / 距离</div>
+              <div className="text-base font-bold text-[#18181B] num-tabular mt-1">{formatDuration(act.movingSec)}</div>
+              <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">
                 {act.distanceKm} km · ↗ {act.elevationM}m
               </div>
             </div>
 
-            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
-              <div className="text-[10px] text-[#8C9099]">标准化功率 NP</div>
-              <div className="text-base font-bold text-[#111214] num-tabular mt-1">
+            <div className="bg-white rounded-2xl p-3.5">
+              <div className="text-[11px] text-[#A1A1AA]">标准化功率 NP</div>
+              <div className="text-base font-bold text-[#18181B] num-tabular mt-1">
                 {act.npWatts > 0 ? `${Math.round(act.npWatts)} W` : '—'}
               </div>
-              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">
+              <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">
                 {act.avgWatts > 0 ? `均功 ${Math.round(act.avgWatts)}W${vi ? ` · VI ${vi}` : ''}` : '无功率计数据'}
               </div>
             </div>
 
-            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
-              <div className="text-[10px] text-[#8C9099]">强度 IF / 负荷</div>
-              <div className="text-base font-bold text-[#111214] num-tabular mt-1">
+            <div className="bg-white rounded-2xl p-3.5">
+              <div className="text-[11px] text-[#A1A1AA]">强度 IF / 负荷</div>
+              <div className="text-base font-bold text-[#18181B] num-tabular mt-1">
                 {act.npWatts > 0 ? `TSS ${Math.round(act.tss)}` : '—'}
               </div>
-              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">
+              <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">
                 {act.npWatts > 0 ? `IF ${act.intensityFactor.toFixed(2)} · ${recoveryWindow.split(' ')[0]}` : recoveryWindow}
               </div>
             </div>
 
-            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
-              <div className="text-[10px] text-[#8C9099]">真实做功</div>
-              <div className="text-base font-bold text-[#111214] num-tabular mt-1">
+            <div className="bg-white rounded-2xl p-3.5">
+              <div className="text-[11px] text-[#A1A1AA]">真实做功</div>
+              <div className="text-base font-bold text-[#18181B] num-tabular mt-1">
                 {act.workKj > 0 ? `${act.workKj.toLocaleString()} kJ` : '—'}
               </div>
-              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">
+              <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">
                 {act.workKj > 0 ? `≈ ${act.workKj.toLocaleString()} kcal` : '未计做功'}
               </div>
             </div>
 
-            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
-              <div className="text-[10px] text-[#8C9099]">心率 / 效率 EF</div>
-              <div className="text-base font-bold text-[#111214] num-tabular mt-1">
+            <div className="bg-white rounded-2xl p-3.5">
+              <div className="text-[11px] text-[#A1A1AA]">心率 / 效率 EF</div>
+              <div className="text-base font-bold text-[#18181B] num-tabular mt-1">
                 {act.avgHr ? `${act.avgHr} bpm` : '—'}
               </div>
-              <div className="text-[11px] text-[#5E626B] num-tabular mt-0.5">{ef ? `EF ${ef}` : '无心率或功率'}</div>
+              <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">{ef ? `EF ${ef}` : '无心率或功率'}</div>
             </div>
 
-            <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5">
-              <div className="text-[10px] text-[#8C9099]">功率心率解耦</div>
+            <div className="bg-white rounded-2xl p-3.5">
+              <div className="text-[11px] text-[#A1A1AA]">功率心率解耦</div>
               <div
                 className={`text-base font-bold num-tabular mt-1 ${
                   act.decouplingPct !== null && act.decouplingPct !== undefined && Math.abs(act.decouplingPct) > 8
                     ? 'text-[#D94E1F]'
-                    : 'text-[#111214]'
+                    : 'text-[#18181B]'
                 }`}
               >
                 {act.decouplingPct !== null && act.decouplingPct !== undefined ? `${act.decouplingPct}%` : '—'}
               </div>
-              <div className="text-[11px] text-[#5E626B] mt-0.5 truncate">{decouplingLabel}</div>
+              <div className="text-[11px] text-[#71717A] mt-0.5 truncate">{decouplingLabel}</div>
             </div>
           </div>
 
           {/* Interactive Stream Chart (Power + HR + Elevation) */}
-          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
+          <div className="bg-white rounded-[20px] p-5 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
-                <h3 className="text-sm font-semibold text-[#111214]">实测功率与心率曲线</h3>
+                <h3 className="text-sm font-semibold text-[#18181B]">实测功率与心率曲线</h3>
                 {loadingStream && (
                   <p className="text-[11px] text-[#D94E1F] mt-0.5">正在按需拉取本场 1Hz 功率流与分段…</p>
                 )}
               </div>
-              <div className="flex items-center gap-3 text-[11px] text-[#5E626B]">
+              <div className="flex items-center gap-3 text-[11px] text-[#71717A]">
                 <label className="inline-flex items-center gap-1 cursor-pointer">
                   <input
                     type="checkbox"
@@ -609,7 +607,7 @@ export function ActivityDetailModal({
                     type="checkbox"
                     checked={showAlt}
                     onChange={(e) => setShowAlt(e.target.checked)}
-                    className="accent-[#111214]"
+                    className="accent-[#D94E1F]"
                   />
                   海拔
                 </label>
@@ -617,7 +615,7 @@ export function ActivityDetailModal({
             </div>
 
             {streamError && (
-              <div className="p-2.5 rounded-lg bg-[#FEF2F0] border border-[#F5C2B3] text-xs text-[#B42318]">
+              <div className="p-3 rounded-xl bg-[#FEF2F0] text-xs text-[#B42318]">
                 {streamError}
               </div>
             )}
@@ -625,13 +623,13 @@ export function ActivityDetailModal({
             {act.streamPreview && act.streamPreview.length >= 10 ? (
               <RideStreamChart points={act.streamPreview} ftp={safeFtp} showHr={showHr} showAlt={showAlt} />
             ) : loadingStream ? (
-              <div className="h-44 rounded-xl bg-[#FAF9F6] flex items-center justify-center gap-2 text-xs text-[#8C9099]">
-                <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+              <div className="h-44 rounded-xl bg-[#F7F7F5] flex items-center justify-center gap-2 text-xs text-[#A1A1AA]">
+                <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#18181B] rounded-full animate-spin" />
                 正在解析本场功率流…
               </div>
             ) : (
-              <div className="py-8 text-center text-xs text-[#8C9099] bg-[#FAF9F6] rounded-xl">
-                本场暂无逐秒流数据（可能是手动录入或无传感器记录，仍可查看下方已统计指标与 AI 复盘）。
+              <div className="py-8 text-center text-xs text-[#A1A1AA] bg-[#F7F7F5] rounded-xl">
+                本场暂无逐秒流数据（仍可查看下方已统计指标与 AI 复盘）。
               </div>
             )}
           </div>
@@ -639,10 +637,10 @@ export function ActivityDetailModal({
           {/* 2-Column: Power Zones + Continuous CP Curve */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Z1-Z7 Distribution */}
-            <div className="lg:col-span-5 bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
+            <div className="lg:col-span-5 bg-white rounded-[20px] p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[#111214]">功率区间分布</h3>
-                <span className="text-[11px] text-[#8C9099] num-tabular">基准 FTP {safeFtp}W</span>
+                <h3 className="text-sm font-semibold text-[#18181B]">功率区间分布</h3>
+                <span className="text-[11px] text-[#A1A1AA] num-tabular">FTP {safeFtp}W</span>
               </div>
 
               {zoneEntries.length > 0 ? (
@@ -650,14 +648,14 @@ export function ActivityDetailModal({
                   {zoneEntries.map((z) => (
                     <div key={z.zone} className="space-y-1">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="text-[#111214] font-medium">
+                        <span className="text-[#18181B] font-medium">
                           {z.zone} · {z.label}
                         </span>
-                        <span className="text-[#5E626B] num-tabular">
+                        <span className="text-[#71717A] num-tabular">
                           {formatDuration(z.sec)} ({z.pct}%)
                         </span>
                       </div>
-                      <div className="h-2 rounded-full bg-[#F1F0EB] overflow-hidden">
+                      <div className="h-2 rounded-full bg-[#F2F2EE] overflow-hidden">
                         <div
                           className="h-full rounded-full"
                           style={{ width: `${Math.max(2, z.pct)}%`, backgroundColor: ZONE_COLORS[z.zone] }}
@@ -667,32 +665,32 @@ export function ActivityDetailModal({
                   ))}
                 </div>
               ) : (
-                <div className="py-6 text-center text-xs text-[#8C9099]">本场暂无功率区间统计</div>
+                <div className="py-6 text-center text-xs text-[#A1A1AA]">本场暂无功率区间统计</div>
               )}
             </div>
 
             {/* Continuous CP Peaks */}
-            <div className="lg:col-span-7 bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
+            <div className="lg:col-span-7 bg-white rounded-[20px] p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[#111214]">本场连续时间窗峰值（CP 曲线）</h3>
-                <span className="text-[11px] text-[#8C9099]">严格不跨停表拼接</span>
+                <h3 className="text-sm font-semibold text-[#18181B]">本场连续时间窗峰值（CP）</h3>
+                <span className="text-[11px] text-[#A1A1AA]">不跨停表拼接</span>
               </div>
 
               {cpEntries.length > 0 ? (
                 <div className="space-y-2">
                   {cpEntries.map((c) => (
                     <div key={c.key} className="grid grid-cols-12 items-center gap-2 text-xs">
-                      <span className="col-span-2 font-medium text-[#5E626B]">{c.label}</span>
-                      <div className="col-span-5 h-2 rounded-full bg-[#F1F0EB] overflow-hidden">
+                      <span className="col-span-2 font-medium text-[#71717A]">{c.label}</span>
+                      <div className="col-span-5 h-2 rounded-full bg-[#F2F2EE] overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-[#111214]"
+                          className="h-full rounded-full bg-[#646B78]"
                           style={{ width: `${Math.max(8, c.barPct)}%` }}
                         />
                       </div>
                       <div className="col-span-5 flex items-center justify-end gap-2 num-tabular">
-                        <strong className="text-[#111214]">{c.watts}W</strong>
-                        <span className="text-[#5E626B]">{c.wKg} W/kg</span>
-                        <span className="text-[10px] text-[#8C9099] hidden sm:inline">
+                        <strong className="text-[#18181B]">{c.watts}W</strong>
+                        <span className="text-[#71717A]">{c.wKg} W/kg</span>
+                        <span className="text-[10px] text-[#A1A1AA] hidden sm:inline">
                           {fmtClock(c.startSec)}
                         </span>
                       </div>
@@ -700,25 +698,25 @@ export function ActivityDetailModal({
                   ))}
                 </div>
               ) : (
-                <div className="py-6 text-center text-xs text-[#8C9099]">本场暂无连续时间窗峰值数据</div>
+                <div className="py-6 text-center text-xs text-[#A1A1AA]">本场暂无连续时间窗峰值数据</div>
               )}
             </div>
           </div>
 
           {/* Outdoor Work-Blocks Full Breakdown */}
-          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-3">
+          <div className="bg-white rounded-[20px] p-5 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h3 className="text-sm font-semibold text-[#111214]">
+              <h3 className="text-sm font-semibold text-[#18181B]">
                 核心做功块拆解（共 {act.workBlocks.length} 段）
               </h3>
-              <span className="text-[11px] text-[#8C9099]">自动识别爬坡、阈值、VO2 与团练拉扯分段</span>
+              <span className="text-[11px] text-[#A1A1AA]">自动识别爬坡、阈值、VO2 与团练拉扯</span>
             </div>
 
             {act.workBlocks.length > 0 ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="border-b border-[#EFECE6] text-[11px] text-[#8C9099]">
+                    <tr className="border-b border-[#F2F2EE] text-[11px] text-[#A1A1AA]">
                       <th className="py-2 pr-3 font-medium">时间段</th>
                       <th className="py-2 pr-3 font-medium">阶段</th>
                       <th className="py-2 pr-3 font-medium">类型</th>
@@ -728,36 +726,34 @@ export function ActivityDetailModal({
                       <th className="py-2 font-medium text-right">爬升 / 坡度</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#F5F4EF] num-tabular">
+                  <tbody className="divide-y divide-[#F5F5F2] num-tabular">
                     {act.workBlocks.map((b, i) => (
-                      <tr key={i} className="hover:bg-[#FAF9F6]">
-                        <td className="py-2.5 pr-3 text-[#5E626B] whitespace-nowrap">
+                      <tr key={i} className="hover:bg-[#F7F7F5]">
+                        <td className="py-2.5 pr-3 text-[#71717A] whitespace-nowrap">
                           {fmtClock(b.startSec)}–{fmtClock(b.endSec)}
                         </td>
                         <td className="py-2.5 pr-3">
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] ${
-                              b.placement === 'late'
-                                ? 'bg-[#D94E1F]/10 text-[#D94E1F] font-medium'
-                                : 'bg-[#F6F6F3] text-[#5E626B]'
+                            className={`text-[11px] ${
+                              b.placement === 'late' ? 'text-[#D94E1F] font-medium' : 'text-[#71717A]'
                             }`}
                           >
                             {PLACEMENT_ZH[b.placement]}
                           </span>
                         </td>
-                        <td className="py-2.5 pr-3 font-medium text-[#111214] whitespace-nowrap">{b.kind}</td>
-                        <td className="py-2.5 pr-3 text-[#111214]">{formatDuration(b.durationSec)}</td>
+                        <td className="py-2.5 pr-3 font-medium text-[#18181B] whitespace-nowrap">{b.kind}</td>
+                        <td className="py-2.5 pr-3 text-[#18181B]">{formatDuration(b.durationSec)}</td>
                         <td className="py-2.5 pr-3 whitespace-nowrap">
-                          <strong className="text-[#111214]">{Math.round(b.avgWatts)}W</strong>{' '}
-                          <span className="text-[#5E626B]">
+                          <strong className="text-[#18181B]">{Math.round(b.avgWatts)}W</strong>{' '}
+                          <span className="text-[#71717A]">
                             ({Math.round(b.pctFtp ?? (b.avgWatts / safeFtp) * 100)}%)
                           </span>
                         </td>
-                        <td className="py-2.5 pr-3 text-[#5E626B] whitespace-nowrap">
+                        <td className="py-2.5 pr-3 text-[#71717A] whitespace-nowrap">
                           {b.avgHr ? `${Math.round(b.avgHr)} bpm` : '—'}
                           {b.avgCadence ? ` · ${Math.round(b.avgCadence)} rpm` : ''}
                         </td>
-                        <td className="py-2.5 text-right text-[#5E626B] whitespace-nowrap">
+                        <td className="py-2.5 text-right text-[#71717A] whitespace-nowrap">
                           {b.elevationGainM && b.elevationGainM >= 15
                             ? `+${Math.round(b.elevationGainM)}m${b.avgGradePct ? ` (${b.avgGradePct.toFixed(1)}%)` : ''}`
                             : '平路'}
@@ -768,51 +764,51 @@ export function ActivityDetailModal({
                 </table>
               </div>
             ) : (
-              <div className="py-5 text-center text-xs text-[#8C9099] bg-[#FAF9F6] rounded-xl">
+              <div className="py-5 text-center text-xs text-[#A1A1AA] bg-[#F7F7F5] rounded-xl">
                 本场未检测到独立高强度做功块（属于匀速有氧/恢复骑行或无功率流数据）。
               </div>
             )}
           </div>
 
           {/* AI Coach Deep Single-Ride Review */}
-          <div className="bg-white border border-[#E5E4DF] border-l-2 border-l-[#D94E1F] rounded-2xl p-5 space-y-3">
+          <div className="bg-white rounded-[20px] p-5 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
-                <h3 className="text-sm font-semibold text-[#111214]">AI 教练单场深度复盘</h3>
-                <p className="text-[11px] text-[#8C9099] mt-0.5">
-                  结合本场真实做功块、解耦、负荷与近期训练量，给出恢复与下一次衔接建议
+                <h3 className="text-sm font-semibold text-[#18181B]">AI 教练单场深度复盘</h3>
+                <p className="text-[11px] text-[#A1A1AA] mt-0.5">
+                  结合做功块、解耦与近期负荷，给出恢复与下一次衔接建议
                 </p>
               </div>
               <button
                 type="button"
                 disabled={loadingReview}
                 onClick={() => handleGenerateReview(Boolean(review))}
-                className="px-4 py-1.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50 shrink-0"
+                className={`${review ? 'btn-surface' : 'btn-primary'} px-4 py-1.5 rounded-[10px] text-xs font-medium disabled:opacity-50 shrink-0`}
               >
                 {loadingReview ? '复盘分析中…' : review ? '重新分析' : '生成深度复盘'}
               </button>
             </div>
 
             {reviewError && (
-              <div className="p-2.5 rounded-lg bg-[#FEF2F0] border border-[#F5C2B3] text-xs text-[#B42318]">
+              <div className="p-3 rounded-xl bg-[#FEF2F0] text-xs text-[#B42318]">
                 {reviewError}
               </div>
             )}
 
             {review ? (
-              <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#EFECE6] text-xs text-[#111214] leading-relaxed whitespace-pre-line">
+              <div className="p-4 rounded-xl bg-[#F7F7F5] text-xs text-[#18181B] leading-relaxed whitespace-pre-line">
                 {review}
               </div>
             ) : (
-              <div className="p-4 rounded-xl bg-[#FAF9F6] border border-dashed border-[#D0CEC7] text-xs text-[#5E626B]">
-                点击「生成深度复盘」，由 AI 教练从刺激定性、配速/后程亮点与 24–48h 恢复衔接三个维度复盘本场骑行。
+              <div className="p-4 rounded-xl bg-[#F7F7F5] text-xs text-[#71717A]">
+                点击「生成深度复盘」，从刺激定性、配速/后程表现与 24–48h 恢复衔接三个维度复盘本场骑行。
               </div>
             )}
           </div>
         </div>
 
         {/* Footer Actions */}
-        <div className="px-6 py-3.5 bg-white border-t border-[#E5E4DF] flex items-center justify-between gap-2 flex-wrap text-xs">
+        <div className="px-6 py-3.5 bg-white border-t border-[#F2F2EE] flex items-center justify-between gap-2 flex-wrap text-xs">
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
@@ -820,7 +816,7 @@ export function ActivityDetailModal({
                 onClose();
                 onGoNutrition();
               }}
-              className="px-3.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] font-medium"
+              className="btn-surface px-3.5 py-1.5 rounded-[9px] font-medium"
             >
               去营养页看当日预算 →
             </button>
@@ -830,7 +826,7 @@ export function ActivityDetailModal({
                 onClose();
                 onJumpWorkoutsByTags(suggestedTags);
               }}
-              className="px-3.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] font-medium"
+              className="btn-surface px-3.5 py-1.5 rounded-[9px] font-medium"
             >
               {act.countsAsQuality || act.tss >= 110 ? '去选一节轻松恢复课 →' : '去选下一节甜区/阈值课 →'}
             </button>
@@ -838,7 +834,7 @@ export function ActivityDetailModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white font-medium"
+            className="text-[#71717A] hover:text-[#18181B] px-3 py-1.5 font-medium"
           >
             关闭
           </button>

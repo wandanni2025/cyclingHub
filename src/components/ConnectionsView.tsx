@@ -666,16 +666,16 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   return (
     <div className="space-y-5 sm:space-y-6">
       {localDevAvailable && (appState.isDemoData || !appState.connections.icu.connected || !appState.connections.strava.connected) && (
-        <section className="bg-white border border-[#D94E1F]/35 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="bg-white rounded-[20px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-[#111214]">本机已配置 Intervals.icu / Strava 凭据</h2>
-            <p className="text-xs text-[#5E626B] mt-0.5">一键拉取近 1 年真实骑行与 1Hz 功率流</p>
+            <h2 className="text-sm font-semibold text-[#18181B]">本机已配置 Intervals.icu / Strava 凭据</h2>
+            <p className="text-xs text-[#71717A] mt-0.5">一键拉取近 1 年真实骑行与 1Hz 功率流</p>
           </div>
           <button
             type="button"
             disabled={syncingLocal}
             onClick={handleLocalDevSync}
-            className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium shrink-0 disabled:opacity-50"
+            className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-50"
           >
             {syncingLocal ? '同步中…' : '同步近 1 年数据'}
           </button>
@@ -684,10 +684,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
 
       {statusMsg && (
         <div
-          className={`p-3 rounded-xl text-xs border ${
+          className={`px-4 py-3 rounded-[14px] text-xs ${
             statusMsg.type === 'ok'
-              ? 'bg-white border-[#D0CEC7] text-[#111214]'
-              : 'bg-[#FEF2F0] border-[#F5C2B3] text-[#B42318]'
+              ? 'bg-white text-[#18181B]'
+              : 'bg-[#FEF2F0] text-[#B42318]'
           }`}
         >
           {statusMsg.text}
@@ -898,17 +898,17 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             role="switch"
             aria-checked={settings.enabled}
             onClick={() => saveWritebackSetting({ enabled: !settings.enabled })}
-            className="inline-flex items-center gap-2.5 text-[13px] text-[#52525B] cursor-pointer select-none"
+            className="inline-flex items-center gap-2.5 text-[13px] text-[#52525B] hover:text-[#18181B] cursor-pointer select-none rounded-lg"
           >
             <span>骑行后自动写入（保留手写原文）</span>
             <span
-              className={`w-9 h-5 rounded-full relative transition-colors shrink-0 ${
-                settings.enabled ? 'bg-[#D94E1F]' : 'bg-[#E4E4E0]'
+              className={`inline-flex items-center w-9 h-5 p-0.5 rounded-full transition-colors shrink-0 ${
+                settings.enabled ? 'bg-[#D94E1F]' : 'bg-[#DCDCD6]'
               }`}
             >
               <span
-                className={`w-4 h-4 rounded-full bg-white absolute top-0.5 transition-transform ${
-                  settings.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                className={`block w-4 h-4 rounded-full bg-white shadow-xs transition-transform ${
+                  settings.enabled ? 'translate-x-4' : 'translate-x-0'
                 }`}
               />
             </span>
@@ -960,25 +960,25 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             </div>
 
             {settings.template === 'custom' && (
-              <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2.5">
+              <div className="p-4 rounded-2xl bg-[#F7F7F5] space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
-                  <span className="font-medium text-[#111214]">
+                  <span className="font-medium text-[#18181B]">
                     自定义战报模板
                     {customSaveStatus === 'saving' && (
-                      <span className="text-[#8C9099] font-normal ml-1.5">· 保存中…</span>
+                      <span className="text-[#A1A1AA] font-normal ml-1.5">· 保存中…</span>
                     )}
                     {customSaveStatus === 'saved' && (
                       <span className="text-[#15803D] font-normal ml-1.5">· 已保存</span>
                     )}
                   </span>
-                  <div className="flex items-center gap-1 flex-wrap">
-                    <span className="text-[10px] text-[#8C9099]">载入起点:</span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] text-[#A1A1AA]">载入起点:</span>
                     {CUSTOM_TEMPLATE_STARTERS.map((st) => (
                       <button
                         key={st.id}
                         type="button"
                         onClick={() => handleCustomTemplateChange(st.content)}
-                        className="px-1.5 py-0.5 rounded bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[10px] text-[#5E626B] hover:text-[#111214]"
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-[#EAEAE4] text-[10px] text-[#71717A] hover:text-[#18181B] transition-colors"
                       >
                         {st.label}
                       </button>
@@ -993,22 +993,22 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   value={customTemplateDraft}
                   onChange={(e) => handleCustomTemplateChange(e.target.value)}
                   placeholder="输入自定义战报模板，点击下方变量一键插入…"
-                  className="w-full px-3 py-2 rounded-xl bg-white border border-[#E5E4DF] text-[11px] font-mono leading-relaxed text-[#111214] focus:outline-none focus:border-[#111214] resize-y"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white text-[11px] font-mono leading-relaxed text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/20 resize-y"
                 />
 
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[10px] text-[#8C9099]">
-                    <span>点击插入指标变量（该场缺失的 · 子句会自动隐藏）</span>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
+                    <span>点击插入指标变量</span>
                     <span className="num-tabular">{customTemplateDraft.length}/800</span>
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1.5">
                     {CUSTOM_TEMPLATE_TOKENS.map((item) => (
                       <button
                         key={item.token}
                         type="button"
                         onClick={() => insertCustomToken(item.token)}
                         title={item.token}
-                        className="btn-surface px-2 py-0.5 rounded-md text-[10px] hover:border-[#D94E1F] hover:text-[#BF3E13]"
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-[#E7E7E1] text-[10px] text-[#52525B] hover:text-[#18181B] transition-colors"
                       >
                         +{item.label}
                       </button>
@@ -1096,7 +1096,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                       ? '该场暂无手写简介（可在此输入文字模拟合并预览）…'
                       : '可输入模拟手写日记测试合并排版…'
                 }
-                className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] resize-y"
+                className="field w-full px-3.5 py-2.5 rounded-xl text-xs resize-y"
               />
             </div>
 
@@ -1107,7 +1107,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   setSelectedActivityId(e.target.value);
                   setWritebackToast(null);
                 }}
-                className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214]"
+                className="field flex-1 min-w-0 h-9 px-3 rounded-[10px] text-xs"
               >
                 {appState.activities
                   .filter((a) => a && typeof a.id === 'string' && typeof a.date === 'string')
@@ -1122,7 +1122,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   type="button"
                   disabled={writingStrava}
                   onClick={handleWriteToStrava}
-                  className="px-3.5 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white font-medium shrink-0 disabled:opacity-50"
+                  className="btn-primary h-9 px-4 rounded-[10px] font-medium shrink-0 disabled:opacity-50"
                 >
                   {writingStrava ? '写入中…' : '写入 Strava'}
                 </button>
@@ -1130,10 +1130,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             </div>
             {writebackToast && (
               <div
-                className={`p-2.5 rounded-xl text-[11px] border ${
+                className={`px-3 py-2 rounded-xl text-[11px] ${
                   writebackToast.type === 'ok'
-                    ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
-                    : 'bg-[#FEF2F0] border-[#F5C2B3] text-[#B42318]'
+                    ? 'bg-[#F7F7F5] text-[#15803D]'
+                    : 'bg-[#FEF2F0] text-[#B42318]'
                 }`}
               >
                 {writebackToast.text}
@@ -1155,34 +1155,35 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         </div>
 
         {appState.writebackLogs.length > 0 && (
-          <div className="pt-3 border-t border-[#F1F0EB] space-y-1.5">
-            <div className="text-[11px] font-medium text-[#8C9099]">最近回写</div>
-            <div className="divide-y divide-[#F1F0EB] rounded-xl border border-[#E5E4DF] overflow-hidden text-xs">
+          <div className="pt-5 border-t border-[#F2F2EE] space-y-2">
+            <div className="text-[11px] font-medium text-[#A1A1AA]">最近回写</div>
+            <div className="divide-y divide-[#F2F2EE] text-xs">
               {appState.writebackLogs.slice(0, 5).map((log) => (
-                <div key={log.id} className="px-3 py-2 bg-[#FAF9F6]/60 flex items-center justify-between gap-2">
+                <div key={log.id} className="py-2.5 flex items-center justify-between gap-3">
                   <div className="min-w-0 truncate">
-                    <span className="font-medium text-[#111214]">{log.activityName}</span>
-                    <span className="text-[11px] text-[#5E626B] ml-2">{log.detail}</span>
+                    <span className="font-medium text-[#18181B]">{log.activityName}</span>
+                    <span className="text-[11px] text-[#A1A1AA] ml-2">{log.detail}</span>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-medium ${
-                        log.status === 'written'
-                          ? 'bg-[#ECFDF3] text-[#067647]'
-                          : log.status === 'failed'
-                          ? 'bg-[#FEF2F0] text-[#B42318]'
-                          : 'bg-[#F6F6F3] text-[#5E626B]'
-                      }`}
-                    >
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-[#71717A]">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          log.status === 'written'
+                            ? 'bg-[#22C55E]'
+                            : log.status === 'failed'
+                              ? 'bg-[#D94E1F]'
+                              : 'bg-[#A1A1AA]'
+                        }`}
+                      />
                       {log.status === 'written'
                         ? '已写入'
                         : log.status === 'skipped'
-                        ? '已跳过'
-                        : log.status === 'failed'
-                        ? '失败'
-                        : '预览'}
+                          ? '已跳过'
+                          : log.status === 'failed'
+                            ? '失败'
+                            : '预览'}
                     </span>
-                    <span className="text-[10px] text-[#8C9099] num-tabular">
+                    <span className="text-[11px] text-[#A1A1AA] num-tabular">
                       {(log.timestamp || '').slice(5, 16).replace('T', ' ')}
                     </span>
                   </div>
@@ -1230,7 +1231,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             value={bindEmailInput}
             onChange={(e) => setBindEmailInput(e.target.value)}
             placeholder={appState.user?.emailMasked ? `更换邮箱（${appState.user.emailMasked}）` : '绑定邮箱地址'}
-            className="flex-1 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+            className="field flex-1 h-9 px-3.5 rounded-[10px]"
           />
           <input
             type="password"
@@ -1238,12 +1239,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             value={bindPasswordInput}
             onChange={(e) => setBindPasswordInput(e.target.value)}
             placeholder={appState.user?.hasPassword ? '新密码（≥6位）' : '设置密码（≥6位）'}
-            className="flex-1 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+            className="field flex-1 h-9 px-3.5 rounded-[10px]"
           />
           <button
             type="submit"
             disabled={savingAccount || (!bindEmailInput.trim() && bindPasswordInput.length < 6)}
-            className="btn-surface px-4 py-2 rounded-xl font-semibold shrink-0 disabled:opacity-45"
+            className="btn-surface h-9 px-4 rounded-[10px] font-medium shrink-0 disabled:opacity-45"
           >
             {savingAccount ? '保存中…' : '保存'}
           </button>

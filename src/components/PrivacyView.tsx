@@ -1,20 +1,20 @@
 export function PrivacyView({ onBack }: { onBack: () => void }) {
   return (
-    <div className="max-w-3xl mx-auto bg-white border border-[#E5E4DF] rounded-2xl p-7 sm:p-10 space-y-6 text-xs leading-relaxed text-[#5E626B]">
-      <div className="flex items-start justify-between gap-4 pb-5 border-b border-[#F1F0EB]">
+    <div className="max-w-3xl mx-auto bg-white rounded-[20px] p-7 sm:p-10 space-y-6 text-xs leading-relaxed text-[#71717A]">
+      <div className="flex items-start justify-between gap-4 pb-5 border-b border-[#F2F2EE]">
         <div>
           <div className="text-[11px] font-medium uppercase tracking-wider text-[#D94E1F]">
             Privacy Policy & Data Compliance
           </div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#111214] mt-1">
+          <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#18181B] mt-1">
             CyclingHub 隐私政策与第三方数据合规说明
           </h1>
-          <p className="text-[11px] text-[#8C9099] mt-1.5">最后更新：2026 年 12 月 · 适用站点：https://hub.cycline.top</p>
+          <p className="text-[11px] text-[#A1A1AA] mt-1.5">最后更新：2026 年 12 月 · 适用站点：https://hub.cycline.top</p>
         </div>
         <button
           type="button"
           onClick={onBack}
-          className="px-3.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] font-medium shrink-0"
+          className="btn-surface px-3.5 py-1.5 rounded-lg font-medium shrink-0"
         >
           返回首页
         </button>
@@ -32,7 +32,7 @@ export function PrivacyView({ onBack }: { onBack: () => void }) {
         </ul>
       </section>
 
-      <section className="space-y-2 p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF]">
+      <section className="space-y-2 p-5 rounded-2xl bg-[#F7F7F5]">
         <h2 className="text-sm font-bold text-[#111214]">2. Strava API 数据专项合规承诺 / Strava Data Compliance</h2>
         <p>
           CyclingHub 严格遵守最新版 Strava API Agreement（含 2024–2026 更新条款）：

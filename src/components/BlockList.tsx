@@ -50,15 +50,15 @@ export function BlockList({ workout, ftp }: BlockListProps) {
             const { blocks: groupBlocks, repeat, displayIndex } = seg;
             const totalGroupDuration = groupBlocks.reduce((s, b) => s + b.duration, 0) * repeat;
             return (
-              <div key={si} className="border border-[#E5E4DF] rounded-xl overflow-hidden bg-white">
-                <div className="flex items-center gap-2 px-3 py-1.5 bg-[#FAF9F6] text-xs text-[#5E626B] border-b border-[#E5E4DF]">
-                  <span className="font-semibold text-[#111214]">重复组 {displayIndex}</span>
+              <div key={si} className="rounded-xl overflow-hidden bg-[#F7F7F5]">
+                <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-[#71717A] border-b border-[#EFEFED]">
+                  <span className="font-semibold text-[#18181B]">重复组 {displayIndex}</span>
                   <span>
                     {groupBlocks.length} 段 × {repeat} 次
                   </span>
-                  <span className="text-[#8C9099] ml-auto num-tabular">{formatDuration(totalGroupDuration)}</span>
+                  <span className="text-[#A1A1AA] ml-auto num-tabular">{formatDuration(totalGroupDuration)}</span>
                 </div>
-                <div className="divide-y divide-[#F1F0EB]">
+                <div className="divide-y divide-[#EFEFED]">
                   {groupBlocks.map((block, bi) => (
                     <BlockRow key={bi} block={block} ftp={ftp} index={0} subIndex={`${displayIndex}.${bi + 1}`} />
                   ))}

@@ -11,7 +11,6 @@ import {
   downloadWorkoutFit,
   downloadWorkoutZwo,
 } from '../services/workoutExport';
-import { ConfirmDialog } from './ConfirmDialog';
 
 function toLocalDateString(d: Date): string {
   const year = d.getFullYear();
@@ -52,11 +51,9 @@ export function WorkoutModal({
 }: WorkoutModalProps) {
   const [hydrated, setHydrated] = useState<Workout>(workout);
   const [loadingDetail, setLoadingDetail] = useState(workout.blocks.length === 0);
-  const [syncing, setSyncing] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const [syncDate, setSyncDate] = useState(defaultDate || toLocalDateString(new Date()));
-  const [confirmDate, setConfirmDate] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error'; details?: string[]; showCalendarCta?: boolean } | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error'; showCalendarCta?: boolean } | null>(null);
 
   useEffect(() => {
     if (defaultDate) setSyncDate(defaultDate);
@@ -86,43 +83,7 @@ export function WorkoutModal({
   const intensity = getIntensityLevel(hydrated.normalized_power_pct);
   const npWatts = Math.round(hydrated.normalized_power_pct * ftp);
 
-  const executeConfirmedSync = async () => {
-    if (!confirmDate) return;
-    setSyncing(true);
-    setToast(null);
-    try {
-      const res = await syncToIntervals(hydrated, ftp, confirmDate, true);
-      const v = res.verification;
-      analytics.track('workout_icu_sync', {
-        workoutId: hydrated.id,
-        date: confirmDate,
-        ok: true,
-        allPctFtp: Boolean(v.allStepsUsePctFtp),
-        surface: 'workout_modal',
-      });
-      setToast({
-        message: `已按原生 %FTP 写入 Intervals.icu（${confirmDate}）`,
-        type: 'success',
-        details: [
-          `回读校验：${v.allStepsUsePctFtp ? '%FTP 单位完整保留' : '单位待查'} · ${v.movingTimeMatches ? '时长一致' : '时长偏差'} · ${v.zoneTimesPopulated ? '功率图已解析' : '请在 ICU 刷新确认图形'}`,
-          ...(v.warnings || []),
-        ],
-      });
-      setConfirmDate(null);
-    } catch (err: any) {
-      analytics.track('workout_icu_sync', {
-        workoutId: hydrated.id,
-        date: confirmDate,
-        ok: false,
-        surface: 'workout_modal',
-      });
-      setToast({ message: `同步失败: ${err.message}`, type: 'error' });
-      setConfirmDate(null);
-    } finally {
-      setSyncing(false);
-    }
-  };
-
+  // One unified button: schedules to CyclingHub calendar AND auto-syncs to Intervals.icu when connected
   const handleScheduleToCalendar = async () => {
     if (!authenticated) {
       onRequireAuth?.();
@@ -144,13 +105,44 @@ export function WorkoutModal({
         surface: 'workout_modal',
       });
       onScheduled?.();
-      setToast({
-        message: `已排入 CyclingHub 原生日历（${syncDate}）`,
-        type: 'success',
-        showCalendarCta: true,
-      });
+
+      if (icuConnected) {
+        try {
+          const res = await syncToIntervals(hydrated, ftp, syncDate, true);
+          analytics.track('workout_icu_sync', {
+            workoutId: hydrated.id,
+            date: syncDate,
+            ok: true,
+            allPctFtp: Boolean(res.verification.allStepsUsePctFtp),
+            surface: 'workout_modal_auto',
+          });
+          setToast({
+            message: `已排入日历并自动同步至 Intervals.icu（${syncDate}）`,
+            type: 'success',
+            showCalendarCta: true,
+          });
+        } catch (icuErr: any) {
+          analytics.track('workout_icu_sync', {
+            workoutId: hydrated.id,
+            date: syncDate,
+            ok: false,
+            surface: 'workout_modal_auto',
+          });
+          setToast({
+            message: `已排入日历（${syncDate}），Intervals.icu 同步失败：${icuErr?.message || '请稍后重试'}`,
+            type: 'error',
+            showCalendarCta: true,
+          });
+        }
+      } else {
+        setToast({
+          message: `已排入训练日历（${syncDate}）`,
+          type: 'success',
+          showCalendarCta: true,
+        });
+      }
     } catch (err: any) {
-      setToast({ message: `排课失败: ${err?.message || '请稍后重试'}`, type: 'error' });
+      setToast({ message: `排课失败：${err?.message || '请稍后重试'}`, type: 'error' });
     } finally {
       setScheduling(false);
     }
@@ -164,7 +156,7 @@ export function WorkoutModal({
         splitRamps: true,
       });
       analytics.track('workout_export_fit', { workoutId: hydrated.id, surface: 'workout_modal' });
-      setToast({ message: '已导出 .FIT 课表文件（默认 %FTP，兼容主流码表）', type: 'success' });
+      setToast({ message: '已导出 .FIT 课表文件', type: 'success' });
     } catch (err: any) {
       setToast({ message: `导出 .FIT 失败：${err?.message || '请重试'}`, type: 'error' });
     }
@@ -173,7 +165,7 @@ export function WorkoutModal({
   const handleExportZwo = () => {
     downloadWorkoutZwo(hydrated);
     analytics.track('workout_export_zwo', { workoutId: hydrated.id, surface: 'workout_modal' });
-    setToast({ message: '已导出 .ZWO 课表文件（适用于 Zwift / 顽鹿竞技）', type: 'success' });
+    setToast({ message: '已导出 .ZWO 课表文件', type: 'success' });
   };
 
   const handleCopyCheat = async () => {
@@ -181,7 +173,7 @@ export function WorkoutModal({
     try {
       await navigator.clipboard.writeText(summary.plainText);
       analytics.track('workout_cheat_copy', { workoutId: hydrated.id, surface: 'workout_modal' });
-      setToast({ message: '已复制课表速记，可直接粘贴或在码表 App 照抄建课', type: 'success' });
+      setToast({ message: '已复制课表速记', type: 'success' });
     } catch {
       setToast({ message: summary.oneLiner, type: 'success' });
     }
@@ -189,35 +181,36 @@ export function WorkoutModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onClose}>
-      <div className="absolute inset-0 bg-[#111214]/40 backdrop-blur-[3px]" />
+      <div className="absolute inset-0 bg-[#18181B]/35 backdrop-blur-[3px]" />
 
       <div
-        className="relative w-full max-w-2xl max-h-[90dvh] sm:max-h-[90vh] bg-white border-t sm:border border-[#E5E4DF] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+        className="relative w-full max-w-2xl max-h-[90dvh] sm:max-h-[90vh] bg-white rounded-t-[20px] sm:rounded-[20px] shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 sm:px-6 pt-4 sm:pt-5 pb-3.5 border-b border-[#E5E4DF]">
+        <div className="px-5 sm:px-7 pt-5 sm:pt-6 pb-4 border-b border-[#F2F2EE]">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <h2 className="text-lg sm:text-xl font-bold text-[#111214] truncate tracking-tight">{hydrated.name}</h2>
-              <div className="flex items-center gap-2.5 mt-1 text-xs text-[#5E626B] flex-wrap num-tabular">
+              <h2 className="text-lg sm:text-xl font-semibold text-[#18181B] truncate tracking-tight">{hydrated.name}</h2>
+              <div className="flex items-center gap-2.5 mt-1.5 text-xs text-[#71717A] flex-wrap num-tabular">
                 <span>{formatDuration(hydrated.duration_seconds)}</span>
+                <span>·</span>
                 <span className="capitalize">{intensity}</span>
+                <span>·</span>
                 <span>
-                  NP <strong className="text-[#111214]">{Math.round(hydrated.normalized_power_pct * 100)}%</strong> ({npWatts}W)
+                  NP <strong className="text-[#18181B]">{Math.round(hydrated.normalized_power_pct * 100)}%</strong> ({npWatts}W)
                 </span>
-                <span className="px-2 py-0.5 bg-[#F6F6F3] border border-[#E5E4DF] text-[#111214] text-[11px] rounded-md">
-                  原生 %FTP 下发
-                </span>
+                <span>·</span>
+                <span>{expandedBlocks.length} 段</span>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 onClick={() => onToggleFavorite(hydrated.id)}
                 className={`w-8 h-8 flex items-center justify-center rounded-lg transition-colors ${
                   isFavorite
-                    ? 'text-[#D94E1F] bg-[#FAF9F6]'
-                    : 'text-[#8C9099] hover:text-[#111214] hover:bg-[#F6F6F3]'
+                    ? 'text-[#D94E1F] bg-[#F7F7F5]'
+                    : 'text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2]'
                 }`}
                 title={isFavorite ? '取消收藏' : '收藏'}
               >
@@ -225,7 +218,7 @@ export function WorkoutModal({
               </button>
               <button
                 onClick={onClose}
-                className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[#F6F6F3] text-[#8C9099] hover:text-[#111214] transition-colors"
+                className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[#F5F5F2] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
                 aria-label="关闭"
               >
                 ✕
@@ -234,16 +227,16 @@ export function WorkoutModal({
           </div>
 
           {hydrated.description && (
-            <p className="mt-3 text-sm text-[#5E626B] leading-relaxed">{hydrated.description}</p>
+            <p className="mt-3 text-[13px] text-[#71717A] leading-relaxed">{hydrated.description}</p>
           )}
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-5">
+        <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 space-y-5">
           <WorkoutBarChart workout={hydrated} ftp={ftp} showDuration />
 
           {loadingDetail ? (
-            <div className="py-6 text-center text-sm text-[#8C9099]">正在加载完整功率段详情…</div>
+            <div className="py-6 text-center text-xs text-[#A1A1AA]">正在加载完整功率段详情…</div>
           ) : (
             <>
               <ZoneDistribution workout={hydrated} ftp={ftp} />
@@ -253,18 +246,13 @@ export function WorkoutModal({
 
           {toast && (
             <div
-              className={`p-3.5 rounded-xl text-xs space-y-1 border ${
+              className={`px-4 py-3 rounded-xl text-xs flex items-center justify-between gap-2 ${
                 toast.type === 'success'
-                  ? 'bg-[#FAF9F6] text-[#111214] border-[#D0CEC7]'
-                  : 'bg-[#FEF2F0] text-[#B42318] border-[#F5C2B3]'
+                  ? 'bg-[#F7F7F5] text-[#18181B]'
+                  : 'bg-[#FEF2F0] text-[#B42318]'
               }`}
             >
-              <div className="font-semibold">{toast.message}</div>
-              {toast.details?.map((line, idx) => (
-                <div key={idx} className="text-[11px] text-[#5E626B]">
-                  {line}
-                </div>
-              ))}
+              <span>{toast.message}</span>
               {toast.showCalendarCta && onGoCalendar && (
                 <button
                   type="button"
@@ -272,23 +260,23 @@ export function WorkoutModal({
                     onClose();
                     onGoCalendar();
                   }}
-                  className="mt-1 inline-flex items-center text-[11px] font-semibold text-[#D94E1F] hover:underline"
+                  className="text-xs font-medium text-[#D94E1F] hover:underline shrink-0"
                 >
-                  前往训练日历查看 →
+                  看日历 →
                 </button>
               )}
             </div>
           )}
         </div>
 
-        {/* Footer — unified, flat, zero jargon */}
-        <div className="px-4 sm:px-6 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-4 border-t border-[#EFEFED] bg-[#FAFAFA] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        {/* Footer — 1 unified Schedule CTA (auto-syncs ICU when connected) + clean exports */}
+        <div className="px-5 sm:px-7 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:py-4 border-t border-[#F2F2EE] bg-[#FAFAFA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
               disabled={loadingDetail}
               onClick={handleExportFit}
-              className="btn-surface px-3 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
+              className="btn-surface h-8.5 px-3 text-xs font-medium rounded-[9px] disabled:opacity-50"
             >
               导出 .FIT
             </button>
@@ -296,7 +284,7 @@ export function WorkoutModal({
               type="button"
               disabled={loadingDetail}
               onClick={handleExportZwo}
-              className="btn-surface px-3 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
+              className="btn-surface h-8.5 px-3 text-xs font-medium rounded-[9px] disabled:opacity-50"
             >
               导出 .ZWO
             </button>
@@ -304,7 +292,7 @@ export function WorkoutModal({
               type="button"
               disabled={loadingDetail}
               onClick={handleCopyCheat}
-              className="px-2.5 py-1.5 text-xs text-[#71717A] hover:text-[#18181B] rounded-lg transition-colors disabled:opacity-50"
+              className="h-8.5 px-2.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors disabled:opacity-50"
             >
               复制速记
             </button>
@@ -313,12 +301,11 @@ export function WorkoutModal({
                 type="button"
                 disabled={loadingDetail}
                 onClick={() => onCopyAndEdit(hydrated)}
-                className="px-2.5 py-1.5 text-xs text-[#71717A] hover:text-[#18181B] rounded-lg transition-colors"
+                className="h-8.5 px-2.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors"
               >
                 编辑
               </button>
             )}
-            <span className="text-[11px] text-[#A1A1AA] ml-1 num-tabular">{expandedBlocks.length} 段</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -326,58 +313,19 @@ export function WorkoutModal({
               type="date"
               value={syncDate}
               onChange={(e) => setSyncDate(e.target.value)}
-              className="px-2.5 py-1.5 bg-white border border-[#E5E5E0] text-[#18181B] text-xs rounded-lg focus:outline-none focus:border-[#18181B] num-tabular"
+              className="field h-8.5 px-2.5 text-xs rounded-[9px] num-tabular"
             />
             <button
               type="button"
               disabled={loadingDetail || scheduling}
               onClick={handleScheduleToCalendar}
-              className="btn-primary flex-1 sm:flex-none px-3.5 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
+              className="btn-primary flex-1 sm:flex-none h-8.5 px-4 text-xs font-medium rounded-[9px] disabled:opacity-50"
             >
-              {scheduling ? '排入中…' : '排入日历'}
+              {scheduling ? '同步中…' : '排入日历'}
             </button>
-            {icuConnected && (
-              <button
-                type="button"
-                disabled={loadingDetail || syncing}
-                onClick={() => setConfirmDate(syncDate)}
-                className="btn-surface hidden sm:inline-flex px-3 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
-              >
-                推 ICU
-              </button>
-            )}
           </div>
         </div>
       </div>
-
-      <ConfirmDialog
-        open={confirmDate !== null}
-        title="确认写入 Intervals.icu 日历"
-        confirmLabel="确认写入 (%FTP)"
-        busy={syncing}
-        onCancel={() => setConfirmDate(null)}
-        onConfirm={executeConfirmedSync}
-      >
-        <p>
-          将以下结构化课表以原生 <code className="px-1 py-0.5 bg-[#F1F0EB] rounded text-[#111214]">workout_doc (%ftp)</code> 写入 Intervals.icu（同步至 Zwift / Garmin / 高驰 / Wahoo 时自动匹配设备 FTP）。
-        </p>
-        <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs space-y-1">
-          <div>
-            <span className="text-[#8C9099]">目标日期：</span>
-            <strong className="text-[#111214] num-tabular">{confirmDate}</strong>
-          </div>
-          <div>
-            <span className="text-[#8C9099]">课程名称：</span>
-            <strong className="text-[#111214]">{hydrated.name}</strong>
-          </div>
-          <div>
-            <span className="text-[#8C9099]">时长与强度：</span>
-            <span className="text-[#111214] num-tabular">
-              {formatDuration(hydrated.duration_seconds)} · NP {Math.round(hydrated.normalized_power_pct * 100)}% FTP
-            </span>
-          </div>
-        </div>
-      </ConfirmDialog>
     </div>
   );
 }

@@ -142,9 +142,9 @@ function AuthGateCard({
   onBrowseLibrary: () => void;
 }) {
   return (
-    <div className="max-w-md mx-auto my-8 bg-white border border-[#E5E4DF] rounded-2xl p-6 sm:p-7 text-center space-y-3.5">
-      <h2 className="font-editorial text-xl font-bold text-[#111214]">{title}</h2>
-      <p className="text-xs text-[#5E626B] leading-relaxed">{description}</p>
+    <div className="max-w-md mx-auto my-8 bg-white rounded-[20px] p-6 sm:p-7 text-center space-y-3.5">
+      <h2 className="font-editorial text-xl font-bold text-[#18181B]">{title}</h2>
+      <p className="text-xs text-[#71717A] leading-relaxed">{description}</p>
       <div className="flex items-center justify-center gap-2.5 pt-1">
         <button
           type="button"
@@ -618,36 +618,24 @@ function App() {
                       setShowMetricsEditor((v) => !v);
                     }}
                     title="点击修改 FTP、体重与性别"
-                    className={`flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs num-tabular rounded-full px-2.5 sm:px-3 py-1 sm:py-1.5 border transition-colors ${
+                    className={`flex items-center gap-1 sm:gap-1.5 text-xs num-tabular rounded-lg px-2.5 py-1.5 transition-colors ${
                       showMetricsEditor
-                        ? 'bg-white border-[#111214] text-[#111214] ring-1 ring-[#111214]'
-                        : 'bg-[#FAF9F6] hover:bg-white border-[#D0CEC7] hover:border-[#111214] text-[#111214]'
+                        ? 'bg-[#F2F2EE] text-[#18181B]'
+                        : 'hover:bg-[#F4F4F0] text-[#71717A] hover:text-[#18181B]'
                     }`}
                   >
-                    <span className="hidden sm:inline text-[10px] text-[#8C9099] font-sans">FTP</span>
-                    <span className="font-semibold">{profile.ftp}W</span>
-                    <span className="text-[#D0CEC7]">·</span>
-                    <span className="font-semibold">{profile.weightKg}kg</span>
-                    <svg
-                      viewBox="0 0 16 16"
-                      className="w-3 h-3 text-[#8C9099] ml-0.5 shrink-0"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.6 12.6l-2.9.8.8-2.9 7.8-7.8Z" />
-                    </svg>
+                    <span className="font-semibold text-[#18181B]">{profile.ftp}W</span>
+                    <span className="text-[#D4D4D8]">·</span>
+                    <span>{profile.weightKg}kg</span>
                   </button>
 
                   {showMetricsEditor && (
                     <form
                       onSubmit={handleSaveMetrics}
-                      className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border border-[#E5E4DF] shadow-xl p-4 z-50 space-y-3.5 text-xs"
+                      className="absolute right-0 mt-2 w-72 rounded-[20px] bg-white shadow-xl p-5 z-50 space-y-3.5 text-xs"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-[#111214]">编辑体能参数</span>
+                        <span className="font-semibold text-[#18181B]">编辑体能参数</span>
                         <span className="text-[11px] text-[#D94E1F] font-semibold num-tabular">
                           {(
                             (parseInt(ftpInput, 10) || profile.ftp) /
@@ -660,7 +648,7 @@ function App() {
                       <div className="grid grid-cols-2 gap-2.5">
                         <label className="space-y-1">
                           <div className="flex items-center justify-between gap-1">
-                            <span className="text-[11px] text-[#5E626B]">FTP 功率 (W)</span>
+                            <span className="text-[11px] text-[#71717A]">FTP 功率 (W)</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -680,11 +668,11 @@ function App() {
                             autoFocus
                             value={ftpInput}
                             onChange={(e) => setFtpInput(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#D0CEC7] text-[#111214] font-semibold num-tabular focus:outline-none focus:bg-white focus:border-[#111214]"
+                            className="field w-full px-3 py-2 rounded-xl font-semibold num-tabular"
                           />
                         </label>
                         <label className="space-y-1">
-                          <span className="block text-[11px] text-[#5E626B]">体重 (kg)</span>
+                          <span className="block text-[11px] text-[#71717A]">体重 (kg)</span>
                           <input
                             type="number"
                             min={35}
@@ -693,13 +681,13 @@ function App() {
                             required
                             value={weightInput}
                             onChange={(e) => setWeightInput(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#D0CEC7] text-[#111214] font-semibold num-tabular focus:outline-none focus:bg-white focus:border-[#111214]"
+                            className="field w-full px-3 py-2 rounded-xl font-semibold num-tabular"
                           />
                         </label>
                       </div>
 
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-[#5E626B]">性别（用于营养与同组对比）</span>
+                        <span className="text-[11px] text-[#71717A]">性别（用于营养与同组对比）</span>
                         <div className="segmented-track inline-flex p-0.5 rounded-lg">
                           {(
                             [
@@ -714,7 +702,7 @@ function App() {
                               className={`px-3 py-1 rounded-md text-xs transition-all ${
                                 genderInput === val
                                   ? 'segmented-btn-active'
-                                  : 'text-[#5E626B] hover:text-[#111214]'
+                                  : 'text-[#71717A] hover:text-[#18181B]'
                               }`}
                             >
                               {label}
@@ -727,14 +715,14 @@ function App() {
                         <button
                           type="submit"
                           disabled={savingMetrics}
-                          className="btn-primary flex-1 py-2 rounded-xl font-semibold disabled:opacity-50"
+                          className="btn-primary flex-1 py-2 rounded-[10px] font-medium disabled:opacity-50"
                         >
                           {savingMetrics ? '保存中…' : '保存修改'}
                         </button>
                         <button
                           type="button"
                           onClick={() => setShowMetricsEditor(false)}
-                          className="px-3 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#5E626B]"
+                          className="btn-surface px-3 py-2 rounded-[10px] text-[#71717A]"
                         >
                           取消
                         </button>
@@ -746,13 +734,13 @@ function App() {
                 <button
                   type="button"
                   onClick={() => openProDialog('header_badge')}
-                  className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-medium transition-colors shrink-0 ${
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors shrink-0 ${
                     isPro
-                      ? 'bg-[#F6F6F3] text-[#111214] border border-[#D0CEC7] hover:bg-[#ECEAE3]'
-                      : 'bg-[#D94E1F] hover:bg-[#BF4117] text-white'
+                      ? 'text-[#71717A] hover:text-[#18181B] hover:bg-[#F4F4F0]'
+                      : 'btn-primary'
                   }`}
                 >
-                  {isPro ? 'Pro ✓' : 'Pro'}
+                  Pro
                 </button>
 
                 <div className="relative">
@@ -762,19 +750,19 @@ function App() {
                       setShowMetricsEditor(false);
                       setShowUserMenu((v) => !v);
                     }}
-                    className="flex items-center gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs font-medium text-[#111214]"
+                    className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-[#F4F4F0] text-xs font-medium text-[#18181B] transition-colors"
                   >
-                    <span className="w-5 h-5 sm:w-4 sm:h-4 rounded-full bg-[#ECEAE3] border border-[#D4D1C7] text-[#2C2F36] text-[10px] font-semibold flex items-center justify-center shrink-0">
+                    <span className="w-6 h-6 rounded-full bg-[#F1F1ED] text-[#18181B] text-[11px] font-semibold flex items-center justify-center shrink-0">
                       {(profile.nickname || '骑').slice(0, 1).toUpperCase()}
                     </span>
                     <span className="hidden sm:inline max-w-[84px] truncate">{profile.nickname}</span>
                   </button>
 
                   {showUserMenu && (
-                    <div className="absolute right-0 mt-2 w-52 rounded-xl bg-white border border-[#E5E4DF] shadow-lg p-1.5 z-50 text-xs">
-                      <div className="px-3 py-2 border-b border-[#F1F0EB]">
-                        <div className="font-semibold text-[#111214] truncate">{profile.nickname}</div>
-                        <div className="text-[11px] text-[#8C9099] num-tabular mt-0.5">
+                    <div className="absolute right-0 mt-2 w-52 rounded-2xl bg-white shadow-xl p-1.5 z-50 text-xs">
+                      <div className="px-3 py-2 border-b border-[#F2F2EE]">
+                        <div className="font-semibold text-[#18181B] truncate">{profile.nickname}</div>
+                        <div className="text-[11px] text-[#A1A1AA] num-tabular mt-0.5">
                           {authUser?.accountMasked}
                         </div>
                       </div>
@@ -784,7 +772,7 @@ function App() {
                           setShowUserMenu(false);
                           navigate('connections', 'user_menu');
                         }}
-                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#FAF9F6] text-[#111214]"
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#F7F7F5] text-[#18181B]"
                       >
                         数据源与同步设置
                       </button>
@@ -794,7 +782,7 @@ function App() {
                           setShowUserMenu(false);
                           openProDialog('user_menu');
                         }}
-                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#FAF9F6] text-[#111214]"
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#F7F7F5] text-[#18181B]"
                       >
                         {isPro ? '会员与订单管理' : '升级 Pro 会员'}
                       </button>
@@ -897,7 +885,7 @@ function App() {
                   placeholder="搜索课表、甜区、阈值、VO2max…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  className="w-full pl-9 pr-3.5 py-2 bg-white border border-[#E5E4DF] rounded-xl text-xs sm:text-sm text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214]"
+                  className="w-full pl-9 pr-3.5 py-2 bg-white rounded-xl text-xs sm:text-sm text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                 />
               </div>
               <button
@@ -1132,7 +1120,7 @@ function App() {
           <Suspense
             fallback={
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/30 backdrop-blur-[2px]">
-                <div className="px-5 py-3.5 rounded-xl bg-white border border-[#E5E4DF] shadow-lg flex items-center gap-2.5 text-xs text-[#5E626B]">
+                <div className="px-5 py-3.5 rounded-2xl bg-white shadow-lg flex items-center gap-2.5 text-xs text-[#71717A]">
                   <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
                   <span>正在打开骑行分析…</span>
                 </div>
@@ -1183,7 +1171,7 @@ function App() {
           <Suspense
             fallback={
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/30 backdrop-blur-[2px]">
-                <div className="px-5 py-3.5 rounded-xl bg-white border border-[#E5E4DF] shadow-lg flex items-center gap-2.5 text-xs text-[#5E626B]">
+                <div className="px-5 py-3.5 rounded-2xl bg-white shadow-lg flex items-center gap-2.5 text-xs text-[#71717A]">
                   <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
                   <span>正在打开课程编辑器…</span>
                 </div>
@@ -1240,7 +1228,7 @@ function App() {
           <Suspense
             fallback={
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/30 backdrop-blur-[2px]">
-                <div className="px-5 py-3.5 rounded-xl bg-white border border-[#E5E4DF] shadow-lg flex items-center gap-2.5 text-xs text-[#5E626B]">
+                <div className="px-5 py-3.5 rounded-2xl bg-white shadow-lg flex items-center gap-2.5 text-xs text-[#71717A]">
                   <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
                   <span>正在计算当前 FTP…</span>
                 </div>

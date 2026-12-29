@@ -348,12 +348,12 @@ export function RacePlanView({
     <div className="space-y-4 sm:space-y-5">
       {/* Compact Header + Real 30-Day Baseline Strip */}
       <section className="flex items-center justify-between gap-3 flex-wrap">
-        <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#111214]">AI 周期化备赛</h1>
+        <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">AI 周期化备赛</h1>
         {!isPro && (
           <button
             type="button"
             onClick={() => onOpenPro('plan_header')}
-            className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] font-medium"
+            className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium"
           >
             第 1 周免费 · <span className="text-[#D94E1F]">Pro 全周期</span>
           </button>
@@ -361,45 +361,45 @@ export function RacePlanView({
       </section>
 
       {/* Shared 30-Day Baseline Telemetry Bar */}
-      <section className="p-3 sm:p-3.5 rounded-2xl bg-white border border-[#E5E4DF] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+      <section className="p-4 sm:px-5 rounded-[20px] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
         {auditLoading && !audit30d ? (
           <span className="text-[11px] text-[#8C9099]">正在读取近 30 天骑行负荷…</span>
         ) : audit30d && audit30d.totalRides > 0 ? (
           <>
             <div className="flex items-center gap-2.5 flex-wrap text-[11px] text-[#5E626B] num-tabular">
-              <span className="px-2 py-0.5 rounded-full bg-[#FFF9F7] border border-[#F5C2B3] text-[10px] text-[#D94E1F] font-medium">
+              <span className="text-xs font-medium text-[#D94E1F]">
                 {audit30d.statusTag}
               </span>
               <span>
-                近30天 <strong className="text-[#111214]">{audit30d.totalRides}</strong> 场
+                近30天 <strong className="text-[#18181B]">{audit30d.totalRides}</strong> 场
               </span>
               <span>
-                周均 <strong className="text-[#111214]">{audit30d.avgWeeklyHours}h</strong>
+                周均 <strong className="text-[#18181B]">{audit30d.avgWeeklyHours}h</strong>
               </span>
               <span>
-                <strong className="text-[#111214]">{audit30d.totalTss}</strong> TSS
+                <strong className="text-[#18181B]">{audit30d.totalTss}</strong> TSS
               </span>
               <span>
-                质量 <strong className="text-[#111214]">{audit30d.qualityCount}</strong> 次
+                质量 <strong className="text-[#18181B]">{audit30d.qualityCount}</strong> 次
               </span>
               <span>
-                最长 <strong className="text-[#111214]">{Math.round(audit30d.longestRideMin)}m</strong>
+                最长 <strong className="text-[#18181B]">{Math.round(audit30d.longestRideMin)}m</strong>
               </span>
             </div>
 
-            <div className="grid grid-cols-4 gap-2 sm:w-56 shrink-0">
+            <div className="grid grid-cols-4 gap-2.5 sm:w-56 shrink-0">
               {audit30d.weeklyBuckets.map((wk, wi) => {
                 const maxH = Math.max(1, ...audit30d.weeklyBuckets.map((b) => b.hours));
                 const pct = Math.round((wk.hours / maxH) * 100);
                 return (
-                  <div key={wk.label} className="space-y-0.5">
-                    <div className="flex items-center justify-between text-[10px] text-[#8C9099] num-tabular">
+                  <div key={wk.label} className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] num-tabular">
                       <span>{wk.label}</span>
-                      <span className="text-[#111214] font-medium">{wk.hours}h</span>
+                      <span className="text-[#18181B] font-medium">{wk.hours}h</span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-[#E9E7DF] overflow-hidden">
+                    <div className="h-1 rounded-full bg-[#EFEFED] overflow-hidden">
                       <div
-                        className={`h-full rounded-full ${wi === 3 ? 'bg-[#D94E1F]' : 'bg-[#111214]'}`}
+                        className={`h-full rounded-full ${wi === 3 ? 'bg-[#D94E1F]' : 'bg-[#646B78]'}`}
                         style={{ width: `${Math.max(wk.hours > 0 ? 10 : 0, pct)}%` }}
                       />
                     </div>
@@ -447,19 +447,16 @@ export function RacePlanView({
         </button>
       </div>
 
-      {/* 2-Column Conversational Planning Studio */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
+      {/* 2-Column Conversational Planning Studio — borderless gallery sheets */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Left: AI Coach Intake Chat Window */}
         <div
-          className={`lg:col-span-7 bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-5 flex-col justify-between gap-3.5 ${
+          className={`lg:col-span-7 bg-white rounded-[20px] p-6 sm:p-7 flex-col justify-between gap-4 ${
             mobileStudioTab === 'chat' ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#F1F0EB]">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-[#D94E1F]" />
-              <h2 className="text-sm font-semibold text-[#111214]">AI 备赛顾问</h2>
-            </div>
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F2F2EE]">
+            <h2 className="text-sm font-semibold text-[#18181B]">AI 备赛顾问</h2>
             {chatMessages.length > 1 && (
               <button
                 type="button"
@@ -467,7 +464,7 @@ export function RacePlanView({
                   setChatMessages([buildWelcomeMsg(audit30d)]);
                   setSyncedFromChat(false);
                 }}
-                className="text-[11px] text-[#8C9099] hover:text-[#111214] shrink-0"
+                className="text-xs text-[#A1A1AA] hover:text-[#18181B] shrink-0"
               >
                 重置对话
               </button>
@@ -485,26 +482,18 @@ export function RacePlanView({
               return (
                 <div key={idx} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} gap-1.5`}>
                   <div
-                    className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-line ${
+                    className={`max-w-[90%] rounded-2xl px-4 py-3 text-[13px] leading-relaxed whitespace-pre-line ${
                       isUser
-                        ? 'bg-[#111214] text-white rounded-br-sm'
-                        : 'bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] rounded-bl-sm'
+                        ? 'bg-[#EAEAE4] text-[#18181B] rounded-br-sm'
+                        : 'bg-[#F7F7F5] text-[#3F3F46] rounded-bl-sm'
                     }`}
                   >
                     {m.content}
                   </div>
 
                   {!isUser && m.patchSummary && m.patchSummary.length > 0 && (
-                    <div className="flex items-center gap-1.5 flex-wrap pl-1">
-                      <span className="text-[10px] text-[#8C9099]">已同步：</span>
-                      {m.patchSummary.map((tag, ti) => (
-                        <span
-                          key={ti}
-                          className="px-2 py-0.5 rounded-full bg-[#FFF9F7] border border-[#F5C2B3] text-[10px] text-[#D94E1F] font-medium"
-                        >
-                          {tag}
-                        </span>
-                      ))}
+                    <div className="flex items-center gap-2 flex-wrap pl-1 text-[11px] text-[#71717A]">
+                      <span>已同步：{m.patchSummary.join(' · ')}</span>
                     </div>
                   )}
 
@@ -514,9 +503,9 @@ export function RacePlanView({
                         type="button"
                         disabled={generating}
                         onClick={handleGenerate}
-                        className="px-4 py-1.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors disabled:opacity-50"
+                        className="btn-primary px-4 py-1.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
                       >
-                        {generating ? '正在编排周期计划…' : '✓ 按以上参数生成计划 →'}
+                        {generating ? '正在编排周期计划…' : '按以上参数生成计划 →'}
                       </button>
                     </div>
                   )}
@@ -526,24 +515,24 @@ export function RacePlanView({
 
             {chatBusy && (
               <div className="flex items-start">
-                <div className="px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#8C9099] flex items-center gap-2">
-                  <span className="inline-block w-3.5 h-3.5 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+                <div className="px-4 py-2.5 rounded-2xl rounded-bl-sm bg-[#F7F7F5] text-xs text-[#A1A1AA] flex items-center gap-2">
+                  <span className="inline-block w-3.5 h-3.5 border-2 border-[#E5E5E0] border-t-[#18181B] rounded-full animate-spin" />
                   <span>正在整理备赛方案…</span>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Concise Topic Chips (before first user turn) */}
+          {/* Concise Topic Chips */}
           {chatMessages.length === 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
               {CHAT_STARTERS.map((s) => (
                 <button
                   key={s.label}
                   type="button"
                   disabled={chatBusy}
                   onClick={() => handleSendChat(s.prompt)}
-                  className="px-3 py-1.5 rounded-full bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#5E626B] hover:text-[#111214] shrink-0 transition-colors"
+                  className="chip-selectable px-3 py-1.5 rounded-lg text-xs shrink-0"
                 >
                   {s.label}
                 </button>
@@ -557,49 +546,46 @@ export function RacePlanView({
               e.preventDefault();
               handleSendChat();
             }}
-            className="flex gap-2 pt-2.5 border-t border-[#F1F0EB]"
+            className="flex gap-2 pt-3 border-t border-[#F2F2EE]"
           >
             <input
               type="text"
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
               placeholder="输入赛事、每周可用时间、团练或出差安排…"
-              className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] placeholder-[#8C9099] focus:outline-none focus:bg-white focus:border-[#111214]"
+              className="field flex-1 min-w-0 h-9 px-3.5 rounded-[10px] text-xs"
             />
             <button
               type="submit"
               disabled={chatBusy || !chatInput.trim()}
-              className="btn-primary px-4 py-2.5 rounded-xl text-xs font-semibold shrink-0 disabled:opacity-40"
+              className="btn-surface h-9 px-4 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-40"
             >
               发送
             </button>
           </form>
         </div>
 
-        {/* Right: Live Synced Plan Parameter Card */}
+        {/* Right: Live Synced Plan Parameter Sheet */}
         <div
-          className={`lg:col-span-5 bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-5 flex-col justify-between gap-4 ${
+          className={`lg:col-span-5 bg-white rounded-[20px] p-6 sm:p-7 flex-col justify-between gap-5 ${
             mobileStudioTab === 'params' ? 'flex' : 'hidden lg:flex'
           }`}
         >
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F1F0EB]">
-              <h2 className="text-sm font-semibold text-[#111214]">计划参数确认</h2>
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F2F2EE]">
+              <h2 className="text-sm font-semibold text-[#18181B]">计划参数确认</h2>
               {syncedFromChat && (
-                <span className="px-2 py-0.5 rounded-full bg-[#FFF9F7] border border-[#F5C2B3] text-[10px] text-[#D94E1F] font-medium">
-                  已随对话更新
-                </span>
+                <span className="text-[11px] text-[#D94E1F] font-medium">已随对话更新</span>
               )}
             </div>
 
-            {/* Quiet Preset Chips */}
             <div className="flex items-center gap-1.5 flex-wrap">
               {RACE_PRESETS.map((p) => (
                 <button
                   key={p.type}
                   type="button"
                   onClick={() => applyPreset(p)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] ${
+                  className={`px-3 py-1 rounded-lg text-xs ${
                     raceType === p.type ? 'chip-selected' : 'chip-selectable'
                   }`}
                 >
@@ -608,28 +594,27 @@ export function RacePlanView({
               ))}
             </div>
 
-            {/* Compact Parameters Grid */}
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="col-span-2">
-                <label className="block text-[11px] text-[#8C9099] mb-1">目标赛事 / 路线</label>
+                <label className="block text-[11px] text-[#A1A1AA] mb-1">目标赛事 / 路线</label>
                 <input
                   type="text"
                   value={raceName}
                   onChange={(e) => setRaceName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+                  className="field w-full h-9 px-3 rounded-[10px]"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#8C9099] mb-1">目标日期</label>
+                <label className="block text-[11px] text-[#A1A1AA] mb-1">目标日期</label>
                 <input
                   type="date"
                   value={raceDate}
                   onChange={(e) => setRaceDate(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] num-tabular"
+                  className="field w-full h-9 px-3 rounded-[10px] num-tabular"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#8C9099] mb-1">每周训练时长 (h)</label>
+                <label className="block text-[11px] text-[#A1A1AA] mb-1">每周训练时长 (h)</label>
                 <input
                   type="number"
                   min={3}
@@ -637,33 +622,32 @@ export function RacePlanView({
                   step={0.5}
                   value={weeklyHours}
                   onChange={(e) => setWeeklyHours(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] num-tabular focus:outline-none focus:border-[#111214]"
+                  className="field w-full h-9 px-3 rounded-[10px] num-tabular"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#8C9099] mb-1">距离 (km)</label>
+                <label className="block text-[11px] text-[#A1A1AA] mb-1">距离 (km)</label>
                 <input
                   type="number"
                   value={distanceKm}
                   onChange={(e) => setDistanceKm(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] num-tabular focus:outline-none focus:border-[#111214]"
+                  className="field w-full h-9 px-3 rounded-[10px] num-tabular"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#8C9099] mb-1">爬升 (m)</label>
+                <label className="block text-[11px] text-[#A1A1AA] mb-1">爬升 (m)</label>
                 <input
                   type="number"
                   value={elevationM}
                   onChange={(e) => setElevationM(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] num-tabular focus:outline-none focus:border-[#111214]"
+                  className="field w-full h-9 px-3 rounded-[10px] num-tabular"
                 />
               </div>
             </div>
 
-            {/* Availability + Strength */}
-            <div className="space-y-2.5 text-xs pt-2 border-t border-[#F1F0EB]">
-              <div className="flex items-center gap-1 flex-wrap">
-                <span className="text-[11px] text-[#8C9099] w-11 shrink-0">骑行日</span>
+            <div className="space-y-3 text-xs pt-3 border-t border-[#F2F2EE]">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] text-[#A1A1AA] w-11 shrink-0">骑行日</span>
                 {WEEKDAY_LABELS.map(([num, label]) => (
                   <button
                     key={num}
@@ -678,17 +662,15 @@ export function RacePlanView({
                 ))}
               </div>
 
-              <div className="flex items-center gap-1 flex-wrap">
-                <span className="text-[11px] text-[#8C9099] w-11 shrink-0">力量日</span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] text-[#A1A1AA] w-11 shrink-0">力量日</span>
                 {WEEKDAY_LABELS.map(([num, label]) => (
                   <button
                     key={num}
                     type="button"
                     onClick={() => toggleDay(strengthDays, setStrengthDays, num)}
-                    className={`px-2 py-1 rounded-md border text-[11px] transition-colors ${
-                      strengthDays.includes(num)
-                        ? 'bg-[#5E626B] border-[#5E626B] text-white'
-                        : 'bg-white border-[#E5E4DF] text-[#8C9099]'
+                    className={`px-2 py-1 rounded-md text-[11px] ${
+                      strengthDays.includes(num) ? 'chip-selected' : 'chip-selectable'
                     }`}
                   >
                     {label}
@@ -696,7 +678,7 @@ export function RacePlanView({
                 ))}
               </div>
 
-              <label className="inline-flex items-center gap-2 text-[11px] text-[#5E626B] cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-[11px] text-[#71717A] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={weekendHardRide}
@@ -707,34 +689,34 @@ export function RacePlanView({
               </label>
 
               <div>
-                <label className="block text-[11px] text-[#8C9099] mb-1">补充需求 / 限制备忘</label>
+                <label className="block text-[11px] text-[#A1A1AA] mb-1">补充需求 / 限制备忘</label>
                 <textarea
                   rows={2}
                   value={coachNotes}
                   onChange={(e) => setCoachNotes(e.target.value)}
-                  placeholder="左侧聊天后会自动整理到这里，也可手动补充（如出差、膝盖保护、骑行台时长上限）"
-                  className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214] resize-none"
+                  placeholder="左侧聊天后会自动整理到这里，也可手动补充…"
+                  className="field w-full px-3 py-2 rounded-[10px] text-xs resize-none"
                 />
               </div>
             </div>
           </div>
 
-          <div className="space-y-2.5 pt-2 border-t border-[#F1F0EB]">
+          <div className="space-y-2.5 pt-3 border-t border-[#F2F2EE]">
             <button
               type="button"
               disabled={generating}
               onClick={handleGenerate}
-              className="w-full py-2.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white font-medium text-xs transition-colors disabled:opacity-50"
+              className="btn-primary w-full h-10 rounded-[10px] font-medium text-xs disabled:opacity-50"
             >
-              {generating ? '正在编排周期 + 生成教练总评…' : '生成 AI 备赛计划'}
+              {generating ? '正在编排周期计划…' : '生成 AI 备赛计划'}
             </button>
 
             {toast && (
               <div
-                className={`p-3 rounded-xl text-xs border ${
+                className={`px-3.5 py-2.5 rounded-xl text-xs ${
                   toast.type === 'ok'
-                    ? 'bg-[#FAF9F6] border-[#D0CEC7] text-[#111214]'
-                    : 'bg-[#FEF2F0] border-[#F5C2B3] text-[#B42318]'
+                    ? 'bg-[#F7F7F5] text-[#18181B]'
+                    : 'bg-[#FEF2F0] text-[#B42318]'
                 }`}
               >
                 {toast.text}
@@ -746,70 +728,68 @@ export function RacePlanView({
 
       {/* Active Plan Display */}
       {activePlan && (
-        <div className="space-y-5">
-          {/* Dynamic Re-plan Notice */}
+        <div className="space-y-6">
           {activePlan.dynamicAdjustmentAlert && (
-            <div className="p-4 rounded-2xl bg-white border border-[#D94E1F]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#D94E1F]">
-                  <span className="w-2 h-2 rounded-full bg-[#D94E1F]" />
-                  动态调课建议（基于近期室外做功块）
-                </div>
-                <p className="text-xs text-[#5E626B] leading-relaxed">
+            <div className="px-5 py-3.5 rounded-[14px] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 sm:mt-0 shrink-0" />
+                <span className="text-[#52525B] leading-relaxed">
+                  <strong className="text-[#18181B]">动态调课建议：</strong>
                   {activePlan.dynamicAdjustmentAlert.suggestedAction}
-                </p>
+                </span>
               </div>
               <button
                 type="button"
                 onClick={handleApplyReplacement}
-                className="btn-tint px-4 py-2 rounded-xl text-xs font-semibold shrink-0"
+                className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0"
               >
-                应用替换（不叠加）
+                应用替换
               </button>
             </div>
           )}
 
           {/* Clean 4-Phase Horizontal Timeline */}
-          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-4">
+          <div className="bg-white rounded-[20px] p-6 sm:p-7 space-y-5">
             <div className="flex items-baseline justify-between flex-wrap gap-2">
-              <h2 className="font-editorial text-xl font-bold text-[#111214]">
+              <h2 className="font-editorial text-xl font-bold text-[#18181B]">
                 {activePlan.input.raceName} · {activePlan.input.distanceKm} km / ↗{activePlan.input.elevationM} m
               </h2>
-              <span className="text-xs text-[#8C9099] num-tabular">
+              <span className="text-xs text-[#A1A1AA] num-tabular">
                 共 {activePlan.totalWeeks} 周 · 比赛日 {activePlan.input.raceDate}
               </span>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-1">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-1">
               {activePlan.phases.map((p, idx) => (
                 <div key={p.phase} className="space-y-1.5">
                   <div className="flex items-center gap-2">
                     <span
                       className={`w-2 h-2 rounded-full ${
-                        idx === 0 ? 'bg-[#D94E1F]' : 'bg-[#D0CEC7]'
+                        idx === 0 ? 'bg-[#D94E1F]' : 'bg-[#DCDCD6]'
                       }`}
                     />
-                    <div className="h-[1px] flex-1 bg-[#E5E4DF]" />
+                    <div className="h-[1px] flex-1 bg-[#EFEFED]" />
                   </div>
-                  <div className="text-xs font-semibold text-[#111214]">
-                    0{idx + 1} {p.label} <span className="text-[#8C9099] font-normal num-tabular">({p.weeks}周)</span>
+                  <div className="text-xs font-semibold text-[#18181B]">
+                    0{idx + 1} {p.label} <span className="text-[#A1A1AA] font-normal num-tabular">({p.weeks}周)</span>
                   </div>
-                  <p className="text-[11px] text-[#5E626B] leading-snug">{p.focus}</p>
+                  <p className="text-[11px] text-[#71717A] leading-snug">{p.focus}</p>
                 </div>
               ))}
             </div>
-          </div>
 
-          {/* AI Coach Brief */}
-          <div className="bg-white border border-[#E5E4DF] border-l-2 border-l-[#D94E1F] rounded-2xl p-5 space-y-2">
-            <h3 className="text-sm font-semibold text-[#111214]">AI 教练备赛策略</h3>
-            <p className="text-xs text-[#5E626B] leading-relaxed whitespace-pre-line">
-              {activePlan.aiCoachBrief}
-            </p>
+            {activePlan.aiCoachBrief && (
+              <div className="pt-4 border-t border-[#F2F2EE] space-y-1.5">
+                <h3 className="text-xs font-semibold text-[#18181B]">教练备赛策略</h3>
+                <p className="text-[13px] text-[#71717A] leading-relaxed whitespace-pre-line">
+                  {activePlan.aiCoachBrief}
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Week Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto py-1">
+          <div className="flex items-center gap-2 overflow-x-auto py-1">
             {weeks.map(([weekNum, wDays]) => {
               const phase = wDays[0]?.phase;
               const locked = !isPro && weekNum > 1;
@@ -818,63 +798,52 @@ export function RacePlanView({
                   key={weekNum}
                   type="button"
                   onClick={() => setSelectedWeek(weekNum)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs shrink-0 num-tabular ${
+                  className={`px-3.5 py-1.5 rounded-lg text-xs shrink-0 num-tabular ${
                     selectedWeek === weekNum ? 'chip-selected' : 'chip-selectable'
                   }`}
                 >
-                  第 {weekNum} 周 · {phase} {locked ? '· PRO' : ''}
+                  第 {weekNum} 周 · {phase} {locked ? '· Pro' : ''}
                 </button>
               );
             })}
           </div>
 
-          {/* Daily Cards with Colorful WorkoutBarChart */}
+          {/* Daily Cards with Authentic Colorful Z1-Z7 WorkoutBarChart */}
           {weekLocked ? (
-            <div className="bg-white border border-[#E5E4DF] rounded-2xl p-10 text-center space-y-3">
-              <h3 className="text-base font-bold text-[#111214]">
+            <div className="bg-white rounded-[20px] p-10 text-center space-y-3">
+              <h3 className="text-base font-semibold text-[#18181B]">
                 升级 Pro 解锁第 {selectedWeek}–{activePlan.totalWeeks} 周完整计划
               </h3>
-              <p className="text-xs text-[#5E626B] max-w-md mx-auto leading-relaxed">
-                免费试算开放第 1 周完整结构化课表与营养计算；升级 Pro（单次备赛 ¥9.9 / 年卡 ¥99）解锁全周期、动态调课与一键推送码表。
+              <p className="text-xs text-[#71717A] max-w-md mx-auto leading-relaxed">
+                免费开放第 1 周完整结构化课表与营养计算；升级 Pro 解锁全周期、动态调课与一键同步。
               </p>
               <button
                 type="button"
                 onClick={() => onOpenPro('plan_week_lock')}
-                className="px-5 py-2.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white font-medium text-xs"
+                className="btn-primary px-5 py-2.5 rounded-[10px] font-medium text-xs"
               >
-                立即解锁全周期备赛计划
+                解锁全周期备赛计划
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               {currentWeekDays.map((day) => (
                 <div
                   key={day.date}
-                  className="bg-white border border-[#E5E4DF] rounded-2xl p-5 flex flex-col justify-between space-y-3.5"
+                  className="bg-white rounded-[20px] p-6 flex flex-col justify-between space-y-4"
                 >
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-[#8C9099] num-tabular">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#A1A1AA]">
+                      <span className="num-tabular">
                         {day.date} · {WEEKDAY_LABELS[day.weekday - 1]?.[1]}
                       </span>
-                      <div className="flex items-center gap-2">
-                        {day.workout && day.workout.source !== 'CyclingHub AI' && day.workout.source !== 'CyclingHub AI 动态调课' && (
-                          <span className="px-1.5 py-0.5 text-[10px] rounded bg-[#FAF9F6] border border-[#E5E4DF] text-[#5E626B]">
-                            课表库
-                          </span>
-                        )}
+                      <div className="flex items-center gap-2.5 num-tabular">
                         {day.workout && (
-                          <span className="text-xs text-[#5E626B] num-tabular">
+                          <span className="text-[#71717A]">
                             {formatDuration(day.workout.duration_seconds)} · NP {Math.round(day.workout.normalized_power_pct * 100)}%
                           </span>
                         )}
-                        <span
-                          className={`px-2 py-0.5 text-[10px] rounded-md border ${
-                            day.dayType === 'quality' || day.dayType === 'long'
-                              ? 'bg-[#D94E1F]/10 text-[#D94E1F] border-[#D94E1F]/25 font-medium'
-                              : 'bg-[#FAF9F6] text-[#5E626B] border-[#E5E4DF]'
-                          }`}
-                        >
+                        <span className={day.dayType === 'quality' || day.dayType === 'long' ? 'text-[#D94E1F] font-medium' : ''}>
                           {day.dayType === 'quality'
                             ? '质量课'
                             : day.dayType === 'long'
@@ -886,69 +855,54 @@ export function RacePlanView({
                       </div>
                     </div>
 
-                    <h4 className="text-sm font-bold text-[#111214] tracking-tight">{day.title}</h4>
-                    <p className="text-xs text-[#5E626B] leading-relaxed">{day.purpose}</p>
+                    <h4 className="text-sm font-semibold text-[#18181B] tracking-tight">{day.title}</h4>
+                    <p className="text-xs text-[#71717A] leading-relaxed">{day.purpose}</p>
 
-                    {/* Preserve colorful Z1-Z7 WorkoutBarChart */}
                     {day.workout && (
-                      <div className="pt-1">
-                        <WorkoutBarChart workout={day.workout} compact ftp={profile.ftp} />
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onSelectWorkout?.(day.workout!, day.date)}
+                        className="block w-full pt-1 text-left"
+                      >
+                        <WorkoutBarChart workout={day.workout} compact height={64} ftp={profile.ftp} />
+                      </button>
                     )}
 
-                    {/* Quiet Nutrition Line */}
-                    <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#EFECE6] text-[11px] space-y-1">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="font-semibold text-[#111214] num-tabular">{day.nutrition.icuNoteTitle}</span>
-                        {day.nutrition.longRideRuleApplied && (
-                          <span className="text-[10px] text-[#D94E1F] font-medium">≥3h 按实做功计算</span>
-                        )}
+                    <div className="pt-3 border-t border-[#F2F2EE] text-[11px] space-y-1 text-[#A1A1AA]">
+                      <div className="font-medium text-[#52525B] num-tabular">{day.nutrition.icuNoteTitle}</div>
+                      <div className="num-tabular">
+                        碳水 {day.nutrition.carbLowG}–{day.nutrition.carbHighG}g · 蛋白 {day.nutrition.proteinLowG}–{day.nutrition.proteinHighG}g · 脂肪 {day.nutrition.fatLowG}–{day.nutrition.fatHighG}g
                       </div>
-                      <div className="text-[#5E626B] num-tabular">
-                        碳水 {day.nutrition.carbLowG}–{day.nutrition.carbHighG}g ({day.nutrition.carbLowGPerKg}–{day.nutrition.carbHighGPerKg} g/kg) · 蛋白 {day.nutrition.proteinLowG}–{day.nutrition.proteinHighG}g · 脂肪 {day.nutrition.fatLowG}–{day.nutrition.fatHighG}g
-                      </div>
-                      {day.nutrition.fuellingSummary && (
-                        <div className="text-[#8C9099] leading-relaxed">{day.nutrition.fuellingSummary}</div>
-                      )}
                     </div>
                   </div>
 
-                  {/* Action Footer */}
-                  <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1F0EB] flex-wrap text-xs">
+                  {/* Clean Action Footer */}
+                  <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#F2F2EE] flex-wrap text-xs">
                     {day.workout && (
                       <>
                         <button
                           type="button"
                           onClick={() => onEditWorkoutInCustomForm(day.workout!)}
-                          className="px-2.5 py-1.5 rounded-lg text-[#71717A] hover:text-[#18181B] transition-colors"
+                          className="text-[#71717A] hover:text-[#18181B] transition-colors"
                         >
                           微调
                         </button>
                         <button
                           type="button"
                           onClick={() => onSelectWorkout?.(day.workout!, day.date)}
-                          className="btn-surface px-3 py-1.5 rounded-lg font-medium"
+                          className="btn-surface h-8 px-3.5 rounded-[9px] font-medium"
                         >
                           查看 / 导出
                         </button>
-                        {icuConnected && (
-                          <button
-                            type="button"
-                            onClick={() => setPendingPushDay({ day, kind: 'workout' })}
-                            className="btn-surface px-2.5 py-1.5 rounded-lg font-medium"
-                          >
-                            推 ICU
-                          </button>
-                        )}
                       </>
                     )}
                     {icuConnected && (
                       <button
                         type="button"
                         onClick={() => setPendingPushDay({ day, kind: 'note' })}
-                        className="px-2.5 py-1.5 rounded-lg text-[#71717A] hover:text-[#18181B]"
+                        className="text-[#71717A] hover:text-[#18181B]"
                       >
-                        营养 NOTE
+                        同步营养 NOTE
                       </button>
                     )}
                   </div>
@@ -979,7 +933,7 @@ export function RacePlanView({
         ) : pendingPushDay?.kind === 'note' ? (
           <div className="space-y-2 text-xs">
             <p className="font-semibold text-[#111214]">{pendingPushDay.day.nutrition.icuNoteTitle}</p>
-            <pre className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[11px] text-[#5E626B] whitespace-pre-wrap font-sans">
+            <pre className="p-3 rounded-xl bg-[#F7F7F5] text-[11px] text-[#71717A] whitespace-pre-wrap font-sans">
               {pendingPushDay.day.nutrition.icuNoteBody}
             </pre>
             <p>仅写入独立 NOTE，绝不触碰当日 WORKOUT。</p>

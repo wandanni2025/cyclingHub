@@ -60,28 +60,28 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     const isModal = this.props.variant === 'modal';
     const content = (
-      <div className="max-w-md w-full bg-white border border-[#E5E4DF] rounded-2xl p-6 shadow-xl space-y-4 text-center">
+      <div className="max-w-md w-full bg-white rounded-[22px] p-6 shadow-xl space-y-4 text-center">
         <div className="text-[11px] font-medium tracking-wider uppercase text-[#D94E1F]">
           页面资源需要更新
         </div>
-        <h2 className="font-editorial text-xl font-bold text-[#111214]">
+        <h2 className="font-editorial text-xl font-bold text-[#18181B]">
           {isModal ? '弹窗加载遇到一点问题' : '页面渲染遇到一点问题'}
         </h2>
-        <p className="text-xs text-[#5E626B] leading-relaxed">
+        <p className="text-xs text-[#71717A] leading-relaxed">
           可能是站点刚刚更新了新版本，或者临时网络抖动导致脚本未完整加载。刷新一下即可恢复。
         </p>
         <div className="flex items-center justify-center gap-2.5 pt-1">
           <button
             type="button"
             onClick={this.handleReload}
-            className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+            className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium"
           >
             刷新页面
           </button>
           <button
             type="button"
             onClick={this.handleRetry}
-            className="px-4 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors"
+            className="btn-surface px-4 py-2 rounded-[10px] text-xs font-medium"
           >
             {isModal ? '关闭弹窗' : '重试'}
           </button>

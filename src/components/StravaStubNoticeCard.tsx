@@ -70,7 +70,7 @@ export function StravaStubPartialNoticeBar({
     try {
       localStorage.setItem(getPartialDismissKey(userId), '1');
     } catch {
-      // ignore storage errors in private mode
+      // ignore storage errors
     }
     setDismissed(true);
     analytics.track('strava_stub_partial_notice_click', {
@@ -82,12 +82,15 @@ export function StravaStubPartialNoticeBar({
   };
 
   return (
-    <div className="bg-[#FFF9F7] border border-[#F5C2B3] rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left flex-wrap">
-      <span className="text-[11px] text-[#5E626B]">
-        已同步 <strong className="text-[#111214] num-tabular">{validRides}</strong> 场 · 跳过{' '}
-        <strong className="text-[#111214] num-tabular">{skippedStravaStubs}</strong> 条 Strava 无功率占位
+    <div className="bg-white rounded-[14px] px-5 py-3 flex items-center justify-between gap-3 text-left flex-wrap text-xs">
+      <span className="text-[#71717A] inline-flex items-center gap-2">
+        <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+        <span>
+          已同步 <strong className="text-[#18181B] num-tabular">{validRides}</strong> 场 · 跳过{' '}
+          <strong className="text-[#18181B] num-tabular">{skippedStravaStubs}</strong> 条无功率占位
+        </span>
       </span>
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-3 shrink-0">
         <button
           type="button"
           onClick={() => {
@@ -99,7 +102,7 @@ export function StravaStubPartialNoticeBar({
             });
             onUploadFit();
           }}
-          className="px-2 py-0.5 rounded-md bg-[#111214] hover:bg-[#2A2C30] text-white text-[11px] font-medium transition-colors"
+          className="text-xs font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
         >
           导入 .FIT
         </button>
@@ -115,15 +118,15 @@ export function StravaStubPartialNoticeBar({
               skippedStravaStubs,
             })
           }
-          className="text-[11px] text-[#D94E1F] font-medium underline underline-offset-2"
+          className="text-xs text-[#71717A] hover:text-[#18181B]"
         >
-          ICU 直连码表
+          ICU 绑码表 ↗
         </a>
         <button
           type="button"
           onClick={handleDismiss}
           aria-label="关闭提示"
-          className="text-[#8C9099] hover:text-[#111214] text-sm leading-none px-1"
+          className="text-[#A1A1AA] hover:text-[#18181B] text-sm leading-none px-1"
         >
           ×
         </button>
@@ -159,31 +162,31 @@ export function StravaStubNoticeCard({
   }, [skippedStravaStubs, surface]);
 
   return (
-    <div className="bg-[#FFF9F7] border border-[#F5C2B3] rounded-2xl p-4 space-y-3 text-left">
-      <div className="space-y-1">
-        <h3 className="text-sm font-bold text-[#111214]">
-          检测到 {skippedStravaStubs} 条 Strava 空占位记录
+    <div className="bg-white rounded-[20px] p-6 space-y-4 text-left">
+      <div className="space-y-1.5">
+        <h3 className="text-sm font-semibold text-[#18181B]">
+          检测到 {skippedStravaStubs} 条无功率占位记录
         </h3>
-        <p className="text-xs text-[#5E626B] leading-relaxed">
-          因 Strava 协议限制，Intervals.icu 内的 Strava 记录不含功率与时长。请上传码表原始 `.fit`，或在 Intervals.icu 绑定 Garmin / 高驰 / Wahoo / Zwift 直连。
+        <p className="text-xs text-[#71717A] leading-relaxed">
+          因 Strava 协议限制，Intervals.icu 内的 Strava 记录不含功率与时长。请上传码表原始 `.fit`，或在 Intervals.icu 绑定码表直连。
         </p>
       </div>
 
-      <div className="flex items-center gap-2 flex-wrap">
+      <div className="flex items-center gap-2.5 flex-wrap">
         {surface === 'dashboard' && onGoConnections && (
           <button
             type="button"
             onClick={onGoConnections}
-            className="px-3.5 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+            className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium"
           >
-            导入 .FIT 原文件 →
+            导入 .FIT 原文件
           </button>
         )}
         {surface === 'connections' && onTriggerUpload && (
           <button
             type="button"
             onClick={onTriggerUpload}
-            className="px-3.5 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+            className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium"
           >
             选择 .FIT 文件上传
           </button>
@@ -192,7 +195,7 @@ export function StravaStubNoticeCard({
           href="https://intervals.icu/settings"
           target="_blank"
           rel="noreferrer"
-          className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors"
+          className="btn-surface px-4 py-2 rounded-[10px] text-xs font-medium"
         >
           Intervals.icu 绑码表 ↗
         </a>
@@ -200,7 +203,7 @@ export function StravaStubNoticeCard({
           <button
             type="button"
             onClick={onConnectStrava}
-            className="px-3 py-2 rounded-xl bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#5E626B] text-xs transition-colors"
+            className="px-3 py-2 text-xs text-[#71717A] hover:text-[#18181B]"
           >
             直连 Strava
           </button>

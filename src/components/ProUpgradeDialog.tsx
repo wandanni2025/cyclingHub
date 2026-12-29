@@ -174,19 +174,19 @@ export function ProUpgradeDialog({
       onClose={() => {
         if (open) onClose();
       }}
-      className="m-auto w-[min(94vw,44rem)] rounded-2xl border border-[#E5E4DF] bg-[#FFFFFF] p-0 text-[#111214] shadow-2xl"
+      className="m-auto w-[min(94vw,44rem)] rounded-[22px] border-0 bg-[#F7F7F5] p-0 text-[#18181B] shadow-2xl"
     >
-      <div className="px-6 pt-5 pb-4 border-b border-[#E5E4DF] flex items-start justify-between gap-4">
+      <div className="px-6 pt-5 pb-4 bg-white border-b border-[#F2F2EE] flex items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[#111214] text-white tracking-wide">
+            <span className="text-[11px] font-semibold text-[#D94E1F] tracking-wide">
               PRO
             </span>
-            <h1 id={titleId} className="text-lg font-semibold font-editorial text-[#111214] tracking-tight">
+            <h1 id={titleId} className="text-lg font-semibold font-editorial text-[#18181B] tracking-tight">
               CyclingHub AI 教练会员
             </h1>
           </div>
-          <p className="text-xs text-[#5E626B] mt-1 leading-relaxed">
+          <p className="text-xs text-[#71717A] mt-1 leading-relaxed">
             课表库、多平台连接、自定义食物记录与 Strava 摘要回写永久免费；Pro 解锁六边形全国对比、AI 周期备赛与 AI 灵活营养师
           </p>
         </div>
@@ -194,16 +194,16 @@ export function ProUpgradeDialog({
           type="button"
           onClick={onClose}
           aria-label="关闭"
-          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8C9099] hover:text-[#111214] hover:bg-[#F6F6F3] shrink-0"
+          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] shrink-0"
         >
           ✕
         </button>
       </div>
 
-      <div className="px-6 py-5 space-y-5 max-h-[78vh] overflow-y-auto bg-[#F6F6F3]/40">
+      <div className="px-6 py-5 space-y-5 max-h-[78vh] overflow-y-auto">
         {isPro && (
-          <div className="p-3.5 rounded-xl bg-white border border-[#E5E4DF] flex items-center justify-between gap-3 flex-wrap text-xs">
-            <div className="text-[#111214] leading-relaxed">
+          <div className="p-4 rounded-2xl bg-white flex items-center justify-between gap-3 flex-wrap text-xs">
+            <div className="text-[#18181B] leading-relaxed">
               当前身份：<strong>{profile.membership === 'pro' ? 'Pro 会员' : '单次备赛包'}</strong>
               {profile.proExpiresAt ? (
                 <>
@@ -211,7 +211,7 @@ export function ProUpgradeDialog({
                   <span className="num-tabular font-semibold">{profile.proExpiresAt.slice(0, 10)}</span>
                 </>
               ) : null}
-              <span className="text-[#5E626B]">（继续兑换将自动顺延叠加天数）</span>
+              <span className="text-[#71717A]">（继续兑换自动顺延）</span>
             </div>
             {showDevReset && (
               <button
@@ -225,7 +225,7 @@ export function ProUpgradeDialog({
                     setMsg({ type: 'err', text: err?.message || '操作失败' });
                   }
                 }}
-                className="text-[#5E626B] hover:text-[#111214] underline shrink-0"
+                className="text-[#71717A] hover:text-[#18181B] underline shrink-0"
               >
                 切回免费态预览
               </button>
@@ -235,33 +235,33 @@ export function ProUpgradeDialog({
 
         {/* Mobile 1-Line Feature Summary Pills + Desktop 3-Card Detail */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:hidden text-[11px]">
-          <span className="px-2.5 py-1 rounded-full bg-white border border-[#E5E4DF] text-[#111214] font-medium shrink-0">
+          <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
             ✓ 六维细分分位 + 无水印海报
           </span>
-          <span className="px-2.5 py-1 rounded-full bg-white border border-[#E5E4DF] text-[#111214] font-medium shrink-0">
+          <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
             ✓ AI 全周期备赛
           </span>
-          <span className="px-2.5 py-1 rounded-full bg-white border border-[#E5E4DF] text-[#111214] font-medium shrink-0">
+          <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
             ✓ AI 灵活营养师
           </span>
         </div>
 
         <div className="hidden sm:grid sm:grid-cols-3 gap-3 text-xs">
-          <div className="p-4 rounded-xl bg-white border border-[#E5E4DF]">
-            <div className="font-semibold text-[#111214] mb-1">01 · 六边形能力图</div>
-            <p className="text-[#5E626B] leading-relaxed">
+          <div className="p-4 rounded-2xl bg-white">
+            <div className="font-semibold text-[#18181B] mb-1">01 · 六边形能力图</div>
+            <p className="text-[#71717A] leading-relaxed">
               解锁全部 6 维细分全国分位（Top X%）、第一短板 AI 诊断与纯净无水印成就卡。
             </p>
           </div>
-          <div className="p-4 rounded-xl bg-white border border-[#E5E4DF]">
-            <div className="font-semibold text-[#111214] mb-1">02 · AI 周期备赛计划</div>
-            <p className="text-[#5E626B] leading-relaxed">
+          <div className="p-4 rounded-2xl bg-white">
+            <div className="font-semibold text-[#18181B] mb-1">02 · AI 周期备赛计划</div>
+            <p className="text-[#71717A] leading-relaxed">
               4 阶段备赛周期、联动 950+ 节精选功率课表、周末高强度团练自动替换不叠加。
             </p>
           </div>
-          <div className="p-4 rounded-xl bg-white border border-[#E5E4DF]">
-            <div className="font-semibold text-[#111214] mb-1">03 · AI 灵活营养师</div>
-            <p className="text-[#5E626B] leading-relaxed">
+          <div className="p-4 rounded-2xl bg-white">
+            <div className="font-semibold text-[#18181B] mb-1">03 · AI 灵活营养师</div>
+            <p className="text-[#71717A] leading-relaxed">
               结合骑行消耗与减脂/备赛目标动态分析下一顿吃什么，支持自由问答与复杂餐食拆解。
             </p>
           </div>
@@ -279,44 +279,44 @@ export function ProUpgradeDialog({
                   analytics.track('pro_sku_select', { sku: p.sku });
                   setSelectedSku(p.sku);
                 }}
-                className={`text-left p-3.5 rounded-xl border transition-all relative ${
+                className={`text-left p-4 rounded-2xl transition-all relative ${
                   active
-                    ? 'bg-white border-[#D94E1F] ring-1 ring-[#D94E1F] shadow-xs'
-                    : 'bg-white/75 border-[#E5E4DF] hover:border-[#D0CEC7] hover:bg-white'
+                    ? 'bg-white ring-1.5 ring-[#D94E1F]'
+                    : 'bg-white/75 hover:bg-white'
                 }`}
               >
                 {p.badge && (
                   <span
                     className={`absolute -top-2 right-2.5 px-1.5 py-0.5 text-[10px] font-medium rounded ${
-                      active ? 'bg-[#D94E1F] text-white' : 'bg-[#111214] text-white'
+                      active ? 'bg-[#D94E1F] text-white' : 'bg-[#EFEFED] text-[#52525B]'
                     }`}
                   >
                     {p.badge}
                   </span>
                 )}
-                <div className="text-xs font-semibold text-[#111214]">{p.name}</div>
+                <div className="text-xs font-semibold text-[#18181B]">{p.name}</div>
                 <div className="mt-2 flex items-baseline gap-0.5">
-                  <span className="text-xl font-bold text-[#111214] num-tabular">¥{p.price}</span>
-                  <span className="text-[11px] text-[#8C9099]">{p.unit}</span>
+                  <span className="text-xl font-bold text-[#18181B] num-tabular">¥{p.price}</span>
+                  <span className="text-[11px] text-[#A1A1AA]">{p.unit}</span>
                 </div>
-                <div className="mt-1.5 text-[11px] text-[#5E626B] leading-snug">{p.desc}</div>
+                <div className="mt-1.5 text-[11px] text-[#71717A] leading-snug">{p.desc}</div>
               </button>
             );
           })}
         </div>
 
         {/* Step 1: Buy on Mianbaoduo (mbd.pub) */}
-        <div className="p-4 rounded-xl bg-white border border-[#E5E4DF] space-y-3">
+        <div className="p-5 rounded-2xl bg-white space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#111214] text-white text-[11px] font-semibold num-tabular">
+              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#EFEFED] text-[#18181B] text-[11px] font-semibold num-tabular">
                 1
               </span>
-              <span className="text-xs font-semibold text-[#111214]">
+              <span className="text-xs font-semibold text-[#18181B]">
                 前往面包多（mbd.pub）购买一次性兑换码
               </span>
             </div>
-            <span className="text-[11px] text-[#8C9099]">支持微信 / 支付宝 · 自动发码</span>
+            <span className="text-[11px] text-[#A1A1AA]">微信 / 支付宝 · 自动发码</span>
           </div>
 
           {mbdBuyUrl ? (
@@ -325,7 +325,7 @@ export function ProUpgradeDialog({
               target="_blank"
               rel="noopener noreferrer"
               onClick={handleMbdClick}
-              className="flex items-center justify-center gap-1.5 w-full py-2.5 px-4 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white font-medium text-sm transition-colors"
+              className="btn-primary flex items-center justify-center gap-1.5 w-full py-2.5 px-4 rounded-xl font-medium text-sm"
             >
               <span>
                 前往面包多购买「{activePlan.name}」
@@ -334,28 +334,28 @@ export function ProUpgradeDialog({
               <span aria-hidden="true">↗</span>
             </a>
           ) : (
-            <div className="rounded-xl border border-[#E5E4DF] bg-[#F6F6F3] px-3.5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-              <div className="text-xs text-[#5E626B] leading-relaxed">
-                <div className="font-semibold text-[#111214]">
-                  自动发卡通道审核中 · 加微信{' '}
+            <div className="rounded-xl bg-[#F7F7F5] px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <div className="text-xs text-[#71717A] leading-relaxed">
+                <div className="font-semibold text-[#18181B]">
+                  加微信{' '}
                   <span className="num-tabular font-display text-[#D94E1F] select-all">18573242037</span> 领早鸟码
                 </div>
                 <div className="mt-0.5 text-[11px]">
-                  当前所选：「{activePlan.name}」<span className="num-tabular font-medium text-[#111214]">¥{activePlan.price}</span>，领码后在下方第 2 步秒开 Pro
+                  当前所选：「{activePlan.name}」<span className="num-tabular font-medium text-[#18181B]">¥{activePlan.price}</span>，领码后在下方第 2 步秒开 Pro
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={handleCopyWechat}
-                  className="flex-1 sm:flex-none inline-flex items-center justify-center px-3 py-2 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-xs font-semibold text-white transition-colors"
+                  className="btn-primary flex-1 sm:flex-none inline-flex items-center justify-center px-3 py-2 rounded-lg text-xs font-medium"
                 >
                   {copiedWechat ? '微信号已复制 ✓' : '复制微信号'}
                 </button>
                 <button
                   type="button"
                   onClick={handleCopyApplyNote}
-                  className="flex-1 sm:flex-none inline-flex items-center justify-center px-2.5 py-2 rounded-lg bg-white hover:bg-[#111214] hover:text-white border border-[#D0CEC7] text-xs font-medium text-[#111214] transition-colors"
+                  className="btn-surface flex-1 sm:flex-none inline-flex items-center justify-center px-2.5 py-2 rounded-lg text-xs font-medium"
                 >
                   {copiedNote ? '备注已复制 ✓' : '复制套餐备注'}
                 </button>
@@ -363,24 +363,24 @@ export function ProUpgradeDialog({
             </div>
           )}
 
-          <p className="text-[11px] text-[#5E626B] leading-relaxed">
-            付款成功后页面会立即弹出专属一次性兑换码（格式如 <span className="font-display text-[#111214]">CHY-XXXX-XXXX</span>），复制后粘贴至第 2 步即可秒开；一码一用，不支持自动续费。
+          <p className="text-[11px] text-[#71717A] leading-relaxed">
+            付款成功后页面会立即弹出专属一次性兑换码（格式如 <span className="font-display text-[#18181B]">CHY-XXXX-XXXX</span>），复制后粘贴至第 2 步即可秒开；一码一用，不自动续费。
           </p>
         </div>
 
         {/* Step 2: Redeem code activation */}
         <form
           onSubmit={handleRedeem}
-          className="p-4 rounded-xl bg-white border border-[#E5E4DF] space-y-2.5"
+          className="p-5 rounded-2xl bg-white space-y-2.5"
         >
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <label htmlFor={redeemInputId} className="flex items-center gap-2 text-xs font-semibold text-[#111214]">
-              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#111214] text-white text-[11px] font-semibold num-tabular">
+            <label htmlFor={redeemInputId} className="flex items-center gap-2 text-xs font-semibold text-[#18181B]">
+              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#EFEFED] text-[#18181B] text-[11px] font-semibold num-tabular">
                 2
               </span>
               <span>粘贴兑换码，秒开 / 顺延 Pro</span>
             </label>
-            <span className="text-[11px] text-[#8C9099]">自动忽略大小写与多余空格</span>
+            <span className="text-[11px] text-[#A1A1AA]">忽略大小写与空格</span>
           </div>
           <div className="flex gap-2">
             <input
@@ -392,12 +392,12 @@ export function ProUpgradeDialog({
               autoCapitalize="characters"
               spellCheck={false}
               placeholder="例如 CHY-XXXX-XXXX"
-              className="flex-1 min-w-0 px-3.5 py-2.5 rounded-lg bg-[#F6F6F3] border border-[#E5E4DF] text-sm font-display tracking-wider text-[#111214] placeholder-[#8C9099] focus:outline-none focus:bg-white focus:border-[#111214]"
+              className="field flex-1 min-w-0 px-3.5 py-2.5 rounded-xl text-sm font-display tracking-wider"
             />
             <button
               type="submit"
               disabled={busy || !redeemInput.trim()}
-              className="px-5 py-2.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-sm text-white font-medium disabled:opacity-40 shrink-0 transition-colors"
+              className="btn-primary px-5 py-2.5 rounded-xl text-sm font-medium disabled:opacity-40 shrink-0"
             >
               {busy ? '核销中…' : '立即激活'}
             </button>
@@ -407,10 +407,10 @@ export function ProUpgradeDialog({
         {msg && (
           <div
             role="status"
-            className={`p-3.5 rounded-xl text-xs border leading-relaxed ${
+            className={`p-3.5 rounded-xl text-xs leading-relaxed ${
               msg.type === 'ok'
-                ? 'bg-white border-[#D0CEC7] text-[#111214]'
-                : 'bg-[#FEF2F0] border-[#F5C2B3] text-[#B42318]'
+                ? 'bg-white text-[#18181B]'
+                : 'bg-[#FEF2F0] text-[#B42318]'
             }`}
           >
             {msg.text}

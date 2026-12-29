@@ -116,14 +116,14 @@ export function ScheduleWorkoutDialog({
       aria-labelledby="sched-dialog-title"
       className="m-auto w-[min(740px,calc(100vw-16px))] max-h-[88dvh] p-0 bg-transparent border-0 overflow-visible"
     >
-      <div className="bg-white border border-[#E5E4DF] rounded-2xl shadow-2xl overflow-hidden max-h-[88dvh] flex flex-col">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-[#E5E4DF] flex items-center justify-between gap-3 shrink-0">
+      <div className="bg-white rounded-[22px] shadow-2xl overflow-hidden max-h-[88dvh] flex flex-col">
+        <div className="px-5 py-4 border-b border-[#F2F2EE] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <h2 id="sched-dialog-title" className="font-editorial text-base sm:text-lg font-bold text-[#111214]">
+            <h2 id="sched-dialog-title" className="font-editorial text-base sm:text-lg font-bold text-[#18181B]">
               排入训练课表
             </h2>
-            <p className="text-[11px] text-[#8C9099] mt-0.5">
-              从 {workouts.length} 节结构化课表 / 收藏 / 自建课表一键排入 CyclingHub 原生日历
+            <p className="text-[11px] text-[#A1A1AA] mt-0.5">
+              从 {workouts.length} 节结构化课表 / 收藏 / 自建课表排入日历
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -131,26 +131,26 @@ export function ScheduleWorkoutDialog({
               type="date"
               value={dateInput}
               onChange={(e) => setDateInput(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] num-tabular focus:outline-none focus:border-[#111214]"
+              className="field px-2.5 py-1.5 rounded-lg text-xs num-tabular"
             />
             <button
               type="button"
               onClick={() => dialogRef.current?.close()}
               aria-label="关闭排课窗口"
-              className="w-8 h-8 rounded-lg hover:bg-[#F6F6F3] text-[#8C9099] hover:text-[#111214] flex items-center justify-center"
+              className="w-8 h-8 rounded-lg hover:bg-[#F5F5F2] text-[#A1A1AA] hover:text-[#18181B] flex items-center justify-center"
             >
               ✕
             </button>
           </div>
         </div>
 
-        <div className="px-4 sm:px-5 py-3 border-b border-[#F1F0EB] space-y-2.5 shrink-0 bg-[#FAF9F6]">
+        <div className="px-5 py-3 border-b border-[#F2F2EE] space-y-2.5 shrink-0 bg-[#F7F7F5]">
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索甜区、阈值、VO2max、爬坡、Z2、恢复…"
-            className="w-full px-3.5 py-2 rounded-xl bg-white border border-[#E5E4DF] text-xs text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214]"
+            className="w-full px-3.5 py-2 rounded-xl bg-white text-xs text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
           />
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
             {CATEGORY_PILLS.map((p) => (
@@ -170,7 +170,7 @@ export function ScheduleWorkoutDialog({
 
         <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
           {filtered.length === 0 ? (
-            <div className="sm:col-span-2 py-12 text-center text-xs text-[#8C9099]">
+            <div className="sm:col-span-2 py-12 text-center text-xs text-[#A1A1AA]">
               没有匹配的课表，试试切换分类或清空搜索词
             </div>
           ) : (
@@ -181,17 +181,17 @@ export function ScheduleWorkoutDialog({
               return (
                 <div
                   key={w.id}
-                  className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] flex flex-col justify-between gap-2.5"
+                  className="p-3.5 rounded-2xl bg-[#F7F7F5] flex flex-col justify-between gap-2.5"
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="text-xs font-bold text-[#111214] leading-snug line-clamp-1">{w.name}</div>
-                      <span className="text-[11px] text-[#5E626B] num-tabular shrink-0">
+                      <div className="text-xs font-semibold text-[#18181B] leading-snug line-clamp-1">{w.name}</div>
+                      <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
                         {formatDuration(w.duration_seconds)}
                       </span>
                     </div>
                     <WorkoutBarChart workout={w} compact ftp={ftp} />
-                    <div className="text-[11px] text-[#5E626B] num-tabular flex items-center justify-between">
+                    <div className="text-[11px] text-[#71717A] num-tabular flex items-center justify-between">
                       <span>
                         NP {Math.round(ifv * 100)}% ({Math.round(ifv * ftp)}W)
                       </span>
@@ -209,7 +209,7 @@ export function ScheduleWorkoutDialog({
                         setPickingId(null);
                       }
                     }}
-                    className="btn-tint w-full py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50"
+                    className="btn-surface bg-white hover:bg-[#ECECE7] w-full py-1.5 rounded-lg text-xs font-medium disabled:opacity-50"
                   >
                     {isPicking ? '排入中…' : `排入 ${dateInput.slice(5)}`}
                   </button>

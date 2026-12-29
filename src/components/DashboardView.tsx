@@ -7,7 +7,7 @@ import { sanitizeClientActivities } from '../services/offlineCache';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
-import { StravaStubNoticeCard, StravaStubPartialNoticeBar, shouldShowPartialStravaStubNotice } from './StravaStubNoticeCard';
+import { StravaStubNoticeCard } from './StravaStubNoticeCard';
 
 function getTodayYmdLocal(): string {
   const now = new Date();
@@ -40,23 +40,14 @@ interface DashboardViewProps {
 }
 
 const ORIGIN_LABEL: Record<ActivityRecord['originProvider'], string> = {
-  icu_garmin: 'Garmin · ICU',
-  icu_coros: 'COROS · ICU',
-  icu_wahoo: 'Wahoo · ICU',
-  icu_zwift: 'Zwift · ICU',
-  fit_upload: '.FIT 原文件',
-  direct_api: '官方直连',
+  icu_garmin: 'Garmin',
+  icu_coros: 'COROS',
+  icu_wahoo: 'Wahoo',
+  icu_zwift: 'Zwift',
+  fit_upload: '.FIT',
+  direct_api: '直连',
   strava: 'Strava',
-  demo_seed: '示例数据',
-};
-
-const STIMULUS_ZH: Record<ActivityRecord['stimulusClass'], string> = {
-  recovery: '主动恢复',
-  endurance: '有氧耐力',
-  tempo_threshold: '阈值质量课',
-  vo2_climb: '爬坡 / VO2 质量课',
-  race_stochastic: '比赛拉扯刺激',
-  mixed_quality: '长距离混合质量课',
+  demo_seed: '示例',
 };
 
 export function DashboardView({
@@ -106,52 +97,43 @@ export function DashboardView({
 
   if (authLoading) {
     return (
-      <div className="py-24 flex flex-col items-center justify-center gap-3 text-xs text-[#8C9099]">
-        <span className="inline-block w-6 h-6 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+      <div className="py-24 flex flex-col items-center justify-center gap-3 text-xs text-[#A1A1AA]">
+        <span className="inline-block w-5 h-5 border-2 border-[#E5E5E0] border-t-[#18181B] rounded-full animate-spin" />
         <span>正在加载…</span>
       </div>
     );
   }
 
-  // ── Guest (Unauthenticated) Editorial Welcome View ──────
+  // ── Guest Welcome View ──────────────────────────────────
   if (!authenticated || !profile) {
     return (
-      <div className="space-y-4">
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-          <div className="lg:col-span-7 bg-white border border-[#E5E4DF] rounded-2xl p-5 sm:p-8 flex flex-col justify-between gap-5">
-            <div className="space-y-2.5">
-              <div className="text-[11px] font-medium tracking-wider uppercase text-[#D94E1F]">
-                CyclingHub × AI Coach
-              </div>
-              <h1 className="font-editorial text-2xl sm:text-4xl font-bold text-[#111214] leading-tight">
+      <div className="space-y-6">
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          <div className="lg:col-span-7 bg-white rounded-[20px] p-7 sm:p-10 flex flex-col justify-between gap-7">
+            <div className="space-y-3">
+              <h1 className="font-editorial text-2xl sm:text-4xl font-bold text-[#18181B] leading-tight">
                 个人骑行功率实验室
               </h1>
-              <p className="text-xs sm:text-sm text-[#5E626B] leading-relaxed max-w-lg">
-                {totalCatalogCount.toLocaleString()} 节结构化功率课表免费浏览与码表同步；连接 Intervals.icu / Strava 或导入 `.fit` 解锁六边形战力卡与周期备赛。
+              <p className="text-sm text-[#71717A] leading-relaxed max-w-lg">
+                {totalCatalogCount.toLocaleString()} 节结构化功率课表免费浏览与码表导出；连接 Intervals.icu / Strava 或导入 .fit 查看能力雷达、训练日历与备赛计划。
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-3 flex-wrap">
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold"
+                className="btn-primary px-5 py-2.5 rounded-[10px] text-[13px] font-medium"
               >
                 登录同步骑行数据
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('library')}
-                className="btn-surface px-4 py-2.5 rounded-xl text-xs font-medium num-tabular"
+                className="btn-surface px-4 py-2.5 rounded-[10px] text-[13px] font-medium num-tabular"
               >
                 浏览 {totalCatalogCount.toLocaleString()} 节课表 →
               </button>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap pt-3 border-t border-[#F1F0EB] text-[11px] text-[#5E626B]">
-              <span className="px-2.5 py-1 rounded-full bg-[#FAF9F6] border border-[#E5E4DF]">功率课表与码表同步 · 免费</span>
-              <span className="px-2.5 py-1 rounded-full bg-[#FAF9F6] border border-[#E5E4DF]">六边形战力卡 · 免费晒图</span>
-              <span className="px-2.5 py-1 rounded-full bg-[#FAF9F6] border border-[#E5E4DF]">AI 周期备赛与调课</span>
             </div>
           </div>
 
@@ -159,22 +141,24 @@ export function DashboardView({
             {featuredWorkout && (
               <div
                 onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
-                className="bg-white border border-[#E5E4DF] hover:border-[#BDBAB0] rounded-2xl p-5 flex-1 flex flex-col justify-between space-y-3 cursor-pointer transition-colors"
+                className="bg-white rounded-[20px] p-6 flex-1 flex flex-col justify-between gap-5 cursor-pointer group"
               >
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-medium text-[#8C9099]">精选课表预览</span>
-                    <span className="text-[#111214] font-semibold num-tabular">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs text-[#A1A1AA]">
+                    <span>精选课表</span>
+                    <span className="text-[#71717A] num-tabular">
                       {formatDuration(featuredWorkout.duration_seconds)} · {Math.round(featuredWorkout.normalized_power_pct * 100)}% FTP
                     </span>
                   </div>
-                  <h3 className="font-editorial text-lg font-semibold text-[#111214] truncate">{featuredWorkout.name}</h3>
-                  <WorkoutBarChart workout={featuredWorkout} compact ftp={200} />
+                  <h3 className="text-base font-semibold text-[#18181B] group-hover:text-[#D94E1F] transition-colors truncate">
+                    {featuredWorkout.name}
+                  </h3>
+                  <WorkoutBarChart workout={featuredWorkout} compact height={76} ftp={200} />
                 </div>
 
-                <div className="flex items-center justify-between pt-1 text-xs text-[#5E626B]">
+                <div className="flex items-center justify-between text-xs text-[#71717A]">
                   <span>点击查看分段功率与导出</span>
-                  <span className="text-[#111214] font-medium">详情 →</span>
+                  <span className="text-[#18181B] font-medium">详情 →</span>
                 </div>
               </div>
             )}
@@ -195,50 +179,47 @@ export function DashboardView({
   const hasSourceOrRides = safeActivities.length > 0 || icuConnected || stravaConnected;
 
   return (
-    <div className="space-y-4">
-      {/* 4 Interactive Bento KPI Tiles (Self-Explanatory, Zero Static Boilerplate) */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
-        {/* Tile 1: W/kg & FTP Estimator */}
+    <div className="space-y-6">
+      {/* 4 Airy Borderless KPI Tiles */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         <button
           type="button"
           onClick={() => (onOpenFtpEstimator ? onOpenFtpEstimator() : undefined)}
-          className="text-left bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] hover:border-[#BDBAB0] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between transition-colors group"
+          className="text-left bg-white hover:bg-[#FCFCFA] rounded-[20px] p-5 sm:p-6 flex flex-col justify-between transition-colors group"
         >
           <div className="flex items-center justify-between gap-1 w-full">
-            <span className="text-[11px] text-[#8C9099]">功体比 · FTP</span>
+            <span className="text-xs text-[#A1A1AA]">功体比 · FTP</span>
             {onOpenFtpEstimator && (
-              <span className="text-[10px] font-medium text-[#D94E1F] group-hover:translate-x-0.5 transition-transform">
+              <span className="text-[11px] text-[#A1A1AA] group-hover:text-[#18181B] transition-colors">
                 估算 ↗
               </span>
             )}
           </div>
-          <div className="mt-2 flex items-baseline gap-1">
-            <span className="text-2xl sm:text-3xl font-bold text-[#111214] num-tabular leading-none">{wKg}</span>
-            <span className="text-[11px] text-[#5E626B] font-medium">W/kg</span>
+          <div className="mt-3 flex items-baseline gap-1">
+            <span className="text-2xl sm:text-[28px] font-bold text-[#18181B] num-tabular leading-none">{wKg}</span>
+            <span className="text-xs text-[#8A8A93]">W/kg</span>
           </div>
-          <div className="text-[11px] text-[#8C9099] mt-1.5 num-tabular truncate">
+          <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
             {profile.ftp}W · {profile.weightKg}kg
           </div>
         </button>
 
-        {/* Tile 2: Annual Ride Volume */}
-        <div className="bg-white border border-[#E5E4DF] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+        <div className="bg-white rounded-[20px] p-5 sm:p-6 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1">
-            <span className="text-[11px] text-[#8C9099]">训练量</span>
-            <span className="text-[10px] text-[#5E626B] num-tabular">{safeActivities.length} 场</span>
+            <span className="text-xs text-[#A1A1AA]">训练量</span>
+            <span className="text-[11px] text-[#A1A1AA] num-tabular">{safeActivities.length} 场</span>
           </div>
-          <div className="mt-2 flex items-baseline gap-1">
-            <span className="text-2xl sm:text-3xl font-bold text-[#111214] num-tabular leading-none">
+          <div className="mt-3 flex items-baseline gap-1">
+            <span className="text-2xl sm:text-[28px] font-bold text-[#18181B] num-tabular leading-none">
               {(totalSec / 3600).toFixed(1)}
             </span>
-            <span className="text-[11px] text-[#5E626B] font-medium">h</span>
+            <span className="text-xs text-[#8A8A93]">h</span>
           </div>
-          <div className="text-[11px] text-[#8C9099] mt-1.5 num-tabular truncate">
+          <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
             {Math.round(totalDist)}km · ↗{totalElev.toLocaleString()}m
           </div>
         </div>
 
-        {/* Tile 3: Today Calorie Balance (1-tap to Nutrition logger) */}
         <button
           type="button"
           onClick={() => {
@@ -252,91 +233,73 @@ export function DashboardView({
             }
             onNavigate('nutrition');
           }}
-          className="text-left bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] hover:border-[#BDBAB0] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between transition-colors group"
+          className="text-left bg-white hover:bg-[#FCFCFA] rounded-[20px] p-5 sm:p-6 flex flex-col justify-between transition-colors group"
         >
           <div className="flex items-center justify-between gap-1 w-full">
-            <span className="text-[11px] text-[#8C9099]">今日热量</span>
-            <span className="text-[10px] font-medium text-[#D94E1F] group-hover:translate-x-0.5 transition-transform">
+            <span className="text-xs text-[#A1A1AA]">今日热量</span>
+            <span className="text-[11px] text-[#A1A1AA] group-hover:text-[#18181B] transition-colors">
               记餐 ↗
             </span>
           </div>
           {nutritionToday ? (
             <>
-              <div className="mt-2 flex items-baseline gap-1 num-tabular">
+              <div className="mt-3 flex items-baseline gap-1 num-tabular">
                 <span
-                  className={`text-2xl sm:text-3xl font-bold leading-none ${
-                    nutritionToday.remaining.kcal < 0 ? 'text-[#D94E1F]' : 'text-[#111214]'
+                  className={`text-2xl sm:text-[28px] font-bold leading-none ${
+                    nutritionToday.remaining.kcal < 0 ? 'text-[#D94E1F]' : 'text-[#18181B]'
                   }`}
                 >
                   {nutritionToday.remaining.kcal >= 0
                     ? nutritionToday.remaining.kcal.toLocaleString()
                     : `+${Math.abs(nutritionToday.remaining.kcal).toLocaleString()}`}
                 </span>
-                <span className="text-[11px] text-[#5E626B]">
+                <span className="text-xs text-[#8A8A93]">
                   {nutritionToday.remaining.kcal >= 0 ? '余' : '超'}
                 </span>
               </div>
-              <div className="mt-1.5 space-y-1 w-full">
-                <div className="h-1 rounded-full bg-[#EFECE6] overflow-hidden">
-                  <div
-                    className={`h-full rounded-full ${
-                      nutritionToday.remaining.kcal < 0 ? 'bg-[#D94E1F]' : 'bg-[#111214]'
-                    }`}
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.round((nutritionToday.consumed.kcal / Math.max(1, nutritionToday.budget.targetKcal)) * 100)
-                      )}%`,
-                    }}
-                  />
-                </div>
-                <div className="text-[10px] text-[#8C9099] num-tabular truncate">
-                  已吃 {nutritionToday.consumed.kcal} / {nutritionToday.budget.targetKcal} kcal
-                </div>
+              <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
+                已吃 {nutritionToday.consumed.kcal} / {nutritionToday.budget.targetKcal} kcal
               </div>
             </>
           ) : (
             <>
-              <div className="mt-2 text-lg font-bold text-[#111214] num-tabular">— kcal</div>
-              <div className="text-[11px] text-[#8C9099] mt-1.5">点击记录饮食</div>
+              <div className="mt-3 text-xl font-bold text-[#18181B] num-tabular">— kcal</div>
+              <div className="text-xs text-[#A1A1AA] mt-2">点击记录饮食</div>
             </>
           )}
         </button>
 
-        {/* Tile 4: Hexagon Combat Card Shortcut (or Connect Source when empty) */}
         <button
           type="button"
           onClick={() => onNavigate(hasSourceOrRides ? 'radar' : 'connections')}
-          className="text-left bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] hover:border-[#BDBAB0] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between transition-colors group"
+          className="text-left bg-white hover:bg-[#FCFCFA] rounded-[20px] p-5 sm:p-6 flex flex-col justify-between transition-colors group"
         >
           <div className="flex items-center justify-between gap-1 w-full">
-            <span className="text-[11px] text-[#8C9099]">{hasSourceOrRides ? '六边形战力' : '平台同步'}</span>
-            <span className="text-[10px] font-medium text-[#D94E1F] group-hover:translate-x-0.5 transition-transform">
-              {hasSourceOrRides ? '晒卡 ↗' : '连接 ↗'}
+            <span className="text-xs text-[#A1A1AA]">{hasSourceOrRides ? '能力雷达' : '平台同步'}</span>
+            <span className="text-[11px] text-[#A1A1AA] group-hover:text-[#18181B] transition-colors">
+              {hasSourceOrRides ? '查看 ↗' : '连接 ↗'}
             </span>
           </div>
           {hasSourceOrRides ? (
             <>
-              <div className="mt-2 flex items-center gap-2">
-                <svg viewBox="0 0 24 24" className="w-6 h-6 text-[#D94E1F] shrink-0" fill="rgba(217,78,31,0.14)" stroke="currentColor" strokeWidth="1.8">
-                  <polygon points="12,2.5 20.2,7.2 20.2,16.8 12,21.5 3.8,16.8 3.8,7.2" />
-                </svg>
-                <span className="text-sm sm:text-base font-bold text-[#111214] truncate">6 维画像</span>
+              <div className="mt-3 text-2xl sm:text-[28px] font-bold text-[#18181B] num-tabular leading-none">
+                {qualityCount}
+                <span className="text-xs font-normal text-[#8A8A93] ml-1">次质量课</span>
               </div>
-              <div className="text-[11px] text-[#8C9099] mt-1.5 num-tabular truncate">
-                {qualityCount} 次质量课 · {totalKj.toLocaleString()} kJ
+              <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
+                累计 {totalKj.toLocaleString()} kJ
               </div>
             </>
           ) : (
             <>
-              <div className="mt-2 text-base font-bold text-[#111214]">未绑数据源</div>
-              <div className="text-[11px] text-[#8C9099] mt-1.5 truncate">ICU / Strava / .FIT</div>
+              <div className="mt-3 text-base font-semibold text-[#18181B]">未绑数据源</div>
+              <div className="text-xs text-[#A1A1AA] mt-2 truncate">ICU / Strava / .FIT</div>
             </>
           )}
         </button>
       </section>
 
-      {/* Today On-Demand AI Coach + Persistent Memory */}
+      {/* Today On-Demand AI Coach */}
       <TodayCoachCard
         profile={profile}
         coachMemory={coachMemory}
@@ -349,215 +312,171 @@ export function DashboardView({
       />
 
       {/* Main 2-Column Editorial Split */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-8 bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F1F0EB]">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="font-editorial text-base sm:text-lg font-semibold text-[#111214]">最近骑行</h2>
-                {(stravaConnected || safeActivities.some((a) => a.isStravaDerived || a.stravaActivityId)) && (
-                  <PoweredByStravaBadge compact />
-                )}
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {(icuConnected || stravaConnected) && onQuickSyncConnected && (
-                  <button
-                    type="button"
-                    disabled={syncingReal}
-                    onClick={onQuickSyncConnected}
-                    className="btn-surface px-2.5 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50"
-                  >
-                    {syncingReal ? '同步中…' : '同步'}
-                  </button>
-                )}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-8 bg-white rounded-[20px] p-6 sm:p-7">
+          <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#F2F2EE]">
+            <div className="flex items-center gap-3 flex-wrap">
+              <h2 className="text-base font-semibold text-[#18181B] tracking-tight">最近骑行</h2>
+              {(stravaConnected || safeActivities.some((a) => a.isStravaDerived || a.stravaActivityId)) && (
+                <PoweredByStravaBadge compact />
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {(icuConnected || stravaConnected) && onQuickSyncConnected && (
                 <button
                   type="button"
-                  onClick={() => onNavigate('connections')}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#111214] font-medium"
+                  disabled={syncingReal}
+                  onClick={onQuickSyncConnected}
+                  className="btn-surface h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
                 >
-                  + .FIT
+                  {syncingReal ? '同步中…' : '同步'}
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('connections')}
+                className="h-8 px-2.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors"
+              >
+                + .FIT
+              </button>
             </div>
-
-            {safeActivities.length === 0 ? (
-              icuConnected && icuSkippedStravaStubs > 0 ? (
-                <div className="py-4">
-                  <StravaStubNoticeCard
-                    skippedStravaStubs={icuSkippedStravaStubs}
-                    surface="dashboard"
-                    onGoConnections={() => onNavigate('connections')}
-                  />
-                </div>
-              ) : (
-                <div className="py-10 px-4 text-center space-y-3">
-                  <div className="font-editorial text-base font-semibold text-[#111214]">
-                    尚未同步骑行记录
-                  </div>
-                  <div className="flex items-center justify-center gap-2 flex-wrap">
-                    {localDevAvailable && onQuickSyncLocalDev && (
-                      <button
-                        type="button"
-                        disabled={syncingReal}
-                        onClick={onQuickSyncLocalDev}
-                        className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
-                      >
-                        {syncingReal ? '同步中…' : '一键同步真实数据'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('connections')}
-                      className="btn-surface px-4 py-2 rounded-xl text-xs font-semibold"
-                    >
-                      连接数据源 / 导入 .FIT
-                    </button>
-                  </div>
-                </div>
-              )
-            ) : (
-              <>
-                {shouldShowPartialStravaStubNotice({
-                  icuConnected,
-                  stravaConnected,
-                  validRides: safeActivities.length,
-                  skippedStravaStubs: icuSkippedStravaStubs,
-                }) && (
-                  <div className="pt-3 pb-1">
-                    <StravaStubPartialNoticeBar
-                      userId={profile.id}
-                      validRides={safeActivities.length}
-                      skippedStravaStubs={icuSkippedStravaStubs}
-                      surface="dashboard"
-                      onUploadFit={() => onNavigate('connections')}
-                    />
-                  </div>
-                )}
-                <div className="divide-y divide-[#F1F0EB]">
-                  {visibleActivities.map((act) => (
-                    <div
-                      key={act.id}
-                      onClick={() => onSelectActivity?.(act)}
-                      className="py-3 px-2 -mx-2 rounded-xl space-y-1.5 cursor-pointer hover:bg-[#FAF9F6] active:bg-[#F3F2ED] transition-colors group"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-sm font-semibold text-[#111214] group-hover:text-[#D94E1F] transition-colors truncate max-w-[240px] sm:max-w-md">
-                              {act.name}
-                            </span>
-                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
-                              {ORIGIN_LABEL[act.originProvider] || '骑行记录'}
-                            </span>
-                            {act.countsAsQuality && (
-                              <span className="px-1.5 py-0.5 text-[10px] rounded bg-[#D94E1F]/10 text-[#D94E1F] font-medium">
-                                {STIMULUS_ZH[act.stimulusClass] || '质量课'}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] sm:text-xs text-[#5E626B] mt-1 flex items-center gap-x-2.5 gap-y-0.5 flex-wrap num-tabular">
-                            <span className="text-[#8C9099]">{(act.date || '').slice(5)}</span>
-                            <span>{formatDuration(act.movingSec || 0)}</span>
-                            <span>{act.distanceKm ?? 0}km</span>
-                            <span>↗{act.elevationM ?? 0}m</span>
-                            {act.npWatts > 0 ? (
-                              <>
-                                <span className="text-[#111214] font-semibold">{Math.round(act.npWatts)}W NP</span>
-                                <span>{Math.round(act.tss || 0)} TSS</span>
-                              </>
-                            ) : act.avgHr ? (
-                              <span>{act.avgHr} bpm</span>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0 pt-0.5">
-                          {act.stravaActivityId && (
-                            <span
-                              onClickCapture={() =>
-                                analytics.trackImmediate('view_on_strava_click', {
-                                  activityId: act.id,
-                                  surface: 'dashboard',
-                                })
-                              }
-                            >
-                              <ViewOnStravaLink activityId={act.stravaActivityId} stopPropagation />
-                            </span>
-                          )}
-                          <svg
-                            viewBox="0 0 16 16"
-                            className="w-4 h-4 text-[#B8B6AE] group-hover:text-[#111214] transition-colors"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.75"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M6 3.5L10.5 8 6 12.5" />
-                          </svg>
-                        </div>
-                      </div>
-
-                      {Array.isArray(act.workBlocks) && act.workBlocks.length > 0 && (
-                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                          {act.workBlocks.slice(0, 3).map((b, i) => (
-                            <span
-                              key={i}
-                              className="px-2 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E5E4DF] text-[10px] text-[#5E626B] num-tabular shrink-0"
-                            >
-                              {b.kind} {Math.round((b.durationSec || 0) / 60)}m@{Math.round(b.pctFtp ?? 0)}%
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-                {safeActivities.length > 8 && (
-                  <div className="pt-3 border-t border-[#F1F0EB] text-center">
-                    <button
-                      type="button"
-                      onClick={() => setShowAllActivities((v) => !v)}
-                      className="px-4 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B] font-medium num-tabular"
-                    >
-                      {showAllActivities ? '收起' : `查看全部 ${safeActivities.length} 场`}
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
           </div>
+
+          {safeActivities.length === 0 ? (
+            icuConnected && icuSkippedStravaStubs > 0 ? (
+              <div className="pt-4">
+                <StravaStubNoticeCard
+                  skippedStravaStubs={icuSkippedStravaStubs}
+                  surface="dashboard"
+                  onGoConnections={() => onNavigate('connections')}
+                />
+              </div>
+            ) : (
+              <div className="py-12 text-center space-y-4">
+                <div className="text-sm font-medium text-[#71717A]">尚未同步骑行记录</div>
+                <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                  {localDevAvailable && onQuickSyncLocalDev && (
+                    <button
+                      type="button"
+                      disabled={syncingReal}
+                      onClick={onQuickSyncLocalDev}
+                      className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium disabled:opacity-50"
+                    >
+                      {syncingReal ? '同步中…' : '一键同步真实数据'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('connections')}
+                    className="btn-surface px-4 py-2 rounded-[10px] text-xs font-medium"
+                  >
+                    连接数据源 / 导入 .FIT
+                  </button>
+                </div>
+              </div>
+            )
+          ) : (
+            <>
+              <div className="divide-y divide-[#F2F2EE]">
+                {visibleActivities.map((act) => (
+                  <div
+                    key={act.id}
+                    onClick={() => onSelectActivity?.(act)}
+                    className="py-4 px-2 -mx-2 rounded-xl cursor-pointer hover:bg-[#FAFAFA] transition-colors group flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {act.countsAsQuality && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" title="质量课" />
+                        )}
+                        <span className="text-sm font-semibold text-[#18181B] group-hover:text-[#D94E1F] transition-colors truncate">
+                          {act.name}
+                        </span>
+                      </div>
+                      <div className="text-xs text-[#71717A] flex items-center gap-x-2.5 gap-y-0.5 flex-wrap num-tabular">
+                        <span className="text-[#A1A1AA]">{(act.date || '').slice(5)}</span>
+                        <span>{formatDuration(act.movingSec || 0)}</span>
+                        <span>{act.distanceKm ?? 0}km</span>
+                        <span>↗{act.elevationM ?? 0}m</span>
+                        {act.npWatts > 0 ? (
+                          <>
+                            <span className="text-[#18181B] font-medium">{Math.round(act.npWatts)}W NP</span>
+                            <span>{Math.round(act.tss || 0)} TSS</span>
+                          </>
+                        ) : act.avgHr ? (
+                          <span>{act.avgHr} bpm</span>
+                        ) : null}
+                        <span className="text-[#A1A1AA]">· {ORIGIN_LABEL[act.originProvider] || '骑行'}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      {act.stravaActivityId && (
+                        <span
+                          onClickCapture={() =>
+                            analytics.trackImmediate('view_on_strava_click', {
+                              activityId: act.id,
+                              surface: 'dashboard',
+                            })
+                          }
+                        >
+                          <ViewOnStravaLink activityId={act.stravaActivityId} stopPropagation />
+                        </span>
+                      )}
+                      <span className="text-[#D4D4D8] group-hover:text-[#18181B] transition-colors text-sm">›</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {safeActivities.length > 8 && (
+                <div className="pt-4 border-t border-[#F2F2EE] text-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllActivities((v) => !v)}
+                    className="btn-surface px-4 py-1.5 rounded-[9px] text-xs font-medium num-tabular"
+                  >
+                    {showAllActivities ? '收起' : `查看全部 ${safeActivities.length} 场`}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </div>
 
-        {/* Right: Featured Visual Workout Card (Zero redundant promo banners) */}
+        {/* Right: Featured Workout Card (Exact same Z1-Z7 chart as library) */}
         <div className="lg:col-span-4">
           {featuredWorkout && (
-            <div className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-5 space-y-3">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-medium text-[#8C9099]">推荐课表</span>
-                <span className="text-[#5E626B] num-tabular">
+            <div className="bg-white rounded-[20px] p-6 space-y-4">
+              <div className="flex items-center justify-between text-xs text-[#A1A1AA]">
+                <span>推荐课表</span>
+                <span className="text-[#71717A] num-tabular">
                   {formatDuration(featuredWorkout.duration_seconds)} · {Math.round(featuredWorkout.normalized_power_pct * 100)}% FTP
                 </span>
               </div>
-              <h3 className="font-editorial text-base sm:text-lg font-semibold text-[#111214] truncate">
+              <h3 className="text-base font-semibold text-[#18181B] truncate">
                 {featuredWorkout.name}
               </h3>
 
-              <WorkoutBarChart workout={featuredWorkout} compact ftp={profile.ftp} />
+              <button
+                type="button"
+                onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
+                className="block w-full text-left"
+              >
+                <WorkoutBarChart workout={featuredWorkout} compact height={76} ftp={profile.ftp} />
+              </button>
 
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
-                  className="btn-tint flex-1 py-2 rounded-xl text-xs font-semibold"
+                  className="btn-surface flex-1 py-2 rounded-[10px] text-xs font-medium"
                 >
-                  课表详情 / 同步
+                  查看 / 导出
                 </button>
                 <button
                   type="button"
                   onClick={() => onNavigate('library')}
-                  className="btn-surface px-3 py-2 rounded-xl text-xs font-medium num-tabular"
+                  className="px-3 py-2 text-xs text-[#71717A] hover:text-[#18181B] num-tabular"
                 >
                   {totalCatalogCount} 节 →
                 </button>

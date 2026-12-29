@@ -79,7 +79,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     inboundGuide:
       '推荐在 Intervals.icu 绑定 Garmin Connect 国际区，自动拉取无损 1Hz 数据（绕开 Strava 空占位）；亦支持批量上传 .fit / .zip。',
     outboundGuide:
-      '连接 Intervals.icu 后点击「推送 ICU (%FTP)」，自动同步至 Garmin Connect 日历与 Edge 码表；也可导出 .FIT 放入 Garmin/NewFiles。',
+      '连接 Intervals.icu 后「排入日历」即自动同步至 Garmin Connect 日历与 Edge 码表；也可导出 .FIT 放入 Garmin/NewFiles。',
   },
   {
     id: 'coros',

@@ -11,6 +11,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import { syncToIntervals } from '../services/intervalsSync';
 import { buildCheatCardSummary } from '../services/workoutExport';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { RacePlanView } from './RacePlanView';
@@ -411,7 +412,16 @@ export function CalendarHubView({
       });
       analytics.track('calendar_schedule_workout', { date: dateYmd, workoutId: workout.id });
       setScheduleDate(null);
-      setToast({ tone: 'ok', text: `已将「${workout.name}」排入 ${dateYmd}` });
+      if (icuConnected) {
+        try {
+          await syncToIntervals(workout, profile.ftp, dateYmd, true);
+          setToast({ tone: 'ok', text: `已将「${workout.name}」排入 ${dateYmd} 并同步至 Intervals.icu` });
+        } catch (icuErr: any) {
+          setToast({ tone: 'err', text: `已排入 ${dateYmd}，但同步 ICU 失败：${icuErr?.message || '请重试'}` });
+        }
+      } else {
+        setToast({ tone: 'ok', text: `已将「${workout.name}」排入 ${dateYmd}` });
+      }
       await loadCalendar();
       onStateRefresh();
     } catch (err: any) {

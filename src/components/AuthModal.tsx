@@ -167,31 +167,31 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       onClick={(e) => {
         if (e.target === dialogRef.current && !busy) onClose();
       }}
-      className="m-auto w-[calc(100%-24px)] max-w-md rounded-2xl bg-white border border-[#E5E4DF] p-0 text-[#111214] shadow-2xl"
+      className="m-auto w-[calc(100%-24px)] max-w-md rounded-[22px] bg-white border-0 p-0 text-[#18181B] shadow-2xl"
     >
       <div className="p-5 sm:p-6 space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="font-editorial text-xl font-bold text-[#111214]">登录 CyclingHub</h2>
+          <h2 className="font-editorial text-xl font-bold text-[#18181B]">登录 CyclingHub</h2>
           <button
             type="button"
             disabled={busy}
             onClick={onClose}
             aria-label="关闭"
-            className="w-7 h-7 rounded-lg text-[#8C9099] hover:text-[#111214] hover:bg-[#F6F6F3] flex items-center justify-center text-base disabled:opacity-40"
+            className="w-7 h-7 rounded-lg text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] flex items-center justify-center text-base disabled:opacity-40"
           >
             ×
           </button>
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-[#FEF2F0] border border-[#F5C2B3] text-xs text-[#B42318]">
+          <div className="p-3 rounded-xl bg-[#FEF2F0] text-xs text-[#B42318]">
             {error}
           </div>
         )}
 
         {busy && busyLabel && (
-          <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] flex items-center gap-2">
-            <span className="inline-block w-3.5 h-3.5 border-2 border-[#D0CEC7] border-t-[#111214] rounded-full animate-spin shrink-0" />
+          <div className="p-3 rounded-xl bg-[#F7F7F5] text-xs text-[#18181B] flex items-center gap-2">
+            <span className="inline-block w-3.5 h-3.5 border-2 border-[#D4D4D8] border-t-[#18181B] rounded-full animate-spin shrink-0" />
             <span>{busyLabel}</span>
           </div>
         )}
@@ -204,15 +204,15 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             onClick={handleIcuOAuthLogin}
             className="btn-surface w-full h-12 px-4 rounded-xl text-xs font-semibold flex items-center justify-between disabled:opacity-50"
           >
-            <span className="inline-flex items-center gap-2.5 text-[#111214]">
+            <span className="inline-flex items-center gap-2.5 text-[#18181B]">
               <img
                 src="/brand/devices/intervals.png"
                 alt="Intervals.icu"
-                className="w-5 h-5 rounded-[5px] object-cover ring-1 ring-black/10 shrink-0"
+                className="w-5 h-5 rounded-[5px] object-cover shrink-0"
               />
               <span>Intervals.icu 一键登录</span>
             </span>
-            <span className="text-[10px] font-medium text-[#5E626B]">推荐 · Garmin/高驰/Wahoo</span>
+            <span className="text-[10px] font-medium text-[#71717A]">推荐 · Garmin/高驰/Wahoo</span>
           </button>
 
           <ConnectWithStravaButton
@@ -221,7 +221,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             onClick={handleStravaOAuthLogin}
           />
 
-          <p className="text-[11px] text-[#8C9099] text-center">
+          <p className="text-[11px] text-[#A1A1AA] text-center">
             Strava 扩容审核中，如遇满额请用上方 Intervals.icu 登录
           </p>
 
@@ -234,7 +234,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
                 }
                 setShowIcuKeyForm((v) => !v);
               }}
-              className="text-[#5E626B] hover:text-[#111214] underline underline-offset-2"
+              className="text-[#71717A] hover:text-[#18181B] underline underline-offset-2"
             >
               {showIcuKeyForm ? '收起 Intervals.icu API Key 登录' : '用 Intervals.icu API Key 登录'}
             </button>
@@ -253,7 +253,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
           {showIcuKeyForm && (
             <form
               onSubmit={handleIcuKeyLogin}
-              className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2 text-xs"
+              className="p-3 rounded-xl bg-[#F7F7F5] space-y-2 text-xs"
             >
               <input
                 type="password"
@@ -261,7 +261,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
                 value={icuApiKey}
                 onChange={(e) => setIcuApiKey(e.target.value)}
                 placeholder="输入 Intervals.icu 个人 API Key"
-                className="w-full px-3 py-2 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+                className="w-full px-3 py-2 rounded-lg bg-white text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
               />
               <div className="flex gap-2">
                 <input
@@ -269,12 +269,12 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
                   value={icuAthleteId}
                   onChange={(e) => setIcuAthleteId(e.target.value)}
                   placeholder="Athlete ID（选填，如 i78108）"
-                  className="flex-1 px-3 py-2 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+                  className="flex-1 px-3 py-2 rounded-lg bg-white text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                 />
                 <button
                   type="submit"
                   disabled={busy || !icuApiKey.trim()}
-                  className="btn-primary px-3.5 py-2 rounded-lg font-semibold shrink-0 disabled:opacity-50"
+                  className="btn-primary px-3.5 py-2 rounded-lg font-medium shrink-0 disabled:opacity-50"
                 >
                   验证登录
                 </button>
@@ -285,15 +285,15 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
 
         {/* Divider */}
         <div className="relative flex items-center">
-          <div className="flex-1 border-t border-[#E5E4DF]" />
-          <span className="px-3 text-[11px] text-[#8C9099]">或使用邮箱账号</span>
-          <div className="flex-1 border-t border-[#E5E4DF]" />
+          <div className="flex-1 border-t border-[#F2F2EE]" />
+          <span className="px-3 text-[11px] text-[#A1A1AA]">或使用邮箱账号</span>
+          <div className="flex-1 border-t border-[#F2F2EE]" />
         </div>
 
         {/* Secondary: Email + Password Login / Register */}
         <form onSubmit={handleEmailSubmit} className="space-y-3 text-xs">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-[#5E626B] font-medium">
+            <span className="text-[#71717A] font-medium">
               {emailMode === 'login' ? '邮箱 + 密码登录' : '注册新邮箱账号'}
             </span>
             <button
@@ -314,7 +314,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="输入邮箱地址（如 rider@example.com）"
-            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+            className="field w-full px-3.5 py-2.5 rounded-xl"
           />
 
           <input
@@ -324,7 +324,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="输入密码（至少 6 位）"
-            className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+            className="field w-full px-3.5 py-2.5 rounded-xl"
           />
 
           {emailMode === 'register' && (
@@ -333,14 +333,14 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
               value={nickname}
               onChange={(e) => setNickname(e.target.value)}
               placeholder="骑友昵称（选填）"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+              className="field w-full px-3.5 py-2.5 rounded-xl"
             />
           )}
 
           <button
             type="submit"
             disabled={busy || !email.trim() || password.length < 6}
-            className="w-full py-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#D0CEC7] text-[#111214] font-semibold transition-colors disabled:opacity-45"
+            className="btn-surface w-full py-2.5 rounded-xl font-semibold disabled:opacity-45"
           >
             {emailMode === 'register' ? '注册并登录' : '邮箱登录'}
           </button>

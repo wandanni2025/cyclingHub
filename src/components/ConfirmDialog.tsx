@@ -60,8 +60,8 @@ export function ConfirmDialog({
 
   const toneClass =
     confirmTone === 'amber'
-      ? 'bg-[#D94E1F] hover:bg-[#BF4117] text-white'
-      : 'bg-[#111214] hover:bg-[#2A2C30] text-white';
+      ? 'btn-primary'
+      : 'btn-primary';
 
   return (
     <dialog
@@ -75,28 +75,28 @@ export function ConfirmDialog({
       onClose={() => {
         if (open) onCancel();
       }}
-      className="m-auto w-[min(92vw,31rem)] rounded-2xl border border-[#E5E4DF] bg-white p-0 text-[#111214] shadow-xl"
+      className="m-auto w-[min(92vw,31rem)] rounded-[22px] border-0 bg-white p-0 text-[#18181B] shadow-2xl"
     >
-      <div className="px-6 pt-5 pb-4 border-b border-[#E5E4DF] flex items-center justify-between gap-4">
-        <h1 id={titleId} className="text-base font-semibold text-[#111214] tracking-tight">
+      <div className="px-6 pt-5 pb-4 border-b border-[#F2F2EE] flex items-center justify-between gap-4">
+        <h1 id={titleId} className="text-base font-semibold text-[#18181B] tracking-tight">
           {title}
         </h1>
         <button
           type="button"
           onClick={onCancel}
           aria-label="关闭弹窗"
-          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8C9099] hover:text-[#111214] hover:bg-[#F6F6F3] transition-colors"
+          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors"
         >
           ✕
         </button>
       </div>
-      <div className="px-6 py-5 text-sm text-[#5E626B] space-y-3 leading-relaxed">{children}</div>
-      <div className="px-6 py-4 border-t border-[#E5E4DF] bg-[#FAF9F6] flex items-center justify-end gap-2">
+      <div className="px-6 py-5 text-sm text-[#71717A] space-y-3 leading-relaxed">{children}</div>
+      <div className="px-6 py-4 border-t border-[#F2F2EE] bg-[#F7F7F5] flex items-center justify-end gap-2">
         <button
           type="button"
           autoFocus
           onClick={onCancel}
-          className="px-4 py-2 rounded-lg text-sm text-[#5E626B] hover:text-[#111214] hover:bg-[#EFECE6] transition-colors"
+          className="px-4 py-2 rounded-lg text-sm text-[#71717A] hover:text-[#18181B] hover:bg-[#ECECE7] transition-colors"
         >
           {cancelLabel}
         </button>
@@ -104,7 +104,7 @@ export function ConfirmDialog({
           type="button"
           disabled={busy}
           onClick={onConfirm}
-          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 ${toneClass}`}
+          className={`px-4 py-2 rounded-[10px] text-sm font-medium disabled:opacity-50 ${toneClass}`}
         >
           {busy ? '处理中...' : confirmLabel}
         </button>

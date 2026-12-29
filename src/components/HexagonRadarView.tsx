@@ -597,10 +597,10 @@ export function HexagonRadarView({
         : 'max-w-[590px] min-h-[356px]';
 
   return (
-    <div className="space-y-4 sm:space-y-5">
-      {/* Compact Cohort Filter + Sync / Pro Actions (40px touch targets & 2x2 roomy grid on mobile) */}
-      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-1.5 text-xs">
+    <div className="space-y-6">
+      {/* Compact Cohort Filter + Sync / Pro Actions */}
+      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 text-xs">
           <select
             aria-label="对标性别"
             value={gender}
@@ -608,7 +608,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'gender', value: e.target.value });
               setGender(e.target.value as any);
             }}
-            className="min-h-10 sm:min-h-9 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate touch-manipulation"
+            className="h-9 px-3 rounded-[9px] bg-white text-[#18181B] focus:outline-none truncate touch-manipulation"
           >
             <option value="ALL">全性别</option>
             <option value="M">男子组</option>
@@ -621,7 +621,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'weightBand', value: e.target.value });
               setWeightBand(e.target.value as any);
             }}
-            className="min-h-10 sm:min-h-9 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate touch-manipulation"
+            className="h-9 px-3 rounded-[9px] bg-white text-[#18181B] focus:outline-none truncate touch-manipulation"
           >
             <option value="ALL">全量级</option>
             <option value="<55">&lt;55kg</option>
@@ -636,7 +636,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'ageGroup', value: e.target.value });
               setAgeGroup(e.target.value as any);
             }}
-            className="min-h-10 sm:min-h-9 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate touch-manipulation"
+            className="h-9 px-3 rounded-[9px] bg-white text-[#18181B] focus:outline-none truncate touch-manipulation"
           >
             <option value="ALL">全年龄</option>
             <option value="18-29">18–29岁</option>
@@ -651,7 +651,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'province', value: e.target.value });
               setProvince(e.target.value);
             }}
-            className="min-h-10 sm:min-h-9 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate touch-manipulation"
+            className="h-9 px-3 rounded-[9px] bg-white text-[#18181B] focus:outline-none truncate touch-manipulation"
           >
             {PROVINCES.map((p) => (
               <option key={p} value={p}>
@@ -663,12 +663,12 @@ export function HexagonRadarView({
 
         <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
           {refreshingBg && !syncingReal && (
-            <span className="text-[11px] text-[#8C9099]">校验中…</span>
+            <span className="text-[11px] text-[#A1A1AA]">校验中…</span>
           )}
           <button
             type="button"
             onClick={() => scrollToPosterStudio('radar_top_bar')}
-            className="btn-tint min-h-10 sm:min-h-9 px-3.5 py-1.5 rounded-xl text-xs font-semibold touch-manipulation"
+            className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium touch-manipulation"
           >
             战力海报 ↓
           </button>
@@ -677,7 +677,7 @@ export function HexagonRadarView({
               type="button"
               disabled={syncingReal}
               onClick={onSyncYearData}
-              className="min-h-10 sm:min-h-9 px-3.5 py-1.5 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors disabled:opacity-50 touch-manipulation"
+              className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50 touch-manipulation"
             >
               {syncingReal ? '同步中…' : '刷新峰值'}
             </button>
@@ -686,7 +686,7 @@ export function HexagonRadarView({
             <button
               type="button"
               onClick={() => onOpenPro('radar_banner')}
-              className="min-h-10 sm:min-h-9 px-3.5 py-1.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors touch-manipulation"
+              className="btn-primary h-9 px-3.5 rounded-[9px] text-xs font-medium touch-manipulation"
             >
               Pro 6 维分位
             </button>
@@ -694,17 +694,22 @@ export function HexagonRadarView({
         </div>
       </section>
 
-      {/* Main 2-Column Swiss Editorial Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Left: Pure White Hexagon Radar Card */}
-        <div className="lg:col-span-6 bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 flex flex-col justify-between space-y-4">
+      {/* Main 2-Column Borderless Gallery Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left: Pure White Hexagon Radar Sheet */}
+        <div className="lg:col-span-6 bg-white rounded-[20px] p-6 sm:p-8 flex flex-col justify-between space-y-5">
           <div className="flex items-baseline justify-between gap-3 flex-wrap">
-            <h1 className="font-editorial text-2xl sm:text-[26px] font-bold text-[#111214]">
-              {report.riderType}
-            </h1>
+            <div className="flex items-baseline gap-2.5">
+              <h1 className="font-editorial text-2xl sm:text-[26px] font-bold text-[#18181B]">
+                {report.riderType}
+              </h1>
+              <span className="text-xs font-semibold text-[#A1A1AA] num-tabular">
+                RANK {overallGrade} · {Math.round(report.overallScore)}
+              </span>
+            </div>
             <div className="flex items-baseline gap-1.5 text-right">
-              <span className="text-xs text-[#5E626B]">超越{province}</span>
-              <span className="text-2xl sm:text-4xl font-bold text-[#111214] num-tabular leading-none">
+              <span className="text-xs text-[#71717A]">超越{province}</span>
+              <span className="text-2xl sm:text-4xl font-bold text-[#18181B] num-tabular leading-none">
                 {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
               </span>
             </div>
@@ -712,38 +717,19 @@ export function HexagonRadarView({
 
           <EditorialRadarSvg report={report} lockedForFree={isLocked} />
 
-          <div className="space-y-3 pt-3 border-t border-[#F1F0EB]">
-            <p className="text-xs text-[#5E626B] leading-relaxed">
+          <div className="pt-4 border-t border-[#F2F2EE]">
+            <p className="text-[13px] text-[#71717A] leading-relaxed">
               {report.riderSummary}
             </p>
-
-            {/* Screen-1 Viral Combat Card Callout */}
-            <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="px-1.5 py-0.5 text-[10px] font-bold tracking-wider uppercase rounded-xs bg-[#111214] text-white num-tabular shrink-0">
-                  RANK {overallGrade}
-                </span>
-                <span className="text-xs font-semibold text-[#111214] truncate num-tabular">
-                  {Math.round(report.overallScore)} 分专属战力成就卡
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => scrollToPosterStudio('radar_hero_card')}
-                className="px-3 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-semibold shrink-0 transition-colors"
-              >
-                免费晒图 ↓
-              </button>
-            </div>
           </div>
         </div>
 
-        {/* Right: Clean 6-Row Swiss Metric Table + Limiter CTA + On-Demand AI Diagnosis */}
-        <div className="lg:col-span-6 space-y-4">
-          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-4">
+        {/* Right: Clean 6-Row Swiss Metric Table + On-Demand AI Diagnosis */}
+        <div className="lg:col-span-6 space-y-6">
+          <div className="bg-white rounded-[20px] p-6 sm:p-8 space-y-5">
             <div className="flex items-center justify-between">
-              <h2 className="font-editorial text-base sm:text-lg font-semibold text-[#111214]">六维分项</h2>
-              <span className="text-[11px] text-[#8C9099] num-tabular">CP5s – CP60m</span>
+              <h2 className="text-base font-semibold text-[#18181B]">六维分项</h2>
+              <span className="text-xs text-[#A1A1AA] num-tabular">CP5s – CP60m</span>
             </div>
 
             <div className="space-y-4">
@@ -754,8 +740,8 @@ export function HexagonRadarView({
                   <div key={d.key} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-medium text-[#111214]">{d.shortLabel}</span>
-                        <span className="text-[#8C9099] truncate hidden sm:inline">{d.label}</span>
+                        <span className="font-medium text-[#18181B]">{d.shortLabel}</span>
+                        <span className="text-[#A1A1AA] truncate hidden sm:inline">{d.label}</span>
                         {isLimiter && (
                           <span className="inline-flex items-center gap-1 text-[11px] text-[#D94E1F] font-medium">
                             <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
@@ -774,22 +760,22 @@ export function HexagonRadarView({
                         </button>
                       ) : (
                         <div className="flex items-center gap-3 shrink-0 num-tabular">
-                          <span className="text-[#8C9099]">高于 {d.percentile}%</span>
-                          <span className="font-semibold text-[#111214] w-20 text-right">
-                            {d.rawValue} <span className="font-normal text-[#8C9099]">{d.rawUnit}</span>
+                          <span className="text-[#A1A1AA]">高于 {d.percentile}%</span>
+                          <span className="font-semibold text-[#18181B] w-20 text-right">
+                            {d.rawValue} <span className="font-normal text-[#A1A1AA]">{d.rawUnit}</span>
                           </span>
                         </div>
                       )}
                     </div>
 
-                    <div className="h-1.5 rounded-full bg-[#EFECE6] overflow-hidden">
+                    <div className="h-1.5 rounded-full bg-[#F1F1ED] overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all ${
                           dimLocked
-                            ? 'bg-[#D5D3CC] w-1/2'
+                            ? 'bg-[#DCDCD6] w-1/2'
                             : isLimiter
                               ? 'bg-[#D94E1F]'
-                              : 'bg-[#111214]'
+                              : 'bg-[#52555E]'
                         }`}
                         style={dimLocked ? undefined : { width: `${d.percentile}%` }}
                       />
@@ -800,38 +786,38 @@ export function HexagonRadarView({
             </div>
 
             {/* Single Terracotta Limiter Action Row */}
-            <div className="pt-4 border-t border-[#F1F0EB] flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-2 text-xs">
-                <span className="w-2 h-2 rounded-full bg-[#D94E1F]" />
-                <span className="text-[#5E626B]">
-                  第一短板：<strong className="text-[#111214]">{report.limiter.label}</strong>
+            <div className="pt-5 border-t border-[#F2F2EE] flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 text-xs text-[#71717A]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
+                <span>
+                  第一短板：<strong className="text-[#18181B] font-semibold">{report.limiter.label}</strong>
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => onJumpToWorkoutsByTags(report.limiter.recommendedTags)}
-                className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
+                className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium"
               >
                 去练补强课表 →
               </button>
             </div>
           </div>
 
-          {/* AI Coach Editorial Diagnosis (Zero placeholder paragraph when idle) */}
-          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-4 border-l-2 border-l-[#D94E1F] space-y-2.5">
+          {/* AI Coach Editorial Diagnosis — borderless pure white sheet */}
+          <div className="bg-white rounded-[20px] p-6 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-[#111214]">AI 4 周补强方案</span>
+              <span className="text-sm font-semibold text-[#18181B]">AI 4 周补强方案</span>
               <button
                 type="button"
                 disabled={loadingAi}
                 onClick={handleAskAiDiagnosis}
-                className="btn-tint px-3.5 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50 shrink-0"
+                className="btn-surface h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50 shrink-0"
               >
                 {loadingAi ? '生成中…' : isLocked ? 'Pro 解锁' : aiAdvice ? '重新生成' : '生成方案'}
               </button>
             </div>
             {aiAdvice && (
-              <p className="text-xs text-[#5E626B] leading-relaxed whitespace-pre-line pt-1 border-t border-[#F1F0EB]">
+              <p className="text-[13px] text-[#71717A] leading-relaxed whitespace-pre-line pt-3 border-t border-[#F2F2EE]">
                 {aiAdvice}
               </p>
             )}
@@ -839,15 +825,15 @@ export function HexagonRadarView({
         </div>
       </div>
 
-      {/* Shareable Card Studio — Clean 2-Row Mobile Studio Toolbar */}
+      {/* Shareable Card Studio — borderless pure white sheet */}
       <section
         ref={posterSectionRef}
         id="radar-poster-studio"
-        className="scroll-mt-16 bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-4"
+        className="scroll-mt-16 bg-white rounded-[20px] p-6 sm:p-8 space-y-5"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center justify-between sm:justify-start gap-2">
-            <h3 className="font-editorial text-base sm:text-lg font-semibold text-[#111214]">
+          <div className="flex items-center justify-between sm:justify-start gap-3">
+            <h3 className="text-base font-semibold text-[#18181B]">
               战力成就卡
             </h3>
             {isLocked ? (
@@ -861,9 +847,9 @@ export function HexagonRadarView({
                   });
                   onOpenPro('radar_poster_watermark_lock');
                 }}
-                className="px-2.5 py-1 rounded-full text-[11px] border bg-[#FFF9F7] border-[#F5C2B3] text-[#D94E1F] hover:bg-[#FDEEE9] font-medium transition-colors"
+                className="text-xs text-[#D94E1F] hover:underline font-medium"
               >
-                去水印 · PRO
+                去水印 · Pro
               </button>
             ) : (
               <button
@@ -878,19 +864,18 @@ export function HexagonRadarView({
                   });
                   setProIncludeQr(next);
                 }}
-                className={`px-2.5 py-1 rounded-full text-[11px] ${
+                className={`px-2.5 py-1 rounded-lg text-[11px] ${
                   proIncludeQr ? 'chip-selected' : 'chip-selectable'
                 }`}
               >
-                {proIncludeQr ? '已附分享码' : '纯净无水印 ✓'}
+                {proIncludeQr ? '已附分享码' : '纯净无水印'}
               </button>
             )}
           </div>
 
-          {/* Single-row style controls + export CTA */}
-          <div className="flex items-center justify-between sm:justify-end gap-1.5 flex-wrap">
-            <div className="flex items-center gap-1.5">
-              <div className="segmented-track inline-flex rounded-lg p-0.5 text-xs num-tabular">
+          <div className="flex items-center justify-between sm:justify-end gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <div className="segmented-track inline-flex rounded-[9px] p-[3px] text-xs num-tabular gap-0.5">
                 {(
                   [
                     ['xhs', '3:4'],
@@ -905,10 +890,10 @@ export function HexagonRadarView({
                       analytics.track('poster_format_switch', { format: k });
                       setPosterFormat(k);
                     }}
-                    className={`px-2 py-1 rounded-md transition-all ${
+                    className={`px-2.5 py-1 rounded-[7px] transition-all ${
                       posterFormat === k
                         ? 'segmented-btn-active'
-                        : 'text-[#5E626B] hover:text-[#111214]'
+                        : 'text-[#71717A] hover:text-[#18181B]'
                     }`}
                   >
                     {label}
@@ -916,15 +901,15 @@ export function HexagonRadarView({
                 ))}
               </div>
 
-              <div className="inline-flex rounded-lg border border-[#E5E4DF] p-0.5 bg-[#FAF9F6] text-xs">
+              <div className="segmented-track inline-flex rounded-[9px] p-[3px] text-xs gap-0.5">
                 <button
                   type="button"
                   onClick={() => {
                     analytics.track('poster_theme_switch', { theme: 'light' });
                     setPosterTheme('light');
                   }}
-                  className={`px-2 py-1 rounded-md ${
-                    !isDarkPoster ? 'bg-white text-[#111214] font-medium shadow-xs' : 'text-[#8C9099]'
+                  className={`px-2.5 py-1 rounded-[7px] transition-all ${
+                    !isDarkPoster ? 'segmented-btn-active' : 'text-[#71717A]'
                   }`}
                 >
                   纸白
@@ -935,8 +920,8 @@ export function HexagonRadarView({
                     analytics.track('poster_theme_switch', { theme: 'dark' });
                     setPosterTheme('dark');
                   }}
-                  className={`px-2 py-1 rounded-md ${
-                    isDarkPoster ? 'bg-[#131417] text-white font-medium' : 'text-[#8C9099]'
+                  className={`px-2.5 py-1 rounded-[7px] transition-all ${
+                    isDarkPoster ? 'segmented-btn-active' : 'text-[#71717A]'
                   }`}
                 >
                   暗夜
@@ -953,20 +938,20 @@ export function HexagonRadarView({
                   });
                   setQuoteIdx(nextIdx);
                 }}
-                className="px-2 py-1.5 rounded-lg text-xs border bg-white border-[#E5E4DF] text-[#5E626B] hover:text-[#111214] transition-colors"
+                className="btn-surface h-8 px-2.5 rounded-[9px] text-xs"
                 title="切换金句"
               >
                 ↻ 金句
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
               {!isTouchDevice && (
                 <button
                   type="button"
                   disabled={copyState === 'copying'}
                   onClick={handleCopyPoster}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50 transition-colors"
+                  className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
                 >
                   {copyState === 'copying'
                     ? '复制中…'
@@ -981,11 +966,7 @@ export function HexagonRadarView({
                 type="button"
                 disabled={exporting}
                 onClick={handleExportPoster}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium disabled:opacity-50 transition-colors ${
-                  isTouchDevice
-                    ? 'bg-[#D94E1F] hover:bg-[#BF4117] text-white'
-                    : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214]'
-                }`}
+                className={`${isTouchDevice ? 'btn-primary' : 'btn-surface'} h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50`}
               >
                 {exporting ? '生成中…' : '保存 PNG'}
               </button>
