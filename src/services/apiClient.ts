@@ -406,6 +406,8 @@ export const apiClient = {
       reply: string;
       extractedPatch: Partial<RacePlanInput>;
       patchSummary: string[];
+      suggestedReplies?: string[];
+      stage?: 'diagnose_and_align' | 'blueprint_ready';
       readyToGenerate: boolean;
     }>('/api/plan/chat', {
       method: 'POST',

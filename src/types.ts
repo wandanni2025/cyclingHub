@@ -430,6 +430,8 @@ export interface PlanChatMessage {
   role: 'user' | 'assistant';
   content: string;
   patchSummary?: string[];
+  suggestedReplies?: string[];
+  stage?: 'diagnose_and_align' | 'blueprint_ready';
   readyToGenerate?: boolean;
 }
 

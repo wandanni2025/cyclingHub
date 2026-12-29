@@ -438,14 +438,23 @@ export function analyzeGpxRoute(
       : 99;
   const lowCadenceTorqueNeeded = maxGradePct >= 10.5 && steepSpeed < 2.85;
 
-  // Route archetype & RaceType classification
+  // Route archetype & RaceType classification (explicitly detects solo ITT / Time Trial routes first)
   const elePerKm = elevationGainM / Math.max(1, distanceKm);
   const longestClimbMin = climbs.reduce((m, c) => Math.max(m, c.estMinutes), 0);
   const punchyClimbCount = climbs.filter((c) => c.estMinutes >= 2 && c.estMinutes <= 9).length;
+  const isIttRoute = /(?:^|[^a-z])i?tt(?:[^a-z]|$)|计时赛|个人计时|单飞计时/i.test(routeName);
 
   let recommendedRaceType: RaceType = 'lake_endurance';
   let terrainArchetype = '平路 / 缓起伏巡航耐力';
-  if (distanceKm < 90 && (longestClimbMin >= 20 || elePerKm >= 17)) {
+  if (isIttRoute) {
+    if (longestClimbMin >= 15 || elePerKm >= 17) {
+      recommendedRaceType = 'climb';
+      terrainArchetype = '爬坡个人计时赛 (Hill-Climb ITT)';
+    } else {
+      recommendedRaceType = 'lake_endurance';
+      terrainArchetype = '个人计时赛 (ITT) · 稳态阈值与气动巡航';
+    }
+  } else if (distanceKm < 90 && (longestClimbMin >= 20 || elePerKm >= 17)) {
     recommendedRaceType = 'climb';
     terrainArchetype = '长坡决胜 / 爬坡耐受主导';
   } else if (distanceKm >= 85 && (elevationGainM >= 950 || longestClimbMin >= 18)) {
@@ -463,12 +472,17 @@ export function analyzeGpxRoute(
   const demandParts: string[] = [
     `${terrainArchetype}（预计完赛约 ${Math.floor(estimatedFinishMin / 60)}h ${estimatedFinishMin % 60}m，约 ${estimatedWorkKj} kJ / ${estimatedTss} TSS）`,
   ];
+  if (isIttRoute) {
+    demandParts.push(
+      '个人计时赛（ITT）全程单飞无集团跟风，核心决胜力在于阈值持续稳态（TTE）、气动姿势下的功率保留率以及前稳后强的负分段控瓦'
+    );
+  }
   if (climbs.length > 0) {
     const keyClimb = [...climbs].sort((a, b) => b.gainM - a.gainM)[0];
     demandParts.push(
       `共识别 ${climbs.length} 段核心爬坡，决胜坡位于 km ${keyClimb.startKm}（${keyClimb.lengthKm}km @ ${keyClimb.avgGradePct}%，按你当前 ${safeFtp}W/${safeWeight}kg 预计爬升约 ${keyClimb.estMinutes} 分钟，需重点强化${keyClimb.demandLabel.split(' ')[0]}）`
     );
-  } else {
+  } else if (!isIttRoute) {
     demandParts.push('全程无显著长坡，核心决胜力在于气动巡航稳态功率（甜区/阈值 TT）与低解耦抗衰减');
   }
   if (lowCadenceTorqueNeeded) {

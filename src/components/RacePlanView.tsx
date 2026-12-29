@@ -256,8 +256,10 @@ export function RacePlanView({
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [syncedFromChat, setSyncedFromChat] = useState(false);
+  const [hasUnreadCoachAnalysis, setHasUnreadCoachAnalysis] = useState(false);
   const [mobileStudioTab, setMobileStudioTab] = useState<'params' | 'chat'>('params');
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const analyzedGpxKeyRef = useRef<string | null>(null);
 
   const [generating, setGenerating] = useState(false);
   const [selectedWeek, setSelectedWeek] = useState(1);
@@ -421,8 +423,26 @@ export function RacePlanView({
       });
       setToast({
         type: 'ok',
-        text: `已解析路书「${parsed.routeName}」：${parsed.distanceKm} km / ↗${parsed.elevationGainM} m，识别 ${parsed.climbs.length} 段爬坡，预计完赛 ${formatHm(parsed.estimatedFinishMin)}`,
+        text: `已解析路书「${parsed.routeName}」：${parsed.distanceKm} km / ↗${parsed.elevationGainM} m，AI 教练正在结合你的近 90 天数据解读路书并准备策略建议`,
       });
+      // Automatically start Step 1 GPX roadbook + limiter diagnosis in AI Coach chat with fresh parsed GPX
+      const gpxKey = `${parsed.routeName}_${parsed.distanceKm}_${parsed.elevationGainM}`;
+      analyzedGpxKeyRef.current = gpxKey;
+      void handleSendChat(
+        `请帮我深度分析刚上传的「${parsed.routeName}」GPX 路书地形，结合我近 90 天的能力与短板评估赛道重点，再和我确认备赛策略`,
+        {
+          resetHistory: true,
+          overrideInput: {
+            goalMode: 'race',
+            raceName: parsed.routeName,
+            raceType: parsed.recommendedRaceType,
+            distanceKm: Math.max(5, Math.round(parsed.distanceKm)),
+            elevationM: parsed.elevationGainM,
+            gpxProfile: parsed,
+          },
+          markUnreadOnMobile: true,
+        }
+      );
     } catch (err: any) {
       setGpxError(err?.message || 'GPX 解析失败，请检查文件格式');
     }
@@ -430,6 +450,7 @@ export function RacePlanView({
 
   const clearGpxProfile = () => {
     rawGpxXmlRef.current = null;
+    analyzedGpxKeyRef.current = null;
     setGpxProfile(null);
     setGpxError(null);
   };
@@ -464,16 +485,41 @@ export function RacePlanView({
     return items;
   }, [audit30d, gpxProfile]);
 
-  const handleSendChat = async (presetText?: string) => {
+  const handleSendChat = async (
+    presetText?: string,
+    opts?: {
+      resetHistory?: boolean;
+      overrideInput?: Partial<RacePlanInput>;
+      markUnreadOnMobile?: boolean;
+    }
+  ) => {
     const text = (presetText ?? chatInput).trim();
     if (!text || chatBusy) return;
-    const nextHistory: PlanChatMessage[] = [...chatMessages, { role: 'user', content: text }];
+    const baseHistory = opts?.resetHistory ? [buildWelcomeMsg(audit30d)] : chatMessages;
+    const nextHistory: PlanChatMessage[] = [...baseHistory, { role: 'user', content: text }];
+    const effectiveInput: Partial<RacePlanInput> = {
+      goalMode,
+      targetLimiter,
+      durationWeeks,
+      raceName,
+      raceDate,
+      raceType,
+      distanceKm,
+      elevationM,
+      weeklyHours,
+      availableDays,
+      strengthDays,
+      weekendHardRide,
+      coachNotes,
+      gpxProfile,
+      ...(opts?.overrideInput || {}),
+    };
     analytics.track('plan_chat_send', {
       isStarter: Boolean(presetText),
       msgCount: nextHistory.length,
       charLen: text.length,
-      goalMode,
-      hasGpx: Boolean(gpxProfile),
+      goalMode: effectiveInput.goalMode,
+      hasGpx: Boolean(effectiveInput.gpxProfile),
     });
     setChatMessages(nextHistory);
     if (!presetText) setChatInput('');
@@ -482,22 +528,7 @@ export function RacePlanView({
     try {
       const res = await apiClient.chatForPlan({
         messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-        currentInput: {
-          goalMode,
-          targetLimiter,
-          durationWeeks,
-          raceName,
-          raceDate,
-          raceType,
-          distanceKm,
-          elevationM,
-          weeklyHours,
-          availableDays,
-          strengthDays,
-          weekendHardRide,
-          coachNotes,
-          gpxProfile,
-        },
+        currentInput: effectiveInput,
       });
 
       if (res.audit) setAudit30d(res.audit);
@@ -517,6 +548,7 @@ export function RacePlanView({
       if (typeof p.weekendHardRide === 'boolean') { setWeekendHardRide(p.weekendHardRide); patched = true; }
       if (p.coachNotes) { setCoachNotes(p.coachNotes); patched = true; }
       if (patched) setSyncedFromChat(true);
+      if (opts?.markUnreadOnMobile) setHasUnreadCoachAnalysis(true);
 
       setChatMessages((prev) => [
         ...prev,
@@ -524,6 +556,8 @@ export function RacePlanView({
           role: 'assistant',
           content: res.reply,
           patchSummary: res.patchSummary,
+          suggestedReplies: res.suggestedReplies,
+          stage: res.stage,
           readyToGenerate: res.readyToGenerate,
         },
       ]);
@@ -916,14 +950,20 @@ export function RacePlanView({
         </button>
         <button
           type="button"
-          onClick={() => setMobileStudioTab('chat')}
-          className={`py-2 rounded-lg text-xs transition-all ${
+          onClick={() => {
+            setMobileStudioTab('chat');
+            setHasUnreadCoachAnalysis(false);
+          }}
+          className={`py-2 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5 ${
             mobileStudioTab === 'chat'
               ? 'segmented-btn-active'
               : 'text-[#5E626B] hover:text-[#111214]'
           }`}
         >
-          AI 教练对话
+          <span>AI 教练对话</span>
+          {hasUnreadCoachAnalysis && mobileStudioTab !== 'chat' && (
+            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
+          )}
         </button>
       </div>
 
@@ -980,6 +1020,21 @@ export function RacePlanView({
                     </div>
                   )}
 
+                  {isLatestAssistant && m.suggestedReplies && m.suggestedReplies.length > 0 && !chatBusy && (
+                    <div className="flex flex-wrap gap-1.5 pl-1 pt-0.5 max-w-[95%]">
+                      {m.suggestedReplies.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => void handleSendChat(opt)}
+                          className="chip-selectable px-3 py-1.5 rounded-lg text-xs text-left leading-snug hover:text-[#18181B]"
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {isLatestAssistant && m.readyToGenerate && (
                     <div className="pl-1 pt-0.5">
                       <button
@@ -988,7 +1043,7 @@ export function RacePlanView({
                         onClick={handleGenerate}
                         className="btn-primary px-4 py-1.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
                       >
-                        {generating ? '正在编排个性化计划…' : '按以上评估生成计划 →'}
+                        {generating ? '正在编排逐日课表…' : '确认课程概括，生成逐日课表 →'}
                       </button>
                     </div>
                   )}
@@ -1207,14 +1262,25 @@ export function RacePlanView({
                         <button
                           type="button"
                           onClick={() => {
+                            const gpxKey = `${gpxProfile.routeName}_${gpxProfile.distanceKm}_${gpxProfile.elevationGainM}`;
                             setMobileStudioTab('chat');
+                            setHasUnreadCoachAnalysis(false);
+                            if (analyzedGpxKeyRef.current === gpxKey && chatMessages.length > 1) {
+                              chatScrollRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              return;
+                            }
+                            analyzedGpxKeyRef.current = gpxKey;
                             void handleSendChat(
-                              `结合我上传的「${gpxProfile.routeName}」GPX 地形坡段与我近 90 天的能力短板，帮我评估完赛配速策略并建议训练重点`
+                              `请帮我深度分析刚上传的「${gpxProfile.routeName}」GPX 路书地形，结合我近 90 天的能力与短板评估赛道重点，再和我确认备赛策略`,
+                              { resetHistory: true }
                             );
                           }}
                           className="text-[#D94E1F] font-semibold hover:underline shrink-0"
                         >
-                          让 AI 教练解读路书 →
+                          {analyzedGpxKeyRef.current === `${gpxProfile.routeName}_${gpxProfile.distanceKm}_${gpxProfile.elevationGainM}` &&
+                          chatMessages.length > 1
+                            ? '查看 AI 路书解读与策略 →'
+                            : '让 AI 教练解读路书 →'}
                         </button>
                       </div>
                     </div>

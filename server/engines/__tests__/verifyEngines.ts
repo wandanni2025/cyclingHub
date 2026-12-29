@@ -38,6 +38,7 @@ import {
   generateRacePlan,
   recommendGpxSpecialtyWorkouts,
 } from '../racePlanEngine.ts';
+import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
 import { buildProgressCompareReport } from '../progressCompare.ts';
@@ -1885,6 +1886,18 @@ await (async () => {
     gender: 'F',
   });
   assert.ok(quickAdd.plan.days.find((d) => d.date === vacatedDay.date)!.workout, 'add_easy must attach a workout');
+
+  // Verify ITT route detection ("Liv环南京itt🏆") classifies as solo ITT (lake_endurance), NOT group criterium
+  const flatIttTrkpts = Array.from({ length: 180 }, (_, idx) => {
+    const lat = 32.06 + idx * 0.0012; // ~24km
+    const ele = 25 + Math.sin(idx / 12) * 8;
+    return `<trkpt lat="${lat.toFixed(5)}" lon="118.79000"><ele>${ele.toFixed(1)}</ele></trkpt>`;
+  }).join('');
+  const ittXml = `<?xml version="1.0"?><gpx><trk><name>Liv环南京itt🏆</name><trkseg>${flatIttTrkpts}</trkseg></trk></gpx>`;
+  const ittParsed = analyzeGpxRoute(ittXml, { ftp: 210, weightKg: 50, fileName: 'Liv环南京itt.gpx' });
+  assert.equal(ittParsed.recommendedRaceType, 'lake_endurance', `ITT must not be misclassified as criterium, got ${ittParsed.recommendedRaceType}`);
+  assert.ok(ittParsed.terrainArchetype.includes('个人计时赛'), `Expected ITT archetype, got ${ittParsed.terrainArchetype}`);
+  assert.ok(ittParsed.demandSummary.includes('个人计时赛'));
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
