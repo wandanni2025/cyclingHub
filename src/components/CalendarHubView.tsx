@@ -608,16 +608,16 @@ export function CalendarHubView({
   return (
     <div className="space-y-5">
       {/* Fixed-Geometry Toolbar — invariant title width, gliding segmented pill switcher, locked 36px desktop row height (zero layout jump) */}
-      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:min-h-9">
-        <div className="flex items-center gap-4 flex-wrap">
-          <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B] leading-none shrink-0">
+      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 sm:min-h-9">
+        <div className="flex items-center justify-between sm:justify-start gap-3 sm:gap-4 w-full sm:w-auto">
+          <h1 className="font-editorial text-lg sm:text-2xl font-bold text-[#18181B] leading-none shrink-0">
             训练日历
           </h1>
 
           <div
             role="tablist"
             aria-label="日历与 AI 教练切换"
-            className="segmented-track relative inline-grid grid-cols-2 p-[3px] rounded-[10px] h-9 items-center text-xs select-none shrink-0"
+            className="segmented-track relative inline-grid grid-cols-2 p-[3px] rounded-[10px] h-10 sm:h-9 items-center text-xs select-none shrink-0"
           >
             <span
               aria-hidden="true"
@@ -631,7 +631,7 @@ export function CalendarHubView({
               role="tab"
               aria-selected={subtab === 'calendar'}
               onClick={() => switchSubtab('calendar')}
-              className={`relative z-10 h-full px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+              className={`relative z-10 h-full px-3 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
                 subtab === 'calendar' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
               }`}
             >
@@ -642,7 +642,7 @@ export function CalendarHubView({
               role="tab"
               aria-selected={subtab === 'studio'}
               onClick={() => switchSubtab('studio')}
-              className={`relative z-10 h-full px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+              className={`relative z-10 h-full px-3 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
                 subtab === 'studio' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
               }`}
             >

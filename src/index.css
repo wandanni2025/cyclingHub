@@ -18,15 +18,25 @@
   --font-display: 'Space Grotesk', 'Inter', 'MiSans', 'PingFang SC', -apple-system, sans-serif;
 }
 
+html {
+  /* Keep focused inputs clear of fixed mobile bottom navigation bar (WCAG 2.4.11) */
+  scroll-padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+}
+
 body {
   font-family: var(--font-sans);
   background-color: var(--bg-canvas);
   color: var(--ink);
   accent-color: var(--accent);
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
 }
 
 /* Tactile default focus ring inside @layer base so component focus:ring / focus:border / .field overrides cleanly without double-ring overlap */

@@ -69,13 +69,13 @@ const IMPROVEMENT_WEEK_OPTIONS = [4, 6, 8, 12] as const;
 const FREE_VISIBLE_DIM_KEYS = new Set<HexagonDimensionKey>(['threshold', 'durability']);
 
 const WEEKDAY_LABELS = [
-  [1, '周一'],
-  [2, '周二'],
-  [3, '周三'],
-  [4, '周四'],
-  [5, '周五'],
-  [6, '周六'],
-  [7, '周日'],
+  [1, '周一', '一'],
+  [2, '周二', '二'],
+  [3, '周三', '三'],
+  [4, '周四', '四'],
+  [5, '周五', '五'],
+  [6, '周六', '六'],
+  [7, '周日', '日'],
 ] as const;
 
 function defaultFutureDate(daysAhead: number): string {
@@ -257,7 +257,10 @@ export function RacePlanView({
   const [chatBusy, setChatBusy] = useState(false);
   const [syncedFromChat, setSyncedFromChat] = useState(false);
   const [hasUnreadCoachAnalysis, setHasUnreadCoachAnalysis] = useState(false);
-  const [mobileStudioTab, setMobileStudioTab] = useState<'params' | 'chat'>('params');
+  const [mobileAuditOpen, setMobileAuditOpen] = useState(false);
+  const [mobileStudioTab, setMobileStudioTab] = useState<'plan' | 'chat' | 'params'>(() =>
+    activePlan ? 'plan' : 'chat'
+  );
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const analyzedGpxKeyRef = useRef<string | null>(null);
 
@@ -615,12 +618,17 @@ export function RacePlanView({
       });
       onPlanUpdated(res.plan);
       setSelectedWeek(1);
+      setMobileStudioTab('plan');
       setToast({
         type: 'ok',
-        text: `已生成 ${res.plan.totalWeeks} 周个性化方案预览 · 请在下方审阅后点击「应用到训练日历」`,
+        text: `已生成 ${res.plan.totalWeeks} 周个性化方案预览 · 请审阅后点击「应用到训练日历」`,
       });
       window.setTimeout(() => {
-        planPreviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (window.innerWidth >= 1024) {
+          planPreviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
       }, 90);
     } catch (e: any) {
       analytics.track('plan_generate', {
@@ -814,7 +822,20 @@ export function RacePlanView({
   const trendBuckets = w90?.monthlyBuckets || audit30d?.weeklyBuckets || [];
 
   return (
-    <div className="space-y-4 sm:space-y-5">
+    <div className="space-y-3.5 sm:space-y-5">
+      {/* Always-mounted file input so "+ GPX" labels work from BOTH Chat and Params tabs on iOS Safari */}
+      <input
+        id={gpxInputId}
+        type="file"
+        accept=".gpx,application/gpx+xml,text/xml,.xml"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          void handleGpxFile(f);
+          e.target.value = '';
+        }}
+        className="sr-only-live"
+      />
+
       {/* Standalone Header (omitted when embedded inside CalendarHubView to avoid duplicate <h1>) */}
       {!embedded && (
         <section className="flex items-center justify-between gap-3 flex-wrap">
@@ -831,130 +852,161 @@ export function RacePlanView({
         </section>
       )}
 
-      {/* 90-Day Comprehensive Ability, Volume & 6D Limiter Assessment Sheet */}
-      <section className="p-4 sm:px-5 sm:py-4 rounded-[20px] bg-white space-y-3 text-xs">
+      {/* 90-Day Comprehensive Ability, Volume & 6D Limiter Assessment Sheet (compact collapsible summary on mobile, always expanded on desktop) */}
+      <section className="p-3.5 sm:px-5 sm:py-4 rounded-[18px] sm:rounded-[20px] bg-white text-xs">
         {auditLoading && !audit30d ? (
           <span className="text-[11px] text-[#8C9099]">正在综合评估近 90 天训练量、功率曲线与六维短板…</span>
         ) : has90dRides && audit30d ? (
-          <>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 flex-wrap text-[11.5px] text-[#5E626B] num-tabular">
-                <span className="px-2 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] font-semibold">
+          <div className="space-y-3">
+            {/* Mobile Compact 1-Row Disclosure Header (< lg) */}
+            <button
+              type="button"
+              aria-expanded={mobileAuditOpen}
+              onClick={() => setMobileAuditOpen((v) => !v)}
+              className="lg:hidden w-full flex items-center justify-between gap-2 text-left min-h-[32px] touch-manipulation"
+            >
+              <div className="flex items-center gap-2 min-w-0 flex-wrap text-[12px] text-[#52525B] num-tabular">
+                <span className="px-2 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] text-[11px] font-semibold shrink-0">
                   {audit30d.statusTag}
                 </span>
-                <span>
-                  近 90 天 <strong className="text-[#18181B]">{w90 ? w90.totalRides : audit30d.totalRides}</strong> 场
-                </span>
-                <span>
+                <span className="shrink-0">
                   周均 <strong className="text-[#18181B]">{w90 ? w90.avgWeeklyHours : audit30d.avgWeeklyHours}h</strong>
                 </span>
-                <span>
-                  周均 <strong className="text-[#18181B]">{w90 ? w90.avgWeeklyTss : audit30d.avgWeeklyTss}</strong> TSS
-                </span>
-                <span>
-                  最长 <strong className="text-[#18181B]">{w90 ? w90.longestRideMin : audit30d.longestRideMin}m</strong>
-                </span>
-                {ab?.estimatedFtp && (
-                  <span>
-                    估算 eFTP <strong className="text-[#18181B]">{ab.estimatedFtp}W</strong>
+                {ab?.limiter && (
+                  <span className="truncate">
+                    短板 <strong className="text-[#D94E1F]">{ab.limiter.shortLabel}</strong>
                   </span>
                 )}
               </div>
+              <span className="text-[11px] text-[#A1A1AA] shrink-0">
+                {mobileAuditOpen ? '收起 ▴' : '90天评估 ▾'}
+              </span>
+            </button>
 
-              <div
-                className={`grid ${
-                  trendBuckets.length === 3 ? 'grid-cols-3 sm:w-52' : 'grid-cols-4 sm:w-56'
-                } gap-2.5 shrink-0`}
-              >
-                {trendBuckets.map((bk, bi) => {
-                  const maxH = Math.max(1, ...trendBuckets.map((b) => b.hours));
-                  const pct = Math.round((bk.hours / maxH) * 100);
-                  const isLatest = bi === trendBuckets.length - 1;
-                  return (
-                    <div key={bk.label} className="space-y-1">
-                      <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] num-tabular">
-                        <span>{bk.label}</span>
-                        <span className="text-[#18181B] font-medium">{bk.hours}h</span>
-                      </div>
-                      <div className="h-1 rounded-full bg-[#EFEFED] overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${isLatest ? 'bg-[#D94E1F]' : 'bg-[#646B78]'}`}
-                          style={{ width: `${Math.max(bk.hours > 0 ? 10 : 0, pct)}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {ab && (
-              <div className="pt-2.5 border-t border-[#F2F2EE] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11.5px]">
-                <div className="flex items-center gap-2 flex-wrap text-[#52525B]">
+            <div className={`${mobileAuditOpen ? 'block pt-2.5 border-t border-[#F2F2EE]' : 'hidden'} lg:block lg:pt-0 lg:border-t-0 space-y-3`}>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 flex-wrap text-[11.5px] text-[#5E626B] num-tabular">
+                  <span className="hidden lg:inline-block px-2 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] font-semibold">
+                    {audit30d.statusTag}
+                  </span>
                   <span>
-                    画像 <strong className="text-[#18181B] font-semibold">{ab.riderType}</strong>
+                    近 90 天 <strong className="text-[#18181B]">{w90 ? w90.totalRides : audit30d.totalRides}</strong> 场
                   </span>
-                  <span className="text-[#D4D4D8]">·</span>
                   <span>
-                    优势{' '}
-                    <strong className="text-[#18181B] font-medium">
-                      {ab.strength.shortLabel}
-                      {isPro || FREE_VISIBLE_DIM_KEYS.has(ab.strength.key)
-                        ? ` (Top ${Math.max(1, Math.round(100 - ab.strength.percentile))}%)`
-                        : ''}
-                    </strong>
+                    周均 <strong className="text-[#18181B]">{w90 ? w90.avgWeeklyHours : audit30d.avgWeeklyHours}h</strong>
                   </span>
-                  <span className="text-[#D4D4D8]">·</span>
                   <span>
-                    第一短板{' '}
-                    <strong className="text-[#D94E1F] font-semibold">{ab.limiter.label}</strong>
+                    周均 <strong className="text-[#18181B]">{w90 ? w90.avgWeeklyTss : audit30d.avgWeeklyTss}</strong> TSS
                   </span>
-                  <span className="text-[#A1A1AA]">
-                    （次短板：{ab.secondaryLimiter.shortLabel}）
+                  <span>
+                    最长 <strong className="text-[#18181B]">{w90 ? w90.longestRideMin : audit30d.longestRideMin}m</strong>
                   </span>
+                  {ab?.estimatedFtp && (
+                    <span>
+                      估算 eFTP <strong className="text-[#18181B]">{ab.estimatedFtp}W</strong>
+                    </span>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleQuickTailorLimiter}
-                  className="text-left sm:text-right font-semibold text-[#D94E1F] hover:underline shrink-0"
+                <div
+                  className={`grid ${
+                    trendBuckets.length === 3 ? 'grid-cols-3 sm:w-52' : 'grid-cols-4 sm:w-56'
+                  } gap-2.5 shrink-0`}
                 >
-                  按短板定制提升计划 →
-                </button>
+                  {trendBuckets.map((bk, bi) => {
+                    const maxH = Math.max(1, ...trendBuckets.map((b) => b.hours));
+                    const pct = Math.round((bk.hours / maxH) * 100);
+                    const isLatest = bi === trendBuckets.length - 1;
+                    return (
+                      <div key={bk.label} className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] num-tabular">
+                          <span>{bk.label}</span>
+                          <span className="text-[#18181B] font-medium">{bk.hours}h</span>
+                        </div>
+                        <div className="h-1 rounded-full bg-[#EFEFED] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${isLatest ? 'bg-[#D94E1F]' : 'bg-[#646B78]'}`}
+                            style={{ width: `${Math.max(bk.hours > 0 ? 10 : 0, pct)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            )}
-          </>
+
+              {ab && (
+                <div className="pt-2.5 border-t border-[#F2F2EE] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11.5px]">
+                  <div className="flex items-center gap-2 flex-wrap text-[#52525B]">
+                    <span>
+                      画像 <strong className="text-[#18181B] font-semibold">{ab.riderType}</strong>
+                    </span>
+                    <span className="text-[#D4D4D8]">·</span>
+                    <span>
+                      优势{' '}
+                      <strong className="text-[#18181B] font-medium">
+                        {ab.strength.shortLabel}
+                        {isPro || FREE_VISIBLE_DIM_KEYS.has(ab.strength.key)
+                          ? ` (Top ${Math.max(1, Math.round(100 - ab.strength.percentile))}%)`
+                          : ''}
+                      </strong>
+                    </span>
+                    <span className="text-[#D4D4D8]">·</span>
+                    <span>
+                      第一短板{' '}
+                      <strong className="text-[#D94E1F] font-semibold">{ab.limiter.label}</strong>
+                    </span>
+                    <span className="text-[#A1A1AA]">
+                      （次短板：{ab.secondaryLimiter.shortLabel}）
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleQuickTailorLimiter}
+                    className="inline-flex items-center min-h-[36px] sm:min-h-0 text-left sm:text-right font-semibold text-[#D94E1F] hover:underline shrink-0 touch-manipulation"
+                  >
+                    按短板定制提升计划 →
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         ) : (
           <div className="flex items-center justify-between gap-2 w-full text-[11px] text-[#8C9099]">
-            <span>近 90 天暂无同步骑行，当前按 FTP {profile.ftp}W 基准编排（连接平台后可自动诊断六维短板）</span>
-            <button type="button" onClick={onGoConnect} className="text-[#D94E1F] font-medium shrink-0">
-              去同步骑行 →
+            <span>近 90 天暂无同步骑行，当前按 FTP {profile.ftp}W 基准编排</span>
+            <button type="button" onClick={onGoConnect} className="text-[#D94E1F] font-medium shrink-0 py-1">
+              去同步 →
             </button>
           </div>
         )}
       </section>
 
-      {/* Mobile Segmented Switcher: Params Direct Generate vs AI Chat Intake */}
-      <div className="segmented-track grid grid-cols-2 p-1 rounded-xl gap-1 lg:hidden">
-        <button
-          type="button"
-          onClick={() => setMobileStudioTab('params')}
-          className={`py-2 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5 ${
-            mobileStudioTab === 'params'
-              ? 'segmented-btn-active'
-              : 'text-[#5E626B] hover:text-[#111214]'
-          }`}
-        >
-          <span>目标与路书参数</span>
-          {syncedFromChat && <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />}
-        </button>
+      {/* Mobile Workspace Switcher: 2 tabs before plan generation, 3 tabs once a plan exists so mobile riders jump directly to their schedule without scrolling 800px of forms */}
+      <div
+        className={`segmented-track grid ${activePlan ? 'grid-cols-3' : 'grid-cols-2'} p-1 rounded-xl gap-1 lg:hidden`}
+      >
+        {activePlan && (
+          <button
+            type="button"
+            onClick={() => setMobileStudioTab('plan')}
+            className={`min-h-[40px] px-2 rounded-[9px] text-xs font-medium transition-all flex items-center justify-center gap-1 touch-manipulation ${
+              mobileStudioTab === 'plan'
+                ? 'segmented-btn-active'
+                : 'text-[#5E626B] hover:text-[#111214]'
+            }`}
+          >
+            <span>计划课表</span>
+            {!isPlanApplied && <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
             setMobileStudioTab('chat');
             setHasUnreadCoachAnalysis(false);
           }}
-          className={`py-2 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5 ${
+          className={`min-h-[40px] px-2 rounded-[9px] text-xs font-medium transition-all flex items-center justify-center gap-1 touch-manipulation ${
             mobileStudioTab === 'chat'
               ? 'segmented-btn-active'
               : 'text-[#5E626B] hover:text-[#111214]'
@@ -965,47 +1017,108 @@ export function RacePlanView({
             <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => setMobileStudioTab('params')}
+          className={`min-h-[40px] px-2 rounded-[9px] text-xs font-medium transition-all flex items-center justify-center gap-1 touch-manipulation ${
+            mobileStudioTab === 'params'
+              ? 'segmented-btn-active'
+              : 'text-[#5E626B] hover:text-[#111214]'
+          }`}
+        >
+          <span>目标与路书</span>
+          {syncedFromChat && mobileStudioTab !== 'params' && (
+            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
+          )}
+        </button>
       </div>
 
+      {toast && (
+        <div
+          className={`px-3.5 py-2.5 rounded-2xl text-xs flex items-center justify-between gap-2.5 ${
+            toast.type === 'ok'
+              ? 'bg-white text-[#18181B]'
+              : 'bg-[#FEF2F0] text-[#B42318]'
+          }`}
+        >
+          <span className="leading-relaxed">{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="关闭提示"
+            className="text-[#A1A1AA] hover:text-[#18181B] shrink-0 p-1"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* 2-Column Conversational AI Coach Studio — borderless gallery sheets */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
         {/* Left: AI Coach Conversational Window */}
         <div
-          className={`lg:col-span-7 bg-white rounded-[20px] p-6 sm:p-7 flex-col justify-between gap-4 ${
+          className={`lg:col-span-7 bg-white rounded-[20px] p-4 sm:p-7 flex-col justify-between gap-3.5 sm:gap-4 ${
             mobileStudioTab === 'chat' ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F2F2EE]">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-[#18181B]">AI 教练一对一评估</h2>
-              <span className="text-[11px] text-[#A1A1AA]">基于近 90 天负荷与短板</span>
+          <div className="flex items-center justify-between gap-2 pb-2.5 sm:pb-3 border-b border-[#F2F2EE]">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-sm font-semibold text-[#18181B] shrink-0">AI 教练一对一评估</h2>
+              <span className="hidden sm:inline text-[11px] text-[#A1A1AA] truncate">
+                基于近 90 天负荷与短板
+              </span>
             </div>
-            {chatMessages.length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setChatMessages([buildWelcomeMsg(audit30d)]);
-                  setSyncedFromChat(false);
-                }}
-                className="text-xs text-[#A1A1AA] hover:text-[#18181B] shrink-0"
+            <div className="flex items-center gap-2 shrink-0">
+              <label
+                htmlFor={gpxInputId}
+                className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-[#F7F7F5] hover:bg-[#EFEFED] text-[11px] font-medium text-[#18181B] cursor-pointer touch-manipulation"
               >
-                重置对话
-              </button>
-            )}
+                {gpxProfile ? `GPX · 更换` : '+ 传 GPX'}
+              </label>
+              {chatMessages.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    analyzedGpxKeyRef.current = null;
+                    setChatMessages([buildWelcomeMsg(audit30d)]);
+                    setSyncedFromChat(false);
+                  }}
+                  className="min-h-[32px] px-1.5 text-xs text-[#A1A1AA] hover:text-[#18181B] shrink-0 touch-manipulation"
+                >
+                  重置
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Scrollable Messages */}
+          {gpxProfile && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFF4F0]/70 text-[11.5px] lg:hidden">
+              <span className="text-[#18181B] truncate">
+                <strong className="text-[#D94E1F] mr-1">路书</strong>
+                {gpxProfile.routeName} · {gpxProfile.distanceKm}km / ↗{gpxProfile.elevationGainM}m
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileStudioTab('params')}
+                className="text-[#D94E1F] font-medium shrink-0"
+              >
+                看地形 →
+              </button>
+            </div>
+          )}
+
+          {/* Scrollable Messages (generous 54dvh height on phones + overscroll-contain so scrolling feels native) */}
           <div
             ref={chatScrollRef}
-            className="flex-1 min-h-[210px] max-h-[380px] overflow-y-auto space-y-3 pr-1"
+            className="flex-1 min-h-[250px] max-h-[54dvh] sm:max-h-[400px] overflow-y-auto overscroll-contain space-y-3 pr-0.5 sm:pr-1"
           >
             {chatMessages.map((m, idx) => {
               const isUser = m.role === 'user';
               const isLatestAssistant = !isUser && idx === chatMessages.length - 1;
               return (
-                <div key={idx} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} gap-1.5`}>
+                <div key={idx} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} gap-2`}>
                   <div
-                    className={`max-w-[90%] rounded-2xl px-4 py-3 text-[13px] leading-relaxed whitespace-pre-line ${
+                    className={`max-w-[94%] sm:max-w-[90%] rounded-2xl px-3.5 sm:px-4 py-2.5 sm:py-3 text-[13.5px] sm:text-[13px] leading-relaxed whitespace-pre-line ${
                       isUser
                         ? 'bg-[#EAEAE4] text-[#18181B] rounded-br-sm'
                         : 'bg-[#F7F7F5] text-[#3F3F46] rounded-bl-sm'
@@ -1021,13 +1134,13 @@ export function RacePlanView({
                   )}
 
                   {isLatestAssistant && m.suggestedReplies && m.suggestedReplies.length > 0 && !chatBusy && (
-                    <div className="flex flex-wrap gap-1.5 pl-1 pt-0.5 max-w-[95%]">
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap gap-1.5 pl-0.5 pt-0.5 w-full sm:w-auto max-w-[96%]">
                       {m.suggestedReplies.map((opt) => (
                         <button
                           key={opt}
                           type="button"
                           onClick={() => void handleSendChat(opt)}
-                          className="chip-selectable px-3 py-1.5 rounded-lg text-xs text-left leading-snug hover:text-[#18181B]"
+                          className="chip-selectable min-h-[40px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg text-[13px] sm:text-xs text-left leading-snug hover:text-[#18181B] touch-manipulation"
                         >
                           {opt}
                         </button>
@@ -1036,12 +1149,12 @@ export function RacePlanView({
                   )}
 
                   {isLatestAssistant && m.readyToGenerate && (
-                    <div className="pl-1 pt-0.5">
+                    <div className="pl-0.5 pt-0.5 w-full sm:w-auto">
                       <button
                         type="button"
                         disabled={generating}
                         onClick={handleGenerate}
-                        className="btn-primary px-4 py-1.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
+                        className="btn-primary w-full sm:w-auto min-h-[44px] sm:min-h-0 px-4 py-2 sm:py-1.5 rounded-[10px] sm:rounded-[9px] text-xs font-medium disabled:opacity-50 touch-manipulation"
                       >
                         {generating ? '正在编排逐日课表…' : '确认课程概括，生成逐日课表 →'}
                       </button>
@@ -1053,7 +1166,7 @@ export function RacePlanView({
 
             {chatBusy && (
               <div className="flex items-start">
-                <div className="px-4 py-2.5 rounded-2xl rounded-bl-sm bg-[#F7F7F5] text-xs text-[#A1A1AA] flex items-center gap-2">
+                <div className="px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-[#F7F7F5] text-xs text-[#A1A1AA] flex items-center gap-2">
                   <span className="inline-block w-3.5 h-3.5 border-2 border-[#E5E5E0] border-t-[#18181B] rounded-full animate-spin" />
                   <span>正在综合 90 天数据与地形评估…</span>
                 </div>
@@ -1063,14 +1176,14 @@ export function RacePlanView({
 
           {/* Concise Topic Chips */}
           {chatMessages.length === 1 && (
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
               {chatStarters.map((s) => (
                 <button
                   key={s.label}
                   type="button"
                   disabled={chatBusy}
                   onClick={() => handleSendChat(s.prompt)}
-                  className="chip-selectable px-3 py-1.5 rounded-lg text-xs shrink-0"
+                  className="chip-selectable min-h-[36px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs shrink-0 touch-manipulation"
                 >
                   {s.label}
                 </button>
@@ -1078,7 +1191,7 @@ export function RacePlanView({
             </div>
           )}
 
-          {/* Chat Input Bar */}
+          {/* Chat Input Bar (16px font on mobile prevents iOS Safari zoom; 44px touch height) */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1090,13 +1203,13 @@ export function RacePlanView({
               type="text"
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
-              placeholder="告诉教练想补强的短板、赛事目标、每周可练时间或身体限制…"
-              className="field flex-1 min-w-0 h-9 px-3.5 rounded-[10px] text-xs"
+              placeholder="说目标、路书策略或每周时间…"
+              className="field flex-1 min-w-0 h-11 sm:h-9 px-3.5 rounded-[11px] sm:rounded-[10px] text-[16px] sm:text-xs"
             />
             <button
               type="submit"
               disabled={chatBusy || !chatInput.trim()}
-              className="btn-surface h-9 px-4 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-40"
+              className="btn-primary sm:bg-[#F2F2EE] sm:hover:bg-[#E7E7E1] sm:text-[#18181B] h-11 sm:h-9 px-4 rounded-[11px] sm:rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-40 touch-manipulation"
             >
               发送
             </button>
@@ -1105,12 +1218,12 @@ export function RacePlanView({
 
         {/* Right: Dual-Mode Plan Parameter & Real-Time GPX Terrain Analyzer Sheet */}
         <div
-          className={`lg:col-span-5 bg-white rounded-[20px] p-6 sm:p-7 flex-col justify-between gap-5 ${
+          className={`lg:col-span-5 bg-white rounded-[20px] p-4 sm:p-7 flex-col justify-between gap-4 sm:gap-5 ${
             mobileStudioTab === 'params' ? 'flex' : 'hidden lg:flex'
           }`}
         >
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F2F2EE]">
+            <div className="flex items-center justify-between gap-2 pb-2.5 sm:pb-3 border-b border-[#F2F2EE]">
               <h2 className="text-sm font-semibold text-[#18181B]">个性化训练目标</h2>
               {syncedFromChat && (
                 <span className="text-[11px] text-[#D94E1F] font-medium">已随对话更新</span>
@@ -1122,7 +1235,7 @@ export function RacePlanView({
               <button
                 type="button"
                 onClick={() => setGoalMode('race')}
-                className={`py-1.5 rounded-[8px] transition-all ${
+                className={`min-h-[38px] sm:min-h-0 py-1.5 rounded-[8px] transition-all touch-manipulation ${
                   goalMode === 'race' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
@@ -1134,7 +1247,7 @@ export function RacePlanView({
                   const lim = audit30d?.abilityProfile?.limiter.key || targetLimiter;
                   selectImprovementLimiter(lim, durationWeeks);
                 }}
-                className={`py-1.5 rounded-[8px] transition-all ${
+                className={`min-h-[38px] sm:min-h-0 py-1.5 rounded-[8px] transition-all touch-manipulation ${
                   goalMode === 'improvement' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
@@ -1161,18 +1274,6 @@ export function RacePlanView({
                     gpxDragActive ? 'bg-[#FFF4F0]' : 'bg-[#F7F7F5]'
                   }`}
                 >
-                  <input
-                    id={gpxInputId}
-                    type="file"
-                    accept=".gpx,application/gpx+xml,text/xml,.xml"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      void handleGpxFile(f);
-                      e.target.value = '';
-                    }}
-                    className="sr-only-live"
-                  />
-
                   {!gpxProfile ? (
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0 space-y-0.5">
@@ -1180,12 +1281,12 @@ export function RacePlanView({
                           上传比赛 / 路线 .GPX 路书
                         </div>
                         <p className="text-[11px] text-[#71717A] leading-snug">
-                          实时识别海拔剖面、关键爬坡坡度与你的预计完赛耗时，精准匹配专项课表
+                          实时识别海拔剖面、爬坡坡度与预计完赛耗时，自动匹配专项课表
                         </p>
                       </div>
                       <label
                         htmlFor={gpxInputId}
-                        className="btn-surface h-8.5 px-3 rounded-[9px] text-xs font-medium inline-flex items-center shrink-0 cursor-pointer bg-white hover:bg-[#EFEFED]"
+                        className="btn-surface min-h-[40px] sm:min-h-0 sm:h-8.5 px-3.5 sm:px-3 rounded-[10px] sm:rounded-[9px] text-xs font-medium inline-flex items-center shrink-0 cursor-pointer bg-white hover:bg-[#EFEFED] touch-manipulation"
                       >
                         选择 GPX
                       </label>
@@ -1196,28 +1297,28 @@ export function RacePlanView({
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="px-1.5 py-0.5 rounded bg-[#D94E1F] text-white text-[10px] font-semibold">
-                              GPX 地形已解析
+                              GPX 已解析
                             </span>
                             <strong className="text-[#18181B] font-semibold truncate">
                               {gpxProfile.routeName}
                             </strong>
                           </div>
                           <div className="text-[11px] text-[#52525B] num-tabular mt-1">
-                            {gpxProfile.distanceKm} km · ↗{gpxProfile.elevationGainM} m · 预计完赛{' '}
+                            {gpxProfile.distanceKm} km · ↗{gpxProfile.elevationGainM} m · 预计{' '}
                             <strong className="text-[#18181B]">{formatHm(gpxProfile.estimatedFinishMin)}</strong> · ~{gpxProfile.estimatedWorkKj} kJ
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                        <div className="flex items-center gap-2.5 shrink-0 text-xs sm:text-[11px]">
                           <label
                             htmlFor={gpxInputId}
-                            className="text-[#71717A] hover:text-[#18181B] cursor-pointer"
+                            className="text-[#71717A] hover:text-[#18181B] cursor-pointer py-1"
                           >
                             更换
                           </label>
                           <button
                             type="button"
                             onClick={clearGpxProfile}
-                            className="text-[#A1A1AA] hover:text-[#B42318]"
+                            className="text-[#A1A1AA] hover:text-[#B42318] py-1"
                           >
                             移除
                           </button>
@@ -1232,13 +1333,13 @@ export function RacePlanView({
 
                       {gpxProfile.climbs.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[10.5px] text-[#71717A] flex items-center justify-between">
-                            <span>识别 {gpxProfile.climbs.length} 段核心爬坡（按当前 {profile.ftp}W/{profile.weightKg}kg 测算）</span>
+                          <div className="text-[10.5px] text-[#71717A] flex items-center justify-between gap-2 flex-wrap">
+                            <span>识别 {gpxProfile.climbs.length} 段核心爬坡（{profile.ftp}W/{profile.weightKg}kg）</span>
                             {gpxProfile.lowCadenceTorqueNeeded && (
-                              <span className="text-[#D94E1F] font-medium">最大 {gpxProfile.maxGradePct}% 需低踏频扭矩</span>
+                              <span className="text-[#D94E1F] font-medium">最大 {gpxProfile.maxGradePct}% 需低踏频</span>
                             )}
                           </div>
-                          <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                          <div className="space-y-1 max-h-28 overflow-y-auto overscroll-contain pr-0.5">
                             {gpxProfile.climbs.slice(0, 4).map((c) => (
                               <div
                                 key={c.index}
@@ -1257,7 +1358,7 @@ export function RacePlanView({
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-2 pt-1 text-xs sm:text-[11px]">
                         <span className="text-[#71717A] truncate">{gpxProfile.terrainArchetype}</span>
                         <button
                           type="button"
@@ -1275,12 +1376,12 @@ export function RacePlanView({
                               { resetHistory: true }
                             );
                           }}
-                          className="text-[#D94E1F] font-semibold hover:underline shrink-0"
+                          className="min-h-[34px] sm:min-h-0 inline-flex items-center text-[#D94E1F] font-semibold hover:underline shrink-0 touch-manipulation"
                         >
                           {analyzedGpxKeyRef.current === `${gpxProfile.routeName}_${gpxProfile.distanceKm}_${gpxProfile.elevationGainM}` &&
                           chatMessages.length > 1
-                            ? '查看 AI 路书解读与策略 →'
-                            : '让 AI 教练解读路书 →'}
+                            ? '查看 AI 路书解读 →'
+                            : 'AI 解读路书 →'}
                         </button>
                       </div>
                     </div>
@@ -1292,13 +1393,13 @@ export function RacePlanView({
                 </div>
 
                 {/* Preset Race Archetypes */}
-                <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 sm:flex-wrap">
                   {RACE_PRESETS.map((p) => (
                     <button
                       key={p.type}
                       type="button"
                       onClick={() => applyPreset(p)}
-                      className={`px-2.5 py-1 rounded-lg text-xs ${
+                      className={`min-h-[36px] sm:min-h-0 px-2.5 py-1.5 sm:py-1 rounded-lg text-xs touch-manipulation ${
                         raceType === p.type ? 'chip-selected' : 'chip-selectable'
                       }`}
                     >
@@ -1314,7 +1415,7 @@ export function RacePlanView({
                       type="text"
                       value={raceName}
                       onChange={(e) => setRaceName(e.target.value)}
-                      className="field w-full h-9 px-3 rounded-[10px]"
+                      className="field w-full h-11 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs"
                     />
                   </div>
                   <div>
@@ -1323,37 +1424,40 @@ export function RacePlanView({
                       type="date"
                       value={raceDate}
                       onChange={(e) => setRaceDate(e.target.value)}
-                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                      className="field w-full h-11 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs num-tabular"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] text-[#A1A1AA] mb-1">每周训练时长 (h)</label>
                     <input
                       type="number"
+                      inputMode="decimal"
                       min={3}
                       max={25}
                       step={0.5}
                       value={weeklyHours}
                       onChange={(e) => setWeeklyHours(Number(e.target.value))}
-                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                      className="field w-full h-11 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs num-tabular"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] text-[#A1A1AA] mb-1">距离 (km)</label>
                     <input
                       type="number"
+                      inputMode="numeric"
                       value={distanceKm}
                       onChange={(e) => setDistanceKm(Number(e.target.value))}
-                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                      className="field w-full h-11 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs num-tabular"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] text-[#A1A1AA] mb-1">累计爬升 (m)</label>
                     <input
                       type="number"
+                      inputMode="numeric"
                       value={elevationM}
                       onChange={(e) => setElevationM(Number(e.target.value))}
-                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                      className="field w-full h-11 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs num-tabular"
                     />
                   </div>
                 </div>
@@ -1378,7 +1482,7 @@ export function RacePlanView({
                           key={opt.key}
                           type="button"
                           onClick={() => selectImprovementLimiter(opt.key, durationWeeks)}
-                          className={`px-3 py-2 rounded-[10px] text-xs flex items-center justify-between gap-1 ${
+                          className={`min-h-[40px] sm:min-h-0 px-3 py-2 rounded-[10px] text-xs flex items-center justify-between gap-1 touch-manipulation ${
                             selected ? 'chip-selected' : 'chip-selectable'
                           }`}
                         >
@@ -1403,7 +1507,7 @@ export function RacePlanView({
                           key={wk}
                           type="button"
                           onClick={() => selectImprovementLimiter(targetLimiter, wk)}
-                          className={`h-9 rounded-[9px] text-xs num-tabular ${
+                          className={`h-11 sm:h-9 rounded-[9px] text-xs num-tabular touch-manipulation ${
                             durationWeeks === wk ? 'chip-selected' : 'chip-selectable'
                           }`}
                         >
@@ -1416,12 +1520,13 @@ export function RacePlanView({
                     <label className="block text-[11px] text-[#A1A1AA] mb-1">每周训练时长 (h)</label>
                     <input
                       type="number"
+                      inputMode="decimal"
                       min={3}
                       max={25}
                       step={0.5}
                       value={weeklyHours}
                       onChange={(e) => setWeeklyHours(Number(e.target.value))}
-                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                      className="field w-full h-11 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs num-tabular"
                     />
                   </div>
                   <div className="col-span-2">
@@ -1430,7 +1535,7 @@ export function RacePlanView({
                       type="text"
                       value={raceName}
                       onChange={(e) => setRaceName(e.target.value)}
-                      className="field w-full h-9 px-3 rounded-[10px]"
+                      className="field w-full h-11 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs"
                     />
                   </div>
                 </div>
@@ -1438,46 +1543,53 @@ export function RacePlanView({
             )}
 
             <div className="space-y-3 text-xs pt-3 border-t border-[#F2F2EE]">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[11px] text-[#A1A1AA] w-11 shrink-0">骑行日</span>
-                {WEEKDAY_LABELS.map(([num, label]) => (
-                  <button
-                    key={num}
-                    type="button"
-                    onClick={() => toggleDay(availableDays, setAvailableDays, num)}
-                    className={`px-2 py-1 rounded-md text-[11px] ${
-                      availableDays.includes(num) ? 'chip-selected' : 'chip-selectable'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              {/* Single-row 7-col thumb-friendly weekday grid on mobile */}
+              <div className="space-y-1.5 sm:space-y-0 sm:flex sm:items-center sm:gap-1.5">
+                <span className="block text-[11px] text-[#A1A1AA] sm:w-11 shrink-0">骑行日</span>
+                <div className="grid grid-cols-7 sm:flex sm:items-center gap-1 sm:gap-1.5 sm:flex-wrap flex-1">
+                  {WEEKDAY_LABELS.map(([num, label, shortLabel]) => (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => toggleDay(availableDays, setAvailableDays, num)}
+                      className={`h-9 sm:h-auto sm:px-2 sm:py-1 rounded-lg sm:rounded-md text-xs sm:text-[11px] font-medium sm:font-normal touch-manipulation ${
+                        availableDays.includes(num) ? 'chip-selected' : 'chip-selectable'
+                      }`}
+                    >
+                      <span className="sm:hidden">{shortLabel}</span>
+                      <span className="hidden sm:inline">{label}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[11px] text-[#A1A1AA] w-11 shrink-0">力量日</span>
-                {WEEKDAY_LABELS.map(([num, label]) => (
-                  <button
-                    key={num}
-                    type="button"
-                    onClick={() => toggleDay(strengthDays, setStrengthDays, num)}
-                    className={`px-2 py-1 rounded-md text-[11px] ${
-                      strengthDays.includes(num) ? 'chip-selected' : 'chip-selectable'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="space-y-1.5 sm:space-y-0 sm:flex sm:items-center sm:gap-1.5">
+                <span className="block text-[11px] text-[#A1A1AA] sm:w-11 shrink-0">力量日</span>
+                <div className="grid grid-cols-7 sm:flex sm:items-center gap-1 sm:gap-1.5 sm:flex-wrap flex-1">
+                  {WEEKDAY_LABELS.map(([num, label, shortLabel]) => (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => toggleDay(strengthDays, setStrengthDays, num)}
+                      className={`h-9 sm:h-auto sm:px-2 sm:py-1 rounded-lg sm:rounded-md text-xs sm:text-[11px] font-medium sm:font-normal touch-manipulation ${
+                        strengthDays.includes(num) ? 'chip-selected' : 'chip-selectable'
+                      }`}
+                    >
+                      <span className="sm:hidden">{shortLabel}</span>
+                      <span className="hidden sm:inline">{label}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 text-[11px] text-[#71717A] cursor-pointer">
+              <label className="flex items-center gap-2.5 min-h-[40px] sm:min-h-0 text-xs sm:text-[11px] text-[#71717A] cursor-pointer touch-manipulation">
                 <input
                   type="checkbox"
                   checked={weekendHardRide}
                   onChange={(e) => setWeekendHardRide(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
+                  className="w-4 h-4 sm:w-3.5 sm:h-3.5 rounded accent-[#D94E1F] shrink-0"
                 />
-                周末高强度团练自动替换周中质量课（不叠加）
+                <span>周末高强度团练自动替换周中质量课（不叠加）</span>
               </label>
 
               <div>
@@ -1486,19 +1598,19 @@ export function RacePlanView({
                   rows={2}
                   value={coachNotes}
                   onChange={(e) => setCoachNotes(e.target.value)}
-                  placeholder="左侧与 AI 教练沟通后会自动整理到这里，也可手动补充…"
-                  className="field w-full px-3 py-2 rounded-[10px] text-xs resize-none"
+                  placeholder="与 AI 教练沟通后会自动整理到这里，也可手动补充…"
+                  className="field w-full px-3 py-2.5 sm:py-2 rounded-[10px] text-[16px] sm:text-xs resize-none"
                 />
               </div>
             </div>
           </div>
 
-          <div className="space-y-2.5 pt-3 border-t border-[#F2F2EE]">
+          <div className="pt-3 border-t border-[#F2F2EE]">
             <button
               type="button"
               disabled={generating}
               onClick={handleGenerate}
-              className="btn-primary w-full h-10 rounded-[10px] font-medium text-xs disabled:opacity-50"
+              className="btn-primary w-full h-11 sm:h-10 rounded-[11px] sm:rounded-[10px] font-medium text-xs disabled:opacity-50 touch-manipulation"
             >
               {generating
                 ? 'AI 教练正在编排周期计划…'
@@ -1508,26 +1620,18 @@ export function RacePlanView({
                     ? '基于 GPX 地形与 90 天能力生成计划'
                     : '生成个性化备赛计划'}
             </button>
-
-            {toast && (
-              <div
-                className={`px-3.5 py-2.5 rounded-xl text-xs ${
-                  toast.type === 'ok'
-                    ? 'bg-[#F7F7F5] text-[#18181B]'
-                    : 'bg-[#FEF2F0] text-[#B42318]'
-                }`}
-              >
-                {toast.text}
-              </div>
-            )}
           </div>
         </div>
       </section>
 
-      {/* GPX Terrain-Matched Specialty Recommended Courses */}
+      {/* GPX Terrain-Matched Specialty Recommended Courses (horizontal snap carousel on mobile, 2-col grid on desktop) */}
       {goalMode === 'race' && gpxProfile && (
-        <section className="bg-white rounded-[20px] p-6 sm:p-7 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#F2F2EE]">
+        <section
+          className={`bg-white rounded-[20px] p-4 sm:p-7 space-y-4 ${
+            mobileStudioTab === 'chat' ? 'hidden lg:block' : 'block'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-[#F2F2EE]">
             <div className="space-y-0.5">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-sm font-semibold text-[#18181B]">GPX 赛道专项推荐课程</h2>
@@ -1536,16 +1640,16 @@ export function RacePlanView({
                 </span>
               </div>
               <p className="text-xs text-[#71717A]">
-                按路书爬坡时长、最大坡度与你的 90 天短板自动匹配，可直接导出 / 排课，生成计划时也会自动融入对应周期
+                按路书坡段与 90 天短板自动匹配，左右滑动查看，生成计划时也会融入对应周期
               </p>
             </div>
             <button
               type="button"
               disabled={generating}
               onClick={handleGenerate}
-              className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 self-start sm:self-center disabled:opacity-50"
+              className="btn-surface min-h-[38px] sm:min-h-0 sm:h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 self-start sm:self-center disabled:opacity-50 touch-manipulation"
             >
-              {generating ? '编排中…' : '将这些专项排进周期计划 →'}
+              {generating ? '编排中…' : '排进周期计划 →'}
             </button>
           </div>
 
@@ -1555,11 +1659,11 @@ export function RacePlanView({
               <div className="skeleton-block h-40 rounded-2xl" />
             </div>
           ) : gpxRecs.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="flex md:grid md:grid-cols-2 gap-3.5 md:gap-4 overflow-x-auto md:overflow-visible snap-x snap-mandatory no-scrollbar -mx-1 px-1 pb-1">
               {gpxRecs.map((rec) => (
                 <div
                   key={rec.id}
-                  className="rounded-2xl bg-[#F7F7F5] p-4 flex flex-col justify-between space-y-3"
+                  className="w-[84vw] max-w-[328px] md:w-auto md:max-w-none shrink-0 snap-start rounded-2xl bg-[#F7F7F5] p-4 flex flex-col justify-between space-y-3"
                 >
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -1609,22 +1713,22 @@ export function RacePlanView({
                           `关于推荐的 GPX 专项课「${rec.workout.name}」（${rec.badge}），结合我近 90 天状态应该怎么执行、强度或踏频要注意什么？`
                         );
                       }}
-                      className="text-[#71717A] hover:text-[#D94E1F] transition-colors"
+                      className="min-h-[36px] sm:min-h-0 inline-flex items-center text-[#71717A] hover:text-[#D94E1F] transition-colors touch-manipulation"
                     >
                       问 AI 怎么练
                     </button>
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2.5">
                       <button
                         type="button"
                         onClick={() => onEditWorkoutInCustomForm(rec.workout)}
-                        className="text-[#71717A] hover:text-[#18181B]"
+                        className="min-h-[36px] sm:min-h-0 inline-flex items-center px-1.5 text-[#71717A] hover:text-[#18181B] touch-manipulation"
                       >
                         微调
                       </button>
                       <button
                         type="button"
                         onClick={() => onSelectWorkout?.(rec.workout)}
-                        className="btn-surface bg-white hover:bg-[#EFEFED] h-7.5 px-3 rounded-[8px] font-medium"
+                        className="btn-surface bg-white hover:bg-[#EFEFED] min-h-[36px] sm:min-h-0 sm:h-7.5 px-3 rounded-[8px] font-medium touch-manipulation"
                       >
                         查看 / 导出
                       </button>
@@ -1637,11 +1741,16 @@ export function RacePlanView({
         </section>
       )}
 
-      {/* Active / Preview Plan Display */}
+      {/* Active / Preview Plan Display (dedicated top-level mobile tab when activePlan exists; always shown below studio on lg+) */}
       {activePlan && (
-        <div ref={planPreviewRef} className="space-y-6 scroll-mt-16">
+        <div
+          ref={planPreviewRef}
+          className={`space-y-4 sm:space-y-6 scroll-mt-16 ${
+            mobileStudioTab === 'plan' ? 'block' : 'hidden lg:block'
+          }`}
+        >
           {activePlan.dynamicAdjustmentAlert && (
-            <div className="px-5 py-3.5 rounded-[14px] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
+            <div className="px-4 sm:px-5 py-3.5 rounded-[16px] sm:rounded-[14px] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
               <div className="flex items-start sm:items-center gap-2.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 sm:mt-0 shrink-0" />
                 <span className="text-[#52525B] leading-relaxed">
@@ -1652,7 +1761,7 @@ export function RacePlanView({
               <button
                 type="button"
                 onClick={handleApplyReplacement}
-                className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0"
+                className="btn-surface min-h-[40px] sm:min-h-0 sm:h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 touch-manipulation"
               >
                 应用替换
               </button>
@@ -1660,43 +1769,43 @@ export function RacePlanView({
           )}
 
           {/* Clean 4-Phase Horizontal Timeline + Explicit Apply-to-Calendar Control */}
-          <div className="bg-white rounded-[20px] p-6 sm:p-7 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#F2F2EE]">
+          <div className="bg-white rounded-[20px] p-4 sm:p-7 space-y-4 sm:space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 sm:pb-4 border-b border-[#F2F2EE]">
               <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <h2 className="font-editorial text-xl font-bold text-[#18181B]">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="font-editorial text-lg sm:text-xl font-bold text-[#18181B]">
                     {activePlan.input.goalMode === 'improvement'
                       ? activePlan.input.raceName
                       : `${activePlan.input.raceName} · ${activePlan.input.distanceKm} km / ↗${activePlan.input.elevationM} m`}
                   </h2>
                   {isPlanApplied ? (
                     <span className="px-2 py-0.5 rounded-md bg-[#ECFDF3] text-[#15803D] text-[11px] font-medium">
-                      ✓ 已应用到训练日历
+                      ✓ 已应用到日历
                     </span>
                   ) : (
                     <span className="px-2 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] text-[11px] font-medium">
-                      待应用预览 · 尚未写入日历
+                      待应用预览
                     </span>
                   )}
                 </div>
                 <div className="text-xs text-[#A1A1AA] num-tabular">
-                  共 {activePlan.totalWeeks} 周（{planWorkoutDaysCount} 节结构化骑行课）·{' '}
-                  {activePlan.input.goalMode === 'improvement' ? '复测验收日' : '目标日'}{' '}
+                  共 {activePlan.totalWeeks} 周（{planWorkoutDaysCount} 节骑行课）·{' '}
+                  {activePlan.input.goalMode === 'improvement' ? '复测日' : '目标日'}{' '}
                   {activePlan.input.raceDate}
                   {activePlan.input.gpxProfile
-                    ? ` · 已结合 GPX 路书 ${activePlan.input.gpxProfile.climbs.length} 段爬坡地形`
+                    ? ` · GPX ${activePlan.input.gpxProfile.climbs.length} 段坡`
                     : ''}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+              <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
                 {isPlanApplied ? (
                   <>
                     {onGoCalendar && (
                       <button
                         type="button"
                         onClick={() => onGoCalendar()}
-                        className="btn-surface h-9 px-3.5 rounded-[10px] text-xs font-medium"
+                        className="btn-surface flex-1 sm:flex-none h-10 sm:h-9 px-3.5 rounded-[10px] text-xs font-medium touch-manipulation"
                       >
                         查看训练日历 →
                       </button>
@@ -1705,16 +1814,16 @@ export function RacePlanView({
                       type="button"
                       disabled={unapplyingPlan}
                       onClick={handleUnapplyFromCalendar}
-                      className="h-9 px-3 rounded-[10px] text-xs text-[#71717A] hover:text-[#B42318] hover:bg-[#FEF2F0] disabled:opacity-50 transition-colors"
+                      className="h-10 sm:h-9 px-3 rounded-[10px] text-xs text-[#71717A] hover:text-[#B42318] hover:bg-[#FEF2F0] disabled:opacity-50 transition-colors touch-manipulation"
                     >
-                      {unapplyingPlan ? '撤回中…' : '从日历撤回'}
+                      {unapplyingPlan ? '撤回中…' : '撤回'}
                     </button>
                   </>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setShowApplyDialog(true)}
-                    className="btn-primary h-9 px-4 rounded-[10px] text-xs font-semibold"
+                    className="btn-primary w-full sm:w-auto h-11 sm:h-9 px-4 rounded-[11px] sm:rounded-[10px] text-xs font-semibold touch-manipulation"
                   >
                     应用到训练日历
                   </button>
@@ -1722,47 +1831,77 @@ export function RacePlanView({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-1">
-              {activePlan.phases.map((p, idx) => (
-                <div key={p.phase} className="space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        idx === 0 ? 'bg-[#D94E1F]' : 'bg-[#DCDCD6]'
-                      }`}
-                    />
-                    <div className="h-[1px] flex-1 bg-[#EFEFED]" />
-                  </div>
-                  <div className="text-xs font-semibold text-[#18181B]">
-                    0{idx + 1} {p.label}{' '}
-                    <span className="text-[#A1A1AA] font-normal num-tabular">({p.weeks}周)</span>
-                  </div>
-                  <p className="text-[11px] text-[#71717A] leading-snug">{p.focus}</p>
+            {/* Mobile: collapse phases + AI brief behind native <details> so revision bar & workouts appear immediately above the fold */}
+            <details className="md:hidden group rounded-2xl bg-[#F7F7F5] px-3.5 py-2.5">
+              <summary className="list-none flex items-center justify-between gap-2 text-xs font-medium text-[#18181B] cursor-pointer min-h-[28px] touch-manipulation">
+                <span>周期阶段（{activePlan.phases.length} 期）与 AI 教练策略</span>
+                <span className="text-[11px] text-[#A1A1AA] group-open:hidden">展开 ▾</span>
+                <span className="text-[11px] text-[#A1A1AA] hidden group-open:inline">收起 ▴</span>
+              </summary>
+              <div className="pt-3 mt-2.5 border-t border-[#EAEAE4] space-y-3.5">
+                <div className="grid grid-cols-2 gap-3">
+                  {activePlan.phases.map((p, idx) => (
+                    <div key={p.phase} className="space-y-1">
+                      <div className="text-xs font-semibold text-[#18181B]">
+                        0{idx + 1} {p.label}{' '}
+                        <span className="text-[#A1A1AA] font-normal num-tabular">({p.weeks}周)</span>
+                      </div>
+                      <p className="text-[11px] text-[#71717A] leading-snug">{p.focus}</p>
+                    </div>
+                  ))}
                 </div>
-              ))}
+                {activePlan.aiCoachBrief && (
+                  <p className="text-xs text-[#52525B] leading-relaxed whitespace-pre-line pt-2.5 border-t border-[#EAEAE4]">
+                    {activePlan.aiCoachBrief}
+                  </p>
+                )}
+              </div>
+            </details>
+
+            {/* Desktop: full 4-phase horizontal timeline + brief */}
+            <div className="hidden md:block space-y-5">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-1">
+                {activePlan.phases.map((p, idx) => (
+                  <div key={p.phase} className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          idx === 0 ? 'bg-[#D94E1F]' : 'bg-[#DCDCD6]'
+                        }`}
+                      />
+                      <div className="h-[1px] flex-1 bg-[#EFEFED]" />
+                    </div>
+                    <div className="text-xs font-semibold text-[#18181B]">
+                      0{idx + 1} {p.label}{' '}
+                      <span className="text-[#A1A1AA] font-normal num-tabular">({p.weeks}周)</span>
+                    </div>
+                    <p className="text-[11px] text-[#71717A] leading-snug">{p.focus}</p>
+                  </div>
+                ))}
+              </div>
+
+              {activePlan.aiCoachBrief && (
+                <div className="pt-4 border-t border-[#F2F2EE] space-y-1.5">
+                  <h3 className="text-xs font-semibold text-[#18181B]">AI 教练综合策略</h3>
+                  <p className="text-[13px] text-[#71717A] leading-relaxed whitespace-pre-line">
+                    {activePlan.aiCoachBrief}
+                  </p>
+                </div>
+              )}
             </div>
 
-            {activePlan.aiCoachBrief && (
-              <div className="pt-4 border-t border-[#F2F2EE] space-y-1.5">
-                <h3 className="text-xs font-semibold text-[#18181B]">AI 教练综合策略</h3>
-                <p className="text-[13px] text-[#71717A] leading-relaxed whitespace-pre-line">
-                  {activePlan.aiCoachBrief}
-                </p>
-              </div>
-            )}
-
             {/* Natural-Language Plan Revision Feedback Bar */}
-            <div className="pt-4 border-t border-[#F2F2EE] space-y-3">
+            <div className="pt-3.5 sm:pt-4 border-t border-[#F2F2EE] space-y-2.5 sm:space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h3 className="text-xs font-semibold text-[#18181B]">
                   对当前课表提修改意见
                 </h3>
                 <span className="text-[11px] text-[#A1A1AA]">
-                  针对第 {selectedWeek} 周或全周期直接修改 · 营养预算自动同步重算
+                  按你的需求直接改课 · 营养同步重算
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 text-xs">
                 {[
                   '周中工作日课表压缩到 60 分钟以内',
                   `第 ${selectedWeek} 周强度降一档，偏恢复`,
@@ -1776,7 +1915,7 @@ export function RacePlanView({
                     type="button"
                     disabled={revisingPlan}
                     onClick={() => void handleRevisePlan(chip)}
-                    className="chip-selectable px-3 py-1 rounded-lg shrink-0 disabled:opacity-50"
+                    className="chip-selectable min-h-[36px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded-lg shrink-0 disabled:opacity-50 touch-manipulation"
                   >
                     {chip}
                   </button>
@@ -1794,15 +1933,16 @@ export function RacePlanView({
                   type="text"
                   value={reviseInput}
                   onChange={(e) => setReviseInput(e.target.value)}
-                  placeholder="输入你的意见，如：周四太难换成甜区 / 周二和周三互换 / 下周五出差改为休息日…"
-                  className="field flex-1 min-w-0 h-9.5 px-3.5 rounded-[10px] text-xs"
+                  placeholder="如：每周周三固定 3h 长坡 / 周四改甜区…"
+                  className="field flex-1 min-w-0 h-11 sm:h-9.5 px-3.5 rounded-[11px] sm:rounded-[10px] text-[16px] sm:text-xs"
                 />
                 <button
                   type="submit"
                   disabled={revisingPlan || !reviseInput.trim()}
-                  className="btn-primary h-9.5 px-4 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-45"
+                  className="btn-primary h-11 sm:h-9.5 px-3.5 sm:px-4 rounded-[11px] sm:rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-45 touch-manipulation"
                 >
-                  {revisingPlan ? '修改中…' : '让 AI 修改计划'}
+                  <span className="sm:hidden">{revisingPlan ? '修改中…' : 'AI 修改'}</span>
+                  <span className="hidden sm:inline">{revisingPlan ? '修改中…' : '让 AI 修改计划'}</span>
                 </button>
               </form>
 
@@ -1814,7 +1954,7 @@ export function RacePlanView({
                       type="button"
                       onClick={() => setRevisionBanner(null)}
                       aria-label="关闭修改提示"
-                      className="text-[#A1A1AA] hover:text-[#18181B] shrink-0 px-1"
+                      className="text-[#A1A1AA] hover:text-[#18181B] shrink-0 p-1"
                     >
                       ✕
                     </button>
@@ -1837,7 +1977,7 @@ export function RacePlanView({
           </div>
 
           {/* Week Tabs */}
-          <div className="flex items-center gap-2 overflow-x-auto py-1">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
             {weeks.map(([weekNum, wDays]) => {
               const phase = wDays[0]?.phase;
               const locked = !isPro && weekNum > 1;
@@ -1846,7 +1986,7 @@ export function RacePlanView({
                   key={weekNum}
                   type="button"
                   onClick={() => setSelectedWeek(weekNum)}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs shrink-0 num-tabular ${
+                  className={`min-h-[38px] sm:min-h-0 px-3.5 py-1.5 rounded-lg text-xs shrink-0 num-tabular touch-manipulation ${
                     selectedWeek === weekNum ? 'chip-selected' : 'chip-selectable'
                   }`}
                 >
@@ -1858,7 +1998,7 @@ export function RacePlanView({
 
           {/* Daily Cards with Authentic Colorful Z1-Z7 WorkoutBarChart */}
           {weekLocked ? (
-            <div className="bg-white rounded-[20px] p-10 text-center space-y-3">
+            <div className="bg-white rounded-[20px] p-8 sm:p-10 text-center space-y-3">
               <h3 className="text-base font-semibold text-[#18181B]">
                 升级 Pro 解锁第 {selectedWeek}–{activePlan.totalWeeks} 周完整计划
               </h3>
@@ -1868,24 +2008,24 @@ export function RacePlanView({
               <button
                 type="button"
                 onClick={() => onOpenPro('plan_week_lock')}
-                className="btn-primary px-5 py-2.5 rounded-[10px] font-medium text-xs"
+                className="btn-primary min-h-[44px] sm:min-h-0 px-5 py-2.5 rounded-[10px] font-medium text-xs touch-manipulation"
               >
                 解锁全周期计划
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
               {currentWeekDays.map((day) => (
                 <div
                   key={day.date}
-                  className="bg-white rounded-[20px] p-6 flex flex-col justify-between space-y-4"
+                  className="bg-white rounded-[20px] p-4 sm:p-6 flex flex-col justify-between space-y-3.5 sm:space-y-4"
                 >
-                  <div className="space-y-3">
+                  <div className="space-y-2.5 sm:space-y-3">
                     <div className="flex items-center justify-between gap-2 text-xs text-[#A1A1AA]">
                       <span className="num-tabular">
-                        {day.date} · {WEEKDAY_LABELS[day.weekday - 1]?.[1]}
+                        {day.date.slice(5)} · {WEEKDAY_LABELS[day.weekday - 1]?.[1]}
                       </span>
-                      <div className="flex items-center gap-2.5 num-tabular">
+                      <div className="flex items-center gap-2 num-tabular">
                         {day.workout && (
                           <span className="text-[#71717A]">
                             {formatDuration(day.workout.duration_seconds)} · NP{' '}
@@ -1919,11 +2059,11 @@ export function RacePlanView({
                         onClick={() => onSelectWorkout?.(day.workout!, day.date)}
                         className="block w-full pt-1 text-left"
                       >
-                        <WorkoutBarChart workout={day.workout} compact height={64} ftp={profile.ftp} />
+                        <WorkoutBarChart workout={day.workout} compact height={60} ftp={profile.ftp} />
                       </button>
                     )}
 
-                    <div className="pt-3 border-t border-[#F2F2EE] text-[11px] space-y-1 text-[#A1A1AA]">
+                    <div className="pt-2.5 sm:pt-3 border-t border-[#F2F2EE] text-[11px] space-y-1 text-[#A1A1AA]">
                       <div className="font-medium text-[#52525B] num-tabular">{day.nutrition.icuNoteTitle}</div>
                       <div className="num-tabular">
                         碳水 {day.nutrition.carbLowG}–{day.nutrition.carbHighG}g · 蛋白{' '}
@@ -1933,16 +2073,35 @@ export function RacePlanView({
                     </div>
                   </div>
 
-                  {/* Clean Action Footer with Instant Single-Day Quick Tweaks */}
-                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#F2F2EE] flex-wrap text-xs">
-                    <div className="flex items-center gap-2.5 flex-wrap">
+                  {/* Mobile 2-Row Thumb-Safe Footer -> Single Compact Row on Desktop */}
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-2 pt-3 border-t border-[#F2F2EE] text-xs">
+                    {day.workout && (
+                      <div className="flex items-center gap-2 sm:order-2">
+                        <button
+                          type="button"
+                          onClick={() => onSelectWorkout?.(day.workout!, day.date)}
+                          className="btn-surface flex-1 sm:flex-none h-10 sm:h-8 px-4 sm:px-3.5 rounded-[10px] sm:rounded-[9px] font-medium touch-manipulation"
+                        >
+                          查看 / 导出
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onEditWorkoutInCustomForm(day.workout!)}
+                          className="btn-surface sm:bg-transparent sm:hover:bg-transparent h-10 sm:h-8 px-3.5 sm:px-1.5 rounded-[10px] sm:rounded-none text-[#52525B] sm:text-[#71717A] hover:text-[#18181B] transition-colors touch-manipulation"
+                        >
+                          微调
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap sm:order-1">
                       {day.workout && day.stimulusTag !== 'race_day' && (
                         <>
                           <button
                             type="button"
                             disabled={busyDayDate === day.date}
                             onClick={() => void handleDayQuickAction(day.date, 'swap_alt')}
-                            className="text-[#71717A] hover:text-[#18181B] disabled:opacity-40 transition-colors"
+                            className="min-h-[36px] sm:min-h-0 px-2.5 sm:px-0 rounded-lg sm:rounded-none bg-[#F7F7F5] sm:bg-transparent text-[#52525B] sm:text-[#71717A] hover:text-[#18181B] disabled:opacity-40 transition-colors touch-manipulation"
                           >
                             {busyDayDate === day.date ? '调整中…' : '换一节'}
                           </button>
@@ -1951,7 +2110,7 @@ export function RacePlanView({
                               type="button"
                               disabled={busyDayDate === day.date}
                               onClick={() => void handleDayQuickAction(day.date, 'downgrade_recovery')}
-                              className="text-[#71717A] hover:text-[#D94E1F] disabled:opacity-40 transition-colors"
+                              className="min-h-[36px] sm:min-h-0 px-2.5 sm:px-0 rounded-lg sm:rounded-none bg-[#F7F7F5] sm:bg-transparent text-[#52525B] sm:text-[#71717A] hover:text-[#D94E1F] disabled:opacity-40 transition-colors touch-manipulation"
                             >
                               降阶恢复
                             </button>
@@ -1960,7 +2119,7 @@ export function RacePlanView({
                             type="button"
                             disabled={busyDayDate === day.date}
                             onClick={() => void handleDayQuickAction(day.date, 'set_rest')}
-                            className="text-[#A1A1AA] hover:text-[#B42318] disabled:opacity-40 transition-colors"
+                            className="min-h-[36px] sm:min-h-0 px-2.5 sm:px-0 rounded-lg sm:rounded-none bg-[#F7F7F5] sm:bg-transparent text-[#71717A] sm:text-[#A1A1AA] hover:text-[#B42318] disabled:opacity-40 transition-colors touch-manipulation"
                           >
                             改休息
                           </button>
@@ -1971,37 +2130,16 @@ export function RacePlanView({
                           type="button"
                           disabled={busyDayDate === day.date}
                           onClick={() => void handleDayQuickAction(day.date, 'add_easy')}
-                          className="text-[#71717A] hover:text-[#D94E1F] disabled:opacity-40 transition-colors"
+                          className="min-h-[38px] sm:min-h-0 px-3 sm:px-0 rounded-lg sm:rounded-none bg-[#F7F7F5] sm:bg-transparent text-[#18181B] sm:text-[#71717A] hover:text-[#D94E1F] font-medium sm:font-normal disabled:opacity-40 transition-colors touch-manipulation"
                         >
                           {busyDayDate === day.date ? '调整中…' : '+ 加练轻松有氧'}
                         </button>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-3 flex-wrap">
-                      {day.workout && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => onEditWorkoutInCustomForm(day.workout!)}
-                            className="text-[#71717A] hover:text-[#18181B] transition-colors"
-                          >
-                            微调
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onSelectWorkout?.(day.workout!, day.date)}
-                            className="btn-surface h-8 px-3.5 rounded-[9px] font-medium"
-                          >
-                            查看 / 导出
-                          </button>
-                        </>
                       )}
                       {icuConnected && (
                         <button
                           type="button"
                           onClick={() => setPendingPushDay({ day, kind: 'note' })}
-                          className="text-[#71717A] hover:text-[#18181B]"
+                          className="min-h-[36px] sm:min-h-0 px-2.5 sm:px-0 rounded-lg sm:rounded-none bg-[#F7F7F5] sm:bg-transparent text-[#71717A] hover:text-[#18181B] touch-manipulation"
                         >
                           同步营养 NOTE
                         </button>
