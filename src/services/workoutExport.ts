@@ -1,4 +1,4 @@
-import { Workout, WorkoutBlock, Zone, expandBlocks, formatDuration, getBlockPower, getZone } from '../types';
+import { Workout, WorkoutBlock, Zone, expandBlocks, formatDuration, getBlockPower, getZone, previewBarsToBlocks } from '../types';
 
 export type FitPowerMode = 'pct_ftp' | 'watts';
 
@@ -55,24 +55,120 @@ export interface CheatCardSummary {
 }
 
 /**
- * Generate standard Zwift .zwo XML (always percentage of FTP) for manual import
- * into Zwift (Documents/Zwift/Workouts/<ZwiftID>/) or Onelap indoor trainer.
+ * Generate authentic Zwift Workout Editor `.zwo` XML (always percentage of FTP) for import
+ * into Zwift (`Documents/Zwift/Workouts/<ZwiftID>/`), Onelap, MyWhoosh, Rouvy, or Intervals.icu:
+ * - Starts directly with `<workout_file>` (matching Zwift's native Workout Editor output, avoiding
+ *   `standalone="yes"` XML declarations that trip up strict 3rd-party `.zwo` importers).
+ * - Preserves 2-step steady on/off repeat loops as native `<IntervalsT Repeat="..." OnDuration="..." .../>`
+ *   so Zwift HUD renders interval counters, star gates, and resting cadence.
+ * - Uses `<Warmup>` only on the opening ramp, `<Cooldown>` only on the closing ramp, and `<Ramp>`
+ *   on any intermediate ramps.
  */
 export function buildZwoXml(workout: Workout): string {
   const escapeXml = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    s
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const sourceBlocks =
+    Array.isArray(workout.blocks) && workout.blocks.length > 0
+      ? workout.blocks
+      : Array.isArray(workout.preview_bars) && workout.preview_bars.length > 0
+        ? previewBarsToBlocks(workout.preview_bars)
+        : [];
+
+  const nodes = groupWorkoutBlocks(sourceBlocks, true);
+
+  const isSteadyBlock = (b: WorkoutBlock): boolean => {
+    if (b.type === 'FreeRide') return false;
+    const lo = b.powerLow ?? b.power ?? 0.55;
+    const hi = b.powerHigh ?? b.power ?? lo;
+    return Math.abs(hi - lo) <= 0.005;
+  };
+
+  // Flatten nodes except 2-step steady repeat groups (which emit native Zwift <IntervalsT />)
+  type ZwoStep =
+    | { kind: 'block'; block: WorkoutBlock }
+    | { kind: 'intervalsT'; repeat: number; on: WorkoutBlock; off: WorkoutBlock };
+
+  const zwoSteps: ZwoStep[] = [];
+  for (const node of nodes) {
+    if (node.kind === 'single') {
+      if (node.block.duration > 0) zwoSteps.push({ kind: 'block', block: node.block });
+    } else if (
+      node.repeat >= 2 &&
+      node.blocks.length === 2 &&
+      node.blocks[0].duration > 0 &&
+      node.blocks[1].duration > 0 &&
+      isSteadyBlock(node.blocks[0]) &&
+      isSteadyBlock(node.blocks[1])
+    ) {
+      zwoSteps.push({
+        kind: 'intervalsT',
+        repeat: node.repeat,
+        on: node.blocks[0],
+        off: node.blocks[1],
+      });
+    } else {
+      for (let r = 0; r < node.repeat; r++) {
+        for (const b of node.blocks) {
+          if (b.duration > 0) zwoSteps.push({ kind: 'block', block: b });
+        }
+      }
+    }
+  }
 
   const lines: string[] = [];
-  for (const block of expandBlocks(workout.blocks)) {
-    if (block.duration <= 0) continue;
+  zwoSteps.forEach((step, idx) => {
+    if (step.kind === 'intervalsT') {
+      const onPow = step.on.power ?? step.on.powerLow ?? 0.9;
+      const offPow = step.off.power ?? step.off.powerLow ?? 0.55;
+      const attrs: string[] = [
+        `Repeat="${Math.round(step.repeat)}"`,
+        `OnDuration="${Math.round(step.on.duration)}"`,
+        `OffDuration="${Math.round(step.off.duration)}"`,
+        `OnPower="${onPow.toFixed(4)}"`,
+        `OffPower="${offPow.toFixed(4)}"`,
+      ];
+      if (step.on.cadence && step.on.cadence > 0) {
+        attrs.push(`Cadence="${Math.round(step.on.cadence)}"`);
+      }
+      if (step.off.cadence && step.off.cadence > 0) {
+        attrs.push(`CadenceResting="${Math.round(step.off.cadence)}"`);
+      }
+      const cue = step.on.text?.trim();
+      if (cue) {
+        lines.push(
+          `        <IntervalsT ${attrs.join(' ')}>\n            <textevent timeoffset="0" message="${escapeXml(cue)}" />\n        </IntervalsT>`
+        );
+      } else {
+        lines.push(`        <IntervalsT ${attrs.join(' ')} />`);
+      }
+      return;
+    }
+
+    const block = step.block;
     if (block.type === 'FreeRide') {
-      lines.push(`    <FreeRide Duration="${Math.round(block.duration)}" FlatRoad="1" />`);
-      continue;
+      lines.push(`        <FreeRide Duration="${Math.round(block.duration)}" FlatRoad="1" />`);
+      return;
     }
     const powerLow = block.powerLow ?? block.power ?? 0.5;
     const powerHigh = block.powerHigh ?? block.power ?? powerLow;
     const isRamp = Math.abs(powerHigh - powerLow) > 0.005;
-    const tag = isRamp ? (powerHigh > powerLow ? 'Warmup' : 'Cooldown') : 'SteadyState';
+    let tag = 'SteadyState';
+    if (isRamp) {
+      if (idx === 0 && (block.type === 'Warmup' || powerHigh > powerLow)) {
+        tag = 'Warmup';
+      } else if (idx === zwoSteps.length - 1 && (block.type === 'Cooldown' || powerHigh < powerLow)) {
+        tag = 'Cooldown';
+      } else {
+        tag = 'Ramp';
+      }
+    }
     const attrs: string[] = [`Duration="${Math.round(block.duration)}"`];
     if (isRamp) {
       attrs.push(`PowerLow="${powerLow.toFixed(4)}"`);
@@ -85,25 +181,39 @@ export function buildZwoXml(workout: Workout): string {
     }
     if (block.text && block.text.trim()) {
       lines.push(
-        `    <${tag} ${attrs.join(' ')}>\n      <textevent timeoffset="0" message="${escapeXml(
+        `        <${tag} ${attrs.join(' ')}>\n            <textevent timeoffset="0" message="${escapeXml(
           block.text.trim()
-        )}" />\n    </${tag}>`
+        )}" />\n        </${tag}>`
       );
     } else {
-      lines.push(`    <${tag} ${attrs.join(' ')} />`);
+      lines.push(`        <${tag} ${attrs.join(' ')} />`);
     }
-  }
+  });
 
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workout_file>
-  <author>${escapeXml(workout.author || 'CyclingHub')}</author>
-  <name>${escapeXml(workout.name)}</name>
-  <description>${escapeXml(workout.description || '')}</description>
-  <sportType>bike</sportType>
-  <workout>
+  const tagItems = Array.from(
+    new Set((workout.tags || []).map((t) => String(t).trim()).filter(Boolean))
+  ).slice(0, 6);
+  const tagsSection =
+    tagItems.length > 0
+      ? `    <tags>\n${tagItems
+          .map((t) => `        <tag name="${escapeXml(t.toUpperCase())}" />`)
+          .join('\n')}\n    </tags>\n`
+      : '    <tags />\n';
+
+  return `<workout_file>
+    <author>${escapeXml(workout.author || 'CyclingHub')}</author>
+    <name>${escapeXml(workout.name || 'CyclingHub Workout')}</name>
+    <description>${escapeXml(workout.description || '')}</description>
+    <sportType>bike</sportType>
+${tagsSection}    <workout>
 ${lines.join('\n')}
-  </workout>
-</workout_file>`;
+    </workout>
+</workout_file>
+`;
+}
+
+export function encodeZwoBytes(workout: Workout): Uint8Array {
+  return new TextEncoder().encode(buildZwoXml(workout));
 }
 
 /**
@@ -837,16 +947,37 @@ export async function shareOrDownloadWorkoutFile(
   return 'download';
 }
 
+/**
+ * NOTE: Always download `.zwo`, `.mrc`, and `.erg` as raw UTF-8 `Uint8Array` bytes with
+ * `application/octet-stream`! Passing `application/xml` or `text/plain` causes Safari, iOS,
+ * macOS LaunchServices, and Chromium MIME mapping to rewrite `.zwo` -> `.zwo.xml` / `.xml`
+ * and `.mrc`/`.erg` -> `.txt`, breaking Zwift / Onelap / MyWhoosh file discovery.
+ */
 export function downloadWorkoutZwo(workout: Workout) {
-  triggerDownload(buildZwoXml(workout), `${sanitizeExportFilename(workout.name)}.zwo`, 'application/xml;charset=utf-8');
+  const bytes = encodeZwoBytes(workout);
+  triggerDownload(
+    bytes.buffer as ArrayBuffer,
+    `${sanitizeExportFilename(workout.name)}.zwo`,
+    'application/octet-stream'
+  );
 }
 
 export function downloadWorkoutMrc(workout: Workout) {
-  triggerDownload(buildMrcText(workout), `${sanitizeExportFilename(workout.name)}.mrc`, 'text/plain;charset=utf-8');
+  const bytes = new TextEncoder().encode(buildMrcText(workout));
+  triggerDownload(
+    bytes.buffer as ArrayBuffer,
+    `${sanitizeExportFilename(workout.name)}.mrc`,
+    'application/octet-stream'
+  );
 }
 
 export function downloadWorkoutErg(workout: Workout, ftp: number) {
-  triggerDownload(buildErgText(workout, ftp), `${sanitizeExportFilename(workout.name)}.erg`, 'text/plain;charset=utf-8');
+  const bytes = new TextEncoder().encode(buildErgText(workout, ftp));
+  triggerDownload(
+    bytes.buffer as ArrayBuffer,
+    `${sanitizeExportFilename(workout.name)}.erg`,
+    'application/octet-stream'
+  );
 }
 
 export function downloadWorkoutFit(workout: Workout, ftp: number, options?: FitExportOptions) {

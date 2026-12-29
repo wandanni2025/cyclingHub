@@ -66,6 +66,8 @@ import {
   buildErgText,
   buildFitWorkoutBytes,
   buildMrcText,
+  buildZwoXml,
+  encodeZwoBytes,
   inspectFitWorkoutPlan,
 } from '../../../src/services/workoutExport.ts';
 import { extractFitFilesFromZip } from '../../../src/utils/zipExtract.ts';
@@ -1164,7 +1166,35 @@ await (async () => {
   assert.equal(insp.hasCadence, true);
   assert.ok(insp.encodedStepCount < insp.rawStepCount + 5);
 
-  // .MRC / .ERG / Cheat Card checks
+  // .ZWO / .MRC / .ERG / Cheat Card checks
+  const zwo3Step = buildZwoXml(repeatFixtureWorkout);
+  assert.ok(zwo3Step.startsWith('<workout_file>\n'), 'Native Zwift .zwo must start directly with <workout_file>');
+  assert.ok(zwo3Step.includes('<Warmup Duration="900"') && zwo3Step.includes('<Cooldown Duration="900"'));
+  assert.ok(
+    !zwo3Step.includes('<IntervalsT'),
+    '3-step stepped climb motif must expand cleanly into SteadyState blocks without losing the 3rd step'
+  );
+
+  const twoStepZwo = buildZwoXml({
+    ...repeatFixtureWorkout,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.72 },
+      { type: 'SteadyState', duration: 900, power: 0.98, cadence: 89, repeat: 3, groupId: 'g1' },
+      { type: 'SteadyState', duration: 300, power: 0.55, cadence: 90, repeat: 3, groupId: 'g1' },
+      { type: 'Ramp', duration: 240, powerLow: 0.65, powerHigh: 0.82 },
+      { type: 'Cooldown', duration: 480, powerLow: 0.65, powerHigh: 0.45 },
+    ],
+  });
+  assert.ok(
+    twoStepZwo.includes('<IntervalsT Repeat="3" OnDuration="900" OffDuration="300" OnPower="0.9800" OffPower="0.5500" Cadence="89" CadenceResting="90" />'),
+    `Expected native Zwift <IntervalsT Repeat="3" .../>, got:\n${twoStepZwo}`
+  );
+  assert.ok(
+    twoStepZwo.includes('<Ramp Duration="240" PowerLow="0.6500" PowerHigh="0.8200" />'),
+    'Mid-workout ramp must use <Ramp>, not duplicate <Warmup>/<Cooldown>'
+  );
+  const zwoBytes = encodeZwoBytes(repeatFixtureWorkout);
+  assert.equal(new TextDecoder().decode(zwoBytes), zwo3Step, 'UTF-8 binary .zwo bytes must round-trip cleanly');
   const mrc = buildMrcText(repeatFixtureWorkout);
   assert.ok(mrc.includes('MINUTES PERCENT') && mrc.includes('[COURSE DATA]'));
   const erg = buildErgText(repeatFixtureWorkout, 240);
