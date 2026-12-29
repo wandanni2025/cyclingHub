@@ -299,6 +299,7 @@ export function CalendarHubView({
 }: CalendarHubViewProps) {
   const today = useMemo(() => getTodayLocalYmd(), []);
   const [subtab, setSubtab] = useState<'calendar' | 'studio'>(initialSubtab);
+  const [visitedStudio, setVisitedStudio] = useState<boolean>(initialSubtab === 'studio');
   const [calMode, setCalMode] = useState<'week' | 'month'>('week');
   const [anchorDate, setAnchorDate] = useState<string>(today);
   const [mobileDay, setMobileDay] = useState<string>(today);
@@ -315,7 +316,13 @@ export function CalendarHubView({
 
   useEffect(() => {
     setSubtab(initialSubtab);
+    if (initialSubtab === 'studio') setVisitedStudio(true);
   }, [initialSubtab]);
+
+  const switchSubtab = (next: 'calendar' | 'studio') => {
+    if (next === 'studio') setVisitedStudio(true);
+    setSubtab(next);
+  };
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -587,22 +594,32 @@ export function CalendarHubView({
 
   return (
     <div className="space-y-5">
-      {/* Minimal Toolbar — borderless editorial heading + underline text tabs + flat controls */}
-      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-baseline gap-6 flex-wrap">
-          <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">
-            {subtab === 'calendar' ? '训练日历' : 'AI 教练'}
+      {/* Fixed-Geometry Toolbar — invariant title width, gliding segmented pill switcher, locked 36px desktop row height (zero layout jump) */}
+      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:min-h-9">
+        <div className="flex items-center gap-4 flex-wrap">
+          <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B] leading-none shrink-0">
+            训练日历
           </h1>
-          <div role="tablist" aria-label="日历与 AI 教练切换" className="inline-flex items-center gap-4.5">
+
+          <div
+            role="tablist"
+            aria-label="日历与 AI 教练切换"
+            className="segmented-track relative inline-grid grid-cols-2 p-[3px] rounded-[10px] h-9 items-center text-xs select-none shrink-0"
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                transform: subtab === 'studio' ? 'translateX(100%)' : 'translateX(0)',
+              }}
+              className="pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc(50%-3px)] rounded-[8px] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+            />
             <button
               type="button"
               role="tab"
               aria-selected={subtab === 'calendar'}
-              onClick={() => setSubtab('calendar')}
-              className={`text-[13px] pb-1 transition-colors ${
-                subtab === 'calendar'
-                  ? 'text-[#18181B] font-semibold border-b-[1.5px] border-[#18181B]'
-                  : 'text-[#8A8A93] hover:text-[#18181B]'
+              onClick={() => switchSubtab('calendar')}
+              className={`relative z-10 h-full px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+                subtab === 'calendar' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
               }`}
             >
               周 / 月日历
@@ -611,11 +628,9 @@ export function CalendarHubView({
               type="button"
               role="tab"
               aria-selected={subtab === 'studio'}
-              onClick={() => setSubtab('studio')}
-              className={`text-[13px] pb-1 transition-colors inline-flex items-center gap-1.5 ${
-                subtab === 'studio'
-                  ? 'text-[#18181B] font-semibold border-b-[1.5px] border-[#18181B]'
-                  : 'text-[#8A8A93] hover:text-[#18181B]'
+              onClick={() => switchSubtab('studio')}
+              className={`relative z-10 h-full px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+                subtab === 'studio' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
               }`}
             >
               <span>AI 教练</span>
@@ -623,7 +638,7 @@ export function CalendarHubView({
                 <span
                   aria-label="有待应用的训练方案"
                   title="有待应用到训练日历的训练方案"
-                  className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]"
+                  className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0"
                 />
               )}
             </button>
@@ -631,8 +646,8 @@ export function CalendarHubView({
         </div>
 
         {subtab === 'calendar' ? (
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <div className="inline-flex items-center gap-2.5 px-3 h-8.5 rounded-[9px] bg-white text-[13px]">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center gap-2.5 px-3 h-9 rounded-[9px] bg-white text-[13px]">
               <button
                 type="button"
                 onClick={() => shiftRange(-1)}
@@ -658,16 +673,16 @@ export function CalendarHubView({
                 setAnchorDate(today);
                 setMobileDay(today);
               }}
-              className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium"
+              className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium"
             >
               今天
             </button>
 
-            <div className="segmented-track hidden md:inline-flex p-[3px] rounded-[9px] text-xs gap-0.5">
+            <div className="segmented-track hidden md:inline-flex p-[3px] rounded-[9px] h-9 items-center text-xs gap-0.5">
               <button
                 type="button"
                 onClick={() => setCalMode('week')}
-                className={`px-3 py-1 rounded-[7px] transition-all ${
+                className={`px-3 h-full rounded-[7px] transition-all flex items-center ${
                   calMode === 'week' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
@@ -676,7 +691,7 @@ export function CalendarHubView({
               <button
                 type="button"
                 onClick={() => setCalMode('month')}
-                className={`px-3 py-1 rounded-[7px] transition-all ${
+                className={`px-3 h-full rounded-[7px] transition-all flex items-center ${
                   calMode === 'month' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
@@ -693,7 +708,7 @@ export function CalendarHubView({
                   ? '从 Intervals.icu 拉取计划课表与目标赛事到训练日历'
                   : '连接 Intervals.icu 后可一键导入日历计划'
               }
-              className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
+              className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
             >
               {importingIcu ? '同步 ICU 中…' : icuConnected ? '导入 ICU 日历' : '连接并导入 ICU'}
             </button>
@@ -701,49 +716,63 @@ export function CalendarHubView({
             <button
               type="button"
               onClick={() => setScheduleDate(mobileDay || today)}
-              className="btn-primary h-8.5 px-4 rounded-[9px] text-xs font-medium"
+              className="btn-primary h-9 px-4 rounded-[9px] text-xs font-medium"
             >
               + 排入课表
             </button>
           </div>
         ) : (
-          profile.membership === 'free' && (
-            <button
-              type="button"
-              onClick={() => onOpenPro('plan_header')}
-              className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 self-start sm:self-auto"
-            >
-              第 1 周免费 · <span className="text-[#D94E1F]">Pro 全周期</span>
-            </button>
-          )
+          <div className="flex items-center gap-2 sm:h-9">
+            {profile.membership === 'free' && (
+              <button
+                type="button"
+                onClick={() => onOpenPro('plan_header')}
+                className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium shrink-0"
+              >
+                第 1 周免费 · <span className="text-[#D94E1F]">Pro 全周期</span>
+              </button>
+            )}
+          </div>
         )}
       </section>
 
-      {subtab === 'studio' ? (
-        <RacePlanView
-          embedded
-          profile={profile}
-          activePlan={activePlan}
-          icuConnected={icuConnected}
-          onPlanUpdated={(plan) => {
-            onPlanUpdated(plan);
-            onStateRefresh();
-          }}
-          onGoCalendar={(appliedToastText) => {
-            setSubtab('calendar');
-            if (appliedToastText) {
-              setToast({ tone: 'ok', text: appliedToastText });
-            }
-            void loadCalendar();
-            onStateRefresh();
-          }}
-          onEditWorkoutInCustomForm={onEditWorkoutInCustomForm}
-          onSelectWorkout={onSelectWorkout}
-          onOpenPro={onOpenPro}
-          onGoConnect={onGoConnect}
-        />
-      ) : (
-        <div className="space-y-5">
+      <div>
+        {(visitedStudio || subtab === 'studio') && (
+          <div
+            className={subtab === 'studio' ? 'spa-view-active' : 'spa-view-inactive'}
+            aria-hidden={subtab !== 'studio' || undefined}
+            inert={subtab !== 'studio'}
+          >
+            <RacePlanView
+              embedded
+              profile={profile}
+              activePlan={activePlan}
+              icuConnected={icuConnected}
+              onPlanUpdated={(plan) => {
+                onPlanUpdated(plan);
+                onStateRefresh();
+              }}
+              onGoCalendar={(appliedToastText) => {
+                switchSubtab('calendar');
+                if (appliedToastText) {
+                  setToast({ tone: 'ok', text: appliedToastText });
+                }
+                void loadCalendar();
+                onStateRefresh();
+              }}
+              onEditWorkoutInCustomForm={onEditWorkoutInCustomForm}
+              onSelectWorkout={onSelectWorkout}
+              onOpenPro={onOpenPro}
+              onGoConnect={onGoConnect}
+            />
+          </div>
+        )}
+
+        <div
+          className={subtab === 'calendar' ? 'spa-view-active space-y-5' : 'spa-view-inactive'}
+          aria-hidden={subtab !== 'calendar' || undefined}
+          inert={subtab !== 'calendar'}
+        >
           {toast && (
             <div
               className={`px-4 py-3 rounded-[14px] text-xs flex items-center justify-between gap-2 ${
@@ -782,7 +811,7 @@ export function CalendarHubView({
               <div className="flex items-center gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setSubtab('studio')}
+                  onClick={() => switchSubtab('studio')}
                   className="font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
                 >
                   调整方案
@@ -1366,7 +1395,7 @@ export function CalendarHubView({
             </>
           )}
         </div>
-      )}
+      </div>
 
       {/* Schedule from 956-Workout Library Picker */}
       <ScheduleWorkoutDialog

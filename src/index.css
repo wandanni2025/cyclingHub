@@ -31,9 +31,13 @@ body {
 
 /* Tactile default focus ring inside @layer base so component focus:ring / focus:border / .field overrides cleanly without double-ring overlap */
 @layer base {
-  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  :where(a, button, input, textarea, summary, [tabindex]):focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+  select:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1.25px rgba(24, 24, 27, 0.28);
   }
 }
 

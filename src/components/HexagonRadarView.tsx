@@ -5,6 +5,7 @@ import { analytics } from '../services/analytics';
 import { offlineCache } from '../services/offlineCache';
 import type { AthleteProfile, HexagonDimensionKey, HexagonReport } from '../types';
 import { ProgressCompareSection } from './ProgressCompareSection';
+import { SwissFilterDropdown } from './SwissFilterDropdown';
 
 interface HexagonRadarViewProps {
   profile: AthleteProfile;
@@ -16,8 +17,29 @@ interface HexagonRadarViewProps {
   onOpenPro: (trigger?: string) => void;
 }
 
-const PROVINCES = ['全国', '浙江', '上海', '北京', '广东', '江苏', '四川', '云南', '福建', '山东'];
 const FREE_VISIBLE_KEYS: Set<HexagonDimensionKey> = new Set(['threshold', 'durability']);
+
+const GENDER_FILTER_OPTIONS = [
+  { value: 'ALL', label: '全性别', shortLabel: '全部' },
+  { value: 'F', label: '女子组' },
+  { value: 'M', label: '男子组' },
+] as const;
+
+const WEIGHT_FILTER_OPTIONS = [
+  { value: 'ALL', label: '全量级', shortLabel: '全部' },
+  { value: '<55', label: '<55kg' },
+  { value: '55-65', label: '55–65kg' },
+  { value: '65-75', label: '65–75kg' },
+  { value: '75+', label: '75+kg' },
+] as const;
+
+const AGE_FILTER_OPTIONS = [
+  { value: 'ALL', label: '全年龄', shortLabel: '全部' },
+  { value: '18-29', label: '18–29岁' },
+  { value: '30-39', label: '30–39岁' },
+  { value: '40-49', label: '40–49岁' },
+  { value: '50+', label: '50+岁' },
+] as const;
 
 const POSTER_SPECS: Record<'xhs' | 'wechat' | 'strava', { w: number; h: number }> = {
   xhs: { w: 405, h: 540 }, // 3:4 -> 810×1080 @2x
@@ -352,7 +374,7 @@ export function HexagonRadarView({
   const [gender, setGender] = useState<'ALL' | 'M' | 'F'>(profile.gender);
   const [weightBand, setWeightBand] = useState<'ALL' | '<55' | '55-65' | '65-75' | '75+'>('ALL');
   const [ageGroup, setAgeGroup] = useState<'ALL' | '18-29' | '30-39' | '40-49' | '50+'>('ALL');
-  const [province, setProvince] = useState<string>('全国');
+  const province = '全国';
   const initialCached = useMemo(
     () =>
       offlineCache.readRadarSync(profile.id, {
@@ -741,67 +763,54 @@ export function HexagonRadarView({
 
   return (
     <div className="space-y-6">
-      {/* Compact Cohort Filter + Sync / Pro Actions */}
+      {/* Compact Swiss Editorial Cohort Filter Pills + Sync / Pro Actions */}
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="grid grid-cols-2 sm:flex items-center gap-2 text-xs">
-          <select
-            aria-label="对标性别"
+        <div className="flex items-center gap-2 flex-wrap text-xs">
+          <SwissFilterDropdown
+            label="性别"
             value={gender}
-            onChange={(e) => {
-              analytics.track('radar_cohort_change', { dimension: 'gender', value: e.target.value });
-              setGender(e.target.value as any);
+            defaultValue="ALL"
+            options={GENDER_FILTER_OPTIONS}
+            onChange={(next) => {
+              analytics.track('radar_cohort_change', { dimension: 'gender', value: next });
+              setGender(next);
             }}
-            className="h-9 pl-3 pr-8.5 rounded-[9px] bg-white text-[#18181B] truncate touch-manipulation"
-          >
-            <option value="ALL">全性别</option>
-            <option value="M">男子组</option>
-            <option value="F">女子组</option>
-          </select>
-          <select
-            aria-label="对标体重"
+          />
+          <SwissFilterDropdown
+            label="体重"
             value={weightBand}
-            onChange={(e) => {
-              analytics.track('radar_cohort_change', { dimension: 'weightBand', value: e.target.value });
-              setWeightBand(e.target.value as any);
+            defaultValue="ALL"
+            options={WEIGHT_FILTER_OPTIONS}
+            onChange={(next) => {
+              analytics.track('radar_cohort_change', { dimension: 'weightBand', value: next });
+              setWeightBand(next);
             }}
-            className="h-9 pl-3 pr-8.5 rounded-[9px] bg-white text-[#18181B] truncate touch-manipulation"
-          >
-            <option value="ALL">全量级</option>
-            <option value="<55">&lt;55kg</option>
-            <option value="55-65">55–65kg</option>
-            <option value="65-75">65–75kg</option>
-            <option value="75+">75+kg</option>
-          </select>
-          <select
-            aria-label="对标年龄"
+          />
+          <SwissFilterDropdown
+            label="年龄"
             value={ageGroup}
-            onChange={(e) => {
-              analytics.track('radar_cohort_change', { dimension: 'ageGroup', value: e.target.value });
-              setAgeGroup(e.target.value as any);
+            defaultValue="ALL"
+            options={AGE_FILTER_OPTIONS}
+            align="right"
+            onChange={(next) => {
+              analytics.track('radar_cohort_change', { dimension: 'ageGroup', value: next });
+              setAgeGroup(next);
             }}
-            className="h-9 pl-3 pr-8.5 rounded-[9px] bg-white text-[#18181B] truncate touch-manipulation"
-          >
-            <option value="ALL">全年龄</option>
-            <option value="18-29">18–29岁</option>
-            <option value="30-39">30–39岁</option>
-            <option value="40-49">40–49岁</option>
-            <option value="50+">50+岁</option>
-          </select>
-          <select
-            aria-label="对标地区"
-            value={province}
-            onChange={(e) => {
-              analytics.track('radar_cohort_change', { dimension: 'province', value: e.target.value });
-              setProvince(e.target.value);
-            }}
-            className="h-9 pl-3 pr-8.5 rounded-[9px] bg-white text-[#18181B] truncate touch-manipulation"
-          >
-            {PROVINCES.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
+          />
+          {(gender !== 'ALL' || weightBand !== 'ALL' || ageGroup !== 'ALL') && (
+            <button
+              type="button"
+              onClick={() => {
+                analytics.track('radar_cohort_reset');
+                setGender('ALL');
+                setWeightBand('ALL');
+                setAgeGroup('ALL');
+              }}
+              className="h-9 px-2.5 rounded-[9px] text-xs text-[#71717A] hover:text-[#18181B] transition-colors"
+            >
+              重置全人群
+            </button>
+          )}
         </div>
 
         <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
