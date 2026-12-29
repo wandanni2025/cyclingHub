@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, DailyNutritionDashboard, Workout } from '../types';
 import { formatDuration } from '../types';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import { sanitizeClientActivities } from '../services/offlineCache';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
@@ -82,6 +83,7 @@ export function DashboardView({
 }: DashboardViewProps) {
   const [showAllActivities, setShowAllActivities] = useState(false);
   const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(null);
+  const safeActivities = useMemo(() => sanitizeClientActivities(activities), [activities]);
 
   useEffect(() => {
     if (!authenticated || !profile) {
@@ -98,7 +100,7 @@ export function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [authenticated, profile?.weightKg, profile?.ftp, profile?.gender, activities.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [authenticated, profile?.weightKg, profile?.ftp, profile?.gender, safeActivities.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (authLoading) {
     return (
@@ -181,14 +183,14 @@ export function DashboardView({
   }
 
   // ── Authenticated Personal Dashboard ────────────────────
-  const totalSec = activities.reduce((s, a) => s + a.movingSec, 0);
-  const totalDist = activities.reduce((s, a) => s + a.distanceKm, 0);
-  const totalElev = activities.reduce((s, a) => s + a.elevationM, 0);
-  const totalKj = activities.reduce((s, a) => s + a.workKj, 0);
-  const qualityCount = activities.filter((a) => a.countsAsQuality).length;
-  const wKg = (profile.ftp / Math.max(40, profile.weightKg)).toFixed(2);
-  const visibleActivities = showAllActivities ? activities : activities.slice(0, 8);
-  const hasSourceOrRides = activities.length > 0 || icuConnected || stravaConnected;
+  const totalSec = safeActivities.reduce((s, a) => s + (a.movingSec || 0), 0);
+  const totalDist = safeActivities.reduce((s, a) => s + (a.distanceKm || 0), 0);
+  const totalElev = safeActivities.reduce((s, a) => s + (a.elevationM || 0), 0);
+  const totalKj = safeActivities.reduce((s, a) => s + (a.workKj || 0), 0);
+  const qualityCount = safeActivities.filter((a) => a.countsAsQuality).length;
+  const wKg = ((Number(profile.ftp) || 200) / Math.max(40, Number(profile.weightKg) || 65)).toFixed(2);
+  const visibleActivities = showAllActivities ? safeActivities : safeActivities.slice(0, 8);
+  const hasSourceOrRides = safeActivities.length > 0 || icuConnected || stravaConnected;
 
   return (
     <div className="space-y-4">
@@ -221,7 +223,7 @@ export function DashboardView({
         <div className="bg-white border border-[#E5E4DF] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1">
             <span className="text-[11px] text-[#8C9099]">训练量</span>
-            <span className="text-[10px] text-[#5E626B] num-tabular">{activities.length} 场</span>
+            <span className="text-[10px] text-[#5E626B] num-tabular">{safeActivities.length} 场</span>
           </div>
           <div className="mt-2 flex items-baseline gap-1">
             <span className="text-2xl sm:text-3xl font-bold text-[#111214] num-tabular leading-none">
@@ -349,7 +351,7 @@ export function DashboardView({
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F1F0EB]">
               <div className="flex items-center gap-2.5 flex-wrap">
                 <h2 className="font-editorial text-base sm:text-lg font-semibold text-[#111214]">最近骑行</h2>
-                {(stravaConnected || activities.some((a) => a.isStravaDerived || a.stravaActivityId)) && (
+                {(stravaConnected || safeActivities.some((a) => a.isStravaDerived || a.stravaActivityId)) && (
                   <PoweredByStravaBadge compact />
                 )}
               </div>
@@ -374,7 +376,7 @@ export function DashboardView({
               </div>
             </div>
 
-            {activities.length === 0 ? (
+            {safeActivities.length === 0 ? (
               icuConnected && icuSkippedStravaStubs > 0 ? (
                 <div className="py-4">
                   <StravaStubNoticeCard
@@ -414,13 +416,13 @@ export function DashboardView({
                 {shouldShowPartialStravaStubNotice({
                   icuConnected,
                   stravaConnected,
-                  validRides: activities.length,
+                  validRides: safeActivities.length,
                   skippedStravaStubs: icuSkippedStravaStubs,
                 }) && (
                   <div className="pt-3 pb-1">
                     <StravaStubPartialNoticeBar
                       userId={profile.id}
-                      validRides={activities.length}
+                      validRides={safeActivities.length}
                       skippedStravaStubs={icuSkippedStravaStubs}
                       surface="dashboard"
                       onUploadFit={() => onNavigate('connections')}
@@ -441,23 +443,23 @@ export function DashboardView({
                               {act.name}
                             </span>
                             <span className="px-1.5 py-0.5 text-[10px] rounded bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
-                              {ORIGIN_LABEL[act.originProvider]}
+                              {ORIGIN_LABEL[act.originProvider] || '骑行记录'}
                             </span>
                             {act.countsAsQuality && (
                               <span className="px-1.5 py-0.5 text-[10px] rounded bg-[#D94E1F]/10 text-[#D94E1F] font-medium">
-                                {STIMULUS_ZH[act.stimulusClass]}
+                                {STIMULUS_ZH[act.stimulusClass] || '质量课'}
                               </span>
                             )}
                           </div>
                           <div className="text-[11px] sm:text-xs text-[#5E626B] mt-1 flex items-center gap-x-2.5 gap-y-0.5 flex-wrap num-tabular">
-                            <span className="text-[#8C9099]">{act.date.slice(5)}</span>
-                            <span>{formatDuration(act.movingSec)}</span>
-                            <span>{act.distanceKm}km</span>
-                            <span>↗{act.elevationM}m</span>
+                            <span className="text-[#8C9099]">{(act.date || '').slice(5)}</span>
+                            <span>{formatDuration(act.movingSec || 0)}</span>
+                            <span>{act.distanceKm ?? 0}km</span>
+                            <span>↗{act.elevationM ?? 0}m</span>
                             {act.npWatts > 0 ? (
                               <>
                                 <span className="text-[#111214] font-semibold">{Math.round(act.npWatts)}W NP</span>
-                                <span>{Math.round(act.tss)} TSS</span>
+                                <span>{Math.round(act.tss || 0)} TSS</span>
                               </>
                             ) : act.avgHr ? (
                               <span>{act.avgHr} bpm</span>
@@ -493,14 +495,14 @@ export function DashboardView({
                         </div>
                       </div>
 
-                      {act.workBlocks.length > 0 && (
+                      {Array.isArray(act.workBlocks) && act.workBlocks.length > 0 && (
                         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                           {act.workBlocks.slice(0, 3).map((b, i) => (
                             <span
                               key={i}
                               className="px-2 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E5E4DF] text-[10px] text-[#5E626B] num-tabular shrink-0"
                             >
-                              {b.kind} {Math.round(b.durationSec / 60)}m@{Math.round(b.pctFtp ?? 0)}%
+                              {b.kind} {Math.round((b.durationSec || 0) / 60)}m@{Math.round(b.pctFtp ?? 0)}%
                             </span>
                           ))}
                         </div>
@@ -508,14 +510,14 @@ export function DashboardView({
                     </div>
                   ))}
                 </div>
-                {activities.length > 8 && (
+                {safeActivities.length > 8 && (
                   <div className="pt-3 border-t border-[#F1F0EB] text-center">
                     <button
                       type="button"
                       onClick={() => setShowAllActivities((v) => !v)}
                       className="px-4 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B] font-medium num-tabular"
                     >
-                      {showAllActivities ? '收起' : `查看全部 ${activities.length} 场`}
+                      {showAllActivities ? '收起' : `查看全部 ${safeActivities.length} 场`}
                     </button>
                   </div>
                 )}

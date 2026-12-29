@@ -44,6 +44,7 @@ import {
   getSafeClientState,
   getUserState,
   issueSmsOtp,
+  loadMultiUserDb,
   MEMBERSHIP_SKUS,
   recordRedeemFailure,
   resolveDomesticPayPolicy,
@@ -1975,6 +1976,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 server.listen(cfg.port, () => {
+  loadMultiUserDb();
   console.log(`[CyclingHub BFF] Multi-user API running on http://localhost:${cfg.port}`);
   console.log(`[CyclingHub BFF] Region: ${cfg.deployRegion} | StepFun LLM: ${cfg.stepfunModel} (${cfg.stepfunSource})`);
 });

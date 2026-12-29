@@ -8,7 +8,7 @@ import { useFavorites } from './hooks/useFavorites';
 import { useCustomWorkouts } from './hooks/useCustomWorkouts';
 import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
 import { analytics } from './services/analytics';
-import { offlineCache } from './services/offlineCache';
+import { offlineCache, sanitizeClientAppState } from './services/offlineCache';
 import { apiClient, type AuthUserInfo, type ClientAppState, type ServerHealth } from './services/apiClient';
 import { WorkoutCard } from './components/WorkoutCard';
 import { WorkoutModal } from './components/WorkoutModal';
@@ -268,13 +268,14 @@ function App() {
   }, [route, isOAuthCallback]);
 
   const applyAuthenticatedState = useCallback((user: AuthUserInfo | null, state: ClientAppState | null, persist = true) => {
-    setAuthUser(user);
-    setAppState(state);
-    if (user && state?.profile) {
-      setFtpInput(String(state.profile.ftp));
-      setWeightInput(String(state.profile.weightKg));
-      setGenderInput(state.profile.gender);
-      if (persist) offlineCache.saveState(user, state);
+    const cleanState = state ? sanitizeClientAppState(state) : null;
+    setAuthUser(user && cleanState ? user : null);
+    setAppState(cleanState);
+    if (user && cleanState?.profile) {
+      setFtpInput(String(cleanState.profile.ftp));
+      setWeightInput(String(cleanState.profile.weightKg));
+      setGenderInput(cleanState.profile.gender);
+      if (persist) offlineCache.saveState(user, cleanState);
     } else {
       setFtpInput('');
       setWeightInput('');
@@ -396,10 +397,11 @@ function App() {
 
   const radarDataVersion = useMemo(() => {
     if (!appState) return 0;
-    const streamed = appState.activities.filter(
-      (a) => Object.keys(a.cpWindows || {}).length >= 3
+    const acts = Array.isArray(appState.activities) ? appState.activities : [];
+    const streamed = acts.filter(
+      (a) => a && typeof a === 'object' && Object.keys(a.cpWindows || {}).length >= 3
     ).length;
-    return appState.activities.length * 10000 + streamed * 10 + (isBackgroundSyncing ? 1 : 0);
+    return acts.length * 10000 + streamed * 10 + (isBackgroundSyncing ? 1 : 0);
   }, [appState, isBackgroundSyncing]);
 
   const handleSaveMetrics = async (e: React.FormEvent) => {

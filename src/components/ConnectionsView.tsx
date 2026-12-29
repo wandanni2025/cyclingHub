@@ -632,11 +632,13 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 }}
                 className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214]"
               >
-                {appState.activities.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.date} · {a.name.slice(0, 22)}
-                  </option>
-                ))}
+                {appState.activities
+                  .filter((a) => a && typeof a.id === 'string' && typeof a.date === 'string')
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.date} · {(a.name || '骑行记录').slice(0, 22)}
+                    </option>
+                  ))}
               </select>
               {appState.connections.strava.connected && selectedActivity?.stravaActivityId && (
                 <button
@@ -702,7 +704,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                         : '预览'}
                     </span>
                     <span className="text-[10px] text-[#8C9099] num-tabular">
-                      {log.timestamp.slice(5, 16).replace('T', ' ')}
+                      {(log.timestamp || '').slice(5, 16).replace('T', ' ')}
                     </span>
                   </div>
                 </div>

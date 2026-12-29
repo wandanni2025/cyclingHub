@@ -42,6 +42,15 @@ import {
 import { parseFitActivityBuffer } from '../../services/fitParser.ts';
 import { classifyErrorCategory } from '../../services/analytics.ts';
 import { classifyClientError } from '../../../src/services/analytics.ts';
+import {
+  createUserAccount,
+  getSafeClientState,
+  loadMultiUserDb,
+  resetMultiUserDbCache,
+  sanitizeActivityRecord,
+  upsertRealActivities,
+} from '../../services/store.ts';
+import { sanitizeClientActivities, sanitizeClientAppState } from '../../../src/services/offlineCache.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -792,5 +801,59 @@ await (async () => {
   assert.equal(classifyClientError(new Error('该兑换码已被使用')), 'redeem_used');
 })();
 
+// 15. Corrupted `{}` FIT-Promise activity self-healing in users-db.json, upsertRealActivities & offlineCache
+{
+  assert.equal(sanitizeActivityRecord({}), null, 'Empty Promise artifact `{}` must be dropped');
+  assert.equal(sanitizeActivityRecord({ id: 'x' }), null, 'Missing date must be dropped');
+  const cleanedFront = sanitizeClientActivities([
+    {} as any,
+    null as any,
+    { id: 'icu_1', date: '2026-12-20', movingSec: 3600 } as any,
+  ]);
+  assert.equal(cleanedFront.length, 1);
+  assert.deepEqual(cleanedFront[0].workBlocks, []);
+  assert.equal(cleanedFront[0].name, '骑行 (2026-12-20)');
+
+  const cleanApp = sanitizeClientAppState({
+    profile: { id: 'u1', nickname: '骑友', gender: 'M', ageGroup: '30-39', weightKg: 70, province: '浙江', ftp: 220, membership: 'free' },
+    connections: { icu: { connected: true }, strava: { connected: false } },
+    stravaWritebackSettings: settings,
+    stravaRateLimit: { shortUsage: 0, shortLimit: 100, dailyUsage: 0, dailyLimit: 1000, updatedAt: '' },
+    writebackLogs: [],
+    activities: [{} as any, sampleActivity],
+    activePlan: null,
+    orders: [],
+  });
+  assert.ok(cleanApp);
+  assert.equal(cleanApp!.activities.length, 1);
+  assert.equal(cleanApp!.activities[0].id, sampleActivity.id);
+
+  const prevDir = process.env.DATA_DIR;
+  const healDir = path.join(tmpDir, 'heal-store');
+  process.env.DATA_DIR = healDir;
+  resetMultiUserDbCache();
+  try {
+    const u = createUserAccount({ account: 'heal@example.com', accountKind: 'email', nickname: 'Heal' });
+    // Inject legacy corrupted `{}` records directly on disk as happened before 2d95ea4
+    const dbPath = path.join(healDir, 'users-db.json');
+    const rawDb = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+    rawDb.users[u.id].state.activities = [{}, {}, sampleActivity];
+    fs.writeFileSync(dbPath, JSON.stringify(rawDb));
+
+    resetMultiUserDbCache();
+    const reloaded = loadMultiUserDb();
+    assert.equal(reloaded.users[u.id].state.activities.length, 1, 'loadMultiUserDb must strip `{}` records on startup');
+    const safeClient = getSafeClientState(u.id);
+    assert.equal(safeClient.activities.length, 1);
+    // upsertRealActivities must never throw TypeError on b.date.localeCompare
+    const upRes = upsertRealActivities(u.id, [{} as any, sampleActivity]);
+    assert.equal(upRes.totalReal, 1);
+  } finally {
+    if (prevDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir;
+    resetMultiUserDbCache();
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 14 TRAINING SCIENCE, FIT PARSER, ANALYTICS & MEMBERSHIP ASSERTIONS PASSED!');
+console.log('✅ ALL 15 TRAINING SCIENCE, FIT PARSER, SELF-HEALING STORE & ANALYTICS ASSERTIONS PASSED!');

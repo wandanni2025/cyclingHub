@@ -17,6 +17,8 @@ import type {
   CustomFoodItem,
   MealLogEntry,
   NutritionGoal,
+  OriginProvider,
+  StimulusClass,
   StravaWritebackSettings,
   StravaWritebackTemplate,
   TrainingPlan,
@@ -31,8 +33,12 @@ import {
 } from './auth.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const dataDir = process.env.DATA_DIR || path.resolve(__dirname, '..', 'data');
-const dbFile = path.join(dataDir, 'users-db.json');
+function getDataDir(): string {
+  return process.env.DATA_DIR || path.resolve(__dirname, '..', 'data');
+}
+function getDbFile(): string {
+  return path.join(getDataDir(), 'users-db.json');
+}
 
 export interface StoredConnection {
   provider: 'icu' | 'strava';
@@ -186,16 +192,121 @@ function emptyDb(): MultiUserDb {
   };
 }
 
+const VALID_ORIGINS = new Set<OriginProvider>([
+  'icu_garmin',
+  'icu_coros',
+  'icu_wahoo',
+  'icu_zwift',
+  'fit_upload',
+  'direct_api',
+  'strava',
+  'demo_seed',
+]);
+
+const VALID_STIMULUS = new Set<StimulusClass>([
+  'recovery',
+  'endurance',
+  'tempo_threshold',
+  'vo2_climb',
+  'race_stochastic',
+  'mixed_quality',
+]);
+
+function toFiniteNonNeg(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/**
+ * Validates and normalizes an ActivityRecord, dropping corrupted `{}` entries
+ * (e.g., serialized unresolved Promises from legacy FIT upload errors).
+ */
+export function sanitizeActivityRecord(raw: unknown): ActivityRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const a = raw as Record<string, any>;
+  if (typeof a.id !== 'string' || !a.id.trim()) return null;
+  if (typeof a.date !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(a.date)) return null;
+
+  const date = a.date.slice(0, 10);
+  const originProvider: OriginProvider = VALID_ORIGINS.has(a.originProvider)
+    ? a.originProvider
+    : 'fit_upload';
+  const stimulusClass: StimulusClass = VALID_STIMULUS.has(a.stimulusClass)
+    ? a.stimulusClass
+    : 'endurance';
+
+  return {
+    ...(a as ActivityRecord),
+    id: a.id.trim(),
+    name: typeof a.name === 'string' && a.name.trim() ? a.name : `骑行 (${date})`,
+    date,
+    sportType: a.sportType === 'VirtualRide' ? 'VirtualRide' : 'Ride',
+    originProvider,
+    isStravaDerived: Boolean(a.isStravaDerived),
+    movingSec: Math.round(toFiniteNonNeg(a.movingSec, 0)),
+    distanceKm: toFiniteNonNeg(a.distanceKm, 0),
+    elevationM: Math.round(toFiniteNonNeg(a.elevationM, 0)),
+    avgWatts: toFiniteNonNeg(a.avgWatts, 0),
+    npWatts: toFiniteNonNeg(a.npWatts, 0),
+    intensityFactor: toFiniteNonNeg(a.intensityFactor, 0),
+    tss: toFiniteNonNeg(a.tss, 0),
+    workKj: Math.round(toFiniteNonNeg(a.workKj, 0)),
+    avgHr: typeof a.avgHr === 'number' && Number.isFinite(a.avgHr) ? a.avgHr : null,
+    decouplingPct:
+      typeof a.decouplingPct === 'number' && Number.isFinite(a.decouplingPct)
+        ? a.decouplingPct
+        : null,
+    cpWindows:
+      a.cpWindows && typeof a.cpWindows === 'object' && !Array.isArray(a.cpWindows)
+        ? a.cpWindows
+        : {},
+    workBlocks: Array.isArray(a.workBlocks)
+      ? a.workBlocks.filter((b: unknown) => Boolean(b && typeof b === 'object'))
+      : [],
+    stimulusClass,
+    countsAsQuality: Boolean(a.countsAsQuality),
+  };
+}
+
 let cachedDb: MultiUserDb | null = null;
+
+export function resetMultiUserDbCache(): void {
+  cachedDb = null;
+}
 
 export function loadMultiUserDb(): MultiUserDb {
   if (cachedDb) return cachedDb;
-  fs.mkdirSync(dataDir, { recursive: true });
-  if (fs.existsSync(dbFile)) {
+  const dir = getDataDir();
+  const file = getDbFile();
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.existsSync(file)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(dbFile, 'utf-8'));
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
       if (parsed && parsed.version === 2 && parsed.users) {
-        cachedDb = { ...emptyDb(), ...parsed };
+        const loaded: MultiUserDb = { ...emptyDb(), ...parsed };
+        let healedCorruptRecords = 0;
+        for (const user of Object.values(loaded.users)) {
+          if (!user?.state) continue;
+          const rawActs = Array.isArray(user.state.activities) ? user.state.activities : [];
+          const cleanActs: ActivityRecord[] = [];
+          for (const item of rawActs) {
+            const clean = sanitizeActivityRecord(item);
+            if (clean) cleanActs.push(clean);
+            else healedCorruptRecords++;
+          }
+          if (cleanActs.length !== rawActs.length || !Array.isArray(user.state.activities)) {
+            user.state.activities = cleanActs;
+          }
+          if (!Array.isArray(user.state.orders)) user.state.orders = [];
+          if (!Array.isArray(user.state.writebackLogs)) user.state.writebackLogs = [];
+        }
+        cachedDb = loaded;
+        if (healedCorruptRecords > 0) {
+          console.warn(
+            `[CyclingHub Store] Auto-healed ${healedCorruptRecords} corrupted activity record(s) from users-db.json`
+          );
+          saveMultiUserDb(cachedDb);
+        }
         return cachedDb!;
       }
     } catch {
@@ -209,11 +320,13 @@ export function loadMultiUserDb(): MultiUserDb {
 
 export function saveMultiUserDb(db: MultiUserDb): void {
   cachedDb = db;
-  fs.mkdirSync(dataDir, { recursive: true });
-  const tmp = `${dbFile}.tmp`;
+  const dir = getDataDir();
+  const file = getDbFile();
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${file}.tmp`;
   // Compact JSON shrinks disk footprint ~60% (27MB -> ~11MB) and speeds up atomic flush
   fs.writeFileSync(tmp, JSON.stringify(db), { mode: 0o600 });
-  fs.renameSync(tmp, dbFile);
+  fs.renameSync(tmp, file);
 }
 
 // ── User Accounts & Sessions ──────────────────────────────
@@ -454,9 +567,20 @@ export function verifySmsOtp(phone: string, code: string): boolean {
 export function getUserState(userId: string): UserTenantState {
   const user = findUserById(userId);
   if (!user) throw new Error('用户不存在或登录已失效');
-  // Backfill newly added fields seamlessly for existing users
+  // Backfill newly added fields & guard against corrupted activity entries seamlessly
   if (!user.state.nutritionGoal) user.state.nutritionGoal = 'maintain';
   if (!user.state.nutritionLogs) user.state.nutritionLogs = {};
+  if (!Array.isArray(user.state.activities)) {
+    user.state.activities = [];
+  } else if (
+    user.state.activities.some(
+      (a) => !a || typeof a.id !== 'string' || typeof a.date !== 'string' || !Array.isArray(a.workBlocks)
+    )
+  ) {
+    user.state.activities = user.state.activities
+      .map((a) => sanitizeActivityRecord(a))
+      .filter((a): a is ActivityRecord => a !== null);
+  }
   return user.state;
 }
 
@@ -549,11 +673,16 @@ export function upsertRealActivities(
   incoming: ActivityRecord[]
 ): { added: number; updated: number; totalReal: number } {
   const state = getUserState(userId);
-  const existingReal = [...state.activities];
+  const existingReal = state.activities
+    .map((a) => sanitizeActivityRecord(a))
+    .filter((a): a is ActivityRecord => a !== null);
+  const validIncoming = incoming
+    .map((a) => sanitizeActivityRecord(a))
+    .filter((a): a is ActivityRecord => a !== null);
   let added = 0;
   let updated = 0;
 
-  for (const act of incoming) {
+  for (const act of validIncoming) {
     const byId = existingReal.findIndex((e) => e.id === act.id);
     if (byId >= 0) {
       const prev = existingReal[byId];
@@ -616,7 +745,7 @@ export function upsertRealActivities(
     }
   }
 
-  existingReal.sort((a, b) => b.date.localeCompare(a.date));
+  existingReal.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   state.activities = existingReal;
   saveUserState(userId, state);
   return { added, updated, totalReal: existingReal.length };
@@ -678,7 +807,7 @@ export function getSafeAuthUser(user: StoredUserAccount) {
 export function getSafeClientState(userId: string) {
   const user = findUserById(userId);
   if (!user) throw new Error('用户不存在');
-  const st = user.state;
+  const st = getUserState(userId);
   return {
     user: getSafeAuthUser(user),
     profile: st.profile,

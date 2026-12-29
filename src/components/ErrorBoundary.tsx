@@ -1,4 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { analytics } from '../services/analytics';
+import { offlineCache } from '../services/offlineCache';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -19,9 +21,36 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('[CyclingHub ErrorBoundary]', error, info.componentStack);
+    const variant = this.props.variant || 'page';
+    const stackLine =
+      String(info?.componentStack || '')
+        .split('\n')
+        .map((l) => l.trim())
+        .find(Boolean) || '';
+    // Self-heal poisoned local cache immediately so reloading/retrying never loops
+    if (variant === 'page') {
+      offlineCache.clearAll();
+    }
+    analytics.trackImmediate('client_render_error', {
+      variant,
+      errorName: String(error?.name || 'Error').slice(0, 40),
+      errorCategory: analytics.classifyError(error),
+      message: String(error?.message || error || '').slice(0, 140),
+      component: stackLine.slice(0, 80),
+    });
   }
 
+  handleReload = () => {
+    if ((this.props.variant || 'page') === 'page') {
+      offlineCache.clearAll();
+    }
+    window.location.reload();
+  };
+
   handleRetry = () => {
+    if ((this.props.variant || 'page') === 'page') {
+      offlineCache.clearAll();
+    }
     this.setState({ error: null });
     this.props.onReset?.();
   };
@@ -44,7 +73,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         <div className="flex items-center justify-center gap-2.5 pt-1">
           <button
             type="button"
-            onClick={() => window.location.reload()}
+            onClick={this.handleReload}
             className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
           >
             刷新页面

@@ -8,7 +8,7 @@
  *   logout or when the server explicitly returns `authenticated: false`.
  */
 import type { AuthUserInfo, ClientAppState } from './apiClient';
-import type { HexagonReport, ProgressCompareReport } from '../types';
+import type { ActivityRecord, HexagonReport, ProgressCompareReport } from '../types';
 
 const LS_PREFIX = 'chub_cache_v1_';
 const LS_SHELL_KEY = `${LS_PREFIX}shell`;
@@ -109,11 +109,78 @@ async function idbClear(): Promise<void> {
   });
 }
 
-function stripHeavyStateFields(state: ClientAppState): ClientAppState {
+function toFiniteNum(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function sanitizeClientActivities(raw: unknown): ActivityRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ActivityRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const a = item as Record<string, any>;
+    if (typeof a.id !== 'string' || !a.id.trim()) continue;
+    if (typeof a.date !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(a.date)) continue;
+    const date = a.date.slice(0, 10);
+    out.push({
+      ...(a as ActivityRecord),
+      id: a.id.trim(),
+      name: typeof a.name === 'string' && a.name.trim() ? a.name : `骑行 (${date})`,
+      date,
+      movingSec: Math.max(0, Math.round(toFiniteNum(a.movingSec, 0))),
+      distanceKm: Math.max(0, toFiniteNum(a.distanceKm, 0)),
+      elevationM: Math.max(0, Math.round(toFiniteNum(a.elevationM, 0))),
+      avgWatts: Math.max(0, toFiniteNum(a.avgWatts, 0)),
+      npWatts: Math.max(0, toFiniteNum(a.npWatts, 0)),
+      intensityFactor: Math.max(0, toFiniteNum(a.intensityFactor, 0)),
+      tss: Math.max(0, toFiniteNum(a.tss, 0)),
+      workKj: Math.max(0, Math.round(toFiniteNum(a.workKj, 0))),
+      cpWindows:
+        a.cpWindows && typeof a.cpWindows === 'object' && !Array.isArray(a.cpWindows)
+          ? a.cpWindows
+          : {},
+      workBlocks: Array.isArray(a.workBlocks)
+        ? a.workBlocks.filter((b: unknown) => Boolean(b && typeof b === 'object'))
+        : [],
+      countsAsQuality: Boolean(a.countsAsQuality),
+    });
+  }
+  return out;
+}
+
+export function sanitizeClientAppState(state: ClientAppState | null | undefined): ClientAppState | null {
+  if (!state || typeof state !== 'object' || !state.profile || typeof state.profile !== 'object') {
+    return null;
+  }
+  const cleanActivities = sanitizeClientActivities(state.activities);
   return {
     ...state,
+    profile: {
+      ...state.profile,
+      nickname:
+        typeof state.profile.nickname === 'string' && state.profile.nickname.trim()
+          ? state.profile.nickname
+          : '骑行者',
+      ftp: Math.max(50, Math.round(toFiniteNum(state.profile.ftp, 200))),
+      weightKg: Math.max(35, toFiniteNum(state.profile.weightKg, 65)),
+    },
+    connections: {
+      icu: state.connections?.icu || { connected: false },
+      strava: state.connections?.strava || { connected: false },
+    },
+    activities: cleanActivities,
+    writebackLogs: Array.isArray(state.writebackLogs) ? state.writebackLogs : [],
+    orders: Array.isArray(state.orders) ? state.orders : [],
+  };
+}
+
+function stripHeavyStateFields(state: ClientAppState): ClientAppState {
+  const clean = sanitizeClientAppState(state) || state;
+  return {
+    ...clean,
     // Keep only compact activity fields in localStorage shell (full list saved in IndexedDB)
-    activities: state.activities.slice(0, 40).map((a) => ({
+    activities: clean.activities.slice(0, 40).map((a) => ({
       ...a,
       streamPreview: undefined,
       zoneSeconds: undefined,
@@ -129,23 +196,31 @@ export const offlineCache = {
     if (typeof localStorage === 'undefined') return null;
     const entry = safeJsonParse<CachedShell>(localStorage.getItem(LS_SHELL_KEY));
     if (!entry?.user?.id || !entry?.state?.profile) return null;
-    return { user: entry.user, state: entry.state, cachedAt: entry.cachedAt };
+    const rawLen = Array.isArray(entry.state.activities) ? entry.state.activities.length : -1;
+    const cleanState = sanitizeClientAppState(entry.state);
+    if (!cleanState) return null;
+    if (cleanState.activities.length !== rawLen) {
+      safeLsSet(LS_SHELL_KEY, { ...entry, state: stripHeavyStateFields(cleanState) });
+    }
+    return { user: entry.user, state: cleanState, cachedAt: entry.cachedAt };
   },
 
   /** Persist authenticated shell (sync localStorage) + full state (IndexedDB) */
   saveState(user: AuthUserInfo, state: ClientAppState) {
+    const cleanState = sanitizeClientAppState(state);
+    if (!cleanState) return;
     const now = Date.now();
     const shell: CachedShell = {
       userId: user.id,
       user,
-      state: stripHeavyStateFields(state),
+      state: stripHeavyStateFields(cleanState),
       cachedAt: now,
     };
     safeLsSet(LS_SHELL_KEY, shell);
     void idbSet(`full_state_${user.id}`, {
       userId: user.id,
       user,
-      state: { ...state, syncStatus: undefined },
+      state: { ...cleanState, syncStatus: undefined },
       cachedAt: now,
     });
   },
@@ -154,7 +229,9 @@ export const offlineCache = {
   async readFullState(userId: string): Promise<{ user: AuthUserInfo; state: ClientAppState; cachedAt: number } | null> {
     const full = await idbGet<CachedShell>(`full_state_${userId}`);
     if (!full || full.userId !== userId || !full.state?.profile) return null;
-    return { user: full.user, state: full.state, cachedAt: full.cachedAt };
+    const cleanState = sanitizeClientAppState(full.state);
+    if (!cleanState) return null;
+    return { user: full.user, state: cleanState, cachedAt: full.cachedAt };
   },
 
   // ── Hexagon Radar Report Cache (instant 0ms sync read) ─
