@@ -250,6 +250,9 @@ export function RacePlanView({
   const [stimulusEmphasis, setStimulusEmphasis] = useState(
     activePlan?.input.stimulusEmphasis
   );
+  const [weekdayOverrides, setWeekdayOverrides] = useState(
+    activePlan?.input.weekdayOverrides
+  );
   const [coachNotes, setCoachNotes] = useState(activePlan?.input.coachNotes || '');
   const [showManualRaceMeta, setShowManualRaceMeta] = useState(false);
 
@@ -737,6 +740,18 @@ export function RacePlanView({
         setAllowBackToBack(p.allowBackToBack);
         patched = true;
       }
+      if (p.stimulusEmphasis) {
+        setStimulusEmphasis(p.stimulusEmphasis);
+        patched = true;
+      }
+      if (p.weekdayOverrides !== undefined) {
+        setWeekdayOverrides(p.weekdayOverrides);
+        patched = true;
+      }
+      if (p.gpxProfile === null) {
+        setGpxProfile(null);
+        patched = true;
+      }
       if (p.coachNotes) {
         setCoachNotes(p.coachNotes);
         patched = true;
@@ -913,6 +928,7 @@ export function RacePlanView({
         weekendHardRide,
         allowBackToBack,
         stimulusEmphasis,
+        weekdayOverrides,
         weightKg: profile.weightKg,
         ftp: profile.ftp,
         coachNotes: coachNotes.trim() || undefined,
@@ -1076,6 +1092,7 @@ export function RacePlanView({
         setWeekendHardRide(Boolean(res.plan.input.weekendHardRide));
         setAllowBackToBack(res.plan.input.allowBackToBack);
         setStimulusEmphasis(res.plan.input.stimulusEmphasis);
+        setWeekdayOverrides(res.plan.input.weekdayOverrides);
         setCoachNotes(res.plan.input.coachNotes || '');
       }
       if (selectedWeek > res.plan.totalWeeks) {

@@ -101,6 +101,7 @@ import {
 } from './services/stepfunClient.ts';
 import {
   buildRaceCarbLoadPlan,
+  calculateDailyNutrition,
   calculateGoalAwareDailyBudget,
   fallbackParseChineseMeal,
   matchCustomFoodsFromMealText,
@@ -2157,6 +2158,9 @@ const server = http.createServer(async (req, res) => {
         const mergedInput: RacePlanInput = {
           ...prevInput,
           ...rev.inputPatch,
+          ...(rev.inputPatch.weekdayOverrides !== undefined
+            ? { weekdayOverrides: rev.inputPatch.weekdayOverrides }
+            : {}),
           startDate:
             rev.inputPatch.startDate ||
             prevInput.startDate ||
@@ -2606,7 +2610,20 @@ const server = http.createServer(async (req, res) => {
               ],
               raw_zwo_file: '',
             };
+        target.workoutId = target.workout.id;
         target.stimulusTag = 'revised_dynamic_recovery';
+        const recAvgWatts = Math.round(
+          st.profile.ftp * Math.max(0.52, (target.workout.normalized_power_pct || 0.58) * 0.94)
+        );
+        target.nutrition = calculateDailyNutrition({
+          date: target.date,
+          weightKg: st.profile.weightKg,
+          gender: st.profile.gender,
+          movingSec: target.workout.duration_seconds,
+          avgWatts: recAvgWatts,
+          isQuality: false,
+          workSourceLabel: `动态调课恢复约 ${recAvgWatts}W × ${(target.workout.duration_seconds / 3600).toFixed(1)}h`,
+        });
         st.activePlan = enrichPlanWithCoachNotes(st.activePlan, {
           ftp: st.profile.ftp,
           coachMemory: st.coachMemory,

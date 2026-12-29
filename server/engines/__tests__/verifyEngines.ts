@@ -41,7 +41,7 @@ import {
   sanitizeAiCustomWorkout,
 } from '../racePlanEngine.ts';
 import { expandBlocks, getBlockPower } from '../../../src/types.ts';
-import { parseFeedbackStimulusEmphasis } from '../goalWorkoutComposer.ts';
+import { parseCoachNoteDirectives, parseFeedbackStimulusEmphasis } from '../goalWorkoutComposer.ts';
 import { enrichPlanWithCoachNotes } from '../../../src/utils/coachWorkoutNotes.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
@@ -2985,5 +2985,94 @@ await (async () => {
   }
 }
 
+// 39. 50-Case E2E Regression: FreeRide Zero-Power Guard, "每周一共" Ambiguity Guard & Today Coach Target Duration Floor
+{
+  assert.equal(
+    getBlockPower({ type: 'FreeRide', duration: 300 }),
+    0.58,
+    'FreeRide blocks without explicit power must default to 0.58 FTP (never 0W hole!)'
+  );
+  const dirs = parseCoachNoteDirectives({
+    coachNotes: '工作日出差休息，仅周六和周日背靠背连练，每周一共 5.5 小时',
+    startWeekday: 2,
+  });
+  assert.equal(
+    dirs.week1ByWeekday.size,
+    0,
+    'Multi-week strategy notes without Week-1 markers or with "每周一共" must never create spurious Week-1 day overrides'
+  );
+
+  const paddedMicro = sanitizeAiCustomWorkout(
+    {
+      name: '高踏频 VO2 微间歇｜6×30/15s @118%',
+      category: 'vo2max',
+      blocks: [
+        { type: 'Warmup', durationMin: 8, powerLowPct: 50, powerHighPct: 70 },
+        { type: 'IntervalsT', repeat: 6, onSec: 30, offSec: 15, onPowerPct: 118, offPowerPct: 54, cadence: 98 },
+        { type: 'Cooldown', durationMin: 6, powerLowPct: 60, powerHighPct: 45 },
+      ],
+    },
+    { targetDurationMin: 60 }
+  )!;
+  assert.ok(
+    paddedMicro.duration_seconds >= 3060,
+    `60m requested custom micro-interval workout must scale to >=51m (got ${paddedMicro.duration_seconds}s), never 18.5m!`
+  );
+}
+
+// 40. 50-Case E2E Regression: 3-Day Consecutive Hard WeekdayOverrides Breaker & Strict Weekday Duration Cap
+{
+  const tripleOverridePlan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      raceName: '三连长骑熔断测试',
+      raceDate: '2027-02-08',
+      raceType: 'climb',
+      distanceKm: 40,
+      elevationM: 1200,
+      weeklyHours: 14,
+      availableDays: [1, 2, 3, 4, 5, 6, 7],
+      strengthDays: [],
+      weekendHardRide: true,
+      allowBackToBack: true,
+      weightKg: 66,
+      ftp: 240,
+      startDate: '2026-12-29',
+      coachNotes: '工作日单次 ≤60m',
+      weekdayOverrides: {
+        5: { durationMin: 180, focus: 'climbing', label: '周五3h' },
+        6: { durationMin: 180, focus: 'climbing', label: '周六3h' },
+        7: { durationMin: 180, focus: 'climbing', label: '周日3h' },
+      },
+    },
+    catalog: [repeatFixtureWorkout],
+    gender: 'M',
+  });
+
+  const isHardDay = (idx: number) => {
+    const x = tripleOverridePlan.days[idx];
+    return Boolean(
+      x &&
+        x.stimulusTag !== 'race_day' &&
+        (x.dayType === 'quality' || x.dayType === 'long' || (x.workout?.duration_seconds || 0) >= 8400)
+    );
+  };
+  for (let i = 2; i < tripleOverridePlan.days.length; i++) {
+    assert.ok(
+      !(isHardDay(i - 2) && isHardDay(i - 1) && isHardDay(i)),
+      `3rd consecutive hard weekdayOverride must automatically soften into recovery! Streak at ${tripleOverridePlan.days[i].date}`
+    );
+  }
+  const nonOverrideWeekdays = tripleOverridePlan.days.filter(
+    (d) => d.weekday <= 4 && d.workout && !d.stimulusTag.startsWith('weekday_override_')
+  );
+  for (const d of nonOverrideWeekdays) {
+    assert.ok(
+      d.workout!.duration_seconds <= 3900,
+      `Weekday <=60m cap must hold across all non-override Mon-Thu days, got ${d.workout!.duration_seconds}s on ${d.date}`
+    );
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 38 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, GOAL DIFFERENTIATION & STIMULUS REVISION ASSERTIONS PASSED!');
+console.log('✅ ALL 40 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, GOAL DIFFERENTIATION & 50-CASE E2E COACH ASSERTIONS PASSED!');

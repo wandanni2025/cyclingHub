@@ -75,30 +75,31 @@ export async function callStepFunChat(params: {
   };
 
   try {
-    let resp = await fetch(`${cfg.stepfunBaseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cfg.stepfunApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(
-        supportsReasoningEffort
-          ? { ...basePayload, reasoning_effort: params.reasoningEffort ?? 'low' }
-          : basePayload
-      ),
-      signal: controller.signal,
-    });
-
-    if (resp.status === 400 && supportsReasoningEffort) {
-      resp = await fetch(`${cfg.stepfunBaseUrl}/chat/completions`, {
+    const fetchOnce = async (payload: Record<string, unknown>) =>
+      fetch(`${cfg.stepfunBaseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${cfg.stepfunApiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(basePayload),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
+
+    const initialPayload = supportsReasoningEffort
+      ? { ...basePayload, reasoning_effort: params.reasoningEffort ?? 'low' }
+      : basePayload;
+
+    let resp = await fetchOnce(initialPayload);
+    if (resp.status === 400 && supportsReasoningEffort) {
+      resp = await fetchOnce(basePayload);
+    }
+
+    // Resilient jittered backoff on transient 429 / 5xx bursts during concurrent user traffic
+    for (let attempt = 0; attempt < 2 && (resp.status === 429 || resp.status >= 502); attempt++) {
+      const waitMs = (attempt === 0 ? 550 : 1200) + Math.floor(Math.random() * 350);
+      await new Promise((r) => setTimeout(r, waitMs));
+      resp = await fetchOnce(initialPayload);
     }
 
     if (!resp.ok) {
@@ -770,6 +771,67 @@ export async function chatForRacePlanIntake(params: {
 
   const validTypes: RaceType[] = ['climb', 'gran_fondo', 'lake_endurance', 'criterium'];
   const validLimiters = ['sprint', 'anaerobic', 'vo2max', 'threshold', 'durability', 'climbing'] as const;
+  const chatStimulus = parseFeedbackStimulusEmphasis(latestUser);
+  const chatWeekdayRule = extractExplicitWeekdayDurationRule(latestUser, 165);
+  const chatWdCapM = latestUser.match(
+    /(?:工作日|周中)[^，。；\n]{0,18}?(?:不超过|最多|以内|上限|压缩到?|控制在|<=|≤)\s*(\d{2,3})\s*(?:m|min|分钟)/i
+  );
+  const chatWdCapHrM = latestUser.match(
+    /(?:工作日|周中)[^，。；\n]{0,18}?(?:不超过|最多|以内|上限|压缩到?|控制在|<=|≤)\s*(\d+(?:\.\d+)?)\s*(?:h|小时)/i
+  );
+  const chatWdCapMin = chatWdCapM
+    ? Number(chatWdCapM[1])
+    : chatWdCapHrM
+      ? Math.round(Number(chatWdCapHrM[1]) * 60)
+      : null;
+
+  const enrichIntakePatch = (patch: Partial<RacePlanInput>) => {
+    if (explicitlyAbandonRace) {
+      patch.gpxProfile = null;
+      if (/这周|本周|这一周|只排一周|排一周|自由|随便排/.test(latestUser)) {
+        patch.goalMode = 'weekly_free';
+        patch.durationWeeks = 1;
+      } else if (!patch.goalMode || patch.goalMode === 'race') {
+        patch.goalMode = 'improvement';
+      }
+    }
+    if (chatStimulus?.isGlobal && !patch.stimulusEmphasis) {
+      patch.stimulusEmphasis = chatStimulus.emphasis;
+    }
+    if (
+      chatWeekdayRule &&
+      chatWeekdayRule.isRecurring &&
+      !chatWeekdayRule.removeOverride &&
+      chatWeekdayRule.durationMin >= 25
+    ) {
+      patch.weekdayOverrides = {
+        ...(params.currentInput.weekdayOverrides || {}),
+        ...(patch.weekdayOverrides || {}),
+        [chatWeekdayRule.weekday]: {
+          durationMin: chatWeekdayRule.durationMin,
+          focus: chatWeekdayRule.focus,
+          progressiveDuration: chatWeekdayRule.progressiveDuration,
+          label: `${WEEKDAY_ZH_LIST[chatWeekdayRule.weekday]}定制 ${
+            chatWeekdayRule.durationMin >= 120 && chatWeekdayRule.durationMin % 60 === 0
+              ? `${chatWeekdayRule.durationMin / 60}h`
+              : `${chatWeekdayRule.durationMin}m`
+          }`,
+        },
+      };
+      if (patch.availableDays && !patch.availableDays.includes(chatWeekdayRule.weekday)) {
+        patch.availableDays = [...patch.availableDays, chatWeekdayRule.weekday].sort((a, b) => a - b);
+      }
+    }
+    if (chatWdCapMin && chatWdCapMin >= 30 && chatWdCapMin <= 120) {
+      const capClause = `工作日单次 ≤${chatWdCapMin}m`;
+      if (!patch.coachNotes) {
+        patch.coachNotes = capClause;
+      } else if (!/(?:工作日|周中).*\d+/.test(patch.coachNotes)) {
+        patch.coachNotes = `${patch.coachNotes}；${capClause}`.slice(0, 260);
+      }
+    }
+    return patch;
+  };
 
   if (res.live && res.text) {
     try {
@@ -805,7 +867,21 @@ export async function chatForRacePlanIntake(params: {
           }
         }
         if (typeof rawPatch.raceDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawPatch.raceDate.trim())) {
-          patch.raceDate = rawPatch.raceDate.trim();
+          let candidateDate = rawPatch.raceDate.trim();
+          // Guard against December -> January/February year-rollover mistakes by LLMs (e.g. outputting 2026-02-09 on 2026-12-29)
+          if (candidateDate <= todayYmd) {
+            const [yStr, mStr, dStr] = candidateDate.split('-');
+            const rolled = `${Number(yStr) + 1}-${mStr}-${dStr}`;
+            const diffDays = Math.round((Date.parse(rolled) - Date.parse(todayYmd)) / 86400000);
+            if (diffDays >= 7 && diffDays <= 365) {
+              candidateDate = rolled;
+            } else {
+              candidateDate = '';
+            }
+          }
+          if (candidateDate) {
+            patch.raceDate = candidateDate;
+          }
         }
         if (validTypes.includes(rawPatch.raceType)) {
           patch.raceType = rawPatch.raceType;
@@ -864,9 +940,11 @@ export async function chatForRacePlanIntake(params: {
             ? parsed.reply.trim()
             : '已读取你的路书与近 90 天训练数据，请告诉我这场的目标定位和每周可用时长，我先为你整理课程概括。';
 
-        const effectiveGoalAfterPatch = patch.goalMode || params.currentInput.goalMode || 'weekly_free';
+        const effectiveGoalAfterPatch =
+          enrichIntakePatch(patch).goalMode || params.currentInput.goalMode || 'weekly_free';
         const wantsGpxPrompt =
           !gpx &&
+          !explicitlyAbandonRace &&
           (Boolean(parsed.recommendGpxUpload) ||
             effectiveGoalAfterPatch === 'race' ||
             /刷赛段|刷段|刷坡|赛段|PR|比赛|备赛|格兰芬多|爬坡赛|计时赛|ITT/i.test(latestUser));
@@ -1000,6 +1078,7 @@ export async function chatForRacePlanIntake(params: {
 
   // Non-GPX Fallback: 1) Weekly Free (1 week), 2) Personal Limiter (4-8 weeks), 3) Segment PR / Race (proactively recommend GPX!)
   const explicitRaceWords =
+    !explicitlyAbandonRace &&
     /刷赛段|刷段|刷坡|赛段|PR|破纪录|比赛|备赛|格兰芬多|fondo|爬坡赛|绕圈|计时赛|itt/i.test(latestUser);
   const explicitImprovementWords =
     /个人提升|不比赛|纯短板|短板|长期主义/i.test(latestUser) ||
@@ -1012,13 +1091,15 @@ export async function chatForRacePlanIntake(params: {
       !explicitRaceWords &&
       !explicitImprovementWords);
   const mentionsSegmentOrRace =
-    explicitRaceWords || (params.currentInput.goalMode === 'race' && !explicitImprovementWords);
+    !explicitlyAbandonRace &&
+    (explicitRaceWords || (params.currentInput.goalMode === 'race' && !explicitImprovementWords));
 
   const parsedDays = parseChineseWeekdayMentions(latestUser);
   if (parsedDays.length >= 2) {
     patch.availableDays = parsedDays.sort((a, b) => a - b);
     summary.push(`可骑日 ${patch.availableDays.map((d) => WEEKDAY_ZH_LIST[d]).join('/')}`);
   }
+  enrichIntakePatch(patch);
 
   if (mentionsWeeklyFree) {
     patch.goalMode = 'weekly_free';
@@ -1221,12 +1302,19 @@ export async function generateTodayCoachDecision(params: {
       const last = cleaned.lastIndexOf('}');
       if (first >= 0 && last > first) {
         const parsed = JSON.parse(cleaned.slice(first, last + 1));
+        const explicitMinM = params.userNote.match(/(\d{2,3})\s*(?:分钟|分\b|m\b|min)/i);
+        const desiredTodayMin = explicitMinM
+          ? Math.max(25, Math.min(180, parseInt(explicitMinM[1], 10)))
+          : params.availableMin && params.availableMin >= 25
+            ? params.availableMin
+            : undefined;
         const customCompiled: Workout[] = Array.isArray(parsed.customWorkouts)
           ? parsed.customWorkouts
               .slice(0, 2)
               .map((spec: AiCustomWorkoutSpec, idx: number) =>
                 sanitizeAiCustomWorkout(spec, {
                   idPrefix: `ai_today_${todayYmd.replace(/-/g, '')}_${idx}`,
+                  targetDurationMin: desiredTodayMin,
                 })
               )
               .filter((w: Workout | null): w is Workout => Boolean(w))
@@ -1297,7 +1385,42 @@ export async function generateTodayCoachDecision(params: {
   }
 
   if (wantsHard) {
+    const targetMin = Math.max(35, Math.min(120, params.availableMin || 60));
+    let bespokeHard: Workout | null = null;
+    if (/30\s*\/\s*15|微间歇/i.test(signalStr)) {
+      const sets = targetMin >= 55 ? 3 : 2;
+      bespokeHard = sanitizeAiCustomWorkout(
+        {
+          name: `高踏频 30/15s VO2max 微间歇 · ${sets}×10 组 @118%`,
+          category: 'vo2max',
+          blocks: [
+            { type: 'Warmup', durationMin: 10, powerLowPct: 50, powerHighPct: 72, cadence: 92 },
+            ...Array.from({ length: sets }, (_, idx) => [
+              {
+                type: 'IntervalsT' as const,
+                repeat: 10,
+                onSec: 30,
+                offSec: 15,
+                onPowerPct: 118,
+                offPowerPct: 55,
+                cadence: 96,
+              },
+              ...(idx < sets - 1
+                ? [{ type: 'SteadyState' as const, durationMin: 4, powerPct: 54, cadence: 88 }]
+                : []),
+            ]).flat(),
+            { type: 'Cooldown', durationMin: Math.max(6, targetMin - 10 - sets * 8 - (sets - 1) * 4), powerLowPct: 60, powerHighPct: 45 },
+          ],
+        },
+        { idPrefix: `ai_today_bespoke_${todayYmd.replace(/-/g, '')}` }
+      );
+    }
     const hardPicks = params.candidates.filter((w) => w.normalized_power_pct >= 0.8).slice(0, 2);
+    const recs = bespokeHard
+      ? [bespokeHard, ...hardPicks].slice(0, 2)
+      : hardPicks.length > 0
+        ? hardPicks
+        : params.candidates.slice(0, 2);
     return {
       date: todayYmd,
       readinessLevel: 'go',
@@ -1308,7 +1431,7 @@ export async function generateTodayCoachDecision(params: {
       coachRationale: `近 30 天共 ${audit30d.totalRides} 场（周均 ${audit30d.avgWeeklyHours}h，${audit30d.qualityCount} 次质量刺激），当前基础足以承接一次高质量课。建议做好 15 分钟渐进热身，并在课中补充碳水；练完确保接下来至少留出 ${params.coachMemory?.minHardIntervalHours || 48} 小时轻骑或休息间隔。`,
       outdoorTip: null,
       plannedTitle: params.todayPlannedTitle || null,
-      recommendedWorkouts: hardPicks.length > 0 ? hardPicks : params.candidates.slice(0, 2),
+      recommendedWorkouts: recs,
     };
   }
 
@@ -1329,6 +1452,8 @@ export async function generateTodayCoachDecision(params: {
 const WEEKDAY_ZH_LIST = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
 function parseChineseWeekdayMentions(text: string): number[] {
+  // Strip "周一(?=[共起般样直定致])" so "每周一共 5.5 小时" ("altogether per week") NEVER false-matches Monday ("周一")!
+  const safe = String(text || '').replace(/周一(?=[共起般样直定致])/g, '周_');
   const map: Array<[RegExp, number]> = [
     [/周一|星期一|礼拜一/, 1],
     [/周二|星期二|礼拜二/, 2],
@@ -1340,7 +1465,7 @@ function parseChineseWeekdayMentions(text: string): number[] {
   ];
   const found: number[] = [];
   for (const [re, wd] of map) {
-    if (re.test(text)) found.push(wd);
+    if (re.test(safe)) found.push(wd);
   }
   return found;
 }
@@ -1368,6 +1493,7 @@ function inferFocusFromChinese(text: string, durationMin: number): WeekdayTraini
 /**
  * Extracts explicit recurring weekday + duration rules from Chinese feedback
  * (e.g. "每周周三固定为 3 小时骑行日" or "周三安排 3h 有氧长坡" -> { weekday: 3, durationMin: 180, focus: 'climbing' }).
+ * Guards against misparsing NxMm interval prescriptions ("2×25m") or canceled clauses ("取消每周三的 3 小时长骑，改回 60 分钟").
  */
 function extractExplicitWeekdayDurationRule(
   text: string,
@@ -1378,29 +1504,179 @@ function extractExplicitWeekdayDurationRule(
   focus: WeekdayTrainingRule['focus'];
   isRecurring: boolean;
   progressiveDuration: boolean;
+  removeOverride?: boolean;
 } | null {
-  const weekdays = parseChineseWeekdayMentions(text);
+  let weekdays = parseChineseWeekdayMentions(text);
+  // If user mentioned multiple weekdays in one sentence (e.g. "周二三五六日有空，其中每周三下午固定骑 3 小时长坡"),
+  // scan individual clauses to isolate the specific recurring weekday rule clause!
+  if (weekdays.length > 1) {
+    const clauses = text
+      .split(/[，,；;。\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const cl of clauses) {
+      const clWds = parseChineseWeekdayMentions(cl);
+      if (clWds.length === 1 && /(?:每|固定|安排|改回|改成|取消)|(?:\d+\s*(?:个?小时|h\b|分钟|分\b|m\b))|长骑/i.test(cl)) {
+        return extractExplicitWeekdayDurationRule(cl, defaultLongMin);
+      }
+    }
+    return null;
+  }
   if (weekdays.length !== 1) return null;
-  const hMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:个?小时|h\b|hr)/i);
-  const mMatch = text.match(/(\d{2,3})\s*(?:分钟|分\b|m\b|min)/i);
+
+  // Never confuse weekly total volume ("每周一共 5.5 小时" / "每周总共 8 小时") with a single-day duration rule!
+  if (/每周.*(?:一共|总共|共|合计)|周总|总时长/.test(text)) {
+    return null;
+  }
+  // Never hijack NxMm interval prescriptions (e.g. "把这周六改成 2×25m 88% 甜区") as total session duration rules!
+  if (/\d+\s*[×xX*]\s*\d+/.test(text) && !/总长|总时长|总共/.test(text)) {
+    return null;
+  }
+
+  const hasCancelVerb = /取消|去掉|删掉|不再固定/.test(text);
+  const activeText = text
+    .replace(/(?:取消|去掉|删掉|不再固定)[^，。；\n]*/g, ' ')
+    .replace(/\d+\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:m|min|分钟|s|秒|组)?/gi, ' ');
+
+  const hMatch = activeText.match(/(\d+(?:\.\d+)?)\s*(?:个?小时|h\b|hr)/i);
+  const mMatch = activeText.match(/(\d{2,3})\s*(?:分钟|分\b|m\b|min)/i);
   let durationMin = 0;
   let progressiveDuration = false;
   if (hMatch) {
     durationMin = Math.round(parseFloat(hMatch[1]) * 60);
   } else if (mMatch) {
     durationMin = parseInt(mMatch[1], 10);
-  } else if (/长骑|长距离|长有氧|长坡耐力|拉练/.test(text) && !/休息|不骑|取消/.test(text)) {
+  } else if (hasCancelVerb) {
+    return {
+      weekday: weekdays[0],
+      durationMin: 0,
+      focus: 'endurance',
+      isRecurring: true,
+      progressiveDuration: false,
+      removeOverride: true,
+    };
+  } else if (/长骑|长距离|长有氧|长坡耐力|拉练/.test(activeText) && !/休息|不骑|取消/.test(activeText)) {
     durationMin = Math.max(120, Math.min(210, Math.round(defaultLongMin / 15) * 15));
     progressiveDuration = true;
   }
   if (durationMin < 25 || durationMin > 360) return null;
-  const isRecurring = /每周|固定|以后|每个|一直|长期|常规|都/.test(text) || progressiveDuration;
+  const isRecurring = hasCancelVerb || /每周|固定|以后|每个|一直|长期|常规|都/.test(text) || progressiveDuration;
   return {
     weekday: weekdays[0],
     durationMin,
-    focus: inferFocusFromChinese(text, durationMin),
+    focus: inferFocusFromChinese(activeText.trim() ? activeText : text, durationMin),
     isRecurring,
     progressiveDuration,
+  };
+}
+
+function extractExplicitWeeklyHoursChange(
+  text: string,
+  hasExplicitWeekdayRule: boolean,
+  mentionedWeekdaysCount: number
+): number | null {
+  if (hasExplicitWeekdayRule || mentionedWeekdaysCount > 0) return null;
+  const m = text.match(
+    /(?:每周|周量|周总|总时长|训练量)[^，。；\n]{0,16}?(?:增加到|加到|提高到|调到|调整为|改为|改成|压缩到|减到|降到|控制在|定在|骑|练)?\s*(\d+(?:\.\d+)?)\s*(?:个?小时|h\b)/i
+  );
+  if (!m) return null;
+  const hrs = Math.round(parseFloat(m[1]) * 2) / 2;
+  return hrs >= 3 && hrs <= 25 ? hrs : null;
+}
+
+function extractExplicitWeekdayCapChange(
+  text: string
+): { capMin: number; isSingleWeek: boolean } | null {
+  if (!/工作日|周中/.test(text)) return null;
+  const minM = text.match(
+    /(?:工作日|周中)[^，。；\n]{0,20}?(?:不超过|最多|以内|上限|压缩到?|控制在|<=|≤)\s*(\d{2,3})\s*(?:m|min|分钟)/i
+  );
+  const hrM = text.match(
+    /(?:工作日|周中)[^，。；\n]{0,20}?(?:不超过|最多|以内|上限|压缩到?|控制在|<=|≤)\s*(\d+(?:\.\d+)?)\s*(?:h|小时)/i
+  );
+  const capMin = minM ? parseInt(minM[1], 10) : hrM ? Math.round(parseFloat(hrM[1]) * 60) : null;
+  if (!capMin || capMin < 25 || capMin > 150) return null;
+  const isSingleWeek =
+    /(?:这|本|下)周|第\s*[一二三四五六七八九十\d]+\s*周/.test(text) && !/每周|全周期|所有周|以后/.test(text);
+  return { capMin, isSingleWeek };
+}
+
+function extractSingleDayCustomIntervalOp(
+  text: string,
+  weekDays: TrainingPlan['days'],
+  mentionedWeekdays: number[]
+): PlanRevisionOp | null {
+  const intM = text.match(/(\d+)\s*[×xX*]\s*(\d+(?:\.\d+)?)\s*(m|min|分钟|s|秒)/i);
+  if (!intM) return null;
+  const targetDay =
+    (mentionedWeekdays[0] && weekDays.find((d) => d.weekday === mentionedWeekdays[0])) ||
+    weekDays.find((d) => d.dayType === 'quality') ||
+    weekDays.find((d) => d.dayType !== 'rest' && d.stimulusTag !== 'race_day');
+  if (!targetDay) return null;
+
+  const repeat = Math.max(1, Math.min(18, parseInt(intM[1], 10)));
+  const rawLen = parseFloat(intM[2]);
+  const isSec = /s|秒/i.test(intM[3]);
+  const pctM = text.match(/(\d{2,3})\s*%/);
+  const rpmM = text.match(/(\d{2,3})\s*rpm/i);
+  const onPowerPct = pctM
+    ? Math.max(55, Math.min(200, parseInt(pctM[1], 10)))
+    : /vo2|摄氧/i.test(text)
+      ? 110
+      : /无氧/.test(text)
+        ? 130
+        : /甜区/.test(text)
+          ? 88
+          : 94;
+  const cadence = rpmM
+    ? Math.max(55, Math.min(125, parseInt(rpmM[1], 10)))
+    : /低踏频|爬坡/.test(text)
+      ? 70
+      : 90;
+  const onSec = isSec ? Math.round(rawLen) : Math.round(rawLen * 60);
+  const offSec = onPowerPct >= 106 ? Math.min(240, Math.max(30, Math.round(onSec * 0.75))) : Math.min(300, Math.max(120, Math.round(onSec * 0.35)));
+  const category =
+    onPowerPct >= 145
+      ? 'sprint'
+      : onPowerPct >= 121
+        ? 'anaerobic'
+        : onPowerPct >= 105
+          ? 'vo2max'
+          : onPowerPct >= 93
+            ? 'threshold'
+            : onPowerPct >= 84
+              ? 'sweetspot'
+              : 'tempo';
+  const labelPrefix = /低踏频|爬坡/.test(text)
+    ? '定制低踏频爬坡'
+    : category === 'vo2max'
+      ? '定制 VO2max 间歇'
+      : category === 'sweetspot'
+        ? '定制甜区巡航'
+        : '定制专项间歇';
+  const unitStr = isSec ? `${Math.round(rawLen)}s` : `${rawLen}m`;
+
+  return {
+    op: 'set_custom_workout',
+    date: targetDay.date,
+    focusNote: text.slice(0, 100),
+    workout: {
+      name: `${labelPrefix}｜${repeat}×${unitStr} @${onPowerPct}%${rpmM ? ` (${cadence}rpm)` : ''}`,
+      category,
+      blocks: [
+        { type: 'Warmup', durationMin: 12, powerLowPct: 48, powerHighPct: 72, cadence: 90 },
+        {
+          type: 'IntervalsT',
+          repeat,
+          onSec,
+          offSec,
+          onPowerPct,
+          offPowerPct: 55,
+          cadence,
+        },
+        { type: 'Cooldown', durationMin: 8, powerLowPct: 60, powerHighPct: 45, cadence: 86 },
+      ],
+    },
   };
 }
 
@@ -1429,6 +1705,21 @@ export async function reviseTrainingPlanWithAi(params: {
   const explicitRule = extractExplicitWeekdayDurationRule(feedback, defaultLongMin);
   const stimulusIntent = parseFeedbackStimulusEmphasis(feedback);
   const mentionedWeekdays = parseChineseWeekdayMentions(feedback);
+  const explicitWeeklyHours = extractExplicitWeeklyHoursChange(
+    feedback,
+    Boolean(explicitRule),
+    mentionedWeekdays.length
+  );
+  const explicitWeekdayCap = extractExplicitWeekdayCapChange(feedback);
+
+  const mergeCoachNotesWithWeekdayCap = (existingNotes: string | undefined, capMin: number): string => {
+    const cleanClauses = String(existingNotes || '')
+      .split(/[；;。\n]+/)
+      .map((s) => s.trim())
+      .filter((s) => Boolean(s) && !/^(?:工作日|周中).*(?:≤|<=|不超过|最多|以内)/.test(s));
+    cleanClauses.push(`工作日单次 ≤${capMin}m`);
+    return cleanClauses.join('；').slice(0, 260);
+  };
 
   const mentionsWeeklyHours =
     /(?:每周|周量|周总|总时长|每周骑)[^，。；\n]{0,14}\d+(?:\.\d+)?\s*(?:小时|h)|(?:加量|减量|压缩总时长|增加周量|减少周量)/i.test(
@@ -1783,15 +2074,23 @@ export async function reviseTrainingPlanWithAi(params: {
           }
         }
 
-        // Truthfulness Guardrail B: if user explicitly requested a weekday + duration (e.g. "每周周三固定 3 小时"),
-        // ensure it is ALWAYS enacted in dayOps / weekdayOverrides — never silently dropped to a 77m catalog card!
+        // Truthfulness Guardrail B: if user explicitly requested a weekday + duration (or canceled an override!),
+        // ensure it is ALWAYS enacted in dayOps / weekdayOverrides!
         if (explicitRule) {
-          const hasMatchingRuleOp = dayOps.some(
-            (op) => op.op === 'set_weekday_rule' && op.weekday === explicitRule.weekday
-          );
-          if (mode === 'regenerate_with_patch') {
-            inputPatch = inputPatch || {};
-            if (!inputPatch.weekdayOverrides?.[explicitRule.weekday]) {
+          if (explicitRule.removeOverride) {
+            mode = 'regenerate_with_patch';
+            const nextOv = { ...(plan.input.weekdayOverrides || {}) };
+            delete nextOv[explicitRule.weekday];
+            inputPatch = {
+              ...(inputPatch || {}),
+              weekdayOverrides: nextOv,
+            };
+          } else {
+            const hasMatchingRuleOp = dayOps.some(
+              (op) => op.op === 'set_weekday_rule' && op.weekday === explicitRule.weekday
+            );
+            if (mode === 'regenerate_with_patch') {
+              inputPatch = inputPatch || {};
               inputPatch.weekdayOverrides = {
                 ...(plan.input.weekdayOverrides || {}),
                 ...(inputPatch.weekdayOverrides || {}),
@@ -1805,19 +2104,56 @@ export async function reviseTrainingPlanWithAi(params: {
                   }`,
                 },
               };
+            } else if (explicitRule.isRecurring && !hasMatchingRuleOp) {
+              dayOps.push({
+                op: 'set_weekday_rule',
+                weekday: explicitRule.weekday,
+                durationMin: explicitRule.durationMin,
+                focus: explicitRule.focus,
+                label: `${WEEKDAY_ZH_LIST[explicitRule.weekday]}定制 ${
+                  explicitRule.durationMin >= 120 && explicitRule.durationMin % 60 === 0
+                    ? `${explicitRule.durationMin / 60}h`
+                    : `${explicitRule.durationMin}m`
+                }`,
+              });
             }
-          } else if (explicitRule.isRecurring && !hasMatchingRuleOp) {
-            dayOps.push({
-              op: 'set_weekday_rule',
-              weekday: explicitRule.weekday,
-              durationMin: explicitRule.durationMin,
-              focus: explicitRule.focus,
-              label: `${WEEKDAY_ZH_LIST[explicitRule.weekday]}定制 ${
-                explicitRule.durationMin >= 120 && explicitRule.durationMin % 60 === 0
-                  ? `${explicitRule.durationMin / 60}h`
-                  : `${explicitRule.durationMin}m`
-              }`,
-            });
+          }
+        }
+
+        // Truthfulness Guardrail C: explicit weeklyHours & multi-week weekday duration caps
+        if (explicitWeeklyHours !== null && explicitWeeklyHours !== plan.input.weeklyHours) {
+          mode = 'regenerate_with_patch';
+          inputPatch = { ...(inputPatch || {}), weeklyHours: explicitWeeklyHours };
+        }
+        if (explicitWeekdayCap && !explicitWeekdayCap.isSingleWeek) {
+          mode = 'regenerate_with_patch';
+          inputPatch = {
+            ...(inputPatch || {}),
+            coachNotes: mergeCoachNotesWithWeekdayCap(
+              inputPatch?.coachNotes || plan.input.coachNotes,
+              explicitWeekdayCap.capMin
+            ),
+          };
+        }
+
+        // Truthfulness Guardrail D: if user explicitly wrote an exact single-day NxMm interval formula
+        // (e.g. "把这周六改成 2×25m 88% 甜区巡航"), never let a generic `replace_workout` discard their exact NxMm prescription!
+        const weekDaysForGuard = plan.days.filter((d) => d.weekIndex === focusWeek);
+        const exactCustomOp =
+          !stimulusIntent?.isGlobal
+            ? extractSingleDayCustomIntervalOp(feedback, weekDaysForGuard, mentionedWeekdays)
+            : null;
+        if (exactCustomOp && exactCustomOp.op === 'set_custom_workout') {
+          const hasCustomOnDate = dayOps.some(
+            (op) => op.op === 'set_custom_workout' && op.date === exactCustomOp.date
+          );
+          if (!hasCustomOnDate) {
+            mode = 'patch_days';
+            const filtered = dayOps.filter(
+              (op) => !(op.op === 'replace_workout' && op.date === exactCustomOp.date)
+            );
+            dayOps.length = 0;
+            dayOps.push(...filtered, exactCustomOp);
           }
         }
 
@@ -1840,6 +2176,37 @@ export async function reviseTrainingPlanWithAi(params: {
   }
 
   // Deterministic Chinese revision fallback so feedback ALWAYS works cleanly even without LLM
+  if (explicitRule?.removeOverride) {
+    const nextOv = { ...(plan.input.weekdayOverrides || {}) };
+    delete nextOv[explicitRule.weekday];
+    return {
+      mode: 'regenerate_with_patch',
+      reply: `已取消每${WEEKDAY_ZH_LIST[explicitRule.weekday]}的固定长骑绑定，全周期恢复为灵活均衡排课并同步重算前后训练日负荷与营养预算。`,
+      dayOps: [],
+      inputPatch: { weekdayOverrides: nextOv },
+      live: false,
+    };
+  }
+  if (explicitWeeklyHours !== null && explicitWeeklyHours !== plan.input.weeklyHours) {
+    return {
+      mode: 'regenerate_with_patch',
+      reply: `已将全周期每周目标训练量调整为 ${explicitWeeklyHours} 小时，有氧容量与周末长骑已按新周量重新平衡，高强度间歇严格保持合理刺激上限与 ≥48h 恢复间隔。`,
+      dayOps: [],
+      inputPatch: { weeklyHours: explicitWeeklyHours },
+      live: false,
+    };
+  }
+  if (explicitWeekdayCap && !explicitWeekdayCap.isSingleWeek) {
+    return {
+      mode: 'regenerate_with_patch',
+      reply: `已将全周期周中工作日（周一至周五）单次骑行严格压缩至 ${explicitWeekdayCap.capMin} 分钟以内，保留高效率核心主课并将有氧耐力合理分配至周末。`,
+      dayOps: [],
+      inputPatch: {
+        coachNotes: mergeCoachNotesWithWeekdayCap(plan.input.coachNotes, explicitWeekdayCap.capMin),
+      },
+      live: false,
+    };
+  }
   if (stimulusIntent?.isGlobal) {
     return {
       mode: 'regenerate_with_patch',
@@ -1853,10 +2220,26 @@ export async function reviseTrainingPlanWithAi(params: {
     };
   }
   const txt = feedback.trim();
+  if (mentionsBackToBack) {
+    const enableB2B = !/不要|不连练|隔天|避免连续/.test(txt);
+    return {
+      mode: 'regenerate_with_patch',
+      reply: enableB2B
+        ? '已为你开启双日背靠背负荷块模式：首日安排高强度质量主课、次日衔接疲劳态稳态续航，随后强制留出恢复窗口（严禁连续3天高负荷及破坏赛前72h减量）。'
+        : '已恢复高强度课至少间隔 48 小时的标准恢复保护，避免连续高负荷叠加。',
+      dayOps: [],
+      inputPatch: { allowBackToBack: enableB2B },
+      live: false,
+    };
+  }
+
   const weekDays = plan.days.filter((d) => d.weekIndex === focusWeek);
   const dayOps: PlanRevisionOp[] = [];
+  const singleDayCustomOp = extractSingleDayCustomIntervalOp(txt, weekDays, mentionedWeekdays);
 
-  if (explicitRule) {
+  if (singleDayCustomOp) {
+    dayOps.push(singleDayCustomOp);
+  } else if (explicitRule) {
     dayOps.push({
       op: 'set_weekday_rule',
       weekday: explicitRule.weekday,

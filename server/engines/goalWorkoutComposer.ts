@@ -236,10 +236,12 @@ const ZH_WD_CHAR_MAP: Record<string, number> = {
 
 function parseZhWeekdaysInText(clause: string): number[] {
   const out = new Set<number>();
+  // Guard against "每周一共" ("每周" + "一共" = altogether per week, NOT Monday "周一"!)
+  const safeClause = clause.replace(/周一(?=[共起般样直定致])/g, '周_');
   // Match sequences like "周一、周二" or "周四、日" or "星期五"
   const seqRe = /(?:周|星期|礼拜)([一二三四五六日天])(?:[、，,和与及\/]\s*(?:周|星期|礼拜)?([一二三四五六日天]))*/g;
   let m: RegExpExecArray | null;
-  while ((m = seqRe.exec(clause)) !== null) {
+  while ((m = seqRe.exec(safeClause)) !== null) {
     const full = m[0];
     for (const ch of full) {
       if (ZH_WD_CHAR_MAP[ch]) out.add(ZH_WD_CHAR_MAP[ch]);
@@ -271,10 +273,19 @@ export function parseCoachNoteDirectives(params: {
   }
 
   let alreadyRiddenStartDay = /今天已(?:骑|练|完赛|完成)/.test(rawNotes);
-  const clauses = rawNotes.split(/[；;。\n]+/).map((s) => s.trim()).filter(Boolean);
+  const hasWeek1Scope = /本周|这周|首周|第一周|第\s*1\s*周|今天|已(?:骑|练|完成)/.test(rawNotes);
+  // Preserve "周一,周二" weekday lists, then split independent clauses on both semicolons and commas
+  const normalizedClauseText = rawNotes.replace(
+    /((?:周|星期|礼拜)[一二三四五六日天])\s*[,，]\s*((?:周|星期|礼拜)?[一二三四五六日天])/g,
+    '$1、$2'
+  );
+  const clauses = hasWeek1Scope
+    ? normalizedClauseText.split(/[；;，,。\n]+/).map((s) => s.trim()).filter(Boolean)
+    : [];
   const week1ByWeekday = new Map<number, Week1DayDirective>();
 
   for (const clause of clauses) {
+    if (/每周|固定|背靠背|连练|仅周|只有周/.test(clause)) continue;
     const wds = parseZhWeekdaysInText(clause);
     if (wds.length === 0) continue;
 
@@ -529,12 +540,12 @@ export function resolveGoalProfile(params: {
     const isMountainFondo = (input.elevationM || 0) >= 2200 || metersPerKm >= 20;
     archetype = isMountainFondo ? 'alpine_climb' : 'gran_fondo';
     weekendStyle = isMountainFondo ? 'climb_endurance' : 'fondo_antifade';
-    weekendDurationBoundsSec = [7200, 14400];
+    weekendDurationBoundsSec = [7200, input.weeklyHours >= 12.5 ? 16200 : 14400];
     weekendShareRatio = 0.38;
   } else {
     archetype = 'lake_endurance';
     weekendStyle = 'aero_cruise';
-    weekendDurationBoundsSec = [7200, 14400];
+    weekendDurationBoundsSec = [7200, input.weeklyHours >= 12.5 ? 16200 : 14400];
     weekendShareRatio = 0.39;
   }
 
@@ -704,14 +715,14 @@ function makeOverUnderSet(
 }
 
 function fitToDurationBudget(blocks: WorkoutBlock[], maxDurSec: number, targetDurSec?: number): WorkoutBlock[] {
-  let current = blocks;
+  let current = blocks.map((b) => ({ ...b }));
   const totalSec = expandBlocks(current).reduce((s, b) => s + b.duration, 0);
 
   // If athlete has a generous weekly-hours budget and this session is much shorter than its slot target,
   // append clean Z2 aerobic volume (67% FTP) before Cooldown — never over-dosing high-intensity intervals!
-  if (targetDurSec && targetDurSec > totalSec + 900) {
+  if (targetDurSec && targetDurSec <= maxDurSec && targetDurSec > totalSec + 900) {
     const desiredTotal = Math.min(maxDurSec, targetDurSec);
-    const padSec = Math.min(3000, Math.round((desiredTotal - totalSec) / 300) * 300);
+    const padSec = Math.min(4500, Math.round((desiredTotal - totalSec) / 300) * 300);
     if (padSec >= 900 && current.length >= 2) {
       const last = current[current.length - 1];
       const z2Ext: WorkoutBlock = { type: 'SteadyState', duration: padSec, power: 0.67, cadence: 90 };
@@ -722,11 +733,12 @@ function fitToDurationBudget(blocks: WorkoutBlock[], maxDurSec: number, targetDu
     }
   }
 
-  const afterPadSec = expandBlocks(current).reduce((s, b) => s + b.duration, 0);
-  if (afterPadSec <= maxDurSec + 180) return current;
-  // Trim warmup/cooldown modestly first so main physiological stimulus stays intact
-  const ratio = Math.max(0.65, maxDurSec / afterPadSec);
-  return current.map((b) => {
+  let afterPadSec = expandBlocks(current).reduce((s, b) => s + b.duration, 0);
+  if (afterPadSec <= maxDurSec + 120) return current;
+
+  // Step 1: Trim warmup/cooldown & long steady aerobic blocks first so main physiological stimulus stays intact
+  const ratio = Math.max(0.55, maxDurSec / afterPadSec);
+  current = current.map((b) => {
     if (b.type === 'Warmup' || b.type === 'Cooldown') {
       return { ...b, duration: Math.max(300, Math.round((b.duration * ratio) / 60) * 60) };
     }
@@ -735,6 +747,31 @@ function fitToDurationBudget(blocks: WorkoutBlock[], maxDurSec: number, targetDu
     }
     return b;
   });
+
+  // Step 2: If interval sets themselves still exceed strict cap (e.g. weekday <=60m cap on a 3×14m or 3-set workout),
+  // step down repeat count by 1 (down to >=2) until total duration fits cleanly within maxDurSec!
+  afterPadSec = expandBlocks(current).reduce((s, b) => s + b.duration, 0);
+  let guard = 0;
+  while (afterPadSec > maxDurSec + 120 && guard < 4) {
+    guard++;
+    const reducibleGid = current.find((b) => b.groupId && (b.repeat || 1) >= 3)?.groupId;
+    if (reducibleGid) {
+      current = current.map((b) =>
+        b.groupId === reducibleGid ? { ...b, repeat: Math.max(2, (b.repeat || 3) - 1) } : b
+      );
+    } else {
+      // Scale work/recovery durations proportionally as final resort
+      const innerRatio = Math.max(0.65, (maxDurSec - 600) / Math.max(600, afterPadSec - 600));
+      current = current.map((b) =>
+        b.type === 'Warmup' || b.type === 'Cooldown'
+          ? b
+          : { ...b, duration: Math.max(15, Math.round((b.duration * innerRatio) / 15) * 15) }
+      );
+      break;
+    }
+    afterPadSec = expandBlocks(current).reduce((s, b) => s + b.duration, 0);
+  }
+  return current;
 }
 
 /**

@@ -186,11 +186,25 @@ export function expandBlocks(blocks: WorkoutBlock[]): WorkoutBlock[] {
 }
 
 export function getBlockPower(block: WorkoutBlock): number {
-  if (block.power !== undefined) return block.power;
-  if (block.powerLow !== undefined && block.powerHigh !== undefined) {
-    return (block.powerLow + block.powerHigh) / 2;
+  if (block.power !== undefined && Number.isFinite(block.power) && block.power > 0) {
+    return block.power;
   }
-  return 0;
+  if (
+    block.powerLow !== undefined &&
+    block.powerHigh !== undefined &&
+    Number.isFinite(block.powerLow) &&
+    Number.isFinite(block.powerHigh)
+  ) {
+    const avg = (block.powerLow + block.powerHigh) / 2;
+    if (avg > 0) return avg;
+  }
+  if (block.powerLow !== undefined && Number.isFinite(block.powerLow) && block.powerLow > 0) {
+    return block.powerLow;
+  }
+  if (block.powerHigh !== undefined && Number.isFinite(block.powerHigh) && block.powerHigh > 0) {
+    return block.powerHigh;
+  }
+  return block.type === 'FreeRide' ? 0.58 : 0.6;
 }
 
 /** Convert compact preview bars to WorkoutBlock[] for zero-cost thumbnail rendering */

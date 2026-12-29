@@ -592,7 +592,7 @@ export function reconcileWorkoutTitleWithBlocks(workout: Workout): string {
  */
 export function sanitizeAiCustomWorkout(
   spec: AiCustomWorkoutSpec | null | undefined,
-  options?: { idPrefix?: string; fallbackName?: string }
+  options?: { idPrefix?: string; fallbackName?: string; targetDurationMin?: number }
 ): Workout | null {
   if (!spec || typeof spec !== 'object' || !Array.isArray(spec.blocks) || spec.blocks.length === 0) {
     return null;
@@ -763,6 +763,52 @@ export function sanitizeAiCustomWorkout(
   const lastBlock = compiled[compiled.length - 1];
   if (lastBlock.type !== 'Cooldown' && (lastBlock.type !== 'SteadyState' || (lastBlock.power || 0) > 0.68)) {
     compiled.push({ type: 'Cooldown', duration: 360, powerLow: 0.6, powerHigh: 0.45 });
+  }
+
+  // Enforce >=25m physiological floor & honor explicit user targetDurationMin (e.g. "60 分钟 30/15s VO2max" when LLM only emitted 1 short micro-set!)
+  const desiredSec = options?.targetDurationMin
+    ? Math.max(1500, Math.min(18000, Math.round(options.targetDurationMin * 60)))
+    : null;
+  const minFloorSec = desiredSec ? Math.max(1500, Math.round(desiredSec * 0.85)) : 1500;
+  let preSec = expandBlocks(compiled).reduce((s, b) => s + (b.duration || 0), 0);
+
+  if (preSec >= 480 && preSec < minFloorSec) {
+    const targetFillSec = desiredSec || 1800;
+    // If LLM emitted a tiny single micro-interval set (<8m total group time), add 1-2 more sets with 4m Z1 set recovery
+    const firstGrpId = compiled.find((b) => Boolean(b.groupId))?.groupId;
+    if (firstGrpId) {
+      const grpBlocks = compiled.filter((b) => b.groupId === firstGrpId);
+      const grpSec = expandBlocks(grpBlocks).reduce((s, b) => s + (b.duration || 0), 0);
+      let addedSets = 0;
+      while (grpSec >= 120 && grpSec <= 540 && preSec + grpSec + 240 <= targetFillSec && addedSets < 2) {
+        addedSets++;
+        const nextGid = `${firstGrpId}_s${addedSets + 1}`;
+        const clonedSet: WorkoutBlock[] = [
+          { type: 'SteadyState', duration: 240, power: 0.54, cadence: 88 },
+          ...grpBlocks.map((b) => ({ ...b, groupId: nextGid })),
+        ];
+        const insertAt = compiled[compiled.length - 1]?.type === 'Cooldown' ? compiled.length - 1 : compiled.length;
+        compiled.splice(insertAt, 0, ...clonedSet);
+        preSec = expandBlocks(compiled).reduce((s, b) => s + (b.duration || 0), 0);
+      }
+    }
+    if (preSec < minFloorSec) {
+      const padSec = Math.max(300, Math.round((targetFillSec - preSec) / 60) * 60);
+      const insertAt = compiled[compiled.length - 1]?.type === 'Cooldown' ? compiled.length - 1 : compiled.length;
+      compiled.splice(insertAt, 0, {
+        type: 'SteadyState',
+        duration: padSec,
+        power: 0.65,
+        cadence: 90,
+      });
+    }
+  } else if (desiredSec && preSec > desiredSec + 600) {
+    const ratio = Math.max(0.6, desiredSec / preSec);
+    for (const b of compiled) {
+      if (b.type === 'Warmup' || b.type === 'Cooldown' || (!b.groupId && b.duration >= 900)) {
+        b.duration = Math.max(240, Math.round((b.duration * ratio) / 60) * 60);
+      }
+    }
   }
 
   const expanded = expandBlocks(compiled);
@@ -2172,13 +2218,17 @@ export function generateRacePlan(params: {
     hasActivityOnStartDate: hasActOnStart,
   });
 
-  // Parse explicit user weekday / weekend duration caps from coachNotes (e.g. "工作日最多 45 分钟", "周中最多 1 小时", "周末最多 2 小时")
+  // Parse explicit user weekday / weekend duration caps from coachNotes (e.g. "工作日最多 45 分钟", "周中每次不超过 60 分钟", "周中工作日压缩到 60 分钟以内")
   const explicitWeekdayCapSec = (() => {
-    const mMin = notesAll.match(/(?:工作日|周中)[^，。；\n]{0,10}?(?:最多|不超过|以内|上限)\s*(\d{2,3})\s*(?:m|min|分钟)/i);
+    const mMin = notesAll.match(
+      /(?:工作日|周中)[^，。；\n]{0,20}?(?:最多|不超过|以内|上限|压缩到?|控制在|<=|≤)\s*(\d{2,3})\s*(?:m|min|分钟)/i
+    );
     if (mMin) return Math.max(1800, Math.min(7200, Number(mMin[1]) * 60));
-    const mHr = notesAll.match(/(?:工作日|周中)[^，。；\n]{0,10}?(?:最多|不超过|以内|上限)\s*(\d+(?:\.\d+)?)\s*(?:h|小时)/i);
+    const mHr = notesAll.match(
+      /(?:工作日|周中)[^，。；\n]{0,20}?(?:最多|不超过|以内|上限|压缩到?|控制在|<=|≤)\s*(\d+(?:\.\d+)?)\s*(?:h|小时)/i
+    );
     if (mHr) return Math.max(1800, Math.min(7200, Math.round(Number(mHr[1]) * 3600)));
-    if (/工作日.*(?:1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notesAll)) return 3600;
+    if (/(?:工作日|周中).*(?:1\s*小时|一小时|60\s*分)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notesAll)) return 3600;
     return null;
   })();
   const explicitWeekendCapSec = (() => {
@@ -2275,11 +2325,74 @@ export function generateRacePlan(params: {
       const ov = normalizedInput.weekdayOverrides?.[c.weekday];
       return Boolean(ov && ov.durationMin >= 25);
     });
+
+    // Track hard/long offsets in TRUE calendar-day coordinates (including previous chunk's last 2 days to prevent cross-week 3-day streaks!)
+    const hardOrLongOffsets = new Set<number>();
+    for (let lookback = 1; lookback <= 2; lookback++) {
+      const prevDay = days[days.length - lookback];
+      if (
+        prevDay &&
+        (prevDay.dayType === 'quality' ||
+          prevDay.dayType === 'long' ||
+          (prevDay.workout?.duration_seconds || 0) >= 8100)
+      ) {
+        hardOrLongOffsets.add(-lookback);
+      }
+    }
+
+    // Effective per-offset override map so we can automatically break 3-day consecutive hard/long override streaks!
+    const effectiveOverridesByOffset = new Map<number, WeekdayTrainingRule>();
+    let anchorQualityCount = 0;
+    const longAnchorOffsets = new Set<number>();
+
+    for (const w1s of w1DirectiveSlots) {
+      const dir = noteDirectives.week1ByWeekday.get(w1s.weekday)!;
+      if (dir.kind !== 'easy' && dir.kind !== 'rest') {
+        hardOrLongOffsets.add(w1s.offset);
+        anchorQualityCount++;
+      } else if (dir.durationMin >= 135) {
+        longAnchorOffsets.add(w1s.offset);
+      }
+    }
+
+    for (const s of overrideSlots) {
+      const rawOv = normalizedInput.weekdayOverrides![s.weekday];
+      const effMin = resolveOverrideMinForChunk(rawOv, !isWeeklyFree && s.daysToRace <= 6);
+      const isHardFocus =
+        rawOv.focus === 'climbing' ||
+        rawOv.focus === 'threshold' ||
+        rawOv.focus === 'vo2max' ||
+        rawOv.focus === 'sweetspot' ||
+        rawOv.focus === 'tempo';
+      const wouldBeHardOrLong = effMin >= 135 || isHardFocus;
+      const causes3DayStreak =
+        wouldBeHardOrLong &&
+        hardOrLongOffsets.has(s.offset - 1) &&
+        hardOrLongOffsets.has(s.offset - 2);
+
+      if (causes3DayStreak) {
+        // Hard physiological guardrail: break 3rd consecutive hard/long override day into 50m active recovery spin
+        effectiveOverridesByOffset.set(s.offset, {
+          durationMin: 50,
+          focus: 'recovery',
+          label: '连续负荷后主动恢复排酸',
+        });
+        continue;
+      }
+
+      effectiveOverridesByOffset.set(s.offset, rawOv);
+      if (wouldBeHardOrLong) hardOrLongOffsets.add(s.offset);
+      if (!chunkIsTaper && effMin >= 135) longAnchorOffsets.add(s.offset);
+      const isStructuredIntervalOverride =
+        rawOv.focus === 'vo2max' ||
+        rawOv.focus === 'threshold' ||
+        (effMin < 135 && (rawOv.focus === 'sweetspot' || rawOv.focus === 'climbing'));
+      if (isStructuredIntervalOverride) anchorQualityCount++;
+    }
+
     const longOverrideSlots = chunkIsTaper
       ? []
-      : overrideSlots.filter(
-          (c) => resolveOverrideMinForChunk(normalizedInput.weekdayOverrides![c.weekday], c.daysToRace <= 6) >= 135
-        );
+      : overrideSlots.filter((c) => longAnchorOffsets.has(c.offset));
     const nonOverrideSlots = normalAvailSlots.filter(
       (c) =>
         !overrideSlots.some((o) => o.offset === c.offset) &&
@@ -2313,7 +2426,7 @@ export function generateRacePlan(params: {
         ? preferredAnchorSlot.offset
         : null;
 
-    const longOffset: number | null = chunkIsTaper
+    let longOffset: number | null = chunkIsTaper
       ? null
       : simWeekendOffset !== null
         ? simWeekendOffset
@@ -2322,48 +2435,15 @@ export function generateRacePlan(params: {
           : preferredAnchorSlot
             ? preferredAnchorSlot.offset
             : null;
-
-    // Track hard/long offsets in TRUE calendar-day coordinates (including previous chunk's last 2 days to prevent cross-week 3-day streaks!)
-    const hardOrLongOffsets = new Set<number>();
-    const longAnchorOffsets = new Set<number>(longOverrideSlots.map((s) => s.offset));
-    for (let lookback = 1; lookback <= 2; lookback++) {
-      const prevDay = days[days.length - lookback];
-      if (
-        prevDay &&
-        (prevDay.dayType === 'quality' ||
-          prevDay.dayType === 'long' ||
-          (prevDay.workout?.duration_seconds || 0) >= 8100)
-      ) {
-        hardOrLongOffsets.add(-lookback);
-      }
+    if (
+      longOffset !== null &&
+      ((hardOrLongOffsets.has(longOffset - 1) && hardOrLongOffsets.has(longOffset - 2)) ||
+        (hardOrLongOffsets.has(longOffset - 1) && hardOrLongOffsets.has(longOffset + 1)) ||
+        (hardOrLongOffsets.has(longOffset + 1) && hardOrLongOffsets.has(longOffset + 2)))
+    ) {
+      longOffset = null;
     }
 
-    let anchorQualityCount = 0;
-    for (const w1s of w1DirectiveSlots) {
-      const dir = noteDirectives.week1ByWeekday.get(w1s.weekday)!;
-      if (dir.kind !== 'easy' && dir.kind !== 'rest') {
-        hardOrLongOffsets.add(w1s.offset);
-        anchorQualityCount++;
-      } else if (dir.durationMin >= 135) {
-        longAnchorOffsets.add(w1s.offset);
-      }
-    }
-    for (const s of overrideSlots) {
-      const ov = normalizedInput.weekdayOverrides![s.weekday];
-      const effMin = resolveOverrideMinForChunk(ov, !isWeeklyFree && s.daysToRace <= 6);
-      const isHardFocus =
-        ov.focus === 'climbing' ||
-        ov.focus === 'threshold' ||
-        ov.focus === 'vo2max' ||
-        ov.focus === 'sweetspot' ||
-        ov.focus === 'tempo';
-      if (effMin >= 135 || isHardFocus) hardOrLongOffsets.add(s.offset);
-      // Long endurance/climbing weekday overrides (>=135m) act as the week's long-ride anchor (just like longOffset)
-      // rather than consuming structured interval quality slots, unless explicitly pinned as VO2max/Threshold intervals!
-      const isStructuredIntervalOverride =
-        ov.focus === 'vo2max' || ov.focus === 'threshold' || (effMin < 135 && (ov.focus === 'sweetspot' || ov.focus === 'climbing'));
-      if (isStructuredIntervalOverride) anchorQualityCount++;
-    }
     if (longOffset !== null) {
       longAnchorOffsets.add(longOffset);
       if (simWeekendOffset === longOffset || (normalizedInput.weekendHardRide && !chunkIsTaper)) {
@@ -2441,7 +2521,12 @@ export function generateRacePlan(params: {
 
     const anchoredOverrideSec = overrideSlots.reduce(
       (sum, s) =>
-        sum + resolveOverrideMinForChunk(normalizedInput.weekdayOverrides![s.weekday], !isWeeklyFree && s.daysToRace <= 6) * 60,
+        sum +
+        resolveOverrideMinForChunk(
+          effectiveOverridesByOffset.get(s.offset) || normalizedInput.weekdayOverrides![s.weekday],
+          !isWeeklyFree && s.daysToRace <= 6
+        ) *
+          60,
       0
     );
     const unanchoredCount = Math.max(1, nonOverrideSlots.length);
@@ -2750,7 +2835,7 @@ export function generateRacePlan(params: {
       }
 
       const w1Dir = weekIndex === 0 ? noteDirectives.week1ByWeekday.get(weekday) : undefined;
-      const dayOverride = normalizedInput.weekdayOverrides?.[weekday];
+      const dayOverride = effectiveOverridesByOffset.get(offset) || normalizedInput.weekdayOverrides?.[weekday];
       const dayCapSec = weekday <= 5 ? explicitWeekdayCapSec : explicitWeekendCapSec;
       let workout: Workout;
       let dayType: DayType;
@@ -2843,11 +2928,15 @@ export function generateRacePlan(params: {
         const nonLongPoolSec = Math.max(unanchoredCount * 2400, remainingWeekSec - weekendBudgetUsed);
         const nonLongSlots = Math.max(1, nonOverrideSlots.length - (longOffset !== null ? 1 : 0));
         const slotTargetSec = Math.round((nonLongPoolSec / nonLongSlots) / 300) * 300;
+        const highVolQualityCap = normalizedInput.weeklyHours >= 12 && avail.length <= 5 ? 7800 : 6000;
         const maxQualityDurSec = isTaperProtected
           ? 3600
           : dayCapSec
             ? dayCapSec
-            : Math.max(3600, Math.min(6000, Math.max(slotTargetSec + 600, Math.round(targetWeekSec * 0.28))));
+            : Math.max(
+                3600,
+                Math.min(highVolQualityCap, Math.max(slotTargetSec + 600, Math.round(targetWeekSec * 0.28)))
+              );
         const longDayHandlesGpxSim = simWeekendOffset !== null;
         if (
           gpx &&
@@ -2892,10 +2981,16 @@ export function generateRacePlan(params: {
 
         if (isDayAfterLongOrHard) {
           const prevWasLongAnchor = longAnchorOffsets.has(offset - 1);
-          const recCap = prevWasLongAnchor || normalizedInput.weeklyHours < 11.5 ? 3600 : 4500;
+          const recCap = prevWasLongAnchor
+            ? 3900
+            : normalizedInput.weeklyHours >= 12 && avail.length <= 5
+              ? 6000
+              : normalizedInput.weeklyHours < 11.5
+                ? 3600
+                : 4500;
           const recSec = Math.max(
             2400,
-            Math.min(dayCapSec || recCap, Math.min(recCap, Math.round((fairEasyShareSec * 0.78) / 300) * 300))
+            Math.min(dayCapSec || recCap, Math.min(recCap, Math.round((fairEasyShareSec * 0.85) / 300) * 300))
           );
           workout = matchWorkoutFromCatalog(
             catalog,
@@ -3237,7 +3332,7 @@ export function applyPlanRevisionOps(params: {
           totalWeeks: nextPlan.totalWeeks,
           isDeloadWeek: false,
           targetDurationSec: durSec,
-          maxDurationSec: durSec + 600,
+          maxDurationSec: op.durationMin ? durSec + 120 : durSec + 600,
           raceName: nextPlan.input.raceName,
           weeklyFocus: nextPlan.input.weeklyFocus,
         });
@@ -3257,7 +3352,7 @@ export function applyPlanRevisionOps(params: {
           used,
           {
             minDurationSec: Math.max(1800, Math.round(durSec * 0.68)),
-            maxDurationSec: Math.max(durSec + 900, Math.round(durSec * 1.25)),
+            maxDurationSec: op.durationMin ? durSec + 180 : Math.max(durSec + 900, Math.round(durSec * 1.25)),
             fallback: () =>
               cat === 'recovery'
                 ? buildEasyRecoveryWorkout(durSec)
