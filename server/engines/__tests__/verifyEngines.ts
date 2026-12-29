@@ -855,5 +855,117 @@ await (async () => {
   }
 }
 
+// 16. FTP Estimator Maximal-Envelope Discipline: reject sub-maximal Z2 60m & intermittent 45m Over-Under w/ rest valleys,
+//     preserve genuine maximal climbs + upper-convex-hull 2-param CP, and enforce headline === [主锚点] consistency
+{
+  const mkCp = (d: number, w: number, startSec: number, id: string, date: string, name: string) => ({
+    durationSec: d,
+    watts: w,
+    startSec,
+    endSec: startSec + d,
+    activityId: id,
+    activityDate: date,
+    activityName: name,
+  });
+
+  // Simulated Over-Under 3x12m @ ~209W with two 5m @ 116W Z1 recovery valleys
+  const overUnderPreview = Array.from({ length: 80 }, (_, idx) => {
+    const t = idx * 60;
+    const inRest = (t >= 1920 && t <= 2220) || (t >= 2940 && t <= 3240);
+    return { t, w: inRest ? 116 : t >= 1200 && t <= 3960 ? 208 : 130, hr: inRest ? 132 : 168 };
+  });
+
+  const realWorldMix: ActivityRecord[] = [
+    mkAct({
+      id: 'zwift_z2',
+      distKm: 77.6,
+      elevM: 117,
+      movingSec: 7232,
+      avgWatts: 169,
+      npWatts: 171,
+      cp: {},
+    }),
+    {
+      ...mkAct({ id: 'zwift_ou', distKm: 56.4, elevM: 85, movingSec: 5447, avgWatts: 160, npWatts: 174, cp: {} }),
+      sportType: 'VirtualRide',
+      name: 'Zwift - Over-Under 3×12分',
+      date: '2026-12-23',
+      cpWindows: {
+        '1800': mkCp(1800, 191.1, 1140, 'zwift_ou', '2026-12-23', 'Zwift - Over-Under 3×12分'),
+        '2700': mkCp(2700, 188.1, 1200, 'zwift_ou', '2026-12-23', 'Zwift - Over-Under 3×12分'),
+        '3600': mkCp(3600, 176.1, 400, 'zwift_ou', '2026-12-23', 'Zwift - Over-Under 3×12分'),
+      },
+      streamPreview: overUnderPreview,
+    },
+    {
+      ...mkAct({ id: 'tempo_5h', distKm: 122.4, elevM: 2376, movingSec: 19017, avgWatts: 115, npWatts: 162, cp: {} }),
+      name: '户外爬坡日',
+      date: '2026-11-15',
+      cpWindows: {
+        '1800': mkCp(1800, 197.6, 11605, 'tempo_5h', '2026-11-15', '户外爬坡日'),
+      },
+    },
+    {
+      ...mkAct({ id: 'shaoxing_20m', distKm: 102.4, elevM: 1958, movingSec: 18009, avgWatts: 86, npWatts: 141, cp: {} }),
+      name: '绍兴市 骑行',
+      date: '2026-11-01',
+      cpWindows: {
+        '1200': mkCp(1200, 213.5, 13252, 'shaoxing_20m', '2026-11-01', '绍兴市 骑行'),
+      },
+    },
+    {
+      ...mkAct({ id: 'outdoor_12m', distKm: 102, elevM: 1351, movingSec: 14288, avgWatts: 108, npWatts: 162, cp: {} }),
+      name: '长Z2｜3小时40分',
+      date: '2026-10-11',
+      cpWindows: {
+        '720': mkCp(720, 229.4, 9971, 'outdoor_12m', '2026-10-11', '长Z2｜3小时40分'),
+      },
+    },
+    {
+      ...mkAct({ id: 'outdoor_8m', distKm: 115, elevM: 2360, movingSec: 18735, avgWatts: 111, npWatts: 159, cp: {} }),
+      name: '拉扯模拟',
+      date: '2026-11-07',
+      cpWindows: {
+        '300': mkCp(300, 240.1, 2492, 'outdoor_8m', '2026-11-07', '拉扯模拟'),
+        '480': mkCp(480, 234.5, 2420, 'outdoor_8m', '2026-11-07', '拉扯模拟'),
+      },
+    },
+    {
+      ...mkAct({ id: 'attack_3m', distKm: 208, elevM: 439, movingSec: 22719, avgWatts: 126, npWatts: 155, cp: {} }),
+      name: '自行车',
+      date: '2026-12-05',
+      cpWindows: {
+        '180': mkCp(180, 270.8, 14388, 'attack_3m', '2026-12-05', '自行车'),
+      },
+    },
+  ];
+  realWorldMix[0].name = 'Zwift - Tempus Fugit';
+  realWorldMix[0].date = '2026-11-14';
+  realWorldMix[0].sportType = 'VirtualRide';
+  realWorldMix[0].cpWindows = {
+    '3600': mkCp(3600, 179.0, 3585, 'zwift_z2', '2026-11-14', 'Zwift - Tempus Fugit'),
+  };
+
+  const est90 = estimateCurrentFtp({
+    activities: realWorldMix,
+    currentFtp: 210,
+    weightKg: 50,
+    lookbackDays: 90,
+    nowMs: Date.UTC(2026, 11, 29, 4, 0, 0),
+  });
+  assert.equal(est90.candidates.some((c) => c.id === 'cp60'), false, 'Sub-maximal 179W Z2 60m MUST NOT be listed as FTP basis');
+  assert.equal(est90.candidates.some((c) => c.id === 'cp45'), false, 'Intermittent 188W Over-Under 45m MUST NOT be listed as FTP basis');
+  assert.equal(est90.candidates.some((c) => c.id === 'cp30'), false, 'Sub-maximal 198W tempo 30m MUST NOT be listed as FTP basis');
+  assert.ok(est90.candidates.some((c) => c.id === 'cp_model'), 'Upper-convex-hull 2-param CP model must fit cleanly');
+  assert.ok(est90.candidates.some((c) => c.id === 'cp20'), 'Maximal 20m climb must be retained');
+  assert.equal(est90.candidates[0].id, est90.primaryAnchorId, 'Primary anchor must be displayed first');
+  assert.equal(est90.candidates[0].estimatedFtp, est90.estimatedFtp, 'Headline eFTP must exactly match [主锚点] wattage');
+  assert.ok(est90.estimatedFtp! >= 205 && est90.estimatedFtp! <= 210, `Expected ~207W, got ${est90.estimatedFtp}`);
+  assert.ok(est90.excludedSubmaximalNote?.includes('60m'), 'Should explain why sub-maximal longer windows were filtered');
+  const cp12Row = est90.candidates.find((c) => c.id === 'cp12');
+  assert.ok(cp12Row?.windowRange?.includes('02:46:11'), 'Must attach exact elapsed segment clock range');
+  assert.ok(cp12Row?.note?.includes('计划课表'), 'Must clarify when ICU copied a Z2 planned workout title onto an outdoor climb ride');
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 15 TRAINING SCIENCE, FIT PARSER, SELF-HEALING STORE & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 16 TRAINING SCIENCE, FIT PARSER, SELF-HEALING STORE, FTP ENVELOPE & ANALYTICS ASSERTIONS PASSED!');

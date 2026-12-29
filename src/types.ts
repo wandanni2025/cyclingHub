@@ -540,6 +540,8 @@ export interface FtpEstimateCandidate {
   activityId: string;
   activityDate: string;
   activityName: string;
+  windowRange?: string;
+  rideMeta?: string;
   tier: 'primary' | 'model' | 'secondary' | 'fallback';
   note?: string;
 }
@@ -570,6 +572,7 @@ export interface FtpEstimateReport {
   explanation: string;
   primaryAnchorId: string | null;
   candidates: FtpEstimateCandidate[];
+  excludedSubmaximalNote?: string | null;
   zonesCurrent: FtpZoneBand[];
   zonesEstimated: FtpZoneBand[];
 }

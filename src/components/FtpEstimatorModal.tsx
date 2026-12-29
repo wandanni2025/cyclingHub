@@ -329,11 +329,11 @@ export function FtpEstimatorModal({
                     return (
                       <div
                         key={c.id}
-                        className={`px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs ${
+                        className={`px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs ${
                           isPrimary ? 'bg-[#FAF9F6]' : 'bg-white'
                         }`}
                       >
-                        <div className="min-w-0 flex-1">
+                        <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold text-[#111214]">{c.method}</span>
                             {isPrimary && (
@@ -342,12 +342,21 @@ export function FtpEstimatorModal({
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-[#8C9099] mt-0.5 truncate">
-                            {c.activityDate} · {c.activityName}
-                            {c.note ? `（${c.note}）` : ''}
+                          <div className="text-[11px] text-[#5E626B] leading-relaxed num-tabular">
+                            <span>{c.activityDate}</span>
+                            <span> · {c.activityName}</span>
+                            {c.rideMeta ? <span className="text-[#8C9099]">（{c.rideMeta}）</span> : null}
+                            {c.windowRange ? (
+                              <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-[#F6F6F3] border border-[#E5E4DF] text-[10px] text-[#5E626B]">
+                                {c.windowRange}
+                              </span>
+                            ) : null}
                           </div>
+                          {c.note ? (
+                            <div className="text-[10px] text-[#8C9099] leading-relaxed">{c.note}</div>
+                          ) : null}
                         </div>
-                        <div className="text-right shrink-0 num-tabular">
+                        <div className="text-right shrink-0 num-tabular pt-0.5">
                           <div className="font-bold text-[#111214]">{c.estimatedFtp} W</div>
                           <div className="text-[10px] text-[#8C9099]">
                             {c.rawWatts}W {c.factorLabel}
@@ -357,6 +366,11 @@ export function FtpEstimatorModal({
                     );
                   })}
                 </div>
+                {report.excludedSubmaximalNote ? (
+                  <p className="text-[11px] text-[#8C9099] leading-relaxed px-0.5">
+                    {report.excludedSubmaximalNote}
+                  </p>
+                ) : null}
               </div>
             )}
 
