@@ -2605,5 +2605,104 @@ await (async () => {
   }
 }
 
+// 33. Taper & Final 72h Pre-Race Countdown Guard (reproduces Monday race Wuling scenario: NEVER 2.5h Tempo on D-1!)
+{
+  const tempoLongFixture: Workout = {
+    id: 'pine-mountain-tempo-2h30',
+    name: '节奏 2.5h · Pine Mountain',
+    description: '2.5h Tempo endurance block',
+    category: 'tempo',
+    source: 'test',
+    sportType: 'bike',
+    tags: ['tempo', 'endurance'],
+    author: 'test',
+    duration_seconds: 9000,
+    normalized_power_pct: 0.75,
+    blocks: [
+      { type: 'Warmup', duration: 900, powerLow: 0.5, powerHigh: 0.68 },
+      { type: 'SteadyState', duration: 7200, power: 0.76 },
+      { type: 'Cooldown', duration: 900, powerLow: 0.65, powerHigh: 0.48 },
+    ],
+    raw_zwo_file: '',
+  };
+
+  // Monday 2027-02-08 race, riding Tue/Thu/Sat/Sun -> Sun 02-07 is D-1, Sat 02-06 is D-2, Fri 02-05 is D-3
+  const wulingPlan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      raceName: '合欢山（西进武岭）',
+      raceDate: '2027-02-08',
+      startDate: '2026-12-29',
+      raceType: 'climb',
+      distanceKm: 109,
+      elevationM: 2930,
+      weeklyHours: 10,
+      availableDays: [2, 4, 6, 7],
+      strengthDays: [5, 6, 7],
+      weekendHardRide: true,
+      weightKg: 54,
+      ftp: 210,
+    },
+    catalog: [repeatFixtureWorkout, tempoLongFixture],
+    recentActivities: [sampleActivity],
+    gender: 'F',
+  });
+
+  const d0 = wulingPlan.days.find((d) => d.date === '2027-02-08');
+  const d1 = wulingPlan.days.find((d) => d.date === '2027-02-07');
+  const d2 = wulingPlan.days.find((d) => d.date === '2027-02-06');
+  const d3 = wulingPlan.days.find((d) => d.date === '2027-02-05');
+
+  assert.equal(d0?.stimulusTag, 'race_day', 'Race day must be 2027-02-08');
+  assert.equal(d1?.stimulusTag, 'pre_race_openers', 'D-1 (Sunday before Monday race) must be pre-race openers, NEVER a 2.5h tempo long ride');
+  assert.ok(d1?.workout && d1.workout.duration_seconds <= 2700, `D-1 openers must be <= 45m, got ${d1?.workout?.duration_seconds}s`);
+  assert.ok((d1?.workout?.normalized_power_pct || 0) <= 0.72, `D-1 NP must be <= 0.72, got ${d1?.workout?.normalized_power_pct}`);
+  assert.equal(d2?.stimulusTag, 'pre_race_rest', 'D-2 before D-1 openers must be complete rest & carb-loading (no long ride or strength DOMS)');
+  assert.equal(d2?.dayType, 'rest');
+  assert.equal(d3?.stimulusTag, 'pre_race_rest', 'D-3 non-riding day must NOT schedule lower-body strength');
+
+  // Every single day in Taper week (excluding race day) must have ZERO workouts > 75m and ZERO long_endurance / weekend_hard
+  const taperPreDays = wulingPlan.days.filter((d) => d.phase === 'Taper' && d.stimulusTag !== 'race_day');
+  for (const td of taperPreDays) {
+    assert.ok(
+      td.stimulusTag !== 'long_endurance' && td.stimulusTag !== 'weekend_hard',
+      `Taper week must NEVER contain long_endurance or weekend_hard, found ${td.stimulusTag} on ${td.date}`
+    );
+    if (td.workout) {
+      assert.ok(
+        td.workout.duration_seconds <= 4500,
+        `Taper workout on ${td.date} (${td.title}) must be <= 75m, got ${Math.round(td.workout.duration_seconds / 60)}m`
+      );
+    }
+  }
+
+  // Case B: When D-1 (Sunday) is NOT an available riding day, D-1 is rest and D-2 (Saturday) gets the 40m openers
+  const wulingNoSunPlan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      raceName: '合欢山（西进武岭）',
+      raceDate: '2027-02-08',
+      startDate: '2026-12-29',
+      raceType: 'climb',
+      distanceKm: 109,
+      elevationM: 2930,
+      weeklyHours: 9,
+      availableDays: [2, 4, 6],
+      strengthDays: [7],
+      weekendHardRide: false,
+      weightKg: 54,
+      ftp: 210,
+    },
+    catalog: [repeatFixtureWorkout, tempoLongFixture],
+    recentActivities: [sampleActivity],
+    gender: 'F',
+  });
+  const d1B = wulingNoSunPlan.days.find((d) => d.date === '2027-02-07');
+  const d2B = wulingNoSunPlan.days.find((d) => d.date === '2027-02-06');
+  assert.equal(d1B?.stimulusTag, 'pre_race_rest', 'Non-available D-1 must be pure rest (no strength)');
+  assert.equal(d2B?.stimulusTag, 'pre_race_openers', 'When D-1 is rest, D-2 should carry the 40m pre-race openers');
+  assert.ok(d2B?.workout && d2B.workout.duration_seconds <= 2700);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 32 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, 3-MODE AI COACH & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 33 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, 3-MODE AI COACH & ANALYTICS ASSERTIONS PASSED!');

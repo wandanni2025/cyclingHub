@@ -401,6 +401,37 @@ function buildEasyRecoveryWorkout(durationSec: number): Workout {
   };
 }
 
+/**
+ * Textbook 40-minute pre-race / pre-retest openers (赛前开腿激活):
+ * 12m Z1–Z2 warmup + 4m light spin + 3×(1m @96% high-cadence wake-up / 2m @54% spin) + 3m @84% race feeler + 4m spin + 8m cooldown.
+ * Keeps TSS ~29 and preserves full muscle glycogen while sharpening neuromuscular readiness.
+ */
+function buildPreRaceOpenersWorkout(isRetest: boolean): Workout {
+  const titlePrefix = isRetest ? '复测前开腿激活' : '赛前开腿激活';
+  return {
+    id: `ai_prerace_openers_${isRetest ? 'retest' : 'race'}`,
+    name: `${titlePrefix} · 40m 轻巡航 + 3×1m 唤醒`,
+    description: `${titlePrefix}：全程严控 40 分钟、低负荷不透支糖原，通过 3×1m 轻快高踏频唤醒与 1 段 3m 节奏试探激活神经募集，让双腿满电进入明日正赛。`,
+    category: 'recovery',
+    source: 'CyclingHub AI',
+    sportType: 'bike',
+    tags: ['recovery', 'openers'],
+    author: 'CyclingHub AI',
+    duration_seconds: 2400,
+    normalized_power_pct: 0.68,
+    blocks: [
+      { type: 'Warmup', duration: 720, powerLow: 0.48, powerHigh: 0.65, cadence: 90 },
+      { type: 'SteadyState', duration: 240, power: 0.66, cadence: 92 },
+      { type: 'SteadyState', duration: 60, power: 0.96, cadence: 100, groupId: 'prerace_openers_3x', repeat: 3 },
+      { type: 'SteadyState', duration: 120, power: 0.54, cadence: 88, groupId: 'prerace_openers_3x', repeat: 3 },
+      { type: 'SteadyState', duration: 180, power: 0.84, cadence: 90 },
+      { type: 'SteadyState', duration: 240, power: 0.58, cadence: 90 },
+      { type: 'Cooldown', duration: 480, powerLow: 0.58, powerHigh: 0.45, cadence: 88 },
+    ],
+    raw_zwo_file: '',
+  };
+}
+
 function normalizePowerFraction(raw: unknown, fallback: number, min = 0.42, max = 2.1): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return fallback;
@@ -1798,15 +1829,18 @@ export function generateRacePlan(params: {
     const weekIndex = Math.min(totalWeeks - 1, Math.floor(dIdx / 7));
     const phase = weekPhaseMap[weekIndex] || 'Taper';
     const isRaceDay = !isWeeklyFree && date === effectiveTargetDate;
-    const isDeloadWeek = totalWeeks >= 6 && weekIndex > 0 && weekIndex % 4 === 3 && phase !== 'Taper';
+    const daysToRace = isWeeklyFree ? 999 : daysBetween(date, effectiveTargetDate);
+    const isFinalRaceWeek = !isWeeklyFree && daysToRace >= 1 && daysToRace <= 6;
+    const isTaperProtected = phase === 'Taper' || isFinalRaceWeek;
+    const isDeloadWeek = totalWeeks >= 6 && weekIndex > 0 && weekIndex % 4 === 3 && !isTaperProtected;
     const weekScale = isWeeklyFree
       ? weeklyFocus === 'recovery'
         ? 0.72
         : needsWeek1RampGuard
           ? 0.9
           : 1.0
-      : phase === 'Taper'
-        ? 0.58
+      : isTaperProtected
+        ? 0.55
         : isDeloadWeek
           ? 0.78
           : weekIndex === 0 && needsWeek1RampGuard
@@ -1877,6 +1911,186 @@ export function generateRacePlan(params: {
     }
 
     const isAvailable = avail.includes(weekday);
+
+    // Final 72-Hour Race / Retest Countdown Physiology Guard (D-1 / D-2 / D-3):
+    // Strictly overrides long rides, tempo/threshold/VO2 quality sessions, recurring overrides, and lower-body strength
+    // so the athlete NEVER depletes glycogen or accumulates leg fatigue in the final 72h before Race Day.
+    if (!isWeeklyFree && daysToRace >= 1 && daysToRace <= 3) {
+      const d1Weekday = getIsoWeekday(addDays(effectiveTargetDate, -1));
+      const d1IsAvailable = avail.includes(d1Weekday);
+
+      if (daysToRace === 1) {
+        if (isAvailable) {
+          const openers = buildPreRaceOpenersWorkout(isImprovement);
+          const avgW = Math.round(normalizedInput.ftp * 0.64);
+          const nutrition = calculateDailyNutrition({
+            date,
+            weightKg: normalizedInput.weightKg,
+            gender,
+            movingSec: openers.duration_seconds,
+            avgWatts: avgW,
+            isQuality: false,
+            workSourceLabel: `赛前开腿激活 ${avgW}W × 40m`,
+          });
+          days.push({
+            date,
+            weekday,
+            weekIndex: weekIndex + 1,
+            phase: 'Taper',
+            dayType: 'easy',
+            title: openers.name,
+            purpose: isImprovement
+              ? '复测前 1 天：40 分钟轻快开腿激活（含 3×1m 高踏频唤醒），严控低负荷不耗糖原'
+              : '赛前倒数第 1 天：40 分钟轻快开腿激活（含 3×1m 高踏频唤醒），只唤醒神经腿感、绝不透支肌糖原',
+            stimulusTag: 'pre_race_openers',
+            workoutId: openers.id,
+            workout: openers,
+            nutrition,
+          });
+        } else {
+          const nutrition = calculateDailyNutrition({
+            date,
+            weightKg: normalizedInput.weightKg,
+            gender,
+            movingSec: 0,
+            avgWatts: 0,
+            workSourceLabel: isImprovement ? '复测前完全休息日' : '赛前完全休息 & 补碳日',
+          });
+          days.push({
+            date,
+            weekday,
+            weekIndex: weekIndex + 1,
+            phase: 'Taper',
+            dayType: 'rest',
+            title: isImprovement ? '复测前完全休息日' : '赛前完全休息 & 补碳日',
+            purpose: isImprovement
+              ? '复测前 1 天完全休息（不做下肢力量），保证充足睡眠与碳水补库，明日满电测试'
+              : '赛前最后 1 天完全休息（禁止下肢力量训练），重点补水补碳、检查车辆装备与早睡蓄能',
+            stimulusTag: 'pre_race_rest',
+            nutrition,
+          });
+        }
+        continue;
+      }
+
+      if (daysToRace === 2) {
+        if (!d1IsAvailable && isAvailable) {
+          // D-1 is a rest day, so place the 40m openers on D-2
+          const openers = buildPreRaceOpenersWorkout(isImprovement);
+          const avgW = Math.round(normalizedInput.ftp * 0.64);
+          const nutrition = calculateDailyNutrition({
+            date,
+            weightKg: normalizedInput.weightKg,
+            gender,
+            movingSec: openers.duration_seconds,
+            avgWatts: avgW,
+            isQuality: false,
+            workSourceLabel: `赛前开腿激活 ${avgW}W × 40m`,
+          });
+          days.push({
+            date,
+            weekday,
+            weekIndex: weekIndex + 1,
+            phase: 'Taper',
+            dayType: 'easy',
+            title: openers.name,
+            purpose: isImprovement
+              ? '复测前 2 天（明日全休）：40 分钟轻快开腿激活，保持神经张力并预留明日完全超量恢复'
+              : '赛前倒数第 2 天（明日全休）：40 分钟轻快开腿激活，保持神经张力同时预留明日完全补碳恢复',
+            stimulusTag: 'pre_race_openers',
+            workoutId: openers.id,
+            workout: openers,
+            nutrition,
+          });
+        } else {
+          // Classic pro countdown: D-2 Complete Rest & Carb-Loading -> D-1 40m Openers -> Race Day
+          const nutrition = calculateDailyNutrition({
+            date,
+            weightKg: normalizedInput.weightKg,
+            gender,
+            movingSec: 0,
+            avgWatts: 0,
+            workSourceLabel: isImprovement ? '复测前恢复与补碳日' : '赛前完全休息 & 充碳补库日',
+          });
+          days.push({
+            date,
+            weekday,
+            weekIndex: weekIndex + 1,
+            phase: 'Taper',
+            dayType: 'rest',
+            title: isImprovement ? '复测前完全休息 & 补库日' : '赛前完全休息 & 充碳补库日',
+            purpose: isImprovement
+              ? '复测前倒数第 2 天安排完全休息（不做下肢力量），配合明日短开腿实现充分超量恢复'
+              : '赛前倒数第 2 天安排完全休息（不做下肢力量），开启高碳低纤补库，配合明日 40m 轻开腿以满电状态站上起点',
+            stimulusTag: 'pre_race_rest',
+            nutrition,
+          });
+        }
+        continue;
+      }
+
+      if (daysToRace === 3) {
+        if (isAvailable) {
+          const flushSec = 2700; // 45m strict easy flush
+          const flushWorkout = matchWorkoutFromCatalog(
+            catalog,
+            flushSec,
+            { searchTags: ['recovery', 'endurance'], minNp: 0.48, maxNp: 0.64 },
+            usedIds,
+            {
+              minDurationSec: 2100,
+              maxDurationSec: 3300,
+              fallback: () => buildEasyRecoveryWorkout(flushSec),
+            }
+          );
+          const avgW = Math.round(normalizedInput.ftp * Math.max(0.52, flushWorkout.normalized_power_pct * 0.94));
+          const nutrition = calculateDailyNutrition({
+            date,
+            weightKg: normalizedInput.weightKg,
+            gender,
+            movingSec: flushWorkout.duration_seconds,
+            avgWatts: avgW,
+            isQuality: false,
+            workSourceLabel: `赛前轻踩排酸 ${avgW}W × ${Math.round(flushWorkout.duration_seconds / 60)}m`,
+          });
+          days.push({
+            date,
+            weekday,
+            weekIndex: weekIndex + 1,
+            phase: 'Taper',
+            dayType: 'easy',
+            title: flushWorkout.name,
+            purpose: '进入赛前最后 72 小时减量保护，仅安排 40–50m 轻松 Z1–Z2 有氧促循环排酸，严控时长不透支',
+            stimulusTag: 'pre_race_flush',
+            workoutId: flushWorkout.id,
+            workout: flushWorkout,
+            nutrition,
+          });
+        } else {
+          const nutrition = calculateDailyNutrition({
+            date,
+            weightKg: normalizedInput.weightKg,
+            gender,
+            movingSec: 0,
+            avgWatts: 0,
+            workSourceLabel: '赛前减量休息日',
+          });
+          days.push({
+            date,
+            weekday,
+            weekIndex: weekIndex + 1,
+            phase: 'Taper',
+            dayType: 'rest',
+            title: '赛前减量休息日',
+            purpose: '进入赛前最后 72 小时，暂停下肢力量与大负荷训练，专注睡眠与软组织放松',
+            stimulusTag: 'pre_race_rest',
+            nutrition,
+          });
+        }
+        continue;
+      }
+    }
+
     if (!isAvailable) {
       const isStrength = input.strengthDays.includes(weekday);
       const nutrition = calculateDailyNutrition({
@@ -1885,7 +2099,11 @@ export function generateRacePlan(params: {
         gender,
         movingSec: 0,
         avgWatts: 0,
-        workSourceLabel: isStrength ? '休息/力量日（无骑行）' : '完全休息日',
+        workSourceLabel: isStrength
+          ? isTaperProtected
+            ? '减量周核心激活 & 拉伸日（无骑行）'
+            : '休息/力量日（无骑行）'
+          : '完全休息日',
       });
       days.push({
         date,
@@ -1893,8 +2111,12 @@ export function generateRacePlan(params: {
         weekIndex: weekIndex + 1,
         phase,
         dayType: 'rest',
-        title: isStrength ? '核心力量 & 恢复日' : '完全休息日',
-        purpose: isStrength ? '下肢力量/核心稳定（不叠加高强度骑行，确保次日恢复）' : '睡眠与碳水补库，消化前序训练适应',
+        title: isStrength ? (isTaperProtected ? '轻量核心 & 拉伸恢复日' : '核心力量 & 恢复日') : '完全休息日',
+        purpose: isStrength
+          ? isTaperProtected
+            ? '减量周仅做轻量核心稳定与下肢拉伸，避免大重量下肢力量造成延迟性酸痛'
+            : '下肢力量/核心稳定（不叠加高强度骑行，确保次日恢复）'
+          : '睡眠与碳水补库，消化前序训练适应',
         stimulusTag: isStrength ? 'strength' : 'rest',
         nutrition,
       });
@@ -1906,7 +2128,7 @@ export function generateRacePlan(params: {
     // become primary anchors around which neighboring recovery days, >=48h-spaced quality sessions,
     // and remaining weekly hours are holistically balanced.
     const resolveOverrideMinForPhase = (ov: WeekdayTrainingRule): number => {
-      if (phase === 'Taper') return Math.max(45, Math.round((ov.durationMin * 0.65) / 5) * 5);
+      if (isTaperProtected) return Math.max(40, Math.min(75, Math.round((ov.durationMin * 0.55) / 5) * 5));
       if (!ov.progressiveDuration) return ov.durationMin;
       const mult = isDeloadWeek
         ? 0.78
@@ -1924,24 +2146,27 @@ export function generateRacePlan(params: {
       const ov = normalizedInput.weekdayOverrides?.[wd];
       return Boolean(ov && ov.durationMin >= 25);
     });
-    const longOverrideWeekdays = overrideWeekdaysList.filter(
-      (wd) => resolveOverrideMinForPhase(normalizedInput.weekdayOverrides![wd]) >= 135
-    );
+    const longOverrideWeekdays = isTaperProtected
+      ? []
+      : overrideWeekdaysList.filter(
+          (wd) => resolveOverrideMinForPhase(normalizedInput.weekdayOverrides![wd]) >= 135
+        );
     const nonOverrideAvail = avail.filter((wd) => !overrideWeekdaysList.includes(wd));
 
     // Check if Simulation week requires a >95m GPX 1:1 full-route simulation on the weekend
     const simWeekendAnchorWd = (() => {
-      if (!gpx || gpx.estimatedFinishMin <= 95 || phase !== 'Simulation') return null;
+      if (isTaperProtected || !gpx || gpx.estimatedFinishMin <= 95 || phase !== 'Simulation') return null;
       const cand = nonOverrideAvail[nonOverrideAvail.length - 1];
       if (!cand) return null;
       const candDate = addDays(date, cand - weekday);
       return daysBetween(candDate, effectiveTargetDate) >= 7 ? cand : null;
     })();
 
-    // Only assign an automatic weekend mega-long ride when the rider hasn't ALREADY anchored a >=2h15m long ride mid-week
-    // (except when Simulation week embeds the full 1:1 GPX simulation on the weekend)
-    const longDay: number | null =
-      simWeekendAnchorWd !== null
+    // NEVER assign a weekend mega-long ride in Taper week or within the final 6 days before Race Day!
+    // Also skip automatic weekend long ride when the rider already anchored a >=2h15m long ride mid-week.
+    const longDay: number | null = isTaperProtected
+      ? null
+      : simWeekendAnchorWd !== null
         ? simWeekendAnchorWd
         : longOverrideWeekdays.length > 0
           ? null
@@ -1978,14 +2203,22 @@ export function generateRacePlan(params: {
       }
     }
 
-    const weekdayCandidates = nonOverrideAvail.filter((wd) => wd !== longDay);
+    const weekdayCandidates = nonOverrideAvail.filter((wd) => {
+      if (wd === longDay) return false;
+      if (!isWeeklyFree) {
+        const candDate = addDays(date, wd - weekday);
+        const candDaysToRace = daysBetween(candDate, effectiveTargetDate);
+        if (candDaysToRace <= 3) return false;
+      }
+      return true;
+    });
     const maxWeeklyQuality = isWeeklyFree
       ? weeklyFocus === 'recovery'
         ? 0
         : weeklyFocus === 'endurance'
           ? 1
           : 2
-      : phase === 'Taper' || isDeloadWeek
+      : isTaperProtected || isDeloadWeek
         ? 1
         : 2;
     const qualitySlotsNeeded = Math.max(
@@ -2194,13 +2427,14 @@ export function generateRacePlan(params: {
           ? Math.min(5400, Math.max(3300, Math.round(keyGpxClimb.estMinutes * 60 * 1.4)))
           : 3000;
       const budgetShareSec = Math.round((remainingWeekSec / Math.max(2, unanchoredCount)) * 1.15);
-      const rawQDur = Math.max(
-        gpxMinClimbDur,
-        Math.min(capWeekday60 ? 3600 : 6300, Math.round(Math.min(targetWeekSec * 0.24, budgetShareSec) / 300) * 300)
-      );
-      const daysToRace = daysBetween(date, effectiveTargetDate);
+      const rawQDur = isTaperProtected
+        ? Math.max(2700, Math.min(3600, Math.round(Math.min(targetWeekSec * 0.25, budgetShareSec) / 300) * 300))
+        : Math.max(
+            gpxMinClimbDur,
+            Math.min(capWeekday60 ? 3600 : 6300, Math.round(Math.min(targetWeekSec * 0.24, budgetShareSec) / 300) * 300)
+          );
       let safeSlot =
-        daysToRace <= 10 && slot.tag.includes('sim')
+        isTaperProtected || (daysToRace <= 10 && slot.tag.includes('sim'))
           ? baseRotation.Taper[0]
           : slot;
       if (gentleStart && (safeSlot.tag.includes('vo2') || safeSlot.tag.includes('anaerobic') || safeSlot.tag.includes('microburst'))) {
@@ -2214,14 +2448,14 @@ export function generateRacePlan(params: {
         };
       }
       const longDayHandlesGpxSim = simWeekendAnchorWd !== null;
-      if (gpx && phase === 'Simulation' && qIdx === 0 && !longDayHandlesGpxSim && daysToRace >= 7 && !gentleStart) {
+      if (gpx && phase === 'Simulation' && !isTaperProtected && qIdx === 0 && !longDayHandlesGpxSim && daysToRace >= 7 && !gentleStart) {
         workout = buildGpxRouteSimulationWorkout(gpx);
         purpose = `GPX 1:1 全程赛道模拟：按 ${gpx.distanceKm}km 完整路书地形与预计完赛耗时预演目标配速与踏频节奏，检验赛前状态`;
         stimulusTag = 'gpx_route_sim';
       } else {
         workout = matchWorkoutFromCatalog(catalog, rawQDur, safeSlot, usedIds, {
           minDurationSec: 1800,
-          maxDurationSec: capWeekday60 ? 3900 : 7200,
+          maxDurationSec: isTaperProtected ? 3900 : capWeekday60 ? 3900 : 7200,
         });
         purpose = `${safeSlot.label}：${safeSlot.purpose}`;
         stimulusTag = safeSlot.tag;
@@ -2290,25 +2524,28 @@ export function generateRacePlan(params: {
         stimulusTag = 'easy_aerobic';
         dayType = 'easy';
       } else {
+        const maxEasySec = isTaperProtected ? 3600 : capWeekday60 ? 3600 : 4500;
         const easySec = Math.max(
           2400,
           Math.min(
-            capWeekday60 ? 3600 : 4500,
+            maxEasySec,
             Math.round((remainingWeekSec / Math.max(3, unanchoredCount + 1)) / 300) * 300
           )
         );
         workout = matchWorkoutFromCatalog(
           catalog,
           easySec,
-          { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: 0.68 },
+          { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: isTaperProtected ? 0.65 : 0.68 },
           usedIds,
           {
             minDurationSec: 2100,
-            maxDurationSec: capWeekday60 ? 3900 : 5400,
+            maxDurationSec: isTaperProtected ? 3900 : capWeekday60 ? 3900 : 5400,
             fallback: () => buildEasyRecoveryWorkout(easySec),
           }
         );
-        purpose = '轻松 Z1–Z2 填充有氧容量，服务两次质量课之间的恢复';
+        purpose = isTaperProtected
+          ? '减量保锋期轻松 Z1–Z2 巡航，严控时长与强度、保留肌糖原与体能新鲜度'
+          : '轻松 Z1–Z2 填充有氧容量，服务两次质量课之间的恢复';
         stimulusTag = 'easy_aerobic';
         dayType = 'easy';
       }
@@ -2832,6 +3069,9 @@ export function applyPlanRevisionOps(params: {
       pinnedDates.has(d.date) ||
       d.stimulusTag === 'race_day' ||
       d.stimulusTag === 'milestone_retest' ||
+      d.stimulusTag === 'pre_race_openers' ||
+      d.stimulusTag === 'pre_race_flush' ||
+      d.stimulusTag === 'pre_race_rest' ||
       d.stimulusTag.startsWith('weekday_override_');
 
     // Step 1: Resolve back-to-back collisions next to pinned hard/long days

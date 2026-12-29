@@ -435,9 +435,30 @@ function buildActionableExecutionSentence(params: {
   isHardOrLong: boolean;
   lowCadenceClimb?: boolean;
   proteinRangeLabel?: string;
+  stimulusTag?: string;
+  isTaper?: boolean;
+  isImprovement?: boolean;
 }): string {
-  const { workout, struct, hasSameDayStrength, isHardOrLong, lowCadenceClimb, proteinRangeLabel } = params;
+  const {
+    workout,
+    struct,
+    hasSameDayStrength,
+    isHardOrLong,
+    lowCadenceClimb,
+    proteinRangeLabel,
+    stimulusTag,
+    isTaper,
+    isImprovement,
+  } = params;
   const durSec = workout.duration_seconds || 3600;
+
+  if (stimulusTag === 'pre_race_openers') {
+    return '全程保持 7 分松弛、绝不恋战追瓦，唤醒段拉高到 95–100rpm 轻快踩开即收；骑后做好高碳低纤补库、检查车辆装备与胎压并保证充足睡眠。';
+  }
+
+  if (stimulusTag === 'pre_race_flush') {
+    return '严控心率在轻松交谈区，保持 88–95rpm 高踏频轻齿比排酸；赛前 72 小时内暂停下肢力量，多补水补电解质并稳步提高饮食碳水比例。';
+  }
 
   if (hasSameDayStrength) {
     if (isHardOrLong) {
@@ -464,6 +485,10 @@ function buildActionableExecutionSentence(params: {
 
   if (struct.maxWorkPow >= 0.76) {
     return '第 1 组前 3 分钟微控瓦数别起步过猛，保持 85–92rpm 平顺呼吸把每组稳到最后 1 分钟；骑后 30 分钟内补碳水与蛋白加速糖原回填。';
+  }
+
+  if (isTaper) {
+    return `全程守住功率上限不追瓦（体感能轻松完整交谈），保持 88–95rpm 轻快踏频促循环排酸，把满格新鲜度留给${isImprovement ? '复测日' : '比赛日'}。`;
   }
 
   return '全程守住功率上限不追瓦（体感能轻松完整交谈），保持 88–95rpm 轻快踏频促循环排酸，把满格状态留给下一节质量课。';
@@ -522,7 +547,9 @@ export function enrichPlanWithCoachNotes(
     const phaseLabel = isImprovement
       ? IMPROVEMENT_PHASE_ZH[day.phase] || PHASE_ZH[day.phase]
       : PHASE_ZH[day.phase];
-    const hasSameDayStrength = strengthWeekdays.has(day.weekday);
+    const isPreRaceProtected =
+      day.stimulusTag === 'pre_race_openers' || day.stimulusTag === 'pre_race_flush';
+    const hasSameDayStrength = !isPreRaceProtected && strengthWeekdays.has(day.weekday);
     const struct = analyzeWorkoutStructureForNote(day.workout, safeFtp);
 
     let roleKey = 'easy';
@@ -530,6 +557,12 @@ export function enrichPlanWithCoachNotes(
     if (day.stimulusTag === 'milestone_retest') {
       roleKey = 'retest';
       roleLabel = '阶段能力复测';
+    } else if (day.stimulusTag === 'pre_race_openers') {
+      roleKey = 'pre_race_openers';
+      roleLabel = isImprovement ? '复测前开腿激活' : '赛前开腿激活';
+    } else if (day.stimulusTag === 'pre_race_flush') {
+      roleKey = 'easy';
+      roleLabel = isImprovement ? '复测前轻踩排酸' : '赛前轻踩排酸';
     } else if (day.stimulusTag === 'gpx_route_sim') {
       roleKey = day.dayType === 'long' ? 'long' : 'quality_1';
       roleLabel = `GPX 1:1 全程模拟`;
@@ -596,6 +629,10 @@ export function enrichPlanWithCoachNotes(
     let middleSentence: string;
     if (day.stimulusTag === 'milestone_retest') {
       middleSentence = `通过 5 分钟高摄氧 + 20 分钟阈值连续稳态双锚点测试（当前参考 FTP ${safeFtp} W），验收本周期训练增益并刷新六维能力雷达。`;
+    } else if (day.stimulusTag === 'pre_race_openers') {
+      middleSentence = `进入${isImprovement ? '复测' : '比赛'}前最后开腿窗口，严控 40 分钟以内完成 ${struct.mainSetText}，通过极短高踏频唤醒维持神经募集与腿部张力，不消耗肌糖原储备。`;
+    } else if (day.stimulusTag === 'pre_race_flush') {
+      middleSentence = `进入${isImprovement ? '复测' : '比赛'}前最后 72 小时减量保护，仅安排 ${struct.mainSetText} 轻快排酸促循环，严禁拉高强度透支体能。`;
     } else if (day.stimulusTag === 'gpx_route_sim' && gpx) {
       middleSentence = `对标「${gpx.routeName}」${gpx.distanceKm}km / ↗${gpx.elevationGainM}m 完整路书执行 ${struct.mainSetText}，${struct.benefitClause}。`;
     } else if (existingRevisedPrefix) {
@@ -622,7 +659,10 @@ export function enrichPlanWithCoachNotes(
     } else if (day.stimulusTag === 'gpx_punch_hills' && gpx) {
       middleSentence = `针对路书多段陡坡起伏拉扯需求，主课安排 ${struct.mainSetText}，${struct.benefitClause}。`;
     } else if (day.dayType === 'easy') {
-      middleSentence = `穿插在质量课之间执行 ${struct.mainSetText}，${struct.benefitClause}。`;
+      middleSentence =
+        day.phase === 'Taper'
+          ? `减量保锋期内轻快执行 ${struct.mainSetText}，严控时长与心率促循环排酸，为${isImprovement ? '复测日' : '比赛日'}蓄积糖原与新鲜度。`
+          : `穿插在质量课之间执行 ${struct.mainSetText}，${struct.benefitClause}。`;
     } else if (limiterShort && (isImprovement || day.phase === 'Capacity')) {
       middleSentence = `围绕近 90 天短板「${limiterShort}」切入 ${struct.mainSetText}，${struct.benefitClause}。`;
     } else {
@@ -636,6 +676,9 @@ export function enrichPlanWithCoachNotes(
       isHardOrLong: day.dayType === 'quality' || day.dayType === 'long',
       lowCadenceClimb: Boolean(gpx?.lowCadenceTorqueNeeded && day.stimulusTag === 'gpx_key_climb'),
       proteinRangeLabel: `${day.nutrition.proteinLowG}–${day.nutrition.proteinHighG}g`,
+      stimulusTag: day.stimulusTag,
+      isTaper: day.phase === 'Taper',
+      isImprovement,
     });
 
     const fullCoachNote = `${header}${middleSentence}${executionSentence}`;
