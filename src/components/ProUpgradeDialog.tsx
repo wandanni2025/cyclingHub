@@ -342,16 +342,13 @@ export function ProUpgradeDialog({
 
         {/* Step 1: WeChat QR Scan Purchase (Mianbaoduo) */}
         <div className="p-5 rounded-2xl bg-white space-y-3.5">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#EFEFED] text-[#18181B] text-[11px] font-semibold num-tabular">
-                1
-              </span>
-              <span className="text-xs font-semibold text-[#18181B]">
-                微信扫一扫购买，免浏览器登录自动发码
-              </span>
-            </div>
-            <span className="text-[11px] text-[#A1A1AA]">微信内免注册静默授权 · 自动发码</span>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#EFEFED] text-[#18181B] text-[11px] font-semibold num-tabular">
+              1
+            </span>
+            <span className="text-xs font-semibold text-[#18181B]">
+              微信扫一扫购买
+            </span>
           </div>
 
           {mbdBuyUrl ? (
@@ -408,7 +405,7 @@ export function ProUpgradeDialog({
                       用手机<strong className="text-[#18181B] font-medium">微信扫左侧二维码</strong>（手机端可截图或长按识别），微信内免注册直接拉起微信支付
                     </li>
                     <li>
-                      付款后在微信<strong className="text-[#18181B] font-medium">「面包多」公众号消息推送</strong>（或页面右上角通知）复制自动发放的一次性兑换码
+                      付款后在微信<strong className="text-[#18181B] font-medium">「面包多」公众号消息推送</strong>复制自动发放的一次性兑换码
                     </li>
                     <li>粘贴到下方第 2 步点击「立即激活」秒开 Pro（续费自动顺延天数）</li>
                   </ol>
@@ -436,9 +433,8 @@ export function ProUpgradeDialog({
 
               <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-[#71717A] px-1">
                 <span>
-                  不便扫码？也可加微信{' '}
-                  <span className="num-tabular font-display text-[#18181B] font-medium select-all">18573242037</span>{' '}
-                  转账直领兑换码
+                  微信联系{' '}
+                  <span className="num-tabular font-display text-[#18181B] font-medium select-all">18573242037</span>
                 </span>
                 <button
                   type="button"
