@@ -68,6 +68,7 @@ export function ProUpgradeDialog({
   const [selectedSku, setSelectedSku] = useState<PlanSku>('pro_year');
   const [redeemInput, setRedeemInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [copiedWechat, setCopiedWechat] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -89,6 +90,20 @@ export function ProUpgradeDialog({
       hasDirectUrl: Boolean(directMbdUrl),
       targetType: directMbdUrl ? 'sku' : 'store',
     });
+  };
+
+  const handleCopyWechat = async () => {
+    analytics.track('pro_earlybird_contact_copy', {
+      channel: 'wechat',
+      sku: selectedSku,
+    });
+    try {
+      await navigator.clipboard.writeText('18573242037');
+      setCopiedWechat(true);
+      window.setTimeout(() => setCopiedWechat(false), 2500);
+    } catch {
+      setMsg({ type: 'ok', text: '微信号：18573242037（请长按手动复制）' });
+    }
   };
 
   const handleRedeem = async (e?: FormEvent) => {
@@ -288,16 +303,23 @@ export function ProUpgradeDialog({
               <span aria-hidden="true">↗</span>
             </a>
           ) : (
-            <div className="rounded-xl border border-dashed border-[#D0CEC7] bg-[#F6F6F3] px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <div className="rounded-xl border border-[#E5E4DF] bg-[#F6F6F3] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="text-xs text-[#5E626B] leading-relaxed">
-                <div className="font-medium text-[#111214]">面包多官方商店链接即将上线配置</div>
-                <div className="mt-0.5">
-                  已拿到「{activePlan.name}」（<span className="num-tabular">¥{activePlan.price}</span>）兑换码的骑友，直接粘贴到下方即可秒开 Pro。
+                <div className="font-semibold text-[#111214]">
+                  自动发卡通道审核中，急用可小红书私信 <span className="text-[#D94E1F]">@tozuki</span> 或者 微信{' '}
+                  <span className="num-tabular font-display text-[#111214] select-all">18573242037</span> 领早鸟兑换码
+                </div>
+                <div className="mt-1">
+                  拿到「{activePlan.name}」（<span className="num-tabular">¥{activePlan.price}</span>）兑换码后，粘贴到下方第 2 步即可秒开 Pro。
                 </div>
               </div>
-              <span className="inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[11px] font-medium text-[#8C9099] shrink-0">
-                mbd.pub 即将开放
-              </span>
+              <button
+                type="button"
+                onClick={handleCopyWechat}
+                className="inline-flex items-center justify-center px-3.5 py-2 rounded-lg bg-white hover:bg-[#111214] hover:text-white border border-[#D0CEC7] text-xs font-medium text-[#111214] shrink-0 transition-colors"
+              >
+                {copiedWechat ? '已复制微信号 ✓' : '复制微信号'}
+              </button>
             </div>
           )}
 
