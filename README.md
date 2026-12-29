@@ -1,73 +1,58 @@
-# React + TypeScript + Vite
+# CyclingHub — 公路自行车功率训练、六边形能力评估与运动营养平台
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+**线上体验地址**：[https://hub.cycline.top](https://hub.cycline.top)（功率课表库与自定义编辑器免登录即可直接使用）
 
-Currently, two official plugins are available:
+CyclingHub 是一款面向国内公路自行车、室内骑行台与铁人三项爱好者的结构化功率训练与运动科学分析 Web 工具，遵循 Swiss Editorial 轻量极简设计，帮助骑友一站式完成「找课表 → 测能力 → 排周期 → 算营养 → 同步码表」。
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+---
 
-## React Compiler
+## 核心功能
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+### 1. 950+ 节结构化功率课表库与拖拽编辑器（永久免费）
+- 精选整理 950+ 节结构化功率训练课表（覆盖恢复、耐力 Z2、甜区 Sweet Spot、阈值 Threshold、最大摄氧量 VO2max、无氧冲刺等全区间）。
+- 支持按个人 FTP 实时换算瓦数、训练时长、TSS 与区间占比分布，彩色功率柱状图直观预览。
+- 内置可视化自定义课表拖拽编辑器，支持一键导出 `.zwo`（Zwift）等标准格式或原生 `%FTP` 结构推送至日历与码表。
 
-## Expanding the ESLint configuration
+### 2. 多平台骑行数据连接与 `.FIT` 原生解析（永久免费）
+- 支持连接 **Intervals.icu**（打通 Garmin / 高驰 COROS / Wahoo / Zwift 等主流码表与骑行台生态）、**Strava** 官方授权接入，以及本地码表 `.FIT` 原始文件直接上传解析。
+- 支持可选的骑行训练区间摘要自动回写（幂等防重、不覆盖个人骑行日记）。
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+### 3. 1Hz 连续时间窗临界功率（CP）与六边形能力雷达
+- 基于真实 1Hz 功率流严格连续时间窗扫描（绝不跨暂停拼接），计算 5s / 15s / 1m / 5m / 20m / 60m 关键功率表现与无偏差 eFTP 估算。
+- 构建「冲刺爆发、无氧容量、最大摄氧、阈值巡航、长途抗衰、爬坡功重比」6 维能力画像、9 类车手原型判定及同性别/体重段对照分析，支持多周期（近 1 月 / 3 月 / 半年）有氧效率进步对比与高清能力卡导出。
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+### 4. 周期化赛事备赛计划与每日训练建议
+- 针对目标赛事日期、赛道类型（平路绕圈 / 起伏大组 / 长距离爬坡 / 格兰芬多耐力）、每周可用时长自动编排 Base → Build → Peak → Taper 四阶段周期训练日历。
+- 联动周末高强度外骑团练自动动态调课（替换排酸恢复课，避免过度训练负荷叠加）。
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+### 5. 骑行能量消耗（kJ）联动运动营养计算
+- 根据每日实际骑行做功（kJ）、计划课表强度与个人目标（维持表现 / 科学减脂 / 赛前充碳）动态测算每日热量与碳水/蛋白质/脂肪宏量营养素预算。
+- 支持自定义常吃食物营养库（永久免费）、三餐快捷记录、营养缺口补齐方案以及赛前 3 天碳水超量补充与能量胶携带策略计算。
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+---
+
+## 技术栈与本地开发
+
+- **前端**：React 19 + TypeScript + Vite + Tailwind CSS v4
+- **服务端 BFF 与运动科学引擎**：Node.js + TypeScript（连续窗 CP 曲线引擎、户外有效做功块识别、周期排课引擎、kJ 能量代谢与宏量营养素引擎）
+
+```bash
+# 安装依赖
+npm install
+
+# 运行运动科学引擎确定性测试套件
+npm run test:engines
+
+# 启动前端与本地 API 服务
+npm run dev
+npm run dev:server
+
+# 生产构建
+npm run build
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+---
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## 许可证与合规说明
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+本项目为独立原创开发的运动训练分析工具软件，严格遵循连接的第三方骑行平台官方 API 品牌与数据隔离规范（用户个人骑行数据严格按账号隔离加密存储）。
