@@ -204,7 +204,7 @@ export function ProUpgradeDialog({
           <div className="p-4 rounded-xl bg-white border border-[#E5E4DF]">
             <div className="font-semibold text-[#111214] mb-1">01 · 六边形能力图</div>
             <p className="text-[#5E626B] leading-relaxed">
-              完整 6 维连续窗 CP 雷达、全国同组对比、第一短板诊断与高清无水印晒图卡。
+              解锁全部 6 维细分全国分位（Top X%）、第一短板 AI 诊断与纯净无水印成就卡。
             </p>
           </div>
           <div className="p-4 rounded-xl bg-white border border-[#E5E4DF]">

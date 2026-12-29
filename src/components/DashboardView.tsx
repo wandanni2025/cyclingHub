@@ -634,9 +634,9 @@ export function DashboardView({
               >
                 <div>
                   <div className="font-semibold text-[#111214]">六边形能力图与全国对比</div>
-                  <div className="text-[11px] text-[#5E626B] mt-0.5">6 维连续窗雷达 · 短板匹配课表 · 晒图导出</div>
+                  <div className="text-[11px] text-[#5E626B] mt-0.5">基础战力卡免费晒图 · Pro 解锁 6 维细分分位</div>
                 </div>
-                <span className="text-xs text-[#D94E1F] font-semibold shrink-0">PRO →</span>
+                <span className="text-xs text-[#D94E1F] font-semibold shrink-0">晒图 →</span>
               </button>
 
               <button

@@ -171,12 +171,11 @@ function scoreToGrade(score: number): string {
 }
 
 function getCardAchievements(report: HexagonReport, locked: boolean): string[] {
-  if (locked) return ['持久耐力', '潜力车手'];
   const badges: string[] = [];
   const sorted = [...report.dimensions].sort((a, b) => b.percentile - a.percentile);
   for (const d of sorted.slice(0, 2)) {
     const topPct = Math.max(1, Math.round(100 - d.percentile));
-    if (d.key === 'threshold') badges.push(topPct <= 10 ? `铁肺阈值 · Top ${topPct}%` : '铁肺阈值');
+    if (d.key === 'threshold') badges.push(!locked && topPct <= 10 ? `铁肺阈值 · Top ${topPct}%` : '铁肺阈值');
     else if (d.key === 'durability') badges.push(topPct <= 15 ? '持久耐力' : '稳态续航');
     else if (d.key === 'climbing') badges.push(topPct <= 12 ? '山岳巡航' : '爬坡引擎');
     else if (d.key === 'vo2max') badges.push(topPct <= 12 ? '高氧上限' : '拉扯节奏');
@@ -186,16 +185,39 @@ function getCardAchievements(report: HexagonReport, locked: boolean): string[] {
   return badges.length >= 2 ? badges.slice(0, 2) : ['稳态节奏', '持续进化'];
 }
 
+/**
+ * ISO/IEC 18004 Version 2-M QR Code for https://hub.cycline.top (verified with Apple Vision barcode scanner).
+ * Inline vector SVG ensures zero network latency, zero canvas taint, and razor-sharp 2x PNG export.
+ */
+const HUB_QR_SVG_PATH =
+  'M2 2h7v1h-7zM11 2h5v1h-5zM18 2h1v1h-1zM20 2h7v1h-7zM2 3h1v1h-1zM8 3h1v1h-1zM11 3h1v1h-1zM15 3h4v1h-4zM20 3h1v1h-1zM26 3h1v1h-1zM2 4h1v1h-1zM4 4h3v1h-3zM8 4h1v1h-1zM10 4h3v1h-3zM17 4h1v1h-1zM20 4h1v1h-1zM22 4h3v1h-3zM26 4h1v1h-1zM2 5h1v1h-1zM4 5h3v1h-3zM8 5h1v1h-1zM10 5h1v1h-1zM15 5h2v1h-2zM20 5h1v1h-1zM22 5h3v1h-3zM26 5h1v1h-1zM2 6h1v1h-1zM4 6h3v1h-3zM8 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM18 6h1v1h-1zM20 6h1v1h-1zM22 6h3v1h-3zM26 6h1v1h-1zM2 7h1v1h-1zM8 7h1v1h-1zM10 7h1v1h-1zM12 7h2v1h-2zM16 7h2v1h-2zM20 7h1v1h-1zM26 7h1v1h-1zM2 8h7v1h-7zM10 8h1v1h-1zM12 8h1v1h-1zM14 8h1v1h-1zM16 8h1v1h-1zM18 8h1v1h-1zM20 8h7v1h-7zM10 9h1v1h-1zM12 9h1v1h-1zM16 9h3v1h-3zM2 10h1v1h-1zM4 10h5v1h-5zM11 10h2v1h-2zM14 10h2v1h-2zM20 10h5v1h-5zM3 11h3v1h-3zM9 11h1v1h-1zM11 11h2v1h-2zM15 11h1v1h-1zM18 11h2v1h-2zM21 11h1v1h-1zM25 11h1v1h-1zM5 12h1v1h-1zM7 12h3v1h-3zM11 12h1v1h-1zM13 12h8v1h-8zM23 12h1v1h-1zM25 12h2v1h-2zM3 13h1v1h-1zM5 13h3v1h-3zM9 13h2v1h-2zM12 13h1v1h-1zM14 13h1v1h-1zM19 13h2v1h-2zM22 13h1v1h-1zM26 13h1v1h-1zM2 14h7v1h-7zM12 14h1v1h-1zM14 14h4v1h-4zM19 14h2v1h-2zM22 14h1v1h-1zM24 14h3v1h-3zM2 15h1v1h-1zM4 15h3v1h-3zM9 15h2v1h-2zM16 15h1v1h-1zM18 15h1v1h-1zM21 15h1v1h-1zM23 15h1v1h-1zM25 15h1v1h-1zM2 16h1v1h-1zM6 16h1v1h-1zM8 16h2v1h-2zM11 16h4v1h-4zM16 16h3v1h-3zM20 16h4v1h-4zM25 16h2v1h-2zM2 17h1v1h-1zM4 17h2v1h-2zM7 17h1v1h-1zM10 17h1v1h-1zM13 17h1v1h-1zM17 17h1v1h-1zM21 17h2v1h-2zM26 17h1v1h-1zM2 18h1v1h-1zM6 18h3v1h-3zM11 18h3v1h-3zM15 18h2v1h-2zM18 18h5v1h-5zM24 18h1v1h-1zM10 19h1v1h-1zM12 19h1v1h-1zM14 19h2v1h-2zM18 19h1v1h-1zM22 19h2v1h-2zM2 20h7v1h-7zM12 20h1v1h-1zM15 20h2v1h-2zM18 20h1v1h-1zM20 20h1v1h-1zM22 20h1v1h-1zM24 20h3v1h-3zM2 21h1v1h-1zM8 21h1v1h-1zM10 21h1v1h-1zM14 21h1v1h-1zM16 21h1v1h-1zM18 21h1v1h-1zM22 21h2v1h-2zM25 21h1v1h-1zM2 22h1v1h-1zM4 22h3v1h-3zM8 22h1v1h-1zM10 22h1v1h-1zM12 22h1v1h-1zM14 22h9v1h-9zM24 22h3v1h-3zM2 23h1v1h-1zM4 23h3v1h-3zM8 23h1v1h-1zM10 23h2v1h-2zM16 23h1v1h-1zM18 23h1v1h-1zM20 23h1v1h-1zM22 23h5v1h-5zM2 24h1v1h-1zM4 24h3v1h-3zM8 24h1v1h-1zM10 24h2v1h-2zM13 24h2v1h-2zM17 24h1v1h-1zM23 24h2v1h-2zM26 24h1v1h-1zM2 25h1v1h-1zM8 25h1v1h-1zM11 25h3v1h-3zM17 25h3v1h-3zM21 25h3v1h-3zM26 25h1v1h-1zM2 26h7v1h-7zM10 26h1v1h-1zM12 26h3v1h-3zM21 26h6v1h-6z';
+
+function HubQrCodeSvg({ className = 'w-full h-full' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 29 29"
+      shapeRendering="crispEdges"
+      aria-label="hub.cycline.top 二维码"
+      className={`${className} block select-none`}
+    >
+      <rect width="29" height="29" fill="#FFFFFF" />
+      <path d={HUB_QR_SVG_PATH} fill="#111214" />
+    </svg>
+  );
+}
+
 function EditorialRadarSvg({
   report,
   lockedForFree,
   darkPoster = false,
   compactLabels = false,
+  posterBaseMode = false,
 }: {
   report: HexagonReport;
   lockedForFree: boolean;
   darkPoster?: boolean;
   compactLabels?: boolean;
+  posterBaseMode?: boolean;
 }) {
   const cx = 160;
   const cy = 158;
@@ -213,10 +235,7 @@ function EditorialRadarSvg({
   );
   const medianPoly = angles.map((_, i) => pt(radius * 0.635, i).join(',')).join(' ');
   const userPoly = dims
-    .map((d, i) => {
-      const displayScore = lockedForFree && !FREE_VISIBLE_KEYS.has(d.key) ? 56 : d.score;
-      return pt((radius * displayScore) / 100, i).join(',');
-    })
+    .map((d, i) => pt((radius * d.score) / 100, i).join(','))
     .join(' ');
 
   const gridStroke = darkPoster ? '#2A2D34' : '#E2E0D8';
@@ -266,8 +285,7 @@ function EditorialRadarSvg({
 
       {dims.map((d, i) => {
         const locked = lockedForFree && !FREE_VISIBLE_KEYS.has(d.key);
-        const displayScore = locked ? 56 : d.score;
-        const [vx, vy] = pt((radius * displayScore) / 100, i);
+        const [vx, vy] = pt((radius * d.score) / 100, i);
         const a = angles[i];
         const cosA = Math.cos(a);
         const sinA = Math.sin(a);
@@ -287,13 +305,18 @@ function EditorialRadarSvg({
             : cy + (radius + 10) * sinA;
         const topPct = Math.max(1, Math.round(100 - d.percentile));
         const highlightTop = !locked && topPct <= 15;
+        const subLabel = locked
+          ? posterBaseMode
+            ? `${scoreToGrade(d.score)} 级`
+            : 'PRO'
+          : `Top ${topPct}%`;
         return (
           <g key={d.key}>
             <circle
               cx={vx}
               cy={vy}
               r={3.5}
-              fill={locked ? medianStroke : vertexFill}
+              fill={locked && !posterBaseMode ? medianStroke : vertexFill}
               stroke={vertexStroke}
               strokeWidth={1.4}
             />
@@ -308,7 +331,7 @@ function EditorialRadarSvg({
               fontSize="9.5"
               fontWeight={highlightTop ? '600' : '400'}
             >
-              {locked ? 'PRO' : `Top ${topPct}%`}
+              {subLabel}
             </text>
           </g>
         );
@@ -348,6 +371,7 @@ export function HexagonRadarView({
   const [posterFormat, setPosterFormat] = useState<'xhs' | 'wechat' | 'strava'>('xhs');
   const [posterTheme, setPosterTheme] = useState<'light' | 'dark'>('light');
   const [quoteIdx, setQuoteIdx] = useState<number | null>(null);
+  const [proIncludeQr, setProIncludeQr] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'fallback'>('idle');
   const [posterDataUrl, setPosterDataUrl] = useState<string | null>(null);
@@ -431,17 +455,20 @@ export function HexagonRadarView({
     });
   };
 
+  const showQrWatermark = report ? (report.lockedForFree ? true : proIncludeQr) : true;
+
   const posterSignature = useMemo(() => {
     if (!report) return '';
     const dimsSig = report.dimensions.map((d) => `${d.key}:${d.score}:${d.percentile}`).join('|');
-    return `${posterFormat}_${posterTheme}_${quoteIdx ?? 0}_${province}_${profile.nickname}_${report.overallScore}_${report.overallPercentile}_${report.riderTypeEn}_${dimsSig}`;
-  }, [report, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
+    const modeTag = report.lockedForFree ? 'free_qr_v2' : proIncludeQr ? 'pro_qr_v2' : 'pro_clean_v2';
+    return `${modeTag}_${posterFormat}_${posterTheme}_${quoteIdx ?? 0}_${province}_${profile.nickname}_${report.overallScore}_${report.overallPercentile}_${report.riderTypeEn}_${dimsSig}`;
+  }, [report, proIncludeQr, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
 
-  // Pre-render a real PNG <img> overlay whenever unlocked card changes so mobile/WeChat users
-  // can directly long-press the card to save to Photos, and desktop users can right-click copy!
+  // Pre-render a real PNG <img> overlay for ALL users (Free QR-watermarked & Pro clean) so mobile/WeChat
+  // riders can directly long-press the card to save to Photos, and desktop riders can right-click copy!
   // Uses IndexedDB PNG cache so refreshes don't re-run expensive html-to-image canvas rendering.
   useEffect(() => {
-    if (!report || report.lockedForFree || !posterSignature) {
+    if (!report || !posterSignature) {
       setPosterDataUrl(null);
       return;
     }
@@ -477,18 +504,15 @@ export function HexagonRadarView({
       if (timer !== undefined) window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [posterSignature, report?.lockedForFree, profile.id]);
+  }, [posterSignature, profile.id]);
 
   const handleCopyPoster = async () => {
     analytics.track('poster_copy_click', {
       format: posterFormat,
       theme: posterTheme,
       lockedForFree: Boolean(report?.lockedForFree),
+      watermarked: showQrWatermark,
     });
-    if (report?.lockedForFree) {
-      onOpenPro('radar_poster_copy_lock');
-      return;
-    }
     if (!posterRef.current) return;
     setCopyState('copying');
     try {
@@ -523,11 +547,8 @@ export function HexagonRadarView({
       format: posterFormat,
       theme: posterTheme,
       lockedForFree: Boolean(report?.lockedForFree),
+      watermarked: showQrWatermark,
     });
-    if (report?.lockedForFree) {
-      onOpenPro('radar_poster_download_lock');
-      return;
-    }
     if (!posterRef.current) return;
     setExporting(true);
     try {
@@ -536,7 +557,7 @@ export function HexagonRadarView({
       if (!posterDataUrl) setPosterDataUrl(dataUrl);
       const a = document.createElement('a');
       a.href = dataUrl;
-      a.download = `CyclingHub_能力雷达_${posterFormat}_${posterTheme}.png`;
+      a.download = `CyclingHub_战力成就卡_${posterFormat}_${posterTheme}${showQrWatermark ? '_qr' : ''}.png`;
       a.click();
     } finally {
       setExporting(false);
@@ -550,6 +571,10 @@ export function HexagonRadarView({
 
   const isLocked = report.lockedForFree;
   const overallGrade = scoreToGrade(report.overallScore);
+  const coarsePctBand = `${Math.max(10, Math.floor(report.overallPercentile / 10) * 10)}–${Math.min(
+    95,
+    Math.ceil(report.overallPercentile / 10) * 10
+  )}%`;
   const achievements = getCardAchievements(report, isLocked);
   const archetypeQuotes = getQuotesForReport(report);
   const activeQuoteIdx = quoteIdx ?? 0;
@@ -557,10 +582,10 @@ export function HexagonRadarView({
   const isDarkPoster = posterTheme === 'dark';
   const posterAspectClass =
     posterFormat === 'xhs'
-      ? 'max-w-[380px] min-h-[515px]'
+      ? 'max-w-[380px] min-h-[536px]'
       : posterFormat === 'wechat'
-        ? 'max-w-[400px] min-h-[420px]'
-        : 'max-w-[580px] min-h-[340px]';
+        ? 'max-w-[400px] min-h-[446px]'
+        : 'max-w-[590px] min-h-[356px]';
 
   return (
     <div className="space-y-6">
@@ -644,7 +669,7 @@ export function HexagonRadarView({
               onClick={() => onOpenPro('radar_banner')}
               className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
             >
-              升级 Pro 解锁全部 6 维与精准分位
+              升级 Pro 解锁 6 维精准分位与无水印卡
             </button>
           )}
         </div>
@@ -779,12 +804,57 @@ export function HexagonRadarView({
       <section className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-5">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div>
-            <h3 className="font-editorial text-lg font-semibold text-[#111214]">晒图成就卡导出（小红书 / 微信 / Strava）</h3>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="font-editorial text-lg font-semibold text-[#111214]">
+                晒图成就卡导出（小红书 / 微信 / Strava）
+              </h3>
+              <span className="px-2 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E5E4DF] text-[10px] text-[#5E626B] font-medium">
+                {isLocked ? '免费开放基础战力卡（含扫码水印）' : 'Pro 精准分位 · 纯净无水印'}
+              </span>
+            </div>
             <p className="text-xs text-[#8C9099] mt-0.5">
-              游戏属性面板风格，默认隐藏 FTP 与体重，仅展示综合战力、评级与成就标签
+              游戏属性面板风格，默认隐藏 FTP 与体重，直接展示综合战力、车手画像与 6 维能力评级
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            {isLocked ? (
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('poster_watermark_remove_click', {
+                    format: posterFormat,
+                    theme: posterTheme,
+                    lockedForFree: true,
+                  });
+                  onOpenPro('radar_poster_watermark_lock');
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs border bg-[#FFF9F7] border-[#F5C2B3] text-[#D94E1F] hover:bg-[#FDEEE9] font-medium transition-colors"
+              >
+                去水印 + 精准分位 · PRO
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !proIncludeQr;
+                  analytics.track('poster_watermark_remove_click', {
+                    format: posterFormat,
+                    theme: posterTheme,
+                    lockedForFree: false,
+                    includeQr: next,
+                  });
+                  setProIncludeQr(next);
+                }}
+                className={`px-2.5 py-1.5 rounded-lg text-xs border transition-colors ${
+                  proIncludeQr
+                    ? 'bg-[#111214] border-[#111214] text-white font-medium'
+                    : 'bg-white border-[#E5E4DF] text-[#5E626B] hover:text-[#111214]'
+                }`}
+                title="切换是否在卡片右下角附带分享二维码"
+              >
+                {proIncludeQr ? '已附分享码' : '纯净无水印 ✓'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -862,9 +932,7 @@ export function HexagonRadarView({
                     ? '已复制图片 ✓'
                     : copyState === 'fallback'
                       ? '已自动下载 PNG'
-                      : isLocked
-                        ? 'Pro 复制成就卡'
-                        : '复制图片'}
+                      : '复制图片'}
               </button>
             )}
             <button
@@ -877,7 +945,7 @@ export function HexagonRadarView({
                   : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214]'
               }`}
             >
-              {exporting ? '生成中…' : isLocked ? 'Pro 保存 PNG' : '下载 PNG'}
+              {exporting ? '生成中…' : '下载 PNG'}
             </button>
           </div>
         </div>
@@ -905,7 +973,7 @@ export function HexagonRadarView({
               <span className={`absolute -bottom-1.5 -right-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
             </div>
 
-            {/* Header: RPG Rank Stamp + Overall Score + Archetype + National Percentile */}
+            {/* Header: RPG Rank Stamp + Overall Score + Archetype + National Percentile (exact for Pro, 10% band for Free) */}
             <div className={`relative z-10 pb-3.5 border-b ${isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'}`}>
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
@@ -914,16 +982,16 @@ export function HexagonRadarView({
                       isDarkPoster ? 'bg-[#E85A2A] text-white' : 'bg-[#111214] text-white'
                     }`}
                   >
-                    RANK {isLocked ? '?' : overallGrade}
+                    RANK {overallGrade}
                   </span>
                   <span className="text-3xl font-bold leading-none num-tabular tracking-tight">
-                    {isLocked ? '--' : Math.round(report.overallScore)}
+                    {Math.round(report.overallScore)}
                   </span>
                 </div>
                 <div className={`text-xs num-tabular ${isDarkPoster ? 'text-[#9CA3AF]' : 'text-[#5E626B]'}`}>
                   超越{province}{' '}
                   <strong className={isDarkPoster ? 'text-white font-semibold' : 'text-[#111214] font-semibold'}>
-                    {isLocked ? 'XX%' : `${report.overallPercentile}%`}
+                    {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
                   </strong>
                 </div>
               </div>
@@ -938,20 +1006,20 @@ export function HexagonRadarView({
                 </div>
                 <div className="flex items-baseline justify-between gap-2 flex-wrap">
                   <div className="font-editorial text-[16px] font-bold tracking-tight leading-snug">
-                    {isLocked ? '骑行潜力画像' : report.riderType}
+                    {report.riderType}
                   </div>
                   <span
                     className={`text-[10px] tracking-wider uppercase shrink-0 ${
                       isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
                     }`}
                   >
-                    {isLocked ? 'PREVIEW' : report.riderTypeEn}
+                    {report.riderTypeEn}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Body: Center Hexagon Radar + 2x3 RPG Attribute Progress Bars */}
+            {/* Body: Center Hexagon Radar + 2x3 RPG Attribute Progress Bars (Base Combat Stats unlocked for all; fine Top% locked for Pro) */}
             <div
               className={`relative z-10 py-3 ${
                 posterFormat === 'strava'
@@ -965,17 +1033,17 @@ export function HexagonRadarView({
                   lockedForFree={isLocked}
                   darkPoster={isDarkPoster}
                   compactLabels
+                  posterBaseMode
                 />
               </div>
 
               <div className={posterFormat === 'strava' ? 'col-span-7 space-y-3' : 'space-y-3'}>
-                {/* 2x3 RPG Segmented Attribute Bars (0-100 Score & Grade only — ZERO FTP/watts!) */}
+                {/* 2x3 RPG Segmented Attribute Bars (0-100 Base Score & Grade — ZERO FTP/watts!) */}
                 <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
                   {report.dimensions.map((d) => {
-                    const dimLocked = isLocked && !FREE_VISIBLE_KEYS.has(d.key);
                     const grade = scoreToGrade(d.score);
-                    const fillWidth = dimLocked ? 42 : Math.max(12, Math.min(100, Math.round(d.score)));
-                    const isTopTier = !dimLocked && (grade === 'S+' || grade === 'S');
+                    const fillWidth = Math.max(12, Math.min(100, Math.round(d.score)));
+                    const isTopTier = grade === 'S+' || grade === 'S';
                     return (
                       <div key={d.key} className="space-y-1">
                         <div className="flex items-center justify-between text-[11px] gap-1">
@@ -983,24 +1051,20 @@ export function HexagonRadarView({
                             <span className="font-semibold truncate">{d.shortLabel}</span>
                             <span
                               className={`px-1 py-[1px] text-[9px] font-semibold leading-none rounded-xs border num-tabular ${
-                                dimLocked
+                                isTopTier
                                   ? isDarkPoster
-                                    ? 'border-[#323640] text-[#7C818C]'
-                                    : 'border-[#DCD9D0] text-[#9A978D]'
-                                  : isTopTier
-                                    ? isDarkPoster
-                                      ? 'border-[#E85A2A]/60 text-[#E85A2A] bg-[#E85A2A]/10'
-                                      : 'border-[#D94E1F]/40 text-[#D94E1F] bg-[#D94E1F]/5'
-                                    : isDarkPoster
-                                      ? 'border-[#323640] text-[#A0A5B1]'
-                                      : 'border-[#D4D1C7] text-[#5E626B]'
+                                    ? 'border-[#E85A2A]/60 text-[#E85A2A] bg-[#E85A2A]/10'
+                                    : 'border-[#D94E1F]/40 text-[#D94E1F] bg-[#D94E1F]/5'
+                                  : isDarkPoster
+                                    ? 'border-[#323640] text-[#A0A5B1]'
+                                    : 'border-[#D4D1C7] text-[#5E626B]'
                               }`}
                             >
-                              {dimLocked ? 'PRO' : grade}
+                              {grade}
                             </span>
                           </div>
-                          <span className={`font-bold num-tabular ${dimLocked ? 'opacity-45' : ''}`}>
-                            {dimLocked ? '--' : Math.round(d.score)}
+                          <span className="font-bold num-tabular">
+                            {Math.round(d.score)}
                           </span>
                         </div>
                         <div
@@ -1010,13 +1074,7 @@ export function HexagonRadarView({
                         >
                           <div
                             className={`h-full rounded-full ${
-                              dimLocked
-                                ? isDarkPoster
-                                  ? 'bg-[#3C404B]'
-                                  : 'bg-[#CCC9BE]'
-                                : isDarkPoster
-                                  ? 'bg-[#E85A2A]'
-                                  : 'bg-[#D94E1F]'
+                              isDarkPoster ? 'bg-[#E85A2A]' : 'bg-[#D94E1F]'
                             }`}
                             style={{ width: `${fillWidth}%` }}
                           />
@@ -1048,31 +1106,92 @@ export function HexagonRadarView({
               </div>
             </div>
 
-            {/* Emotional Quote + Clean Minimal Footer (Zero FTP/Weight!) */}
-            <div className="relative z-10 space-y-2.5 pt-2">
-              <p
-                className={`font-editorial text-center text-[13px] tracking-wide ${
-                  isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
-                }`}
-              >
-                {activeQuote}
-              </p>
+            {/* Emotional Quote + Footer (QR Watermark for Free / Optional Pro, Pure Clean Minimal for Pro) */}
+            {showQrWatermark ? (
+              <div className="relative z-10 space-y-2.5 pt-2">
+                {posterFormat !== 'strava' && (
+                  <p
+                    className={`font-editorial text-center text-[13px] tracking-wide ${
+                      isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
+                    }`}
+                  >
+                    {activeQuote}
+                  </p>
+                )}
 
-              <div
-                className={`flex items-center justify-between text-[10px] pt-2 border-t num-tabular tracking-wider ${
-                  isDarkPoster
-                    ? 'border-[#252830] text-[#7C818C]'
-                    : 'border-[#E6E4DC] text-[#8C9099]'
-                }`}
-              >
-                <span>CYCLINGHUB · S2026</span>
-                <span>hub.cycline.top</span>
+                <div
+                  className={`flex items-center justify-between gap-3 pt-2.5 border-t ${
+                    isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    {posterFormat === 'strava' && (
+                      <p
+                        className={`font-editorial text-[12px] tracking-wide truncate mb-1 ${
+                          isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
+                        }`}
+                      >
+                        {activeQuote}
+                      </p>
+                    )}
+                    <div
+                      className={`text-[10.5px] font-bold tracking-wider uppercase num-tabular ${
+                        isDarkPoster ? 'text-[#ECEEF2]' : 'text-[#111214]'
+                      }`}
+                    >
+                      CYCLINGHUB · 六边形战力实验室
+                    </div>
+                    <div
+                      className={`text-[10px] leading-snug ${
+                        isDarkPoster ? 'text-[#8C929E]' : 'text-[#5E626B]'
+                      }`}
+                    >
+                      扫码免费测你的骑行战力与车手画像
+                    </div>
+                    <div
+                      className={`text-[10.5px] font-semibold num-tabular tracking-wide ${
+                        isDarkPoster ? 'text-[#E85A2A]' : 'text-[#D94E1F]'
+                      }`}
+                    >
+                      hub.cycline.top
+                    </div>
+                  </div>
+
+                  <div
+                    className={`w-[52px] h-[52px] p-1 rounded-md bg-white border shrink-0 shadow-2xs ${
+                      isDarkPoster ? 'border-[#323640]' : 'border-[#DCD9D0]'
+                    }`}
+                  >
+                    <HubQrCodeSvg />
+                  </div>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="relative z-10 space-y-2.5 pt-2">
+                <p
+                  className={`font-editorial text-center text-[13px] tracking-wide ${
+                    isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
+                  }`}
+                >
+                  {activeQuote}
+                </p>
+
+                <div
+                  className={`flex items-center justify-between text-[10px] pt-2 border-t num-tabular tracking-wider ${
+                    isDarkPoster
+                      ? 'border-[#252830] text-[#7C818C]'
+                      : 'border-[#E6E4DC] text-[#8C9099]'
+                  }`}
+                >
+                  <span>CYCLINGHUB · S2026</span>
+                  <span>hub.cycline.top</span>
+                </div>
+              </div>
+            )}
             </div>
 
             {/* Real PNG <img> overlay outside posterRef: enables native mobile/WeChat long-press save & desktop right-click copy */}
-            {!isLocked && posterDataUrl && (
+            {posterDataUrl && (
               <img
                 src={posterDataUrl}
                 alt={`${profile.nickname} 骑行成就卡`}
@@ -1084,13 +1203,31 @@ export function HexagonRadarView({
           </div>
 
           <div className="text-[11px] text-[#8C9099] text-center">
-            {isLocked
-              ? '升级 Pro 后解锁高清成就卡：手机端长按直接保存相册，电脑端一键复制图片粘贴分享'
-              : isTouchDevice
-                ? renderingImg && !posterDataUrl
-                  ? '正在生成高清卡片，稍候即可长按保存…'
-                  : '长按上方成就卡即可保存到相册或直接转发给车友'
-                : '点击右上角「复制图片」可直接 ⌘V / Ctrl+V 粘贴到微信，或右键卡片复制 · 手机打开支持长按保存'}
+            {isTouchDevice
+              ? renderingImg && !posterDataUrl
+                ? '正在生成高清卡片，稍候即可长按保存…'
+                : '长按上方成就卡即可保存到相册转发车友'
+              : '点击右上角「复制图片」可直接 ⌘V / Ctrl+V 粘贴到微信，或右键卡片复制 · 手机打开支持长按保存'}
+            {isLocked && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    analytics.track('poster_watermark_remove_click', {
+                      format: posterFormat,
+                      theme: posterTheme,
+                      lockedForFree: true,
+                      surface: 'caption',
+                    });
+                    onOpenPro('radar_poster_watermark_lock');
+                  }}
+                  className="text-[#D94E1F] hover:underline font-medium"
+                >
+                  Pro 解锁 6 维精准分位与纯净无水印版 →
+                </button>
+              </>
+            )}
           </div>
         </div>
       </section>
