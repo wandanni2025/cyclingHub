@@ -43,6 +43,19 @@ body {
   }
 }
 
+/* Prevent accidental partial-character text selection on buttons & interactive controls */
+:where(button, [role="button"], .btn-primary, .btn-surface, .btn-tint) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Keep selection legible on terracotta / dark surfaces (never black-on-terracotta with invisible highlight) */
+.btn-primary::selection,
+.btn-primary *::selection {
+  background-color: rgba(255, 255, 255, 0.28);
+  color: #FFFFFF;
+}
+
 /* ── Flat Minimal Swiss Editorial Controls (Zero Gradients, Zero Border Clutter) ── */
 .btn-primary {
   background-color: #D94E1F;
