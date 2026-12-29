@@ -90,3 +90,12 @@ dialog::backdrop {
   content-visibility: auto;
   contain-intrinsic-size: auto none auto 212px;
 }
+
+/* Clean horizontal chip strips without visual scrollbar clutter on mobile */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

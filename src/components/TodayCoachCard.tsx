@@ -170,21 +170,11 @@ export function TodayCoachCard({
   };
 
   return (
-    <section className="bg-white border border-[#E5E4DF] rounded-2xl p-5 space-y-4">
-      <div className="flex items-start justify-between gap-3 flex-wrap">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="font-editorial text-lg font-semibold text-[#111214]">
-              今日随身私教 · 动态调课
-            </h2>
-            <span className="px-2 py-0.5 rounded-md bg-[#FAF9F6] border border-[#E5E4DF] text-[10px] text-[#5E626B]">
-              读近 30 天负荷 + 个人记忆
-            </span>
-          </div>
-          <p className="text-xs text-[#8C9099] mt-0.5">
-            睡不好、腿酸、生理期、临时加班或想去户外爬坡？点一下状态，30 秒换好今天的课并一键写入码表
-          </p>
-        </div>
+    <section className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-5 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-editorial text-base sm:text-lg font-semibold text-[#111214]">
+          今日私教调课
+        </h2>
 
         <button
           type="button"
@@ -192,25 +182,20 @@ export function TodayCoachCard({
             setMemDraft({ ...DEFAULT_MEM, ...(coachMemory || {}) });
             setShowMemory((v) => !v);
           }}
-          className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors shrink-0 ${
+          className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors shrink-0 ${
             showMemory
               ? 'bg-[#111214] border-[#111214] text-white'
-              : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border-[#E5E4DF] text-[#111214]'
+              : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border-[#E5E4DF] text-[#5E626B]'
           }`}
         >
-          {showMemory ? '收起记忆档案' : '教练记忆档案'}
+          {showMemory ? '收起偏好' : '训练偏好'}
         </button>
       </div>
 
       {/* Collapsible Coach Memory Drawer */}
       {showMemory && (
-        <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-3.5 text-xs">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="font-semibold text-[#111214]">
-              让 AI 长期记住你的固定习惯（无需每次重复说明）
-            </span>
-            {memToast && <span className="text-[#067647] font-medium">{memToast}</span>}
-          </div>
+        <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-3 text-xs">
+          {memToast && <div className="text-[#067647] font-medium">{memToast}</div>}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <label className="space-y-1">
@@ -346,8 +331,8 @@ export function TodayCoachCard({
         </div>
       )}
 
-      {/* Quick Status Chips */}
-      <div className="flex items-center gap-1.5 flex-wrap">
+      {/* Quick Status Chips (Single horizontal swipe row on mobile) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1">
         {QUICK_STATUS_CHIPS.map((chip) => {
           const active = selectedTags.includes(chip);
           return (
@@ -355,7 +340,7 @@ export function TodayCoachCard({
               key={chip}
               type="button"
               onClick={() => toggleTag(chip)}
-              className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
+              className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors shrink-0 ${
                 active
                   ? 'bg-[#111214] border-[#111214] text-white font-medium'
                   : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border-[#E5E4DF] text-[#5E626B]'
@@ -367,36 +352,35 @@ export function TodayCoachCard({
         })}
       </div>
 
-      {/* Input Bar */}
-      <form onSubmit={handleAsk} className="flex flex-col sm:flex-row gap-2 text-xs">
+      {/* Single-Row Input Bar */}
+      <form onSubmit={handleAsk} className="flex items-center gap-1.5 sm:gap-2 text-xs">
         <input
           type="text"
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="说说今天的状态或临时变动（如：昨晚没睡好腿有点沉 / 晚上只有 75 分钟想练点有效的）"
-          className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] placeholder-[#8C9099] focus:outline-none focus:bg-white focus:border-[#111214]"
+          placeholder="今日体感或时间安排（选填）…"
+          className="min-w-0 flex-1 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] placeholder-[#8C9099] focus:outline-none focus:bg-white focus:border-[#111214]"
         />
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="relative">
-            <input
-              type="number"
-              min={25}
-              max={240}
-              value={availableMin}
-              onChange={(e) => setAvailableMin(e.target.value)}
-              placeholder="时长"
-              className="w-20 px-2.5 py-2.5 pr-6 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] num-tabular focus:outline-none focus:bg-white focus:border-[#111214]"
-            />
-            <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[#8C9099]">分</span>
-          </div>
-          <button
-            type="submit"
-            disabled={asking}
-            className="px-4 py-2.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white font-medium transition-colors disabled:opacity-50"
-          >
-            {asking ? '诊断中…' : '问今日私教'}
-          </button>
+        <div className="relative shrink-0">
+          <input
+            type="number"
+            min={25}
+            max={240}
+            value={availableMin}
+            onChange={(e) => setAvailableMin(e.target.value)}
+            placeholder="60"
+            aria-label="可骑时长（分钟）"
+            className="w-14 sm:w-16 px-2 py-2 pr-5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] num-tabular focus:outline-none focus:bg-white focus:border-[#111214]"
+          />
+          <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] text-[#8C9099]">分</span>
         </div>
+        <button
+          type="submit"
+          disabled={asking}
+          className="px-3.5 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white font-medium transition-colors disabled:opacity-50 shrink-0"
+        >
+          {asking ? '生成中…' : '调课'}
+        </button>
       </form>
 
       {error && (

@@ -48,10 +48,19 @@ const WEEKDAY_LABELS = [
   [7, '周日'],
 ] as const;
 
-const CHAT_STARTERS = [
-  '先帮我深度分析最近 30 天的训练负荷、强弱项与疲劳状态，再建议下一阶段怎么练',
-  '2个月后有场 120km 格兰芬多（爬升 1600m），工作日最多 1 小时骑行台，周六固定跟车队团练',
-  '想用 8 周把爬坡阈值练上去，每周二、四、六、日能骑，最近有点累首周别太猛',
+const CHAT_STARTERS: Array<{ label: string; prompt: string }> = [
+  {
+    label: '复盘近 30 天强弱项',
+    prompt: '先帮我深度分析最近 30 天的训练负荷、强弱项与疲劳状态，再建议下一阶段怎么练',
+  },
+  {
+    label: '120km 格兰芬多备赛',
+    prompt: '2个月后有场 120km 格兰芬多（爬升 1600m），工作日最多 1 小时骑行台，周六固定跟车队团练',
+  },
+  {
+    label: '8 周爬坡阈值提升',
+    prompt: '想用 8 周把爬坡阈值练上去，每周二、四、六、日能骑，最近有点累首周别太猛',
+  },
 ];
 
 function defaultFutureDate(daysAhead: number): string {
@@ -91,14 +100,12 @@ export function RacePlanView({
         .join(' / ');
       return {
         role: 'assistant',
-        content: `我已先读完你最近 30 天的真实训练数据（${audit.startDate}–${audit.endDate}）：${audit.coachOpeningInsight}${
-          cpStr ? ` 近 30 天关键峰值：${cpStr}。` : ''
-        }\n\n你可以直接让我先深度复盘这 30 天的强弱项，或者告诉我你的目标赛事、日期与时间约束，我结合你当前的真实底盘来定制计划。`,
+        content: `已读取近 30 天训练：${audit.coachOpeningInsight}${cpStr ? `（峰值 ${cpStr}）` : ''}\n直接输入赛事目标与时间安排，我会自动同步生成参数。`,
       };
     }
     return {
       role: 'assistant',
-      content: `你好，我是你的 AI 备赛教练（当前参数：FTP ${profile.ftp}W · 体重 ${profile.weightKg}kg）。近 30 天暂未读到已同步骑行记录；你可以先同步 Strava / Intervals.icu，或直接告诉我你的近一个月骑量与目标赛事，我来帮你配置计划。`,
+      content: `当前基准 FTP ${profile.ftp}W / ${profile.weightKg}kg。告诉我目标赛事、每周可骑天数与身体限制，我自动配置计划参数。`,
     };
   };
 
@@ -106,6 +113,7 @@ export function RacePlanView({
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [syncedFromChat, setSyncedFromChat] = useState(false);
+  const [mobileStudioTab, setMobileStudioTab] = useState<'params' | 'chat'>('params');
   const chatScrollRef = useRef<HTMLDivElement>(null);
 
   const [generating, setGenerating] = useState(false);
@@ -335,39 +343,120 @@ export function RacePlanView({
   const weekLocked = !isPro && selectedWeek > 1;
 
   return (
-    <div className="space-y-6">
-      {/* Top Studio Header */}
-      <section className="flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#111214]">AI 周期化比赛计划</h1>
-          <p className="text-xs text-[#8C9099] mt-1">
-            先和 AI 教练聊清目标、时间与身体限制，自动同步参数后一键生成 950+ 精选课表周期计划
-          </p>
-        </div>
+    <div className="space-y-4 sm:space-y-5">
+      {/* Compact Header + Real 30-Day Baseline Strip */}
+      <section className="flex items-center justify-between gap-3 flex-wrap">
+        <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#111214]">AI 周期化备赛</h1>
         {!isPro && (
           <button
             type="button"
             onClick={() => onOpenPro('plan_header')}
-            className="px-3.5 py-1.5 rounded-lg bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] font-medium"
+            className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] font-medium"
           >
-            免费试算第 1 周 · <span className="text-[#D94E1F]">Pro 解锁全周期</span>
+            第 1 周免费 · <span className="text-[#D94E1F]">Pro 全周期</span>
           </button>
         )}
       </section>
 
-      {/* 2-Column Conversational Planning Studio: Left AI Coach Chat + Right Live Synced Params */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+      {/* Shared 30-Day Baseline Telemetry Bar */}
+      <section className="p-3 sm:p-3.5 rounded-2xl bg-white border border-[#E5E4DF] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+        {auditLoading && !audit30d ? (
+          <span className="text-[11px] text-[#8C9099]">正在读取近 30 天骑行负荷…</span>
+        ) : audit30d && audit30d.totalRides > 0 ? (
+          <>
+            <div className="flex items-center gap-2.5 flex-wrap text-[11px] text-[#5E626B] num-tabular">
+              <span className="px-2 py-0.5 rounded-full bg-[#FFF9F7] border border-[#F5C2B3] text-[10px] text-[#D94E1F] font-medium">
+                {audit30d.statusTag}
+              </span>
+              <span>
+                近30天 <strong className="text-[#111214]">{audit30d.totalRides}</strong> 场
+              </span>
+              <span>
+                周均 <strong className="text-[#111214]">{audit30d.avgWeeklyHours}h</strong>
+              </span>
+              <span>
+                <strong className="text-[#111214]">{audit30d.totalTss}</strong> TSS
+              </span>
+              <span>
+                质量 <strong className="text-[#111214]">{audit30d.qualityCount}</strong> 次
+              </span>
+              <span>
+                最长 <strong className="text-[#111214]">{Math.round(audit30d.longestRideMin)}m</strong>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2 sm:w-56 shrink-0">
+              {audit30d.weeklyBuckets.map((wk, wi) => {
+                const maxH = Math.max(1, ...audit30d.weeklyBuckets.map((b) => b.hours));
+                const pct = Math.round((wk.hours / maxH) * 100);
+                return (
+                  <div key={wk.label} className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px] text-[#8C9099] num-tabular">
+                      <span>{wk.label}</span>
+                      <span className="text-[#111214] font-medium">{wk.hours}h</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[#E9E7DF] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${wi === 3 ? 'bg-[#D94E1F]' : 'bg-[#111214]'}`}
+                        style={{ width: `${Math.max(wk.hours > 0 ? 10 : 0, pct)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <div className="flex items-center justify-between gap-2 w-full text-[11px] text-[#8C9099]">
+            <span>近 30 天暂无同步骑行，按 FTP {profile.ftp}W 基准编排</span>
+            <button type="button" onClick={onGoConnect} className="text-[#D94E1F] font-medium shrink-0">
+              去同步骑行 →
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Mobile Segmented Switcher: Params Direct Generate vs AI Chat Intake */}
+      <div className="grid grid-cols-2 p-1 rounded-xl bg-white border border-[#E5E4DF] gap-1 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileStudioTab('params')}
+          className={`py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 ${
+            mobileStudioTab === 'params'
+              ? 'bg-[#111214] text-white font-semibold'
+              : 'text-[#5E626B] hover:text-[#111214]'
+          }`}
+        >
+          <span>参数生成</span>
+          {syncedFromChat && (
+            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileStudioTab('chat')}
+          className={`py-2 rounded-lg text-xs transition-colors ${
+            mobileStudioTab === 'chat'
+              ? 'bg-[#111214] text-white font-semibold'
+              : 'text-[#5E626B] hover:text-[#111214]'
+          }`}
+        >
+          AI 对话定制
+        </button>
+      </div>
+
+      {/* 2-Column Conversational Planning Studio */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
         {/* Left: AI Coach Intake Chat Window */}
-        <div className="lg:col-span-7 bg-white border border-[#E5E4DF] rounded-2xl p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F1F0EB]">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-[#D94E1F]" />
-                <h2 className="text-sm font-semibold text-[#111214]">AI 备赛顾问对话</h2>
-              </div>
-              <p className="text-[11px] text-[#8C9099] mt-0.5">
-                告诉我比赛、每周时间、出差/伤病或骑行台习惯，AI 自动听懂并帮你配置右侧参数
-              </p>
+        <div
+          className={`lg:col-span-7 bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-5 flex-col justify-between gap-3.5 ${
+            mobileStudioTab === 'chat' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#F1F0EB]">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-[#D94E1F]" />
+              <h2 className="text-sm font-semibold text-[#111214]">AI 备赛顾问</h2>
             </div>
             {chatMessages.length > 1 && (
               <button
@@ -378,103 +467,15 @@ export function RacePlanView({
                 }}
                 className="text-[11px] text-[#8C9099] hover:text-[#111214] shrink-0"
               >
-                重新沟通
+                重置对话
               </button>
-            )}
-          </div>
-
-          {/* Real Last-30-Days Training Context Strip (read BEFORE coaching) */}
-          <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2.5 text-xs">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-semibold text-[#111214]">已读取近 30 天训练底盘</span>
-                {audit30d && (
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                      audit30d.totalRides > 0
-                        ? 'bg-[#FFF9F7] border border-[#F5C2B3] text-[#D94E1F]'
-                        : 'bg-white border border-[#E5E4DF] text-[#8C9099]'
-                    }`}
-                  >
-                    {audit30d.statusTag}
-                  </span>
-                )}
-              </div>
-              {audit30d && audit30d.totalRides === 0 ? (
-                <button
-                  type="button"
-                  onClick={onGoConnect}
-                  className="text-[11px] text-[#D94E1F] hover:underline font-medium"
-                >
-                  去同步近期骑行 →
-                </button>
-              ) : (
-                <span className="text-[10px] text-[#8C9099] num-tabular">
-                  {audit30d ? `${audit30d.startDate} ~ ${audit30d.endDate}` : ''}
-                </span>
-              )}
-            </div>
-
-            {auditLoading && !audit30d ? (
-              <div className="text-[11px] text-[#8C9099]">正在分析最近 30 天骑行负荷与做功块…</div>
-            ) : audit30d && audit30d.totalRides > 0 ? (
-              <div className="space-y-2.5">
-                <div className="flex items-center gap-3 flex-wrap text-[11px] text-[#5E626B] num-tabular">
-                  <span>
-                    <strong className="text-[#111214]">{audit30d.totalRides}</strong> 场
-                  </span>
-                  <span>
-                    周均 <strong className="text-[#111214]">{audit30d.avgWeeklyHours}h</strong>
-                  </span>
-                  <span>
-                    累计 <strong className="text-[#111214]">{audit30d.totalTss}</strong> TSS
-                  </span>
-                  <span>
-                    质量刺激 <strong className="text-[#111214]">{audit30d.qualityCount}</strong> 次
-                  </span>
-                  <span>
-                    最长单骑 <strong className="text-[#111214]">{Math.round(audit30d.longestRideMin)}m</strong>
-                  </span>
-                  {audit30d.avgDecouplingPct !== null && (
-                    <span>
-                      均解耦 <strong className="text-[#111214]">{audit30d.avgDecouplingPct}%</strong>
-                    </span>
-                  )}
-                </div>
-
-                {/* 4-Week Rolling Load Mini Bars */}
-                <div className="grid grid-cols-4 gap-2 pt-1">
-                  {audit30d.weeklyBuckets.map((wk, wi) => {
-                    const maxH = Math.max(1, ...audit30d.weeklyBuckets.map((b) => b.hours));
-                    const pct = Math.round((wk.hours / maxH) * 100);
-                    return (
-                      <div key={wk.label} className="space-y-1">
-                        <div className="flex items-center justify-between text-[10px] text-[#8C9099] num-tabular">
-                          <span>{wk.label}</span>
-                          <span className="text-[#111214] font-medium">{wk.hours}h</span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-[#E9E7DF] overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${wi === 3 ? 'bg-[#D94E1F]' : 'bg-[#111214]'}`}
-                            style={{ width: `${Math.max(wk.hours > 0 ? 10 : 0, pct)}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className="text-[11px] text-[#8C9099]">
-                最近 30 天暂无已同步骑行记录；连接 Strava / Intervals.icu 后，教练将自动读取并分析你的真实训练趋势。
-              </div>
             )}
           </div>
 
           {/* Scrollable Messages */}
           <div
             ref={chatScrollRef}
-            className="flex-1 min-h-[260px] max-h-[410px] overflow-y-auto space-y-3 pr-1"
+            className="flex-1 min-h-[200px] max-h-[360px] overflow-y-auto space-y-3 pr-1"
           >
             {chatMessages.map((m, idx) => {
               const isUser = m.role === 'user';
@@ -482,7 +483,7 @@ export function RacePlanView({
               return (
                 <div key={idx} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} gap-1.5`}>
                   <div
-                    className={`max-w-[90%] rounded-2xl px-4 py-3 text-xs leading-relaxed whitespace-pre-line ${
+                    className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-line ${
                       isUser
                         ? 'bg-[#111214] text-white rounded-br-sm'
                         : 'bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] rounded-bl-sm'
@@ -493,7 +494,7 @@ export function RacePlanView({
 
                   {!isUser && m.patchSummary && m.patchSummary.length > 0 && (
                     <div className="flex items-center gap-1.5 flex-wrap pl-1">
-                      <span className="text-[10px] text-[#8C9099]">已同步参数：</span>
+                      <span className="text-[10px] text-[#8C9099]">已同步：</span>
                       {m.patchSummary.map((tag, ti) => (
                         <span
                           key={ti}
@@ -513,7 +514,7 @@ export function RacePlanView({
                         onClick={handleGenerate}
                         className="px-4 py-1.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors disabled:opacity-50"
                       >
-                        {generating ? '正在编排周期计划…' : '✓ 按以上沟通生成备赛计划 →'}
+                        {generating ? '正在编排周期计划…' : '✓ 按以上参数生成计划 →'}
                       </button>
                     </div>
                   )}
@@ -523,31 +524,28 @@ export function RacePlanView({
 
             {chatBusy && (
               <div className="flex items-start">
-                <div className="px-4 py-3 rounded-2xl rounded-bl-sm bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#8C9099] flex items-center gap-2">
+                <div className="px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#8C9099] flex items-center gap-2">
                   <span className="inline-block w-3.5 h-3.5 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
-                  <span>AI 教练正在整理你的需求…</span>
+                  <span>正在整理备赛方案…</span>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Starter Prompts (before first user turn) */}
+          {/* Concise Topic Chips (before first user turn) */}
           {chatMessages.length === 1 && (
-            <div className="space-y-1.5">
-              <div className="text-[11px] text-[#8C9099]">可以这样直接聊（点击填入发送）：</div>
-              <div className="flex flex-col gap-1.5">
-                {CHAT_STARTERS.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    disabled={chatBusy}
-                    onClick={() => handleSendChat(s)}
-                    className="text-left px-3 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#5E626B] hover:text-[#111214] transition-colors"
-                  >
-                    “{s}”
-                  </button>
-                ))}
-              </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {CHAT_STARTERS.map((s) => (
+                <button
+                  key={s.label}
+                  type="button"
+                  disabled={chatBusy}
+                  onClick={() => handleSendChat(s.prompt)}
+                  className="px-3 py-1.5 rounded-full bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#5E626B] hover:text-[#111214] shrink-0 transition-colors"
+                >
+                  {s.label}
+                </button>
+              ))}
             </div>
           )}
 
@@ -557,14 +555,14 @@ export function RacePlanView({
               e.preventDefault();
               handleSendChat();
             }}
-            className="flex gap-2 pt-3 border-t border-[#F1F0EB]"
+            className="flex gap-2 pt-2.5 border-t border-[#F1F0EB]"
           >
             <input
               type="text"
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
-              placeholder="说说你的目标赛事、每周能练多久、团练/出差/伤病或骑行台习惯…"
-              className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] placeholder-[#8C9099] focus:outline-none focus:bg-white focus:border-[#111214]"
+              placeholder="输入赛事、每周可用时间、团练或出差安排…"
+              className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] placeholder-[#8C9099] focus:outline-none focus:bg-white focus:border-[#111214]"
             />
             <button
               type="submit"
@@ -577,7 +575,11 @@ export function RacePlanView({
         </div>
 
         {/* Right: Live Synced Plan Parameter Card */}
-        <div className="lg:col-span-5 bg-white border border-[#E5E4DF] rounded-2xl p-5 flex flex-col justify-between gap-4">
+        <div
+          className={`lg:col-span-5 bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-5 flex-col justify-between gap-4 ${
+            mobileStudioTab === 'params' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F1F0EB]">
               <h2 className="text-sm font-semibold text-[#111214]">计划参数确认</h2>

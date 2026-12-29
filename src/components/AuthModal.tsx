@@ -167,16 +167,11 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       onClick={(e) => {
         if (e.target === dialogRef.current && !busy) onClose();
       }}
-      className="m-auto w-full max-w-md rounded-2xl bg-white border border-[#E5E4DF] p-0 text-[#111214] shadow-2xl"
+      className="m-auto w-[calc(100%-24px)] max-w-md rounded-2xl bg-white border border-[#E5E4DF] p-0 text-[#111214] shadow-2xl"
     >
-      <div className="p-6 space-y-5">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="font-editorial text-xl font-bold text-[#111214]">登录 CyclingHub</h2>
-            <p className="text-xs text-[#8C9099] mt-1">
-              一键授权自动读取邮箱、FTP 与近 1 年骑行数据，或使用邮箱密码登录
-            </p>
-          </div>
+      <div className="p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-editorial text-xl font-bold text-[#111214]">登录 CyclingHub</h2>
           <button
             type="button"
             disabled={busy}
@@ -207,10 +202,10 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             type="button"
             disabled={busy}
             onClick={handleIcuOAuthLogin}
-            className="w-full px-4 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium flex items-center justify-between transition-colors disabled:opacity-50"
+            className="w-full h-12 px-4 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-semibold flex items-center justify-between transition-colors disabled:opacity-50"
           >
-            <span>使用 Intervals.icu 一键登录</span>
-            <span className="text-[10px] opacity-75">自动同步邮箱 · Garmin/高驰/Wahoo</span>
+            <span>Intervals.icu 一键登录</span>
+            <span className="text-[10px] font-normal opacity-75">推荐 · Garmin/高驰/Wahoo</span>
           </button>
 
           <ConnectWithStravaButton
@@ -219,9 +214,8 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             onClick={handleStravaOAuthLogin}
           />
 
-          <p className="text-[11px] text-[#8C9099] leading-relaxed px-0.5">
-            提示：Strava 官方扩容审核排队中，如遇授权人数上限，请优先使用上方{' '}
-            <span className="text-[#5E626B] font-medium">Intervals.icu</span> 一键登录（无人数上限，支持 Garmin / 高驰 / Wahoo / Zwift）。
+          <p className="text-[11px] text-[#8C9099] text-center">
+            Strava 扩容审核中，如遇满额请用上方 Intervals.icu 登录
           </p>
 
           <div className="flex items-center justify-between pt-0.5 text-[11px]">
@@ -341,13 +335,9 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             disabled={busy || !email.trim() || password.length < 6}
             className="w-full py-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#D0CEC7] text-[#111214] font-semibold transition-colors disabled:opacity-45"
           >
-            {emailMode === 'register' ? '邮箱注册并登录' : '邮箱登录'}
+            {emailMode === 'register' ? '注册并登录' : '邮箱登录'}
           </button>
         </form>
-
-        <div className="pt-2 border-t border-[#F1F0EB] text-[11px] text-[#8C9099] leading-relaxed">
-          通过 Intervals.icu 读取到的邮箱会自动与同邮箱账号合并，支持随时用一键登录或邮箱密码进入同一训练空间。
-        </div>
       </div>
     </dialog>
   );

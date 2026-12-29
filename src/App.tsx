@@ -62,20 +62,67 @@ function pathToRoute(pathname: string): AppRoute {
   return 'dashboard';
 }
 
-const NAV_ITEMS: Array<{ route: AppRoute; label: string }> = [
-  { route: 'dashboard', label: '总览' },
-  { route: 'library', label: '课表库' },
-  { route: 'nutrition', label: '营养' },
-  { route: 'radar', label: '能力雷达' },
-  { route: 'plan', label: 'AI 备赛' },
-  { route: 'connections', label: '连接中心' },
+const NAV_ITEMS: Array<{ route: AppRoute; label: string; shortLabel: string }> = [
+  { route: 'dashboard', label: '总览', shortLabel: '总览' },
+  { route: 'library', label: '课表库', shortLabel: '课表' },
+  { route: 'radar', label: '能力雷达', shortLabel: '雷达' },
+  { route: 'plan', label: 'AI 备赛', shortLabel: '备赛' },
+  { route: 'nutrition', label: '营养', shortLabel: '营养' },
+  { route: 'connections', label: '连接中心', shortLabel: '连接' },
 ];
+
+function NavTabIcon({ route, active }: { route: AppRoute; active: boolean }) {
+  const stroke = active ? '#D94E1F' : 'currentColor';
+  switch (route) {
+    case 'dashboard':
+      return (
+        <svg viewBox="0 0 20 20" className="w-[18px] h-[18px]" fill="none" stroke={stroke} strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.75" y="2.75" width="6" height="6" rx="1.4" />
+          <rect x="11.25" y="2.75" width="6" height="6" rx="1.4" />
+          <rect x="2.75" y="11.25" width="6" height="6" rx="1.4" />
+          <path d="M11.5 15.5l2-2.5 1.8 1.4 2.2-3" />
+        </svg>
+      );
+    case 'library':
+      return (
+        <svg viewBox="0 0 20 20" className="w-[18px] h-[18px]" fill="none" stroke={stroke} strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3.5 15.5V11M7.8 15.5V7.5M12.2 15.5V4.5M16.5 15.5V9" />
+        </svg>
+      );
+    case 'radar':
+      return (
+        <svg viewBox="0 0 20 20" className="w-[18px] h-[18px]" fill="none" stroke={stroke} strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polygon points="10,2.4 16.6,6.2 16.6,13.8 10,17.6 3.4,13.8 3.4,6.2" />
+          <circle cx="10" cy="10" r="1.4" fill={stroke} stroke="none" />
+        </svg>
+      );
+    case 'plan':
+      return (
+        <svg viewBox="0 0 20 20" className="w-[18px] h-[18px]" fill="none" stroke={stroke} strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="14" height="13" rx="2" />
+          <path d="M3 8h14M7 2.5v3M13 2.5v3M7 12l2 2 4-4" />
+        </svg>
+      );
+    case 'nutrition':
+      return (
+        <svg viewBox="0 0 20 20" className="w-[18px] h-[18px]" fill="none" stroke={stroke} strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M11.2 2.8L5.2 11h4.6l-1 6.2L14.8 9h-4.6l1-6.2Z" />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 20 20" className="w-[18px] h-[18px]" fill="none" stroke={stroke} strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8.2 11.8l3.6-3.6M6.4 13.6l-1.5 1.5a2.8 2.8 0 0 1-4-4l1.5-1.5" transform="translate(2 -1)" />
+          <path d="M11.6 6.4l1.5-1.5a2.8 2.8 0 0 1 4 4l-1.5 1.5" transform="translate(-1 1)" />
+        </svg>
+      );
+  }
+}
 
 function PageAuthLoading() {
   return (
-    <div className="py-24 flex flex-col items-center justify-center gap-3 text-xs text-[#8C9099]">
-      <span className="inline-block w-6 h-6 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
-      <span>正在加载…</span>
+    <div className="py-20 flex flex-col items-center justify-center gap-2.5 text-xs text-[#8C9099]">
+      <span className="inline-block w-5 h-5 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
     </div>
   );
 }
@@ -92,11 +139,10 @@ function AuthGateCard({
   onBrowseLibrary: () => void;
 }) {
   return (
-    <div className="max-w-xl mx-auto my-10 bg-white border border-[#E5E4DF] rounded-2xl p-8 text-center space-y-4">
-      <div className="text-[11px] font-medium tracking-wider uppercase text-[#D94E1F]">需要登录账号</div>
-      <h2 className="font-editorial text-2xl font-bold text-[#111214]">{title}</h2>
-      <p className="text-xs text-[#5E626B] leading-relaxed max-w-md mx-auto">{description}</p>
-      <div className="flex items-center justify-center gap-3 pt-2 flex-wrap">
+    <div className="max-w-md mx-auto my-8 bg-white border border-[#E5E4DF] rounded-2xl p-6 sm:p-7 text-center space-y-3.5">
+      <h2 className="font-editorial text-xl font-bold text-[#111214]">{title}</h2>
+      <p className="text-xs text-[#5E626B] leading-relaxed">{description}</p>
+      <div className="flex items-center justify-center gap-2.5 pt-1">
         <button
           type="button"
           onClick={onLogin}
@@ -109,7 +155,7 @@ function AuthGateCard({
           onClick={onBrowseLibrary}
           className="px-4 py-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors"
         >
-          先浏览免费课表库
+          浏览课表库
         </button>
       </div>
     </div>
@@ -510,8 +556,8 @@ function App() {
   const isPro = Boolean(profile && (profile.membership === 'pro' || profile.membership === 'pro_race'));
 
   return (
-    <div className="min-h-screen bg-[#F6F6F3] text-[#111214] overflow-x-clip">
-      {/* Swiss Editorial Light Sticky Top Bar */}
+    <div className="min-h-screen bg-[#F6F6F3] text-[#111214] overflow-x-clip pb-16 md:pb-0">
+      {/* Swiss Editorial Light Single-Row Sticky Top Bar (compact <8% viewport height) */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E5E4DF]">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-5 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
           <button
@@ -529,6 +575,7 @@ function App() {
                 <button
                   key={item.route}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => navigate(item.route, 'header_desktop')}
                   className={`relative h-full px-1.5 text-[13px] transition-colors shrink-0 flex items-center ${
                     active ? 'text-[#111214] font-semibold' : 'text-[#5E626B] hover:text-[#111214]'
@@ -758,50 +805,25 @@ function App() {
               <button
                 type="button"
                 onClick={() => openAuthModal('header')}
-                className="px-4 py-1.5 rounded-full bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+                className="px-3.5 py-1.5 rounded-full bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
               >
-                登录 / 注册
+                登录
               </button>
             )}
           </div>
         </div>
-
-        {/* Mobile Dedicated Navigation Bar (never squeezed out by header pills) */}
-        <nav
-          className="md:hidden border-t border-[#F1F0EB] px-3 h-10 flex items-center justify-between gap-1 overflow-x-auto"
-          aria-label="移动端主导航"
-        >
-          {NAV_ITEMS.map((item) => {
-            const active = route === item.route;
-            return (
-              <button
-                key={item.route}
-                type="button"
-                onClick={() => navigate(item.route, 'header_mobile')}
-                className={`relative h-full px-2 text-xs transition-colors shrink-0 flex items-center ${
-                  active ? 'text-[#111214] font-semibold' : 'text-[#5E626B]'
-                }`}
-              >
-                {item.label}
-                {active && (
-                  <span className="absolute bottom-0 left-1 right-1 h-[2px] bg-[#D94E1F] rounded-full" />
-                )}
-              </button>
-            );
-          })}
-        </nav>
       </header>
 
       {isAuthenticated && isOfflineMode && (
         <div className="bg-[#FAF9F6] border-b border-[#E5E4DF]">
-          <div className="max-w-7xl mx-auto px-5 py-1.5 flex items-center justify-between gap-3 text-xs text-[#5E626B]">
-            <span>当前处于离线/弱网状态，正在展示本地已保存数据</span>
+          <div className="max-w-7xl mx-auto px-4 sm:px-5 py-1.5 flex items-center justify-between gap-3 text-[11px] text-[#5E626B]">
+            <span>离线模式 · 展示本地缓存</span>
             <button
               type="button"
               onClick={() => refreshBackendState()}
               className="text-[#D94E1F] font-medium hover:underline shrink-0"
             >
-              重新同步
+              刷新
             </button>
           </div>
         </div>
@@ -809,22 +831,17 @@ function App() {
 
       {isAuthenticated && isBackgroundSyncing && (
         <div className="bg-[#FAF9F6] border-b border-[#E5E4DF]">
-          <div className="max-w-7xl mx-auto px-5 py-2 flex items-center justify-between gap-3 text-xs text-[#5E626B]">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="inline-block w-3.5 h-3.5 border-2 border-[#D0CEC7] border-t-[#D94E1F] rounded-full animate-spin shrink-0" />
-              <span className="truncate text-[#111214] font-medium">
-                {appState?.syncStatus?.message || '正在后台加速同步近 1 年骑行与 1Hz 功率流…'}
-              </span>
-            </div>
-            <span className="text-[11px] text-[#8C9099] shrink-0 hidden sm:inline">
-              页面可自由浏览，完成后自动刷新
+          <div className="max-w-7xl mx-auto px-4 sm:px-5 py-1.5 flex items-center gap-2 text-[11px] text-[#111214]">
+            <span className="inline-block w-3 h-3 border-2 border-[#D0CEC7] border-t-[#D94E1F] rounded-full animate-spin shrink-0" />
+            <span className="truncate font-medium">
+              {appState?.syncStatus?.message || '后台同步骑行与功率流中…'}
             </span>
           </div>
         </div>
       )}
 
       {/* Main Canvas */}
-      <main className="max-w-7xl mx-auto px-3.5 sm:px-5 py-5 sm:py-7">
+      <main className="max-w-7xl mx-auto px-3 sm:px-5 py-4 sm:py-6">
         {route === 'dashboard' && (
           <DashboardView
             authenticated={isAuthenticated}
@@ -852,15 +869,26 @@ function App() {
         )}
 
         {route === 'library' && (
-          <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex-1 max-w-lg">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 max-w-lg">
+                <svg
+                  viewBox="0 0 20 20"
+                  className="w-4 h-4 text-[#8C9099] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  aria-hidden="true"
+                >
+                  <circle cx="9" cy="9" r="5.5" />
+                  <path d="M13.2 13.2L16.5 16.5" strokeLinecap="round" />
+                </svg>
                 <input
-                  type="text"
-                  placeholder="搜索 950+ 精选课表名称、阈值、甜区、VO2max…"
+                  type="search"
+                  placeholder="搜索课表、甜区、阈值、VO2max…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  className="w-full px-4 py-2 bg-white border border-[#E5E4DF] rounded-xl text-sm text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214]"
+                  className="w-full pl-9 pr-3.5 py-2 bg-white border border-[#E5E4DF] rounded-xl text-xs sm:text-sm text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214]"
                 />
               </div>
               <button
@@ -870,9 +898,9 @@ function App() {
                   setShowCustomForm(true);
                   setCopiedWorkout(null);
                 }}
-                className="px-4 py-2 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-xl transition-colors"
+                className="px-3.5 py-2 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-xl transition-colors shrink-0"
               >
-                + 自定义课程
+                + 自建
               </button>
             </div>
 
@@ -954,8 +982,8 @@ function App() {
               />
             ) : (
               <AuthGateCard
-                title="每日营养与热量追踪"
-                description="登录后即可结合你的体重与当天真实骑行消耗（kJ），灵活设定减脂 / 维持 / 备赛目标，用大白话记饮食，让 AI 帮你算清吃了多少、还能吃多少。"
+                title="每日营养与热量"
+                description="按体重与当日骑行千焦计算热量余额，一句话快速记餐。"
                 onLogin={() => openAuthModal('auth_gate_nutrition')}
                 onBrowseLibrary={() => navigate('library', 'auth_gate')}
               />
@@ -979,8 +1007,8 @@ function App() {
               />
             ) : (
               <AuthGateCard
-                title="六边形能力图与全国对比"
-                description="登录后连接 Intervals.icu / Strava 或上传 .FIT 骑行记录，系统将基于连续时间窗功率曲线生成你的专属 6 维雷达与全国同组百分位。"
+                title="六边形战力与成就卡"
+                description="同步骑行功率后自动生成 6 维车手画像与免费可分享战力卡。"
                 onLogin={() => openAuthModal('auth_gate_radar')}
                 onBrowseLibrary={() => navigate('library', 'auth_gate')}
               />
@@ -1002,7 +1030,7 @@ function App() {
             ) : (
               <AuthGateCard
                 title="AI 周期备赛计划"
-                description="登录后即可按你的目标赛事、FTP 与近期骑行负荷，自动生成多周结构化训练计划与每日营养目标，并一键同步到 Intervals.icu / 码表。"
+                description="输入赛事日期与每周可练时间，自动编排周期课表并同步码表。"
                 onLogin={() => openAuthModal('auth_gate_plan')}
                 onBrowseLibrary={() => navigate('library', 'auth_gate')}
               />
@@ -1023,8 +1051,8 @@ function App() {
               />
             ) : (
               <AuthGateCard
-                title="多平台连接中心"
-                description="登录后即可在你的独立加密账号空间内绑定 Intervals.icu、Strava，配置 Riduck 风格简介模板，或上传 Garmin 国行 / 迈金 / 高驰的 .FIT 原文件。"
+                title="平台连接与 .FIT 导入"
+                description="连接 Intervals.icu / Strava 或直接上传码表 .FIT 文件。"
                 onLogin={() => openAuthModal('auth_gate_connections')}
                 onBrowseLibrary={() => navigate('library', 'auth_gate')}
               />
@@ -1033,8 +1061,8 @@ function App() {
         {route === 'privacy' && <PrivacyView onBack={() => navigate('dashboard', 'privacy_back')} />}
       </main>
 
-      <footer className="max-w-7xl mx-auto px-5 py-6 mt-6 border-t border-[#E5E4DF] flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-[#8C9099]">
-        <div className="flex items-center gap-3 flex-wrap">
+      <footer className="max-w-7xl mx-auto px-5 py-5 mt-4 border-t border-[#E5E4DF] flex flex-row items-center justify-between gap-2 text-[11px] text-[#8C9099] flex-wrap">
+        <div className="flex items-center gap-2.5">
           <span className="font-display font-semibold text-[#5E626B]">CyclingHub</span>
           <span>·</span>
           <button
@@ -1042,15 +1070,41 @@ function App() {
             onClick={() => navigate('privacy', 'footer')}
             className="hover:text-[#111214] underline underline-offset-2"
           >
-            隐私政策与数据合规
+            隐私与合规
           </button>
         </div>
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-2.5">
           <PoweredByStravaBadge compact />
           <span>·</span>
-          <span>Compatible with Intervals.icu</span>
+          <span>Intervals.icu</span>
         </div>
       </footer>
+
+      {/* Mobile Native-Style Fixed Bottom Tab Bar (Thumb-Friendly, Single-Row) */}
+      <nav
+        aria-label="移动端底部导航"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E5E4DF] pb-[env(safe-area-inset-bottom,0px)]"
+      >
+        <div className="grid grid-cols-6 h-13 px-1">
+          {NAV_ITEMS.map((item) => {
+            const active = route === item.route;
+            return (
+              <button
+                key={item.route}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => navigate(item.route, 'header_mobile')}
+                className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                  active ? 'text-[#111214] font-semibold' : 'text-[#8C9099] active:text-[#111214]'
+                }`}
+              >
+                <NavTabIcon route={item.route} active={active} />
+                <span className="text-[10px] leading-none">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {selectedActivity && profile && (
         <ErrorBoundary variant="modal" onReset={() => setSelectedActivity(null)}>

@@ -82,59 +82,51 @@ export function StravaStubPartialNoticeBar({
   };
 
   return (
-    <div className="bg-[#FFF9F7] border border-[#F5C2B3] rounded-xl px-4 py-3 flex items-start gap-2.5 text-left">
-      <span className="mt-0.5 w-4 h-4 rounded-full bg-[#D94E1F]/12 text-[#D94E1F] text-[10px] font-bold flex items-center justify-center shrink-0">
-        !
+    <div className="bg-[#FFF9F7] border border-[#F5C2B3] rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left flex-wrap">
+      <span className="text-[11px] text-[#5E626B]">
+        已同步 <strong className="text-[#111214] num-tabular">{validRides}</strong> 场 · 跳过{' '}
+        <strong className="text-[#111214] num-tabular">{skippedStravaStubs}</strong> 条 Strava 无功率占位
       </span>
-      <div className="flex-1 min-w-0 space-y-2">
-        <div className="flex items-start justify-between gap-2">
-          <p className="text-xs text-[#5E626B] leading-relaxed">
-            已同步 <span className="font-semibold text-[#111214] num-tabular">{validRides}</span> 场有效骑行，另有{' '}
-            <span className="font-semibold text-[#111214] num-tabular">{skippedStravaStubs}</span> 条来自 Strava 的活动因 Strava API 协议限制仅返回空占位而被跳过。
-          </p>
-          <button
-            type="button"
-            onClick={handleDismiss}
-            aria-label="关闭提示"
-            title="不再提示"
-            className="text-[#8C9099] hover:text-[#111214] text-sm leading-none px-1 -mr-1 shrink-0 transition-colors"
-          >
-            ×
-          </button>
-        </div>
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <button
-            type="button"
-            onClick={() => {
-              analytics.track('strava_stub_partial_notice_click', {
-                surface,
-                action: 'upload_fit',
-                validRides,
-                skippedStravaStubs,
-              });
-              onUploadFit();
-            }}
-            className="px-2.5 py-1 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-[11px] font-medium transition-colors"
-          >
-            上传 .fit 补全
-          </button>
-          <a
-            href="https://intervals.icu/settings"
-            target="_blank"
-            rel="noreferrer"
-            onClick={() =>
-              analytics.track('strava_stub_partial_notice_click', {
-                surface,
-                action: 'bind_icu_settings',
-                validRides,
-                skippedStravaStubs,
-              })
-            }
-            className="text-[11px] text-[#D94E1F] hover:text-[#BF4117] font-medium underline underline-offset-2 transition-colors"
-          >
-            在 Intervals.icu 绑定 Garmin / 高驰 / Wahoo / Zwift 直连 →
-          </a>
-        </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            analytics.track('strava_stub_partial_notice_click', {
+              surface,
+              action: 'upload_fit',
+              validRides,
+              skippedStravaStubs,
+            });
+            onUploadFit();
+          }}
+          className="px-2 py-0.5 rounded-md bg-[#111214] hover:bg-[#2A2C30] text-white text-[11px] font-medium transition-colors"
+        >
+          导入 .FIT
+        </button>
+        <a
+          href="https://intervals.icu/settings"
+          target="_blank"
+          rel="noreferrer"
+          onClick={() =>
+            analytics.track('strava_stub_partial_notice_click', {
+              surface,
+              action: 'bind_icu_settings',
+              validRides,
+              skippedStravaStubs,
+            })
+          }
+          className="text-[11px] text-[#D94E1F] font-medium underline underline-offset-2"
+        >
+          ICU 直连码表
+        </a>
+        <button
+          type="button"
+          onClick={handleDismiss}
+          aria-label="关闭提示"
+          className="text-[#8C9099] hover:text-[#111214] text-sm leading-none px-1"
+        >
+          ×
+        </button>
       </div>
     </div>
   );
@@ -167,77 +159,50 @@ export function StravaStubNoticeCard({
   }, [skippedStravaStubs, surface]);
 
   return (
-    <div className="bg-[#FFF9F7] border border-[#F5C2B3] rounded-2xl p-5 space-y-3.5 text-left">
-      <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 w-5 h-5 rounded-full bg-[#D94E1F]/12 text-[#D94E1F] text-xs font-bold flex items-center justify-center shrink-0">
-          !
-        </span>
-        <div className="space-y-1 min-w-0">
-          <h3 className="text-sm font-bold text-[#111214]">
-            为什么同步成功却是 0 场骑行？检测到 {skippedStravaStubs} 条 Strava 占位记录
-          </h3>
-          <p className="text-xs text-[#5E626B] leading-relaxed">
-            你的 Intervals.icu 已连接成功，但其中这 {skippedStravaStubs} 条活动来自 Strava。受 Strava API 协议限制，第三方平台通过 Intervals.icu 仅能读取到空占位记录（不含时长、距离与功率流），无法直接导入分析。
-          </p>
-        </div>
+    <div className="bg-[#FFF9F7] border border-[#F5C2B3] rounded-2xl p-4 space-y-3 text-left">
+      <div className="space-y-1">
+        <h3 className="text-sm font-bold text-[#111214]">
+          检测到 {skippedStravaStubs} 条 Strava 空占位记录
+        </h3>
+        <p className="text-xs text-[#5E626B] leading-relaxed">
+          因 Strava 协议限制，Intervals.icu 内的 Strava 记录不含功率与时长。请上传码表原始 `.fit`，或在 Intervals.icu 绑定 Garmin / 高驰 / Wahoo / Zwift 直连。
+        </p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-        <div className="p-3 rounded-xl bg-white border border-[#E5E4DF] space-y-1">
-          <div className="font-semibold text-[#111214]">方案 1 · 上传 .FIT（推荐）</div>
-          <p className="text-[11px] text-[#5E626B] leading-snug">
-            导出 Garmin / 高驰 / 迈金 / iGPSPORT 原文件上传，秒级解析功率流并计入全国对比基准。
-          </p>
-        </div>
-        <div className="p-3 rounded-xl bg-white border border-[#E5E4DF] space-y-1">
-          <div className="font-semibold text-[#111214]">方案 2 · 码表直连 ICU</div>
-          <p className="text-[11px] text-[#5E626B] leading-snug">
-            在{' '}
-            <a
-              href="https://intervals.icu/settings"
-              target="_blank"
-              rel="noreferrer"
-              className="text-[#D94E1F] font-medium underline underline-offset-2"
-            >
-              Intervals.icu 设置
-            </a>{' '}
-            绑定 Garmin / COROS / Wahoo / Zwift，即可自动同步完整功率数据。
-          </p>
-        </div>
-        <div className="p-3 rounded-xl bg-white border border-[#E5E4DF] space-y-1">
-          <div className="font-semibold text-[#111214]">方案 3 · 直连 Strava</div>
-          <p className="text-[11px] text-[#5E626B] leading-snug">
-            Strava 官方扩容审核排队中，如未满额可尝试直连；若提示名额已满请优先用方案 1 / 2。
-          </p>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2.5 flex-wrap pt-0.5">
+      <div className="flex items-center gap-2 flex-wrap">
         {surface === 'dashboard' && onGoConnections && (
           <button
             type="button"
             onClick={onGoConnections}
-            className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+            className="px-3.5 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
           >
-            前往连接中心上传 .FIT / 配置 →
+            导入 .FIT 原文件 →
           </button>
         )}
         {surface === 'connections' && onTriggerUpload && (
           <button
             type="button"
             onClick={onTriggerUpload}
-            className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+            className="px-3.5 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
           >
-            立即上传原始 .FIT 文件
+            选择 .FIT 文件上传
           </button>
         )}
+        <a
+          href="https://intervals.icu/settings"
+          target="_blank"
+          rel="noreferrer"
+          className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors"
+        >
+          Intervals.icu 绑码表 ↗
+        </a>
         {onConnectStrava && (
           <button
             type="button"
             onClick={onConnectStrava}
-            className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors"
+            className="px-3 py-2 rounded-xl bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#5E626B] text-xs transition-colors"
           >
-            尝试直连 Strava
+            直连 Strava
           </button>
         )}
       </div>

@@ -588,58 +588,61 @@ export function HexagonRadarView({
         : 'max-w-[590px] min-h-[356px]';
 
   return (
-    <div className="space-y-6">
-      {/* Quiet Top Filter Strip */}
-      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-wrap text-xs">
-          <span className="text-[#8C9099] mr-1">对标人群</span>
+    <div className="space-y-4 sm:space-y-5">
+      {/* Compact Single-Strip Cohort Filter + Sync / Pro Actions */}
+      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="grid grid-cols-4 sm:flex items-center gap-1.5 text-xs">
           <select
+            aria-label="对标性别"
             value={gender}
             onChange={(e) => {
               analytics.track('radar_cohort_change', { dimension: 'gender', value: e.target.value });
               setGender(e.target.value as any);
             }}
-            className="px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+            className="px-2 sm:px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate"
           >
             <option value="ALL">全性别</option>
             <option value="M">男子组</option>
             <option value="F">女子组</option>
           </select>
           <select
+            aria-label="对标体重"
             value={weightBand}
             onChange={(e) => {
               analytics.track('radar_cohort_change', { dimension: 'weightBand', value: e.target.value });
               setWeightBand(e.target.value as any);
             }}
-            className="px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+            className="px-2 sm:px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate"
           >
             <option value="ALL">全量级</option>
-            <option value="<55">&lt; 55 kg</option>
-            <option value="55-65">55–65 kg</option>
-            <option value="65-75">65–75 kg</option>
-            <option value="75+">75+ kg</option>
+            <option value="<55">&lt;55kg</option>
+            <option value="55-65">55–65kg</option>
+            <option value="65-75">65–75kg</option>
+            <option value="75+">75+kg</option>
           </select>
           <select
+            aria-label="对标年龄"
             value={ageGroup}
             onChange={(e) => {
               analytics.track('radar_cohort_change', { dimension: 'ageGroup', value: e.target.value });
               setAgeGroup(e.target.value as any);
             }}
-            className="px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+            className="px-2 sm:px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate"
           >
-            <option value="ALL">全年龄段</option>
-            <option value="18-29">18–29 岁</option>
-            <option value="30-39">30–39 岁</option>
-            <option value="40-49">40–49 岁</option>
-            <option value="50+">50+ 岁</option>
+            <option value="ALL">全年龄</option>
+            <option value="18-29">18–29岁</option>
+            <option value="30-39">30–39岁</option>
+            <option value="40-49">40–49岁</option>
+            <option value="50+">50+岁</option>
           </select>
           <select
+            aria-label="对标地区"
             value={province}
             onChange={(e) => {
               analytics.track('radar_cohort_change', { dimension: 'province', value: e.target.value });
               setProvince(e.target.value);
             }}
-            className="px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+            className="px-2 sm:px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate"
           >
             {PROVINCES.map((p) => (
               <option key={p} value={p}>
@@ -649,48 +652,45 @@ export function HexagonRadarView({
           </select>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap shrink-0">
+        <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
           {refreshingBg && !syncingReal && (
-            <span className="text-[11px] text-[#8C9099]">后台校验中…</span>
+            <span className="text-[11px] text-[#8C9099]">校验中…</span>
           )}
           {hasConnectedSource && onSyncYearData && (
             <button
               type="button"
               disabled={syncingReal}
               onClick={onSyncYearData}
-              className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors disabled:opacity-50"
+              className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors disabled:opacity-50"
             >
-              {syncingReal ? '正在同步近 1 年数据…' : '同步近 1 年峰值数据'}
+              {syncingReal ? '同步中…' : '刷新峰值'}
             </button>
           )}
           {isLocked && (
             <button
               type="button"
               onClick={() => onOpenPro('radar_banner')}
-              className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
+              className="px-3.5 py-1.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
             >
-              升级 Pro 解锁 6 维精准分位与无水印卡
+              Pro 解锁 6 维分位
             </button>
           )}
         </div>
       </section>
 
-      {/* Main 2-Column Swiss Editorial Layout (matching Scheme B mockup) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      {/* Main 2-Column Swiss Editorial Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left: Pure White Hexagon Radar Card */}
-        <div className="lg:col-span-6 bg-white border border-[#E5E4DF] rounded-2xl p-6 flex flex-col justify-between space-y-5">
-          <div className="flex items-baseline justify-between gap-4 flex-wrap">
+        <div className="lg:col-span-6 bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 flex flex-col justify-between space-y-4">
+          <div className="flex items-baseline justify-between gap-3 flex-wrap">
             <h1 className="font-editorial text-2xl sm:text-[26px] font-bold text-[#111214]">
               {report.riderType}
             </h1>
             <div className="flex items-baseline gap-1.5 text-right">
               <span className="text-xs text-[#5E626B]">超越{province}</span>
-              <span className="text-3xl sm:text-4xl font-bold text-[#111214] num-tabular leading-none">
-                {isLocked
-                  ? `${Math.max(10, Math.floor(report.overallPercentile / 10) * 10)}–${Math.min(95, Math.ceil(report.overallPercentile / 10) * 10)}%`
-                  : `${report.overallPercentile}%`}
+              <span className="text-2xl sm:text-4xl font-bold text-[#111214] num-tabular leading-none">
+                {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
               </span>
-              <span className="text-xs text-[#5E626B]">的人</span>
             </div>
           </div>
 
@@ -701,12 +701,12 @@ export function HexagonRadarView({
           </p>
         </div>
 
-        {/* Right: Clean 6-Row Swiss Metric Table + Limiter CTA + StepFun Editorial Note */}
-        <div className="lg:col-span-6 space-y-5">
-          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-6 space-y-5">
+        {/* Right: Clean 6-Row Swiss Metric Table + Limiter CTA + On-Demand AI Diagnosis */}
+        <div className="lg:col-span-6 space-y-4">
+          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="font-editorial text-lg font-semibold text-[#111214]">能力维度数据</h2>
-              <span className="text-[11px] text-[#8C9099]">连续时间窗 CP1–CP60</span>
+              <h2 className="font-editorial text-base sm:text-lg font-semibold text-[#111214]">六维分项</h2>
+              <span className="text-[11px] text-[#8C9099] num-tabular">CP5s – CP60m</span>
             </div>
 
             <div className="space-y-4">
@@ -780,43 +780,35 @@ export function HexagonRadarView({
             </div>
           </div>
 
-          {/* AI Coach Editorial Diagnosis */}
-          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-5 border-l-2 border-l-[#D94E1F] space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-sm font-semibold text-[#111214]">AI 教练补短板诊断</span>
+          {/* AI Coach Editorial Diagnosis (Zero placeholder paragraph when idle) */}
+          <div className="bg-white border border-[#E5E4DF] rounded-2xl p-4 border-l-2 border-l-[#D94E1F] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-[#111214]">AI 4 周补强方案</span>
               <button
                 type="button"
                 disabled={loadingAi}
                 onClick={handleAskAiDiagnosis}
-                className="px-3.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50"
+                className="px-3.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50 shrink-0"
               >
-                {loadingAi ? '分析中…' : isLocked ? 'Pro 生成诊断' : '生成深度诊断'}
+                {loadingAi ? '生成中…' : isLocked ? 'Pro 解锁' : aiAdvice ? '重新生成' : '生成方案'}
               </button>
             </div>
-            <p className="text-xs text-[#5E626B] leading-relaxed whitespace-pre-line">
-              {aiAdvice || '点击「生成深度诊断」，结合你的 6 维连续窗数据输出未来 4 周补强方案。'}
-            </p>
+            {aiAdvice && (
+              <p className="text-xs text-[#5E626B] leading-relaxed whitespace-pre-line pt-1 border-t border-[#F1F0EB]">
+                {aiAdvice}
+              </p>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Shareable Card Studio — Scheme 2 Swiss-Editorial RPG Stat Card (zero FTP/weight exposed) */}
-      <section className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-5">
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="font-editorial text-lg font-semibold text-[#111214]">
-                晒图成就卡导出（小红书 / 微信 / Strava）
-              </h3>
-              <span className="px-2 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E5E4DF] text-[10px] text-[#5E626B] font-medium">
-                {isLocked ? '免费开放基础战力卡（含扫码水印）' : 'Pro 精准分位 · 纯净无水印'}
-              </span>
-            </div>
-            <p className="text-xs text-[#8C9099] mt-0.5">
-              游戏属性面板风格，默认隐藏 FTP 与体重，直接展示综合战力、车手画像与 6 维能力评级
-            </p>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
+      {/* Shareable Card Studio — Clean 2-Row Mobile Studio Toolbar */}
+      <section className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center justify-between sm:justify-start gap-2">
+            <h3 className="font-editorial text-base sm:text-lg font-semibold text-[#111214]">
+              战力成就卡
+            </h3>
             {isLocked ? (
               <button
                 type="button"
@@ -828,9 +820,9 @@ export function HexagonRadarView({
                   });
                   onOpenPro('radar_poster_watermark_lock');
                 }}
-                className="px-2.5 py-1.5 rounded-lg text-xs border bg-[#FFF9F7] border-[#F5C2B3] text-[#D94E1F] hover:bg-[#FDEEE9] font-medium transition-colors"
+                className="px-2.5 py-1 rounded-full text-[11px] border bg-[#FFF9F7] border-[#F5C2B3] text-[#D94E1F] hover:bg-[#FDEEE9] font-medium transition-colors"
               >
-                去水印 + 精准分位 · PRO
+                去水印 · PRO
               </button>
             ) : (
               <button
@@ -845,108 +837,120 @@ export function HexagonRadarView({
                   });
                   setProIncludeQr(next);
                 }}
-                className={`px-2.5 py-1.5 rounded-lg text-xs border transition-colors ${
+                className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
                   proIncludeQr
                     ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                    : 'bg-white border-[#E5E4DF] text-[#5E626B] hover:text-[#111214]'
+                    : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B]'
                 }`}
-                title="切换是否在卡片右下角附带分享二维码"
               >
                 {proIncludeQr ? '已附分享码' : '纯净无水印 ✓'}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                const nextIdx = (activeQuoteIdx + 1) % archetypeQuotes.length;
-                analytics.track('poster_quote_shuffle', {
-                  quoteIdx: nextIdx,
-                  riderTypeEn: report.riderTypeEn,
-                });
-                setQuoteIdx(nextIdx);
-              }}
-              className="px-2.5 py-1.5 rounded-lg text-xs border bg-white border-[#E5E4DF] text-[#5E626B] hover:text-[#111214] hover:border-[#B8B6AE] transition-colors"
-              title="切换卡片底部金句"
-            >
-              换一句金句
-            </button>
-            <div className="inline-flex rounded-lg border border-[#E5E4DF] p-0.5 bg-[#FAF9F6] text-xs">
+          </div>
+
+          {/* Single-row style controls + export CTA */}
+          <div className="flex items-center justify-between sm:justify-end gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex rounded-lg border border-[#E5E4DF] p-0.5 bg-[#FAF9F6] text-xs num-tabular">
+                {(
+                  [
+                    ['xhs', '3:4'],
+                    ['wechat', '1:1'],
+                    ['strava', '16:9'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => {
+                      analytics.track('poster_format_switch', { format: k });
+                      setPosterFormat(k);
+                    }}
+                    className={`px-2 py-1 rounded-md transition-colors ${
+                      posterFormat === k
+                        ? 'bg-[#111214] text-white font-medium'
+                        : 'text-[#5E626B] hover:text-[#111214]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex rounded-lg border border-[#E5E4DF] p-0.5 bg-[#FAF9F6] text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    analytics.track('poster_theme_switch', { theme: 'light' });
+                    setPosterTheme('light');
+                  }}
+                  className={`px-2 py-1 rounded-md ${
+                    !isDarkPoster ? 'bg-white text-[#111214] font-medium shadow-xs' : 'text-[#8C9099]'
+                  }`}
+                >
+                  纸白
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    analytics.track('poster_theme_switch', { theme: 'dark' });
+                    setPosterTheme('dark');
+                  }}
+                  className={`px-2 py-1 rounded-md ${
+                    isDarkPoster ? 'bg-[#131417] text-white font-medium' : 'text-[#8C9099]'
+                  }`}
+                >
+                  暗夜
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => {
-                  analytics.track('poster_theme_switch', { theme: 'light' });
-                  setPosterTheme('light');
+                  const nextIdx = (activeQuoteIdx + 1) % archetypeQuotes.length;
+                  analytics.track('poster_quote_shuffle', {
+                    quoteIdx: nextIdx,
+                    riderTypeEn: report.riderTypeEn,
+                  });
+                  setQuoteIdx(nextIdx);
                 }}
-                className={`px-2.5 py-1 rounded-md ${
-                  !isDarkPoster ? 'bg-white text-[#111214] font-medium shadow-xs' : 'text-[#8C9099]'
-                }`}
+                className="px-2 py-1.5 rounded-lg text-xs border bg-white border-[#E5E4DF] text-[#5E626B] hover:text-[#111214] transition-colors"
+                title="切换金句"
               >
-                纸白 RPG
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  analytics.track('poster_theme_switch', { theme: 'dark' });
-                  setPosterTheme('dark');
-                }}
-                className={`px-2.5 py-1 rounded-md ${
-                  isDarkPoster ? 'bg-[#131417] text-white font-medium' : 'text-[#8C9099]'
-                }`}
-              >
-                暗夜面板
+                ↻ 金句
               </button>
             </div>
-            {(
-              [
-                ['xhs', '3:4'],
-                ['wechat', '1:1'],
-                ['strava', '16:9'],
-              ] as const
-            ).map(([k, label]) => (
+
+            <div className="flex items-center gap-1.5">
+              {!isTouchDevice && (
+                <button
+                  type="button"
+                  disabled={copyState === 'copying'}
+                  onClick={handleCopyPoster}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50 transition-colors"
+                >
+                  {copyState === 'copying'
+                    ? '复制中…'
+                    : copyState === 'copied'
+                      ? '已复制 ✓'
+                      : copyState === 'fallback'
+                        ? '已下载'
+                        : '复制图片'}
+                </button>
+              )}
               <button
-                key={k}
                 type="button"
-                onClick={() => {
-                  analytics.track('poster_format_switch', { format: k });
-                  setPosterFormat(k);
-                }}
-                className={`px-2.5 py-1.5 rounded-lg text-xs border num-tabular ${
-                  posterFormat === k
-                    ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                    : 'bg-white border-[#E5E4DF] text-[#5E626B]'
+                disabled={exporting}
+                onClick={handleExportPoster}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium disabled:opacity-50 transition-colors ${
+                  isTouchDevice
+                    ? 'bg-[#D94E1F] hover:bg-[#BF4117] text-white'
+                    : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214]'
                 }`}
               >
-                {label}
+                {exporting ? '生成中…' : '保存 PNG'}
               </button>
-            ))}
-            {!isTouchDevice && (
-              <button
-                type="button"
-                disabled={copyState === 'copying'}
-                onClick={handleCopyPoster}
-                className="px-4 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50 transition-colors"
-              >
-                {copyState === 'copying'
-                  ? '复制中…'
-                  : copyState === 'copied'
-                    ? '已复制图片 ✓'
-                    : copyState === 'fallback'
-                      ? '已自动下载 PNG'
-                      : '复制图片'}
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={exporting}
-              onClick={handleExportPoster}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium disabled:opacity-50 transition-colors ${
-                isTouchDevice
-                  ? 'bg-[#D94E1F] hover:bg-[#BF4117] text-white'
-                  : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214]'
-              }`}
-            >
-              {exporting ? '生成中…' : '下载 PNG'}
-            </button>
+            </div>
           </div>
         </div>
 
@@ -1205,9 +1209,9 @@ export function HexagonRadarView({
           <div className="text-[11px] text-[#8C9099] text-center">
             {isTouchDevice
               ? renderingImg && !posterDataUrl
-                ? '正在生成高清卡片，稍候即可长按保存…'
-                : '长按上方成就卡即可保存到相册转发车友'
-              : '点击右上角「复制图片」可直接 ⌘V / Ctrl+V 粘贴到微信，或右键卡片复制 · 手机打开支持长按保存'}
+                ? '正在生成卡片…'
+                : '长按卡片保存到相册'
+              : '支持直接复制图片粘贴微信'}
             {isLocked && (
               <>
                 {' · '}
@@ -1224,7 +1228,7 @@ export function HexagonRadarView({
                   }}
                   className="text-[#D94E1F] hover:underline font-medium"
                 >
-                  Pro 解锁 6 维精准分位与纯净无水印版 →
+                  解锁无水印 + 6 维分位 →
                 </button>
               </>
             )}

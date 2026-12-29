@@ -105,19 +105,19 @@ export function WorkoutModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onClose}>
       <div className="absolute inset-0 bg-[#111214]/40 backdrop-blur-[3px]" />
 
       <div
-        className="relative w-full max-w-2xl max-h-[90vh] bg-white border border-[#E5E4DF] rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+        className="relative w-full max-w-2xl max-h-[90dvh] sm:max-h-[90vh] bg-white border-t sm:border border-[#E5E4DF] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 pt-5 pb-4 border-b border-[#E5E4DF]">
-          <div className="flex items-start justify-between gap-4">
+        <div className="px-4 sm:px-6 pt-4 sm:pt-5 pb-3.5 border-b border-[#E5E4DF]">
+          <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <h2 className="text-xl font-bold text-[#111214] truncate tracking-tight">{hydrated.name}</h2>
-              <div className="flex items-center gap-3 mt-1.5 text-xs text-[#5E626B] flex-wrap num-tabular">
+              <h2 className="text-lg sm:text-xl font-bold text-[#111214] truncate tracking-tight">{hydrated.name}</h2>
+              <div className="flex items-center gap-2.5 mt-1 text-xs text-[#5E626B] flex-wrap num-tabular">
                 <span>{formatDuration(hydrated.duration_seconds)}</span>
                 <span className="capitalize">{intensity}</span>
                 <span>
@@ -156,11 +156,8 @@ export function WorkoutModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
-          <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5E626B] mb-2">训练功率概览</h4>
-            <WorkoutBarChart workout={hydrated} ftp={ftp} showDuration />
-          </div>
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-5">
+          <WorkoutBarChart workout={hydrated} ftp={ftp} showDuration />
 
           {loadingDetail ? (
             <div className="py-6 text-center text-sm text-[#8C9099]">正在加载完整功率段详情…</div>
@@ -190,8 +187,8 @@ export function WorkoutModal({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-[#E5E4DF] bg-[#FAF9F6] flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5">
+        <div className="px-4 sm:px-6 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-4 border-t border-[#E5E4DF] bg-[#FAF9F6] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
               disabled={loadingDetail}
@@ -204,9 +201,8 @@ export function WorkoutModal({
                 downloadWorkoutZwo(hydrated);
               }}
               className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs rounded-lg transition-colors"
-              title="下载 Zwift 通用 .zwo 课表（%FTP）"
             >
-              导出 .zwo
+              .ZWO
             </button>
             <button
               type="button"
@@ -220,24 +216,23 @@ export function WorkoutModal({
                 downloadWorkoutFit(hydrated, ftp);
               }}
               className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs rounded-lg transition-colors"
-              title="导出 Garmin 国行 / 高驰 / 迈金 / iGPSPORT 通用 .fit 课表"
             >
-              导出 .fit
+              .FIT
             </button>
-            <span className="text-[11px] text-[#8C9099] ml-1 num-tabular">{expandedBlocks.length} 段</span>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
             {onCopyAndEdit && (
               <button
                 type="button"
                 disabled={loadingDetail}
                 onClick={() => onCopyAndEdit(hydrated)}
-                className="px-3 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium rounded-lg transition-colors"
+                className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs rounded-lg transition-colors"
               >
-                复制并编辑
+                编辑
               </button>
             )}
+            <span className="text-[11px] text-[#8C9099] ml-1 num-tabular">{expandedBlocks.length} 段</span>
+          </div>
+
+          <div className="flex items-center gap-2">
             <input
               type="date"
               value={syncDate}
@@ -249,7 +244,7 @@ export function WorkoutModal({
                 type="button"
                 disabled={loadingDetail || syncing}
                 onClick={() => setConfirmDate(syncDate)}
-                className="px-4 py-1.5 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
+                className="flex-1 sm:flex-none px-4 py-1.5 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
               >
                 写入码表 (%FTP)
               </button>
@@ -260,9 +255,9 @@ export function WorkoutModal({
                   onClose();
                   onGoConnect?.();
                 }}
-                className="px-4 py-1.5 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg transition-colors"
+                className="flex-1 sm:flex-none px-4 py-1.5 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg transition-colors"
               >
-                连接 ICU 一键下发
+                连接 ICU 下发
               </button>
             )}
           </div>
