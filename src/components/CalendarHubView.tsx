@@ -22,6 +22,7 @@ import {
   type AthleteProfile,
   type CalendarPlannedEntry,
   type CalendarRangePayload,
+  type HexagonDimensionKey,
   type TrainingPlan,
   type Workout,
 } from '../types';
@@ -270,6 +271,11 @@ interface CalendarHubViewProps {
   workouts: Workout[];
   isFavorite: (id: string) => boolean;
   initialSubtab?: 'calendar' | 'studio';
+  coachPreset?: {
+    limiter: HexagonDimensionKey;
+    durationWeeks?: number;
+    nonce: number;
+  } | null;
   onPlanUpdated: (plan: TrainingPlan) => void;
   onEditWorkoutInCustomForm: (workout: Workout) => void;
   onSelectActivity: (activity: ActivityRecord) => void;
@@ -288,6 +294,7 @@ export function CalendarHubView({
   workouts,
   isFavorite,
   initialSubtab = 'calendar',
+  coachPreset = null,
   onPlanUpdated,
   onEditWorkoutInCustomForm,
   onSelectActivity,
@@ -318,6 +325,12 @@ export function CalendarHubView({
     setSubtab(initialSubtab);
     if (initialSubtab === 'studio') setVisitedStudio(true);
   }, [initialSubtab]);
+
+  useEffect(() => {
+    if (!coachPreset) return;
+    setVisitedStudio(true);
+    setSubtab('studio');
+  }, [coachPreset?.nonce]);
 
   const switchSubtab = (next: 'calendar' | 'studio') => {
     if (next === 'studio') setVisitedStudio(true);
@@ -748,6 +761,7 @@ export function CalendarHubView({
               profile={profile}
               activePlan={activePlan}
               icuConnected={icuConnected}
+              coachPreset={coachPreset}
               onPlanUpdated={(plan) => {
                 onPlanUpdated(plan);
                 onStateRefresh();

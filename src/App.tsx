@@ -1,5 +1,13 @@
 import { useState, useMemo, useEffect, useLayoutEffect, useCallback, useRef, useDeferredValue, Suspense } from 'react';
-import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, TrainingPlan, Workout } from './types';
+import type {
+  ActivityRecord,
+  AppRoute,
+  AthleteProfile,
+  CoachMemoryProfile,
+  HexagonDimensionKey,
+  TrainingPlan,
+  Workout,
+} from './types';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useFilters } from './hooks/useFilters';
@@ -254,6 +262,11 @@ function App() {
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showFtpEstimator, setShowFtpEstimator] = useState(false);
   const [nutritionDate, setNutritionDate] = useState<string | undefined>(undefined);
+  const [coachPreset, setCoachPreset] = useState<{
+    limiter: HexagonDimensionKey;
+    durationWeeks?: number;
+    nonce: number;
+  } | null>(null);
 
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -1303,6 +1316,10 @@ function App() {
                     syncingReal={syncingReal || isBackgroundSyncing}
                     onSyncYearData={() => handleQuickSyncConnected('radar')}
                     onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
+                    onOpenAiCoach={(limiterKey) => {
+                      setCoachPreset({ limiter: limiterKey, durationWeeks: 4, nonce: Date.now() });
+                      navigate('plan', 'radar_ai_coach');
+                    }}
                     onOpenPro={(trigger = 'radar') => openProDialog(trigger)}
                   />
                 ) : (
@@ -1335,6 +1352,7 @@ function App() {
                     workouts={workouts}
                     isFavorite={isFavorite}
                     initialSubtab={route === 'plan' ? 'studio' : 'calendar'}
+                    coachPreset={coachPreset}
                     onPlanUpdated={handlePlanUpdated}
                     onEditWorkoutInCustomForm={handleCopyAndEdit}
                     onSelectActivity={openActivity}

@@ -14,6 +14,7 @@ interface HexagonRadarViewProps {
   syncingReal?: boolean;
   onSyncYearData?: () => Promise<void>;
   onJumpToWorkoutsByTags: (tags: string[]) => void;
+  onOpenAiCoach?: (limiter: HexagonDimensionKey) => void;
   onOpenPro: (trigger?: string) => void;
 }
 
@@ -369,6 +370,7 @@ export function HexagonRadarView({
   syncingReal = false,
   onSyncYearData,
   onJumpToWorkoutsByTags,
+  onOpenAiCoach,
   onOpenPro,
 }: HexagonRadarViewProps) {
   const [gender, setGender] = useState<'ALL' | 'M' | 'F'>(profile.gender);
@@ -386,10 +388,8 @@ export function HexagonRadarView({
     [profile.id, profile.gender]
   );
   const [report, setReport] = useState<HexagonReport | null>(() => initialCached?.report || null);
-  const [aiAdvice, setAiAdvice] = useState<string>(() => initialCached?.aiAdvice || '');
   const [loading, setLoading] = useState(!initialCached?.report);
   const [refreshingBg, setRefreshingBg] = useState(false);
-  const [loadingAi, setLoadingAi] = useState(false);
   const posterDialogTitleId = useId();
   const [posterModalOpen, setPosterModalOpen] = useState(false);
   const [posterFormat, setPosterFormat] = useState<'xhs' | 'wechat' | 'strava'>('xhs');
@@ -434,7 +434,6 @@ export function HexagonRadarView({
     const cached = offlineCache.readRadarSync(profile.id, cohort);
     if (cached?.report) {
       setReport(cached.report);
-      if (cached.aiAdvice && !aiAdvice) setAiAdvice(cached.aiAdvice);
       setLoading(false);
       setRefreshingBg(true);
     } else {
@@ -463,22 +462,13 @@ export function HexagonRadarView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile.id, gender, weightBand, ageGroup, province, profile.membership, profile.ftp, profile.weightKg, activityCount]);
 
-  const handleAskAiDiagnosis = async () => {
-    analytics.track('radar_ai_diagnosis', { lockedForFree: Boolean(report?.lockedForFree) });
-    if (report?.lockedForFree) {
-      onOpenPro('radar_ai_lock');
-      return;
-    }
-    setLoadingAi(true);
-    try {
-      const cohort = { gender, weightBand, ageGroup, province };
-      const res = await apiClient.getHexagonReport(cohort, true);
-      setReport(res.report);
-      setAiAdvice(res.aiAdvice || '');
-      offlineCache.saveRadar(profile.id, cohort, res.report, res.aiAdvice || '');
-    } finally {
-      setLoadingAi(false);
-    }
+  const handleJumpToAiCoach = () => {
+    if (!report) return;
+    analytics.track('radar_jump_ai_coach', {
+      limiter: report.limiter.key,
+      lockedForFree: Boolean(report.lockedForFree),
+    });
+    onOpenAiCoach?.(report.limiter.key);
   };
 
   const renderPosterDataUrl = async (): Promise<string | null> => {
@@ -998,24 +988,23 @@ export function HexagonRadarView({
             </div>
           </div>
 
-          {/* AI Coach Editorial Diagnosis — borderless pure white sheet */}
+          {/* AI Coach 4-Week Limiter Prescription Entry — jumps straight into AI Coach */}
           <div className="bg-white rounded-[20px] p-6 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-[#18181B]">AI 4 周补强方案</span>
+            <div className="flex items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <span className="text-sm font-semibold text-[#18181B]">AI 4 周补强方案</span>
+                <p className="text-xs text-[#71717A] leading-relaxed">
+                  已定位第一短板「{report.limiter.label}」，前往 AI 教练结合近 90 天训练量定制 4 周结构化补强课表并一键排入日历
+                </p>
+              </div>
               <button
                 type="button"
-                disabled={loadingAi}
-                onClick={handleAskAiDiagnosis}
-                className="btn-surface h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50 shrink-0"
+                onClick={handleJumpToAiCoach}
+                className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 touch-manipulation"
               >
-                {loadingAi ? '生成中…' : isLocked ? 'Pro 解锁' : aiAdvice ? '重新生成' : '生成方案'}
+                去 AI 教练 →
               </button>
             </div>
-            {aiAdvice && (
-              <p className="text-[13px] text-[#71717A] leading-relaxed whitespace-pre-line pt-3 border-t border-[#F2F2EE]">
-                {aiAdvice}
-              </p>
-            )}
           </div>
         </div>
       </div>

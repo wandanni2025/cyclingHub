@@ -26,6 +26,11 @@ interface RacePlanViewProps {
   activePlan: TrainingPlan | null;
   icuConnected: boolean;
   embedded?: boolean;
+  coachPreset?: {
+    limiter: HexagonDimensionKey;
+    durationWeeks?: number;
+    nonce: number;
+  } | null;
   onPlanUpdated: (plan: TrainingPlan) => void;
   onGoCalendar?: (appliedToastText?: string) => void;
   onEditWorkoutInCustomForm: (workout: Workout) => void;
@@ -172,6 +177,7 @@ export function RacePlanView({
   activePlan,
   icuConnected,
   embedded = false,
+  coachPreset = null,
   onPlanUpdated,
   onGoCalendar,
   onEditWorkoutInCustomForm,
@@ -280,7 +286,7 @@ export function RacePlanView({
           const suggested = Math.min(20, Math.max(4, Math.round(baseHours * 2) / 2));
           setWeeklyHours(suggested);
         }
-        if (!activePlan && res.audit.abilityProfile?.limiter.key) {
+        if (!activePlan && !coachPreset && res.audit.abilityProfile?.limiter.key) {
           setTargetLimiter(res.audit.abilityProfile.limiter.key);
         }
       })
@@ -356,6 +362,20 @@ export function RacePlanView({
       setRaceName(`${meta.short} ${weeks} 周定向突破`);
     }
   };
+
+  // Apply external jump preset from Hexagon Radar ("AI 4 周补强方案" -> AI 教练)
+  useEffect(() => {
+    if (!coachPreset) return;
+    const weeks = coachPreset.durationWeeks || 4;
+    selectImprovementLimiter(coachPreset.limiter, weeks);
+    setMobileStudioTab('params');
+    const meta = LIMITER_OPTIONS.find((o) => o.key === coachPreset.limiter);
+    setToast({
+      type: 'ok',
+      text: `已从能力雷达带入第一短板「${meta?.short || coachPreset.limiter}」（${weeks} 周定向补强），可直接点击下方生成计划或先和 AI 教练沟通`,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coachPreset?.nonce]);
 
   const handleQuickTailorLimiter = () => {
     const limKey = audit30d?.abilityProfile?.limiter.key || 'threshold';
