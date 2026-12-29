@@ -211,9 +211,9 @@ const funnelSteps = [
   },
   { label: '打开 Pro 弹窗 (pro_dialog_open)', count: actorsMatching((e) => e.event === 'pro_dialog_open') },
   {
-    label: '点击购卡 / 复制早鸟微信 / 提交兑换',
+    label: '点击购卡 / 复制微信购买链接 / 提交兑换',
     count: actorsMatching((e) =>
-      ['pro_pay_click', 'pro_mbd_buy_click', 'pro_earlybird_contact_copy', 'pro_redeem_submit'].includes(e.event)
+      ['pro_pay_click', 'pro_mbd_buy_click', 'pro_mbd_link_copy', 'pro_mbd_qr_save', 'pro_earlybird_contact_copy', 'pro_redeem_submit'].includes(e.event)
     ),
   },
   {
