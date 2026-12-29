@@ -213,7 +213,7 @@ export function TodayCoachCard({
                     workSchedule: e.target.value as CoachMemoryProfile['workSchedule'],
                   }))
                 }
-                className="w-full px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none"
+                className="w-full pl-3 pr-8.5 py-2 rounded-lg bg-white text-[#18181B]"
               >
                 <option value="standard">标准双休</option>
                 <option value="big_small_week">大小周（周末骑行日不固定）</option>
@@ -231,7 +231,7 @@ export function TodayCoachCard({
                     outdoorStyle: e.target.value as CoachMemoryProfile['outdoorStyle'],
                   }))
                 }
-                className="w-full px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none"
+                className="w-full pl-3 pr-8.5 py-2 rounded-lg bg-white text-[#18181B]"
               >
                 <option value="feel_outdoor_structured_indoor">户外按体感，强度课放室内台子</option>
                 <option value="structured_everywhere">室内外均按结构化功率执行</option>
@@ -249,7 +249,7 @@ export function TodayCoachCard({
                     taperPreference: e.target.value as CoachMemoryProfile['taperPreference'],
                   }))
                 }
-                className="w-full px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none"
+                className="w-full pl-3 pr-8.5 py-2 rounded-lg bg-white text-[#18181B]"
               >
                 <option value="keep_sharpness">保留适度短刺激，避免过度减量腿软</option>
                 <option value="standard_taper">标准充分减量，追求赛前满血</option>
@@ -281,7 +281,7 @@ export function TodayCoachCard({
                 onChange={(e) =>
                   setMemDraft((p) => ({ ...p, minHardIntervalHours: Number(e.target.value) }))
                 }
-                className="px-2 py-1 rounded-md bg-white text-[#18181B] num-tabular"
+                className="pl-2.5 pr-7.5 py-1 rounded-md bg-white text-[#18181B] num-tabular"
               >
                 <option value={24}>24h</option>
                 <option value={48}>48h（推荐）</option>

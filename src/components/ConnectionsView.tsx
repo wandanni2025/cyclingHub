@@ -1107,7 +1107,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   setSelectedActivityId(e.target.value);
                   setWritebackToast(null);
                 }}
-                className="field flex-1 min-w-0 h-9 px-3 rounded-[10px] text-xs"
+                className="field flex-1 min-w-0 h-9 pl-3 pr-8.5 rounded-[10px] text-xs"
               >
                 {appState.activities
                   .filter((a) => a && typeof a.id === 'string' && typeof a.date === 'string')

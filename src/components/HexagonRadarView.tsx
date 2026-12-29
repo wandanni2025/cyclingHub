@@ -751,7 +751,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'gender', value: e.target.value });
               setGender(e.target.value as any);
             }}
-            className="h-9 px-3 rounded-[9px] bg-white text-[#18181B] focus:outline-none truncate touch-manipulation"
+            className="h-9 pl-3 pr-8.5 rounded-[9px] bg-white text-[#18181B] truncate touch-manipulation"
           >
             <option value="ALL">全性别</option>
             <option value="M">男子组</option>
@@ -764,7 +764,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'weightBand', value: e.target.value });
               setWeightBand(e.target.value as any);
             }}
-            className="h-9 px-3 rounded-[9px] bg-white text-[#18181B] focus:outline-none truncate touch-manipulation"
+            className="h-9 pl-3 pr-8.5 rounded-[9px] bg-white text-[#18181B] truncate touch-manipulation"
           >
             <option value="ALL">全量级</option>
             <option value="<55">&lt;55kg</option>
@@ -779,7 +779,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'ageGroup', value: e.target.value });
               setAgeGroup(e.target.value as any);
             }}
-            className="h-9 px-3 rounded-[9px] bg-white text-[#18181B] focus:outline-none truncate touch-manipulation"
+            className="h-9 pl-3 pr-8.5 rounded-[9px] bg-white text-[#18181B] truncate touch-manipulation"
           >
             <option value="ALL">全年龄</option>
             <option value="18-29">18–29岁</option>
@@ -794,7 +794,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'province', value: e.target.value });
               setProvince(e.target.value);
             }}
-            className="h-9 px-3 rounded-[9px] bg-white text-[#18181B] focus:outline-none truncate touch-manipulation"
+            className="h-9 pl-3 pr-8.5 rounded-[9px] bg-white text-[#18181B] truncate touch-manipulation"
           >
             {PROVINCES.map((p) => (
               <option key={p} value={p}>

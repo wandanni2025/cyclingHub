@@ -310,7 +310,7 @@ export const FilterBar = memo(function FilterBar({
             aria-label="排序方式"
             value={sortMode}
             onChange={(e) => onSetSortMode(e.target.value as SortMode)}
-            className="min-h-9 px-2.5 py-1.5 text-xs rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
+            className="min-h-9 pl-3 pr-8.5 py-1.5 text-xs rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
           >
             <option value="default">推荐 ({totalFiltered})</option>
             <option value="intensity">强度 ↓</option>
@@ -379,7 +379,7 @@ export const FilterBar = memo(function FilterBar({
             aria-label="排序方式"
             value={sortMode}
             onChange={(e) => onSetSortMode(e.target.value as SortMode)}
-            className="min-h-10 px-2.5 py-1.5 text-xs rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] touch-manipulation"
+            className="min-h-10 pl-3 pr-8.5 py-1.5 text-xs rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] touch-manipulation"
           >
             <option value="default">推荐排序</option>
             <option value="intensity">按强度 ↓</option>
