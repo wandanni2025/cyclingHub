@@ -88,6 +88,28 @@ export async function callStepFunChat(params: {
   }
 }
 
+function formatGpxProfileForPrompt(gpx?: RacePlanInput['gpxProfile']): string {
+  if (!gpx) return '';
+  const climbLines =
+    gpx.climbs.length > 0
+      ? gpx.climbs
+          .slice(0, 6)
+          .map(
+            (c) =>
+              `  · 坡段#${c.index} (${c.category}): km ${c.startKm}–${c.endKm}，长 ${c.lengthKm}km，爬升 +${c.gainM}m，均坡 ${c.avgGradePct}%（最大 ${c.maxGradePct}%），预计爬升约 ${c.estMinutes} 分钟，生理需求：${c.demandLabel}`
+          )
+          .join('\n')
+      : '  · 全程无显著分级长坡，以巡航稳态做功为主';
+  return [
+    `【已上传 GPX 赛道路书实时地形分析：${gpx.routeName}】`,
+    `- 路线总览：距离 ${gpx.distanceKm} km，平抑累计爬升 +${gpx.elevationGainM} m（下降 -${gpx.elevationLossM} m），海拔范围 ${gpx.minEleM}–${gpx.maxEleM} m，最大坡度 ${gpx.maxGradePct}%`,
+    `- 物理耗时与负荷预估：${gpx.terrainArchetype}，预计完赛约 ${Math.floor(gpx.estimatedFinishMin / 60)}h ${gpx.estimatedFinishMin % 60}m，预估总做功 ~${gpx.estimatedWorkKj} kJ / ~${gpx.estimatedTss} TSS${
+      gpx.lowCadenceTorqueNeeded ? '；含高陡度坡段需低踏频扭矩耐力适应' : ''
+    }`,
+    `- 爬坡分段明细：\n${climbLines}`,
+  ].join('\n');
+}
+
 export async function generateRaceCoachBrief(
   plan: TrainingPlan,
   audit30d?: TrainingAudit30d
@@ -101,17 +123,22 @@ export async function generateRaceCoachBrief(
     .slice(0, 6)
     .map((d) => `${d.date}「${d.workout!.name}」(${Math.round(d.workout!.duration_seconds / 60)}m)`)
     .join('、');
+  const isImp = plan.input.goalMode === 'improvement';
+  const gpxText = formatGpxProfileForPrompt(plan.input.gpxProfile);
 
   const userPrompt = [
-    `目标赛事：${plan.input.raceName}（${plan.input.raceDate}），距离 ${plan.input.distanceKm} km，爬升 ${plan.input.elevationM} m。`,
+    isImp
+      ? `训练模式：个人能力与短板定向提升｜目标主题：${plan.input.raceName}（专项维度：${plan.input.targetLimiter || 'threshold'}，共 ${plan.totalWeeks} 周，复测日 ${plan.input.raceDate}）。`
+      : `训练模式：赛事/路线备赛｜目标：${plan.input.raceName}（${plan.input.raceDate}），距离 ${plan.input.distanceKm} km，爬升 ${plan.input.elevationM} m。`,
     `车手基础：FTP ${plan.input.ftp}W，体重 ${plan.input.weightKg}kg（${(plan.input.ftp / plan.input.weightKg).toFixed(2)} W/kg），每周可用 ${plan.input.weeklyHours} 小时，周末高强度团练：${plan.input.weekendHardRide ? '是（替换不叠加）' : '否'}。`,
     audit30d ? formatAudit30dForPrompt(audit30d) : '',
+    gpxText,
     `周期划分（共 ${plan.totalWeeks} 周）：${phaseSummary}。`,
     plan.input.coachNotes ? `用户在对话中明确的个人诉求与约束：${plan.input.coachNotes}` : '',
     matchedLibraryNames ? `已优先从 CyclingHub 950+ 精选课表库匹配的代表课表：${matchedLibraryNames}。` : '',
     `包含 ≥3h 长骑营养日：${longDays} 天。`,
     plan.dynamicAdjustmentAlert ? `近期外骑动态提醒：${plan.dynamicAdjustmentAlert.suggestedAction}` : '',
-    '请先结合用户近 30 天的真实骑量、负荷趋势与强度底盘，再用 3 条简明中文要点（总共 200–280 字）给出：1) 基于近 30 天底盘的周期发力点（明确衔接用户现有周均骑量与强弱项，优先结合上面已匹配出的具体课程名称，并正面回应用户提出的个人诉求/约束）；2) 周末团练/长骑与周中质量课的恢复平衡原则；3) 比赛周补给与配速纪律。语气专业克制，不要编造未提供的数据。',
+    '请先结合用户【近 90 天训练量趋势、六维强弱项短板】以及（若有）【GPX 路书各爬坡分段的坡度与预计耗时】，用 3 条简明中文要点（总共 210–290 字）给出：1) 基于近 90 天底盘与短板/GPX 地形的核心周期发力点（优先点名上面已匹配出的具体课程名称，若有 GPX 路书请明确点出关键坡段里程与应对策略）；2) 周末长骑/团练与周中质量课的恢复平衡纪律（最多两次质量刺激不叠加）；3) 营养补碳与减量/复测周执行要点。语气专业克制，不要编造未提供的数据。',
   ]
     .filter(Boolean)
     .join('\n');
@@ -457,6 +484,7 @@ export async function chatForRacePlanIntake(params: {
   recentActivities: ActivityRecord[];
   activePlan?: TrainingPlan | null;
   coachMemory?: CoachMemoryProfile | null;
+  audit?: TrainingAudit30d;
 }): Promise<{
   reply: string;
   extractedPatch: Partial<RacePlanInput>;
@@ -467,8 +495,9 @@ export async function chatForRacePlanIntake(params: {
   const todayYmd = todayChina.toISOString().slice(0, 10);
   const weekdayZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][todayChina.getUTCDay()];
 
-  const audit30d = buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
-  const auditPromptText = formatAudit30dForPrompt(audit30d);
+  const audit90 = params.audit || buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
+  const auditPromptText = formatAudit30dForPrompt(audit90);
+  const gpxPromptText = formatGpxProfileForPrompt(params.currentInput.gpxProfile);
 
   const historyLines = params.messages
     .slice(-10)
@@ -476,26 +505,30 @@ export async function chatForRacePlanIntake(params: {
     .join('\n');
 
   const systemPrompt = [
-    '你是 CyclingHub 的资深功率训练学 AI 骑行教练，必须先基于车手【近 30 天真实训练审计】分析其近一个月的周均时长、4 周负荷趋势、质量刺激密度、最长单骑、连续窗 CP 峰值与有氧解耦，再结合对话里的目标与生活约束给出专业、量身定制的建议。',
+    '你是 CyclingHub 的资深功率训练学 AI 教练，既支持【赛事/GPX路书精准备赛】，也支持【非比赛期的个人能力与六维短板定向提升】。',
+    '你必须先阅读并引用车手【近 90 天能力、训练量与六维短板综合评估】（周均时长、3个月负荷趋势、90天 CP 峰值、eFTP、车手画像与第一/第二短板）以及（若已上传）【GPX 赛道路书地形与爬坡分段耗时】，再结合对话诉求给出量身定制的建议与参数更新。',
     '输出必须是严格合法的 JSON 对象（不要输出 markdown 代码块或额外解释），格式如下：',
     '{',
-    '  "reply": "给车手的自然中文回复（120-260字）：1) 必须先明确引用并分析车手近 30 天真实训练底盘（如周均时长、近4周趋势、质量刺激次数、最长单骑或解耦情况），判断其当前体能/疲劳状态以及目标骑量是否过激；2) 若关键需求（目标赛事/日期、每周可用时间、伤病/出差/团练限制）还不全，温和追问1-2个最关键问题；3) 若信息已足够，给出结合近30天底盘的排课建议并提示可点「按以上沟通生成备赛计划」",',
+    '  "reply": "给车手的自然中文回复（130-260字）：1) 先明确引用车手近 90 天真实训练量、能力峰值与第一短板（若有 GPX 路书也一并结合关键坡段坡度与耗时分析）；2) 若关键信息（目标赛事或想补强的短板方向、周期周数/日期、每周可用时间）还不全，温和追问1-2个核心问题；3) 若信息已足够，给出清晰周期安排建议并提示可点下方按钮生成计划",',
     '  "extractedPatch": {',
-    '    "raceName": "仅当用户提到具体赛事/路线/目标名称时填写",',
-    '    "raceDate": "YYYY-MM-DD，仅当用户提到具体日期或几个月/几周后时基于今天精确推算",',
+    '    "goalMode": "race | improvement（若用户是为了提升个人能力/补短板/提FTP而非特定比赛，设为 improvement；若是准备具体比赛/路书挑战，设为 race）",',
+    '    "targetLimiter": "sprint | anaerobic | vo2max | threshold | durability | climbing（当 goalMode 为 improvement 或用户提到具体想补强的能力维度时填写）",',
+    '    "durationWeeks": 4到16的整数（当用户提到练几周、如 4周/6周/8周提升计划时填写）,',
+    '    "raceName": "仅当用户提到具体赛事/路线/短板提升主题名称时填写",',
+    '    "raceDate": "YYYY-MM-DD，仅当用户提到具体比赛日期或几个月/几周后时基于今天精确推算",',
     '    "raceType": "climb | gran_fondo | lake_endurance | criterium，仅当可判断时填写",',
     '    "distanceKm": 数字（可选）,',
     '    "elevationM": 数字（可选）,',
-    '    "weeklyHours": 数字 3-25（可选；若用户未明确写小时数但让你按近30天底盘定，可温和上浮 10-15% 给出合理建议）,',
+    '    "weeklyHours": 数字 3-25（可选；若让按近90天底盘定，可在90天周均基础上温和调整 0-15%）,',
     '    "availableDays": [1到7的整数数组，1=周一..7=周日，仅当用户明确了可练/不可练星期时填写],',
     '    "strengthDays": [1到7整数数组，仅当用户提到力量训练日时填写],',
     '    "weekendHardRide": true或false（仅当用户明确提到周末团练/外骑拉扯与否时填写）,',
-    '    "coachNotes": "把用户到目前为止提到的所有特殊需求/限制合并成一句精炼中文备忘（如：工作日最多60m骑行台、下周三四出差、左膝不适避免低踏频站摇、兼顾减脂）"',
+    '    "coachNotes": "把用户提到的特殊需求/限制合并成一句精炼中文备忘（如：工作日最多60m骑行台、下周出差、膝盖保护避免低踏频、重点攻克5m VO2max短板）"',
     '  },',
-    '  "patchSummary": ["用简短词条列出本轮新识别/更新的参数，如：每周 8 小时、目标爬坡赛、已结合近30天底盘"],',
-    '  "readyToGenerate": true或false（当已有明确目标方向/日期和大致每周时长或可练日时设为 true）',
+    '  "patchSummary": ["用简短词条列出本轮识别/更新的参数，如：短板提升模式 · VO2max、6周周期、每周 8h"],',
+    '  "readyToGenerate": true或false（当已有明确目标方向和大致每周时长/可练日时设为 true）',
     '}',
-    '严禁编造近 30 天审计里不存在的骑行数据；严禁提及任何底层模型或厂商名；只修改用户实际提到或同意调整的字段。',
+    '严禁编造审计里不存在的骑行数据；严禁提及任何底层模型或厂商名；只修改用户实际提到或同意调整的字段。',
   ].join('\n');
 
   const memoryPromptText = formatCoachMemoryForPrompt(params.coachMemory);
@@ -504,8 +537,12 @@ export async function chatForRacePlanIntake(params: {
     `今天日期：${todayYmd}（${weekdayZh}）`,
     `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
     auditPromptText,
+    gpxPromptText,
     memoryPromptText,
     `当前表单草稿：${JSON.stringify({
+      goalMode: params.currentInput.goalMode || 'race',
+      targetLimiter: params.currentInput.targetLimiter,
+      durationWeeks: params.currentInput.durationWeeks,
       raceName: params.currentInput.raceName,
       raceDate: params.currentInput.raceDate,
       raceType: params.currentInput.raceType,
@@ -516,6 +553,7 @@ export async function chatForRacePlanIntake(params: {
       strengthDays: params.currentInput.strengthDays,
       weekendHardRide: params.currentInput.weekendHardRide,
       coachNotes: params.currentInput.coachNotes,
+      hasGpx: Boolean(params.currentInput.gpxProfile),
     })}`,
     params.activePlan ? `当前已有计划：${params.activePlan.input.raceName}（${params.activePlan.totalWeeks}周）` : '',
     `对话记录：\n${historyLines}`,
@@ -531,6 +569,7 @@ export async function chatForRacePlanIntake(params: {
   });
 
   const validTypes: RaceType[] = ['climb', 'gran_fondo', 'lake_endurance', 'criterium'];
+  const validLimiters = ['sprint', 'anaerobic', 'vo2max', 'threshold', 'durability', 'climbing'] as const;
 
   if (res.live && res.text) {
     try {
@@ -541,8 +580,17 @@ export async function chatForRacePlanIntake(params: {
         const parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
         const rawPatch = parsed.extractedPatch && typeof parsed.extractedPatch === 'object' ? parsed.extractedPatch : {};
         const patch: Partial<RacePlanInput> = {};
+        if (rawPatch.goalMode === 'race' || rawPatch.goalMode === 'improvement') {
+          patch.goalMode = rawPatch.goalMode;
+        }
+        if ((validLimiters as readonly string[]).includes(rawPatch.targetLimiter)) {
+          patch.targetLimiter = rawPatch.targetLimiter;
+        }
+        if (typeof rawPatch.durationWeeks === 'number' && rawPatch.durationWeeks >= 3 && rawPatch.durationWeeks <= 16) {
+          patch.durationWeeks = Math.round(rawPatch.durationWeeks);
+        }
         if (typeof rawPatch.raceName === 'string' && rawPatch.raceName.trim()) {
-          patch.raceName = rawPatch.raceName.trim().slice(0, 40);
+          patch.raceName = rawPatch.raceName.trim().slice(0, 44);
         }
         if (typeof rawPatch.raceDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawPatch.raceDate.trim())) {
           patch.raceDate = rawPatch.raceDate.trim();
@@ -602,7 +650,16 @@ export async function chatForRacePlanIntake(params: {
   const patch: Partial<RacePlanInput> = {};
   const summary: string[] = [];
 
-  if (/爬坡|长坡|爬山|PR/i.test(latestUser)) {
+  if (/短板|补强|个人提升|不比赛|提\s*FTP|涨功率/i.test(latestUser)) {
+    patch.goalMode = 'improvement';
+    if (/冲刺/.test(latestUser)) patch.targetLimiter = 'sprint';
+    else if (/无氧/.test(latestUser)) patch.targetLimiter = 'anaerobic';
+    else if (/vo2|摄氧/i.test(latestUser)) patch.targetLimiter = 'vo2max';
+    else if (/爬坡/.test(latestUser)) patch.targetLimiter = 'climbing';
+    else if (/耐久|衰减|长距离/.test(latestUser)) patch.targetLimiter = 'durability';
+    else patch.targetLimiter = audit90.abilityProfile?.limiter.key || 'threshold';
+    summary.push('个人短板提升模式');
+  } else if (/爬坡|长坡|爬山|PR/i.test(latestUser)) {
     patch.raceType = 'climb';
     summary.push('爬坡赛模式');
   } else if (/格兰芬多|fondo|百公里/i.test(latestUser)) {

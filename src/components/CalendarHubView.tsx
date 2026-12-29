@@ -559,7 +559,7 @@ export function CalendarHubView({
       onPlanUpdated(res.plan);
       setToast({
         tone: 'ok',
-        text: `已从训练日历撤回「${res.plan.input.raceName}」（方案仍保留在 AI 备赛工坊）`,
+        text: `已从训练日历撤回「${res.plan.input.raceName}」（方案仍保留在 AI 教练）`,
       });
       await loadCalendar();
       onStateRefresh();
@@ -591,9 +591,9 @@ export function CalendarHubView({
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-baseline gap-6 flex-wrap">
           <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">
-            {subtab === 'calendar' ? '训练日历' : 'AI 周期化备赛'}
+            {subtab === 'calendar' ? '训练日历' : 'AI 教练'}
           </h1>
-          <div role="tablist" aria-label="日历与备赛工坊切换" className="inline-flex items-center gap-4.5">
+          <div role="tablist" aria-label="日历与 AI 教练切换" className="inline-flex items-center gap-4.5">
             <button
               type="button"
               role="tab"
@@ -618,11 +618,11 @@ export function CalendarHubView({
                   : 'text-[#8A8A93] hover:text-[#18181B]'
               }`}
             >
-              <span>AI 备赛工坊</span>
+              <span>AI 教练</span>
               {activePlan && !activePlan.appliedToCalendar && (
                 <span
-                  aria-label="有待应用的备赛方案"
-                  title="有待应用到训练日历的备赛方案"
+                  aria-label="有待应用的训练方案"
+                  title="有待应用到训练日历的训练方案"
                   className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]"
                 />
               )}
@@ -769,12 +769,14 @@ export function CalendarHubView({
             <div className="bg-white rounded-[14px] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
               <div className="flex items-center gap-2 min-w-0 flex-wrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] shrink-0" />
-                <span className="text-[#71717A]">当前执行备赛：</span>
+                <span className="text-[#71717A]">当前执行计划：</span>
                 <strong className="text-[#18181B] font-semibold truncate">
                   {activePlan.input.raceName}
                 </strong>
                 <span className="text-[#A1A1AA] num-tabular">
-                  · 共 {activePlan.totalWeeks} 周 · 比赛日 {activePlan.input.raceDate}
+                  · 共 {activePlan.totalWeeks} 周 ·{' '}
+                  {activePlan.input.goalMode === 'improvement' ? '复测日' : '目标日'}{' '}
+                  {activePlan.input.raceDate}
                 </span>
               </div>
               <div className="flex items-center gap-3 shrink-0">
@@ -800,7 +802,7 @@ export function CalendarHubView({
               <div className="flex items-center gap-2 min-w-0 flex-wrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
                 <span className="text-[#52525B]">
-                  AI 备赛工坊有一份待应用方案「
+                  AI 教练有一份待应用方案「
                   <strong className="text-[#18181B] font-semibold">{activePlan.input.raceName}</strong>
                   」，审阅确认后才会排入你的训练日历
                 </span>

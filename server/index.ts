@@ -1910,10 +1910,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, report }, allowOrigin);
     }
 
-    // ── AI Periodized Race Plan 30-Day Audit, Chat & Generator ──
+    // ── AI Coach 90-Day Ability/Limiter Assessment, Chat & Plan Generator ──
     if (req.method === 'GET' && pathname === '/api/plan/training-audit') {
       const st = getUserState(uid);
-      const audit = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg);
+      const audit = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
+        profile: st.profile,
+        empiricalPool: getEmpiricalPool(),
+      });
       return sendJson(res, 200, { ok: true, audit }, allowOrigin);
     }
 
@@ -1925,7 +1928,10 @@ const server = http.createServer(async (req, res) => {
       const msgs = Array.isArray(body.messages) ? body.messages.filter((m) => m?.content?.trim()) : [];
       if (msgs.length === 0) return sendJson(res, 400, { error: '请输入你想和教练沟通的内容' }, allowOrigin);
       const st = getUserState(uid);
-      const audit = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg);
+      const audit = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
+        profile: st.profile,
+        empiricalPool: getEmpiricalPool(),
+      });
       const startedAt = Date.now();
       const chatRes = await chatForRacePlanIntake({
         messages: msgs,
@@ -1935,6 +1941,7 @@ const server = http.createServer(async (req, res) => {
         recentActivities: st.activities,
         activePlan: st.activePlan,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+        audit,
       });
       trackServerEvent('server_ai_plan_chat', {
         userId: uid,
@@ -1950,7 +1957,10 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody<{ input: RacePlanInput; withAiBrief?: boolean }>(req);
       const st = getUserState(uid);
       const catalog = loadServerWorkoutCatalog();
-      const audit30d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg);
+      const audit90d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
+        profile: st.profile,
+        empiricalPool: getEmpiricalPool(),
+      });
 
       const plan = generateRacePlan({
         input: {
@@ -1961,6 +1971,7 @@ const server = http.createServer(async (req, res) => {
         catalog,
         recentActivities: st.activities,
         gender: st.profile.gender,
+        audit: audit90d,
       });
 
       // Hydrate all workout blocks across every week so colorful WorkoutBarChart & ICU sync work on every day
@@ -1969,7 +1980,7 @@ const server = http.createServer(async (req, res) => {
       );
 
       if (body.withAiBrief !== false) {
-        const brief = await generateRaceCoachBrief(plan, audit30d);
+        const brief = await generateRaceCoachBrief(plan, audit90d);
         plan.aiCoachBrief = brief.text;
         plan.aiModelUsed = brief.model;
       }

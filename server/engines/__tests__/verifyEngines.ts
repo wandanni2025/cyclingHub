@@ -59,6 +59,7 @@ import {
   inspectFitWorkoutPlan,
 } from '../../../src/services/workoutExport.ts';
 import { extractFitFilesFromZip } from '../../../src/utils/zipExtract.ts';
+import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { buildCalendarRangePayload } from '../calendarEngine.ts';
 import FitParserModule from 'fit-file-parser';
 import zlib from 'node:zlib';
@@ -1475,5 +1476,119 @@ await (async () => {
   }
 }
 
+// 22. Real-Time GPX Route Terrain & Climb Physics + 90-Day Ability/Limiter Assessment + Dual-Mode AI Coach Plan
+{
+  // Build synthetic 45km mountain race GPX: 15km flat (100m) -> 10km 6.5% climb (+650m to 750m) -> 20km descent/flat
+  const gpxPts: string[] = [];
+  const baseLat = 30.25;
+  let lon = 119.8;
+  // ~1 deg lon at 30.25N = 96,170m => 0.00208 deg per 200m
+  const totalSteps = 225; // 225 * 200m = 45.0 km
+  for (let s = 0; s <= totalSteps; s++) {
+    const km = s * 0.2;
+    let ele = 100;
+    if (km > 15 && km <= 25) {
+      ele = 100 + (km - 15) * 65; // +65m/km = 6.5% steady climb
+    } else if (km > 25 && km <= 35) {
+      ele = 750 - (km - 25) * 63; // descent to 120m
+    } else if (km > 35) {
+      ele = 120;
+    }
+    // Add realistic ±0.7m GPS barometric ripple to verify 2m hysteresis + spatial smoothing rejects jitter
+    const jitter = (s % 2 === 0 ? 0.65 : -0.65);
+    gpxPts.push(`<trkpt lat="${baseLat.toFixed(6)}" lon="${lon.toFixed(6)}"><ele>${(ele + jitter).toFixed(1)}</ele></trkpt>`);
+    lon += 200 / 96170;
+  }
+  const gpxXml = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1"><trk><name><![CDATA[莫干山挑战赛 GPX]]></name><trkseg>${gpxPts.join('')}</trkseg></trk></gpx>`;
+
+  const gpxParsed = analyzeGpxRoute(gpxXml, { ftp: 220, weightKg: 62, fileName: 'moganshan.gpx' });
+  assert.equal(gpxParsed.routeName, '莫干山挑战赛 GPX');
+  assert.ok(gpxParsed.distanceKm >= 43.5 && gpxParsed.distanceKm <= 46.5, `Expected ~45km, got ${gpxParsed.distanceKm}`);
+  assert.ok(
+    gpxParsed.elevationGainM >= 610 && gpxParsed.elevationGainM <= 685,
+    `Expected smoothed gain ~650m without jitter inflation, got ${gpxParsed.elevationGainM}`
+  );
+  assert.equal(gpxParsed.recommendedRaceType, 'climb');
+  assert.ok(gpxParsed.climbs.length >= 1, 'Must detect the 10km 6.5% mountain climb');
+  const mainClimb = gpxParsed.climbs[0];
+  assert.ok(mainClimb.lengthKm >= 8.8 && mainClimb.lengthKm <= 11.2);
+  assert.ok(mainClimb.avgGradePct >= 5.8 && mainClimb.avgGradePct <= 7.0);
+  assert.ok(mainClimb.estMinutes >= 26 && mainClimb.estMinutes <= 50, `Realistic physics climb time: ${mainClimb.estMinutes}m`);
+  assert.ok(gpxParsed.profilePoints.length >= 20 && gpxParsed.profilePoints.length <= 135);
+
+  // 90-day assessment must include rides 70 days ago + 6D ability & limiter profile
+  const fixedNowMs = Date.UTC(2026, 11, 29, 4, 0, 0);
+  const audit90 = buildLast30DaysAudit(
+    [
+      { ...sampleActivity, id: 'a_recent', date: '2026-12-24', movingSec: 5400, tss: 105 },
+      { ...sampleActivity, id: 'a_70d_ago', date: '2026-10-18', movingSec: 7200, tss: 145 },
+    ],
+    220,
+    62,
+    fixedNowMs,
+    { profile }
+  );
+  assert.equal(audit90.totalRides, 1, '30-day acute count stays 1');
+  assert.equal(audit90.window90d?.totalRides, 2, '90-day window must include the ride from 70 days ago');
+  assert.equal(audit90.window90d?.monthlyBuckets.length, 3);
+  assert.ok(audit90.abilityProfile?.limiter.key, '90-day assessment must identify primary 6D limiter');
+  assert.ok(audit90.abilityProfile?.secondaryLimiter.key, '90-day assessment must identify secondary 6D limiter');
+
+  // Personal Limiter Improvement mode plan (6 weeks, VO2max target)
+  const impPlan = generateRacePlan({
+    input: {
+      goalMode: 'improvement',
+      targetLimiter: 'vo2max',
+      durationWeeks: 6,
+      raceName: 'VO2max 6 周定向突破',
+      raceDate: '2027-02-08',
+      raceType: 'climb',
+      distanceKm: 40,
+      elevationM: 600,
+      weeklyHours: 8,
+      availableDays: [2, 4, 6, 7],
+      strengthDays: [3],
+      weekendHardRide: false,
+      weightKg: 62,
+      ftp: 220,
+      startDate: '2026-12-29',
+    },
+    catalog: [repeatFixtureWorkout],
+    gender: 'F',
+    audit: audit90,
+  });
+  assert.equal(impPlan.totalWeeks, 6);
+  assert.ok(impPlan.phases.some((p) => p.label === '短板攻坚期'));
+  assert.ok(impPlan.days.some((d) => d.stimulusTag === 'milestone_retest' && Boolean(d.workout)));
+
+  // GPX Terrain-tailored Race Prep plan
+  const gpxPlan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      raceName: gpxParsed.routeName,
+      raceDate: '2027-02-15',
+      raceType: gpxParsed.recommendedRaceType,
+      distanceKm: Math.round(gpxParsed.distanceKm),
+      elevationM: gpxParsed.elevationGainM,
+      weeklyHours: 9,
+      availableDays: [2, 4, 6, 7],
+      strengthDays: [3],
+      weekendHardRide: false,
+      weightKg: 62,
+      ftp: 220,
+      startDate: '2026-12-29',
+      gpxProfile: gpxParsed,
+    },
+    catalog: [repeatFixtureWorkout],
+    gender: 'F',
+    audit: audit90,
+  });
+  assert.ok(
+    gpxPlan.days.some((d) => d.stimulusTag === 'gpx_key_climb'),
+    'GPX race plan must schedule dedicated gpx_key_climb sessions matching the route decisive climb'
+  );
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 21 TRAINING SCIENCE, FIT V2 ENCODER, ZIP EXTRACTOR, CALENDAR ENGINE, ACCOUNT MERGE & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 22 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, ACCOUNT MERGE & ANALYTICS ASSERTIONS PASSED!');

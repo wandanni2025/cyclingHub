@@ -127,7 +127,7 @@ export function DashboardView({
                 个人骑行功率实验室
               </h1>
               <p className="text-sm text-[#71717A] leading-relaxed max-w-lg">
-                {totalCatalogCount.toLocaleString()} 节结构化功率课表免费浏览与码表导出；连接 Intervals.icu / Strava 或导入 .fit 查看能力雷达、训练日历与备赛计划。
+                {totalCatalogCount.toLocaleString()} 节结构化功率课表免费浏览与码表导出；连接 Intervals.icu / Strava 或导入 .fit 查看能力雷达、训练日历与 AI 教练定制计划。
               </p>
             </div>
 
@@ -211,7 +211,7 @@ export function DashboardView({
             onClick={() => onNavigate('calendar')}
             className="btn-surface h-8 px-3.5 rounded-[10px] text-xs font-medium"
           >
-            训练日历与备赛
+            训练日历与 AI 教练
           </button>
         </div>
       </section>

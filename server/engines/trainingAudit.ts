@@ -1,10 +1,18 @@
 /**
- * 30-Day Physiological Training Audit Engine.
- * Reads the athlete's real synced rides from the past 30 days (Asia/Shanghai)
- * and synthesizes weekly volume/TSS progression, stimulus mix, continuous CP peaks,
- * aerobic decoupling, longest ride, and readiness cues for the AI Coach.
+ * 90-Day + 30-Day Comprehensive Physiological Training, Ability & Limiter Assessment Engine.
+ *
+ * Synthesizes:
+ * - Past 90 days (Asia/Shanghai) training volume, 3-month progression, continuous CP curve & eFTP
+ * - 6-Dimension Hexagon Radar rider archetype, #1 strength, #1 & #2 physiological limiters
+ * - Past 30 days / 4 rolling weeks acute training load, stimulus density & fatigue readiness
  */
-import type { ActivityRecord, TrainingAudit30d } from '../../src/types.ts';
+import type {
+  ActivityRecord,
+  AthleteProfile,
+  TrainingAudit30d,
+} from '../../src/types.ts';
+import { estimateCurrentFtp } from './ftpEstimator.ts';
+import { buildHexagonReport, type BenchmarkSample } from './hexagonBenchmark.ts';
 
 function toChinaYmd(ms: number): string {
   return new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
@@ -13,24 +21,180 @@ function toChinaYmd(ms: number): string {
 function diffDays(olderYmd: string, newerYmd: string): number {
   const [y1, m1, d1] = olderYmd.split('-').map(Number);
   const [y2, m2, d2] = newerYmd.split('-').map(Number);
-  return Math.round((Date.UTC(y2, (m2 || 1) - 1, d2 || 1) - Date.UTC(y1, (m1 || 1) - 1, d1 || 1)) / 86400000);
+  return Math.round(
+    (Date.UTC(y2, (m2 || 1) - 1, d2 || 1) - Date.UTC(y1, (m1 || 1) - 1, d1 || 1)) / 86400000
+  );
+}
+
+function extractWindowCpPeaks(
+  rides: ActivityRecord[],
+  safeFtp: number,
+  safeW: number
+): TrainingAudit30d['cpPeaks'] {
+  const cpKeys: Array<[string, string]> = [
+    ['15', '15s'],
+    ['60', '1m'],
+    ['300', '5m'],
+    ['1200', '20m'],
+    ['3600', '60m'],
+  ];
+  const peaks: TrainingAudit30d['cpPeaks'] = [];
+  for (const [k, label] of cpKeys) {
+    let bestW = 0;
+    let bestDate = '';
+    for (const r of rides) {
+      const hit = r.cpWindows?.[k];
+      if (hit && hit.watts > bestW) {
+        bestW = hit.watts;
+        bestDate = r.date;
+      }
+    }
+    if (bestW > 0) {
+      peaks.push({
+        key: k,
+        label,
+        watts: Math.round(bestW),
+        wKg: Math.round((bestW / safeW) * 100) / 100,
+        pctFtp: Math.round((bestW / safeFtp) * 100),
+        date: bestDate,
+      });
+    }
+  }
+  return peaks;
+}
+
+function calcAvgDecoupling(rides: ActivityRecord[]): number | null {
+  const validDec = rides
+    .filter(
+      (r) =>
+        r.movingSec >= 2700 &&
+        typeof r.decouplingPct === 'number' &&
+        Number.isFinite(r.decouplingPct) &&
+        r.decouplingPct >= -15 &&
+        r.decouplingPct <= 20
+    )
+    .map((r) => r.decouplingPct as number);
+  return validDec.length > 0
+    ? Math.round((validDec.reduce((s, v) => s + v, 0) / validDec.length) * 10) / 10
+    : null;
 }
 
 export function buildLast30DaysAudit(
   activities: ActivityRecord[],
   ftp: number,
   weightKg: number,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  options?: {
+    profile?: AthleteProfile;
+    empiricalPool?: BenchmarkSample[];
+  }
 ): TrainingAudit30d {
   const todayYmd = toChinaYmd(nowMs);
-  const startYmd = toChinaYmd(nowMs - 29 * 86400_000);
-  const safeFtp = Math.max(80, ftp || 200);
-  const safeW = Math.max(40, weightKg || 60);
+  const start30Ymd = toChinaYmd(nowMs - 29 * 86400_000);
+  const start90Ymd = toChinaYmd(nowMs - 89 * 86400_000);
+  const safeFtp = Math.max(80, ftp || options?.profile?.ftp || 200);
+  const safeW = Math.max(40, weightKg || options?.profile?.weightKg || 60);
 
-  const rides = [...activities]
-    .filter((a) => a.date >= startYmd && a.date <= todayYmd)
+  const validActivities = (activities || []).filter(
+    (a) => a && typeof a.date === 'string' && a.date <= todayYmd
+  );
+
+  // ── 1) 90-Day Comprehensive Volume & Progression ────────
+  const rides90 = [...validActivities]
+    .filter((a) => a.date >= start90Ymd)
     .sort((a, b) => b.date.localeCompare(a.date));
 
+  const totalRides90 = rides90.length;
+  const totalSec90 = rides90.reduce((s, a) => s + (a.movingSec || 0), 0);
+  const totalHours90 = Math.round((totalSec90 / 3600) * 10) / 10;
+  const avgWeeklyHours90 = Math.round(((totalSec90 / 3600) / (90 / 7)) * 10) / 10;
+  const totalDist90 = Math.round(rides90.reduce((s, a) => s + (a.distanceKm || 0), 0) * 10) / 10;
+  const totalEle90 = Math.round(rides90.reduce((s, a) => s + (a.elevationM || 0), 0));
+  const totalKj90 = Math.round(rides90.reduce((s, a) => s + (a.workKj || 0), 0));
+  const totalTss90 = Math.round(rides90.reduce((s, a) => s + (a.tss || 0), 0));
+  const avgWeeklyTss90 = Math.round(totalTss90 / (90 / 7));
+  const qualityCount90 = rides90.filter((a) => a.countsAsQuality).length;
+  const longestRideMin90 =
+    rides90.length > 0 ? Math.round(Math.max(0, ...rides90.map((a) => a.movingSec || 0)) / 60) : 0;
+  const avgDecoupling90 = calcAvgDecoupling(rides90);
+  const cpPeaks90d = extractWindowCpPeaks(rides90, safeFtp, safeW);
+
+  const monthlyBuckets = [
+    { label: '前3月', minAge: 60, maxAge: 89 },
+    { label: '前2月', minAge: 30, maxAge: 59 },
+    { label: '近30天', minAge: 0, maxAge: 29 },
+  ].map((b) => {
+    const sub = rides90.filter((r) => {
+      const age = diffDays(r.date, todayYmd);
+      return age >= b.minAge && age <= b.maxAge;
+    });
+    return {
+      label: b.label,
+      rides: sub.length,
+      hours: Math.round((sub.reduce((s, a) => s + (a.movingSec || 0), 0) / 3600) * 10) / 10,
+      tss: Math.round(sub.reduce((s, a) => s + (a.tss || 0), 0)),
+      quality: sub.filter((a) => a.countsAsQuality).length,
+    };
+  });
+
+  const prior60AvgMonthHours = (monthlyBuckets[0].hours + monthlyBuckets[1].hours) / 2;
+  const recent30Hours = monthlyBuckets[2].hours;
+  let loadTrendLabel = '稳定保持';
+  if (totalRides90 === 0) {
+    loadTrendLabel = '待同步数据';
+  } else if (prior60AvgMonthHours < 2 && recent30Hours >= 4) {
+    loadTrendLabel = '近期恢复建量';
+  } else if (prior60AvgMonthHours >= 4 && recent30Hours > prior60AvgMonthHours * 1.28) {
+    loadTrendLabel = '负荷稳步爬升';
+  } else if (prior60AvgMonthHours >= 4 && recent30Hours < prior60AvgMonthHours * 0.68) {
+    loadTrendLabel = '近期骑量回落';
+  }
+
+  // ── 2) 90-Day Ability (eFTP + 6-Dimension Radar Strengths & Limiters) ──
+  const synthProfile: AthleteProfile = options?.profile || {
+    id: 'audit_synth',
+    nickname: '车手',
+    gender: 'M',
+    ageGroup: '30-39',
+    weightKg: safeW,
+    province: '全国',
+    ftp: safeFtp,
+    membership: 'free',
+    proExpiresAt: null,
+  };
+  const isPro = synthProfile.membership === 'pro' || synthProfile.membership === 'pro_race';
+
+  const ftpEst90 = estimateCurrentFtp({
+    activities: rides90,
+    currentFtp: safeFtp,
+    weightKg: safeW,
+    lookbackDays: 90,
+    nowMs,
+  });
+
+  const hexSourceRides = rides90.length > 0 ? rides90 : validActivities;
+  const hexReport = buildHexagonReport({
+    profile: { ...synthProfile, ftp: safeFtp, weightKg: safeW },
+    activities: hexSourceRides,
+    cohort: {
+      gender: synthProfile.gender,
+      weightBand: 'ALL',
+      ageGroup: synthProfile.ageGroup || 'ALL',
+      province: '全国',
+    },
+    empiricalPool: options?.empiricalPool || [],
+    isPro,
+  });
+
+  const dimsByPctAsc = [...hexReport.dimensions].sort(
+    (a, b) => a.percentile - b.percentile || a.score - b.score
+  );
+  const primaryLimiter = hexReport.limiter || dimsByPctAsc[0];
+  const secondaryLimiter =
+    dimsByPctAsc.find((d) => d.key !== primaryLimiter.key) || dimsByPctAsc[1] || primaryLimiter;
+
+  // ── 3) 30-Day Acute Audit (backward-compatible fields) ──
+  const rides = rides90.filter((a) => a.date >= start30Ymd);
   const totalRides = rides.length;
   const totalSec = rides.reduce((s, a) => s + (a.movingSec || 0), 0);
   const totalHours = Math.round((totalSec / 3600) * 10) / 10;
@@ -41,9 +205,9 @@ export function buildLast30DaysAudit(
   const totalTss = Math.round(rides.reduce((s, a) => s + (a.tss || 0), 0));
   const avgWeeklyTss = Math.round(totalTss / (30 / 7));
   const qualityCount = rides.filter((a) => a.countsAsQuality).length;
-  const longestRideMin = Math.round(Math.max(0, ...rides.map((a) => a.movingSec || 0)) / 60);
+  const longestRideMin =
+    rides.length > 0 ? Math.round(Math.max(0, ...rides.map((a) => a.movingSec || 0)) / 60) : 0;
 
-  // 4 rolling 7-day buckets: W-4 (days 21-27 ago) -> W-1 (last 7 days)
   const weeklyBuckets = [3, 2, 1, 0].map((weeksAgo) => {
     const minAge = weeksAgo * 7;
     const maxAge = minAge + 6;
@@ -58,88 +222,49 @@ export function buildLast30DaysAudit(
     return { label, rides: bucketRides.length, hours, tss, quality };
   });
 
-  // Stimulus breakdown
   const stimulusBreakdown: Record<string, number> = {};
-  for (const r of rides) {
+  for (const r of rides90) {
     stimulusBreakdown[r.stimulusClass] = (stimulusBreakdown[r.stimulusClass] || 0) + 1;
   }
 
-  // 30-day best continuous CP peaks
-  const cpKeys: Array<[string, string]> = [
-    ['15', '15s'],
-    ['60', '1m'],
-    ['300', '5m'],
-    ['1200', '20m'],
-    ['3600', '60m'],
-  ];
-  const cpPeaks: TrainingAudit30d['cpPeaks'] = [];
-  for (const [k, label] of cpKeys) {
-    let bestW = 0;
-    let bestDate = '';
-    for (const r of rides) {
-      const hit = r.cpWindows?.[k];
-      if (hit && hit.watts > bestW) {
-        bestW = hit.watts;
-        bestDate = r.date;
-      }
-    }
-    if (bestW > 0) {
-      cpPeaks.push({
-        key: k,
-        label,
-        watts: Math.round(bestW),
-        wKg: Math.round((bestW / safeW) * 100) / 100,
-        pctFtp: Math.round((bestW / safeFtp) * 100),
-        date: bestDate,
-      });
-    }
-  }
+  const cpPeaks = extractWindowCpPeaks(rides, safeFtp, safeW);
+  const avgDecouplingPct = calcAvgDecoupling(rides);
 
-  // Average aerobic decoupling on rides >= 45m with physiologically valid decoupling (-15%..+20%)
-  const validDec = rides
-    .filter(
-      (r) =>
-        r.movingSec >= 2700 &&
-        typeof r.decouplingPct === 'number' &&
-        Number.isFinite(r.decouplingPct) &&
-        r.decouplingPct >= -15 &&
-        r.decouplingPct <= 20
-    )
-    .map((r) => r.decouplingPct as number);
-  const avgDecouplingPct =
-    validDec.length > 0
-      ? Math.round((validDec.reduce((s, v) => s + v, 0) / validDec.length) * 10) / 10
-      : null;
-
-  // Readiness & trend verdict
   const last7 = weeklyBuckets[3];
   const prev3AvgHours = (weeklyBuckets[0].hours + weeklyBuckets[1].hours + weeklyBuckets[2].hours) / 3;
   const last7Tss = last7.tss;
 
   let statusTag = '稳定积累';
   let coachOpeningInsight = '';
-  if (totalRides === 0) {
+  const limiterPhrase = `画像属「${hexReport.riderType}」，优势在${hexReport.strength.shortLabel}，第一短板为「${primaryLimiter.label}」`;
+
+  if (totalRides90 === 0) {
     statusTag = '待同步数据';
-    coachOpeningInsight = '近 30 天暂未读取到已同步骑行记录；你可以先点上方「同步最新」或直接告诉我你近一个月的骑量与状态。';
-  } else if (last7.rides === 0) {
-    statusTag = '近7天休整';
-    coachOpeningInsight = `近 30 天共骑行 ${totalRides} 场（周均 ${avgWeeklyHours}h，累计 ${totalTss} TSS），但近 7 天暂无记录，首周建议温和过渡激活。`;
+    coachOpeningInsight =
+      '近 90 天暂未读取到已同步骑行记录；建议先同步 Intervals.icu / Strava 或导入 .FIT，也可以直接告诉我你的目标赛事或想补强的能力短板。';
+  } else if (totalRides === 0) {
+    statusTag = '近期休整复骑';
+    coachOpeningInsight = `近 90 天累计 ${totalRides90} 场（周均 ${avgWeeklyHours90}h），${limiterPhrase}；近 30 天处于休整期，首 2 周建议先以有氧与温和甜区重建底座。`;
   } else if (last7Tss >= 480 || (prev3AvgHours >= 3 && last7.hours > prev3AvgHours * 1.45)) {
     statusTag = '近期负荷偏高';
-    coachOpeningInsight = `近 30 天共骑行 ${totalRides} 场（周均 ${avgWeeklyHours}h，累计 ${totalTss} TSS），且近 7 天负荷明显冲高（${last7.hours}h / ${last7Tss} TSS），制定计划时需先注意防过劳与恢复。`;
+    coachOpeningInsight = `近 90 天骑行 ${totalRides90} 场（周均 ${avgWeeklyHours90}h / ${avgWeeklyTss90} TSS），${limiterPhrase}；近 7 天负荷冲高（${last7.hours}h / ${last7Tss} TSS），排课需先消化疲劳再切入专项。`;
   } else if (qualityCount >= 7) {
     statusTag = '高强度频次偏密';
-    coachOpeningInsight = `近 30 天共骑行 ${totalRides} 场、包含 ${qualityCount} 次质量刺激（周均 ${avgWeeklyHours}h），强度密度偏高，后续计划应严格守住“每周最多 2 次质量课”并补充有氧底座。`;
-  } else if (avgWeeklyHours >= 6 && longestRideMin >= 150) {
+    coachOpeningInsight = `近 90 天骑行 ${totalRides90} 场（周均 ${avgWeeklyHours90}h），近 30 天含 ${qualityCount} 次高强度刺激；${limiterPhrase}，后续应严控每周最多 2 次质量课并精准针对短板。`;
+  } else if (avgWeeklyHours90 >= 6 && longestRideMin90 >= 150) {
     statusTag = '耐力底座扎实';
-    coachOpeningInsight = `近 30 天共骑行 ${totalRides} 场（周均 ${avgWeeklyHours}h，最长单骑 ${(longestRideMin / 60).toFixed(1)}h，${qualityCount} 次质量刺激），有氧耐力底座扎实，可以直接衔接专项强度提升。`;
+    coachOpeningInsight = `近 90 天骑行 ${totalRides90} 场（周均 ${avgWeeklyHours90}h，最长单骑 ${(longestRideMin90 / 60).toFixed(1)}h），${limiterPhrase}，可直接衔接赛事地形专项或短板突破周期。`;
   } else {
     statusTag = '稳步建设期';
-    coachOpeningInsight = `近 30 天共骑行 ${totalRides} 场（周均 ${avgWeeklyHours}h，累计 ${totalTss} TSS，${qualityCount} 次质量刺激，最长单骑 ${longestRideMin} 分钟），具备良好的循序渐进起点。`;
+    coachOpeningInsight = `近 90 天骑行 ${totalRides90} 场（周均 ${avgWeeklyHours90}h / ${avgWeeklyTss90} TSS，最长单骑 ${longestRideMin90} 分钟），${limiterPhrase}，适合循序渐进推进专项与有氧容量。`;
   }
 
-  // Representative rides list for LLM context (up to 12 most recent / impactful rides within 30d)
-  const keyRides = rides.slice(0, 12).map((r) => ({
+  const prescriptionHeadline =
+    totalRides90 > 0
+      ? `90天周均 ${avgWeeklyHours90}h（${loadTrendLabel}）· 强项「${hexReport.strength.shortLabel}」· 核心短板「${primaryLimiter.label}」与「${secondaryLimiter.shortLabel}」`
+      : `当前基准 FTP ${safeFtp}W（${(safeFtp / safeW).toFixed(2)} W/kg）· 同步历史骑行后可自动定位 90 天六维短板`;
+
+  const keyRides = rides90.slice(0, 12).map((r) => ({
     id: r.id,
     date: r.date,
     name: r.name,
@@ -153,14 +278,14 @@ export function buildLast30DaysAudit(
     stimulusClass: r.stimulusClass,
     countsAsQuality: r.countsAsQuality,
     decouplingPct: r.decouplingPct ?? null,
-    workBlockSummary: r.workBlocks
+    workBlockSummary: (r.workBlocks || [])
       .slice(0, 3)
       .map((b) => `${b.kind} ${Math.round(b.durationSec / 60)}m@${Math.round(b.pctFtp ?? 0)}%`)
       .join(' / '),
   }));
 
   return {
-    startDate: startYmd,
+    startDate: start30Ymd,
     endDate: todayYmd,
     totalRides,
     totalHours,
@@ -179,43 +304,138 @@ export function buildLast30DaysAudit(
     stimulusBreakdown,
     cpPeaks,
     keyRides,
+    window90d: {
+      startDate: start90Ymd,
+      endDate: todayYmd,
+      totalRides: totalRides90,
+      totalHours: totalHours90,
+      avgWeeklyHours: avgWeeklyHours90,
+      totalDistanceKm: totalDist90,
+      totalElevationM: totalEle90,
+      totalKj: totalKj90,
+      totalTss: totalTss90,
+      avgWeeklyTss: avgWeeklyTss90,
+      qualityCount: qualityCount90,
+      longestRideMin: longestRideMin90,
+      avgDecouplingPct: avgDecoupling90,
+      loadTrendLabel,
+      monthlyBuckets,
+      cpPeaks90d,
+    },
+    abilityProfile: {
+      estimatedFtp: ftpEst90.estimatedFtp,
+      ftpGapWatts: ftpEst90.deltaWatts,
+      riderType: hexReport.riderType,
+      overallScore: hexReport.overallScore,
+      overallPercentile: hexReport.overallPercentile,
+      strength: {
+        key: hexReport.strength.key,
+        label: hexReport.strength.label,
+        shortLabel: hexReport.strength.shortLabel,
+        score: hexReport.strength.score,
+        percentile: hexReport.strength.percentile,
+        rawValue: hexReport.strength.rawValue,
+        rawUnit: hexReport.strength.rawUnit,
+      },
+      limiter: {
+        key: primaryLimiter.key,
+        label: primaryLimiter.label,
+        shortLabel: primaryLimiter.shortLabel,
+        score: primaryLimiter.score,
+        percentile: primaryLimiter.percentile,
+        rawValue: primaryLimiter.rawValue,
+        rawUnit: primaryLimiter.rawUnit,
+        recommendedTags: primaryLimiter.recommendedTags,
+      },
+      secondaryLimiter: {
+        key: secondaryLimiter.key,
+        label: secondaryLimiter.label,
+        shortLabel: secondaryLimiter.shortLabel,
+        score: secondaryLimiter.score,
+        percentile: secondaryLimiter.percentile,
+        rawValue: secondaryLimiter.rawValue,
+        rawUnit: secondaryLimiter.rawUnit,
+        recommendedTags: secondaryLimiter.recommendedTags,
+      },
+      dimensions: hexReport.dimensions.map((d) => ({
+        key: d.key,
+        shortLabel: d.shortLabel,
+        score: d.score,
+        percentile: d.percentile,
+      })),
+      prescriptionHeadline,
+    },
   };
 }
 
-/** Format the 30-day audit cleanly for LLM coaching prompts (aggregated summary only, zero raw stream arrays). */
+/** Format the 90-day + 30-day ability & limiter assessment cleanly for LLM coaching prompts. */
 export function formatAudit30dForPrompt(audit: TrainingAudit30d): string {
-  if (audit.totalRides === 0) {
-    return `近 30 天（${audit.startDate} 至 ${audit.endDate}）暂无已同步骑行记录。`;
+  const w90 = audit.window90d;
+  const ab = audit.abilityProfile;
+
+  if ((w90 ? w90.totalRides : audit.totalRides) === 0) {
+    return `近 90 天（至 ${audit.endDate}）暂无已同步骑行记录。`;
+  }
+
+  const lines: string[] = [];
+
+  if (w90) {
+    const monthLine = w90.monthlyBuckets
+      .map((m) => `${m.label}: ${m.rides}场 / ${m.hours}h / ${m.tss} TSS / ${m.quality}次质量`)
+      .join(' ｜ ');
+    const cp90Line =
+      w90.cpPeaks90d.length > 0
+        ? w90.cpPeaks90d
+            .map((c) => `${c.label} ${c.watts}W (${c.wKg}W/kg, ${c.pctFtp}%FTP)`)
+            .join(' / ')
+        : '暂无连续功率流峰值';
+    lines.push(
+      `【近 90 天能力与训练量综合评估（${w90.startDate} 至 ${w90.endDate}）】`,
+      `- 90天总量：共 ${w90.totalRides} 场，总时长 ${w90.totalHours}h（周均 ${w90.avgWeeklyHours}h），总距离 ${w90.totalDistanceKm}km，累计爬升 ${w90.totalElevationM}m，总做功 ${w90.totalKj}kJ，总 TSS ${w90.totalTss}（周均 ${w90.avgWeeklyTss} TSS），质量刺激 ${w90.qualityCount} 次，最长单骑 ${w90.longestRideMin} 分钟${
+        w90.avgDecouplingPct !== null ? `，长骑平均解耦 ${w90.avgDecouplingPct}%` : ''
+      }，负荷趋势：${w90.loadTrendLabel}`,
+      `- 90天逐月趋势：${monthLine}`,
+      `- 90天连续窗峰值：${cp90Line}`
+    );
+  }
+
+  if (ab) {
+    const dimsStr = ab.dimensions
+      .map((d) => `${d.shortLabel} ${Math.round(d.score)}分(超越${d.percentile}%)`)
+      .join(' / ');
+    lines.push(
+      `【六维能力画像与核心短板诊断】`,
+      `- 车手画像：${ab.riderType}（综合 ${Math.round(ab.overallScore)} 分，超越 ${ab.overallPercentile}%）${
+        ab.estimatedFtp ? `；90天科学估算 eFTP ${ab.estimatedFtp}W（与当前设定差值 ${ab.ftpGapWatts && ab.ftpGapWatts > 0 ? `+${ab.ftpGapWatts}` : ab.ftpGapWatts || 0}W）` : ''
+      }`,
+      `- 六维分项：${dimsStr}`,
+      `- 核心优势：${ab.strength.label}（${ab.strength.rawValue}${ab.strength.rawUnit}）；第一短板：${ab.limiter.label}（推荐补强标签：${ab.limiter.recommendedTags.join(', ')}）；第二短板：${ab.secondaryLimiter.label}`
+    );
   }
 
   const weekLines = audit.weeklyBuckets
     .map((w) => `${w.label}: ${w.rides}场 / ${w.hours}h / ${w.tss} TSS / ${w.quality}次质量`)
     .join(' ｜ ');
 
-  const cpLine =
-    audit.cpPeaks.length > 0
-      ? audit.cpPeaks.map((c) => `${c.label} ${c.watts}W (${c.wKg}W/kg, ${c.pctFtp}%FTP)`).join(' / ')
-      : '暂无功率峰值流';
-
   const rideLines = audit.keyRides
+    .slice(0, 10)
     .map(
       (r) =>
         `- ${r.date} 「${r.name}」: ${r.durationMin}m, ${r.distanceKm}km, ↗${r.elevationM}m${
-          r.npWatts > 0 ? `, NP ${r.npWatts}W, IF ${r.intensityFactor.toFixed(2)}, TSS ${r.tss}, ${r.workKj}kJ` : ''
+          r.npWatts > 0
+            ? `, NP ${r.npWatts}W, IF ${r.intensityFactor.toFixed(2)}, TSS ${r.tss}, ${r.workKj}kJ`
+            : ''
         }${r.decouplingPct !== null ? `, 解耦 ${r.decouplingPct}%` : ''}${
           r.countsAsQuality ? ' [质量刺激]' : ''
         }${r.workBlockSummary ? `｜做功块: ${r.workBlockSummary}` : ''}`
     )
     .join('\n');
 
-  return [
-    `【近 30 天训练审计（${audit.startDate} 至 ${audit.endDate}）】`,
-    `- 总体负荷：共 ${audit.totalRides} 场，总时长 ${audit.totalHours}h（周均 ${audit.avgWeeklyHours}h），总距离 ${audit.totalDistanceKm}km，总爬升 ${audit.totalElevationM}m，累计做功 ${audit.totalKj}kJ，总 TSS ${audit.totalTss}（周均 ${audit.avgWeeklyTss} TSS）`,
-    `- 质量与耐力：有效质量刺激 ${audit.qualityCount} 次，最长单次骑行 ${audit.longestRideMin} 分钟${
-      audit.avgDecouplingPct !== null ? `，长骑平均功率心率解耦 ${audit.avgDecouplingPct}%` : ''
-    }，系统状态初判：${audit.statusTag}`,
-    `- 近 4 周负荷趋势：${weekLines}`,
-    `- 近 30 天连续窗峰值：${cpLine}`,
-    `- 近 30 天具体骑行明细（最新优先）：\n${rideLines}`,
-  ].join('\n');
+  lines.push(
+    `【近 30 天近期疲劳与执行状态（${audit.startDate} 至 ${audit.endDate}）】`,
+    `- 近30天周均 ${audit.avgWeeklyHours}h / ${audit.avgWeeklyTss} TSS，近 4 周趋势：${weekLines}；当前状态判定：${audit.statusTag}`,
+    `- 近期代表性骑行（最新优先）：\n${rideLines}`
+  );
+
+  return lines.join('\n');
 }

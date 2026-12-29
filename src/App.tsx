@@ -1346,8 +1346,8 @@ function App() {
                   />
                 ) : (
                   <AuthGateCard
-                    title="训练日历与 AI 备赛"
-                    description="统一查看真实骑行、课表排期与周期备赛计划，支持无 ICU 一键导出码表 .FIT 与速记卡。"
+                    title="训练日历与 AI 教练"
+                    description="统一查看真实骑行、导入 ICU 日历、支持 GPX 路书地形分析与近 90 天短板个性化排课。"
                     onLogin={() => openAuthModal('auth_gate_calendar')}
                     onBrowseLibrary={() => navigate('library', 'auth_gate')}
                   />

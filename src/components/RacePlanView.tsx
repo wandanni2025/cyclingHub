@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import { analyzeGpxRoute } from '../utils/gpxAnalyzer';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { ConfirmDialog } from './ConfirmDialog';
 import type {
   AthleteProfile,
+  CoachGoalMode,
+  GpxRouteProfile,
+  HexagonDimensionKey,
   PlanChatMessage,
   PlanDayItem,
   RacePlanInput,
@@ -35,11 +39,27 @@ const RACE_PRESETS: Array<{
   distanceKm: number;
   elevationM: number;
 }> = [
-  { type: 'climb', label: '爬坡赛 / 刷 PR', name: '经典长爬坡赛', distanceKm: 35, elevationM: 1150 },
-  { type: 'gran_fondo', label: '格兰芬多', name: '格兰芬多大众耐力赛', distanceKm: 120, elevationM: 1650 },
-  { type: 'lake_endurance', label: '环湖耐力赛', name: '环湖长距离耐力挑战', distanceKm: 138, elevationM: 980 },
-  { type: 'criterium', label: '城市绕圈赛', name: '城市绕圈拉扯赛', distanceKm: 48, elevationM: 220 },
+  { type: 'climb', label: '爬坡赛 / 刷 PR', name: '经典长爬坡挑战', distanceKm: 35, elevationM: 1150 },
+  { type: 'gran_fondo', label: '格兰芬多', name: '格兰芬多耐力赛', distanceKm: 120, elevationM: 1650 },
+  { type: 'lake_endurance', label: '环湖耐力', name: '环湖长距离巡航', distanceKm: 138, elevationM: 980 },
+  { type: 'criterium', label: '绕圈 / 起伏拉扯', name: '城市绕圈变速赛', distanceKm: 48, elevationM: 220 },
 ];
+
+const LIMITER_OPTIONS: Array<{
+  key: HexagonDimensionKey;
+  short: string;
+  planTitle: string;
+}> = [
+  { key: 'threshold', short: 'FTP 阈值', planTitle: 'FTP 乳酸阈值突破计划' },
+  { key: 'climbing', short: '爬坡专项', planTitle: '爬坡功重比与扭矩提升计划' },
+  { key: 'vo2max', short: 'VO2max 摄氧', planTitle: '5m 最大摄氧天花板突破计划' },
+  { key: 'durability', short: '长距离耐久', planTitle: '长距离有氧抗衰减提升计划' },
+  { key: 'anaerobic', short: '无氧能力', planTitle: '1m 无氧拉扯与清酸强化计划' },
+  { key: 'sprint', short: '冲刺爆发', planTitle: '神经肌肉高踏频冲刺提升计划' },
+];
+
+const IMPROVEMENT_WEEK_OPTIONS = [4, 6, 8, 12] as const;
+const FREE_VISIBLE_DIM_KEYS = new Set<HexagonDimensionKey>(['threshold', 'durability']);
 
 const WEEKDAY_LABELS = [
   [1, '周一'],
@@ -51,24 +71,98 @@ const WEEKDAY_LABELS = [
   [7, '周日'],
 ] as const;
 
-const CHAT_STARTERS: Array<{ label: string; prompt: string }> = [
-  {
-    label: '复盘近 30 天强弱项',
-    prompt: '先帮我深度分析最近 30 天的训练负荷、强弱项与疲劳状态，再建议下一阶段怎么练',
-  },
-  {
-    label: '120km 格兰芬多备赛',
-    prompt: '2个月后有场 120km 格兰芬多（爬升 1600m），工作日最多 1 小时骑行台，周六固定跟车队团练',
-  },
-  {
-    label: '8 周爬坡阈值提升',
-    prompt: '想用 8 周把爬坡阈值练上去，每周二、四、六、日能骑，最近有点累首周别太猛',
-  },
-];
-
 function defaultFutureDate(daysAhead: number): string {
   const d = new Date(Date.now() + daysAhead * 86400000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatHm(totalMin: number): string {
+  const h = Math.floor(totalMin / 60);
+  const m = Math.round(totalMin % 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function GpxElevationSvg({ gpx }: { gpx: GpxRouteProfile }) {
+  const pts = gpx.profilePoints;
+  if (!pts || pts.length < 2) return null;
+
+  const width = 460;
+  const height = 84;
+  const padX = 4;
+  const padTop = 8;
+  const padBot = 14;
+  const plotW = width - padX * 2;
+  const plotH = height - padTop - padBot;
+
+  const maxKm = Math.max(0.5, pts[pts.length - 1][0]);
+  const minE = gpx.minEleM;
+  const maxE = Math.max(minE + 30, gpx.maxEleM);
+  const eleSpan = maxE - minE;
+
+  const toX = (km: number) => padX + (Math.max(0, Math.min(maxKm, km)) / maxKm) * plotW;
+  const toY = (ele: number) => padTop + plotH - ((ele - minE) / eleSpan) * plotH;
+  const baseY = padTop + plotH;
+
+  const lineCoords = pts.map(([km, ele]) => `${toX(km).toFixed(1)},${toY(ele).toFixed(1)}`);
+  const areaPoints = `${toX(0).toFixed(1)},${baseY.toFixed(1)} ${lineCoords.join(' ')} ${toX(maxKm).toFixed(1)},${baseY.toFixed(1)}`;
+  const polylinePoints = lineCoords.join(' ');
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="w-full h-[78px] block select-none"
+      role="img"
+      aria-label={`${gpx.routeName} 海拔地形剖面图`}
+    >
+      {/* Subtle baseline */}
+      <line x1={padX} y1={baseY} x2={width - padX} y2={baseY} stroke="#E5E5E0" strokeWidth={1} />
+
+      {/* Full terrain silhouette */}
+      <polygon points={areaPoints} fill="rgba(24, 24, 27, 0.06)" />
+
+      {/* Highlighted climb segments in terracotta */}
+      {gpx.climbs.map((c) => {
+        const sub = pts.filter(([km]) => km >= c.startKm - 0.15 && km <= c.endKm + 0.15);
+        if (sub.length < 2) return null;
+        const subLine = sub.map(([km, ele]) => `${toX(km).toFixed(1)},${toY(ele).toFixed(1)}`);
+        const subArea = `${toX(sub[0][0]).toFixed(1)},${baseY.toFixed(1)} ${subLine.join(' ')} ${toX(sub[sub.length - 1][0]).toFixed(1)},${baseY.toFixed(1)}`;
+        return (
+          <g key={c.index}>
+            <polygon points={subArea} fill="rgba(217, 78, 31, 0.18)" />
+            <polyline
+              points={subLine.join(' ')}
+              fill="none"
+              stroke="#D94E1F"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
+        );
+      })}
+
+      {/* Primary elevation ridgeline */}
+      <polyline
+        points={polylinePoints}
+        fill="none"
+        stroke="#3F3F46"
+        strokeWidth={1.35}
+        strokeLinejoin="round"
+        strokeOpacity={0.65}
+      />
+
+      {/* Axis labels */}
+      <text x={padX + 1} y={height - 2} fontSize="9.5" fill="#A1A1AA">
+        0 km
+      </text>
+      <text x={width / 2} y={height - 2} textAnchor="middle" fontSize="9.5" fill="#A1A1AA">
+        {Math.round(maxKm / 2)} km · 最高 {gpx.maxEleM}m
+      </text>
+      <text x={width - padX - 1} y={height - 2} textAnchor="end" fontSize="9.5" fill="#A1A1AA">
+        {gpx.distanceKm} km
+      </text>
+    </svg>
+  );
 }
 
 export function RacePlanView({
@@ -83,35 +177,59 @@ export function RacePlanView({
   onOpenPro,
   onGoConnect,
 }: RacePlanViewProps) {
+  const gpxInputId = useId();
+  const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
+
+  const [goalMode, setGoalMode] = useState<CoachGoalMode>(activePlan?.input.goalMode || 'race');
+  const [targetLimiter, setTargetLimiter] = useState<HexagonDimensionKey>(
+    activePlan?.input.targetLimiter || 'threshold'
+  );
+  const [durationWeeks, setDurationWeeks] = useState<number>(activePlan?.input.durationWeeks || 6);
+
   const [raceType, setRaceType] = useState<RaceType>(activePlan?.input.raceType || 'climb');
-  const [raceName, setRaceName] = useState(activePlan?.input.raceName || '经典长爬坡赛');
+  const [raceName, setRaceName] = useState(activePlan?.input.raceName || '经典长爬坡挑战');
   const [raceDate, setRaceDate] = useState(activePlan?.input.raceDate || defaultFutureDate(56));
   const [distanceKm, setDistanceKm] = useState(activePlan?.input.distanceKm || 35);
   const [elevationM, setElevationM] = useState(activePlan?.input.elevationM || 1150);
-  const [weeklyHours, setWeeklyHours] = useState(activePlan?.input.weeklyHours || 9.5);
-  const [availableDays, setAvailableDays] = useState<number[]>(activePlan?.input.availableDays || [2, 4, 6, 7]);
+  const [weeklyHours, setWeeklyHours] = useState(activePlan?.input.weeklyHours || 8.5);
+  const [availableDays, setAvailableDays] = useState<number[]>(
+    activePlan?.input.availableDays || [2, 4, 6, 7]
+  );
   const [strengthDays, setStrengthDays] = useState<number[]>(activePlan?.input.strengthDays || [3]);
   const [weekendHardRide, setWeekendHardRide] = useState(activePlan?.input.weekendHardRide ?? true);
   const [coachNotes, setCoachNotes] = useState(activePlan?.input.coachNotes || '');
 
-  // Last 30 days physiological training audit (read BEFORE coaching)
+  // Real-time GPX route terrain state
+  const [gpxProfile, setGpxProfile] = useState<GpxRouteProfile | null>(
+    activePlan?.input.gpxProfile || null
+  );
+  const [gpxError, setGpxError] = useState<string | null>(null);
+  const [gpxDragActive, setGpxDragActive] = useState(false);
+  const rawGpxXmlRef = useRef<{ xml: string; fileName: string } | null>(null);
+
+  // 90-day + 30-day physiological ability, volume & limiter assessment
   const [audit30d, setAudit30d] = useState<TrainingAudit30d | null>(null);
   const [auditLoading, setAuditLoading] = useState(true);
 
   const buildWelcomeMsg = (audit?: TrainingAudit30d | null): PlanChatMessage => {
-    if (audit && audit.totalRides > 0) {
-      const cpStr = audit.cpPeaks
+    const w90 = audit?.window90d;
+    const ab = audit?.abilityProfile;
+    if (audit && (w90 ? w90.totalRides : audit.totalRides) > 0) {
+      const cpList = (w90?.cpPeaks90d?.length ? w90.cpPeaks90d : audit.cpPeaks)
         .filter((c) => c.key === '300' || c.key === '1200')
         .map((c) => `${c.label} ${c.watts}W`)
         .join(' / ');
+      const eFtpText = ab?.estimatedFtp ? `，估算 eFTP ${ab.estimatedFtp}W` : '';
       return {
         role: 'assistant',
-        content: `已读取近 30 天训练：${audit.coachOpeningInsight}${cpStr ? `（峰值 ${cpStr}）` : ''}\n直接输入赛事目标与时间安排，我会自动同步生成参数。`,
+        content: `已读取你近 90 天的训练与能力：${audit.coachOpeningInsight}${
+          cpList ? `（90天峰值 ${cpList}${eFtpText}）` : ''
+        }\n你可以上传比赛 .GPX 路书让我实时解析坡段定制备赛，或直接让我针对你的短板定制个人提升计划。`,
       };
     }
     return {
       role: 'assistant',
-      content: `当前基准 FTP ${profile.ftp}W / ${profile.weightKg}kg。告诉我目标赛事、每周可骑天数与身体限制，我自动配置计划参数。`,
+      content: `当前基准 FTP ${profile.ftp}W / ${profile.weightKg}kg。你可以上传比赛 .GPX 路书分析地形备赛，或告诉我你想补强的个人能力短板与每周可骑时间，我为你定制周期计划。`,
     };
   };
 
@@ -133,8 +251,6 @@ export function RacePlanView({
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const planPreviewRef = useRef<HTMLDivElement>(null);
 
-  const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
-
   useEffect(() => {
     let active = true;
     setAuditLoading(true);
@@ -146,9 +262,13 @@ export function RacePlanView({
         setChatMessages((prev) =>
           prev.length === 1 && prev[0].role === 'assistant' ? [buildWelcomeMsg(res.audit)] : prev
         );
-        if (!activePlan && res.audit.avgWeeklyHours >= 3) {
-          const suggested = Math.min(20, Math.max(4, Math.round(res.audit.avgWeeklyHours * 2) / 2));
+        const baseHours = res.audit.window90d?.avgWeeklyHours ?? res.audit.avgWeeklyHours;
+        if (!activePlan && baseHours >= 3) {
+          const suggested = Math.min(20, Math.max(4, Math.round(baseHours * 2) / 2));
           setWeeklyHours(suggested);
+        }
+        if (!activePlan && res.audit.abilityProfile?.limiter.key) {
+          setTargetLimiter(res.audit.abilityProfile.limiter.key);
         }
       })
       .catch(() => {})
@@ -160,21 +280,132 @@ export function RacePlanView({
     };
   }, [profile.ftp, profile.weightKg]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Re-evaluate uploaded GPX climb durations whenever rider FTP or body weight changes
+  useEffect(() => {
+    if (!rawGpxXmlRef.current) return;
+    try {
+      const updated = analyzeGpxRoute(rawGpxXmlRef.current.xml, {
+        ftp: profile.ftp,
+        weightKg: profile.weightKg,
+        fileName: rawGpxXmlRef.current.fileName,
+      });
+      setGpxProfile(updated);
+    } catch {
+      // keep previous profile
+    }
+  }, [profile.ftp, profile.weightKg]);
+
   useEffect(() => {
     const el = chatScrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [chatMessages, chatBusy]);
 
   const applyPreset = (p: (typeof RACE_PRESETS)[number]) => {
+    setGoalMode('race');
     setRaceType(p.type);
-    setRaceName(p.name);
-    setDistanceKm(p.distanceKm);
-    setElevationM(p.elevationM);
+    if (!gpxProfile) {
+      setRaceName(p.name);
+      setDistanceKm(p.distanceKm);
+      setElevationM(p.elevationM);
+    }
+  };
+
+  const selectImprovementLimiter = (limKey: HexagonDimensionKey, weeks = durationWeeks) => {
+    setGoalMode('improvement');
+    setTargetLimiter(limKey);
+    setDurationWeeks(weeks);
+    const meta = LIMITER_OPTIONS.find((o) => o.key === limKey);
+    if (meta) {
+      setRaceName(`${meta.short} ${weeks} 周定向突破`);
+    }
+  };
+
+  const handleQuickTailorLimiter = () => {
+    const limKey = audit30d?.abilityProfile?.limiter.key || 'threshold';
+    const base90h = audit30d?.window90d?.avgWeeklyHours || 0;
+    if (base90h >= 3) {
+      setWeeklyHours(Math.min(20, Math.max(4.5, Math.round(base90h * 1.08 * 2) / 2)));
+    }
+    selectImprovementLimiter(limKey, 6);
+    setMobileStudioTab('params');
+    analytics.track('coach_quick_limiter_select', { limiter: limKey });
+    setToast({
+      type: 'ok',
+      text: `已按你近 90 天第一短板预填 6 周提升方案参数，可直接点击生成或微调可骑日`,
+    });
+  };
+
+  const handleGpxFile = async (file: File | undefined | null) => {
+    if (!file) return;
+    setGpxError(null);
+    if (file.size > 18 * 1024 * 1024) {
+      setGpxError('GPX 文件过大（超过 18MB），请上传单场赛事或路线 GPX');
+      return;
+    }
+    try {
+      const xmlText = await file.text();
+      const parsed = analyzeGpxRoute(xmlText, {
+        ftp: profile.ftp,
+        weightKg: profile.weightKg,
+        fileName: file.name,
+      });
+      rawGpxXmlRef.current = { xml: xmlText, fileName: file.name };
+      setGoalMode('race');
+      setGpxProfile(parsed);
+      setRaceName(parsed.routeName);
+      setDistanceKm(Math.max(5, Math.round(parsed.distanceKm)));
+      setElevationM(parsed.elevationGainM);
+      setRaceType(parsed.recommendedRaceType);
+      analytics.track('coach_gpx_analyzed', {
+        distanceKm: parsed.distanceKm,
+        elevationGainM: parsed.elevationGainM,
+        climbCount: parsed.climbs.length,
+        recommendedRaceType: parsed.recommendedRaceType,
+      });
+      setToast({
+        type: 'ok',
+        text: `已解析路书「${parsed.routeName}」：${parsed.distanceKm} km / ↗${parsed.elevationGainM} m，识别 ${parsed.climbs.length} 段爬坡，预计完赛 ${formatHm(parsed.estimatedFinishMin)}`,
+      });
+    } catch (err: any) {
+      setGpxError(err?.message || 'GPX 解析失败，请检查文件格式');
+    }
+  };
+
+  const clearGpxProfile = () => {
+    rawGpxXmlRef.current = null;
+    setGpxProfile(null);
+    setGpxError(null);
   };
 
   const toggleDay = (list: number[], setter: (v: number[]) => void, day: number) => {
     setter(list.includes(day) ? list.filter((d) => d !== day) : [...list, day].sort((a, b) => a - b));
   };
+
+  const chatStarters = useMemo(() => {
+    const limShort = audit30d?.abilityProfile?.limiter.shortLabel || 'FTP 阈值';
+    const items: Array<{ label: string; prompt: string }> = [
+      {
+        label: `补强 90 天短板（${limShort}）`,
+        prompt: `结合我近 90 天的训练量与六维能力短板（${limShort}），帮我评估当前体能并排一份 6 周个人短板提升计划`,
+      },
+    ];
+    if (gpxProfile) {
+      items.unshift({
+        label: '深度解读已上传 GPX 路书',
+        prompt: `结合我刚上传的「${gpxProfile.routeName}」GPX 地形坡段与我近 90 天的能力短板，分析完赛配速风险并给出训练安排建议`,
+      });
+    } else {
+      items.push({
+        label: '120km 格兰芬多备赛',
+        prompt: '2个月后有场 120km 格兰芬多（爬升 1600m），工作日最多 1 小时骑行台，周六固定跟车队团练',
+      });
+    }
+    items.push({
+      label: '评估近 90 天能力与恢复',
+      prompt: '先深度复盘我近 90 天的训练量趋势、功率峰值、强弱项与近期疲劳度，建议我下一阶段周训练量定多少合适',
+    });
+    return items;
+  }, [audit30d, gpxProfile]);
 
   const handleSendChat = async (presetText?: string) => {
     const text = (presetText ?? chatInput).trim();
@@ -184,6 +415,8 @@ export function RacePlanView({
       isStarter: Boolean(presetText),
       msgCount: nextHistory.length,
       charLen: text.length,
+      goalMode,
+      hasGpx: Boolean(gpxProfile),
     });
     setChatMessages(nextHistory);
     if (!presetText) setChatInput('');
@@ -193,6 +426,9 @@ export function RacePlanView({
       const res = await apiClient.chatForPlan({
         messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
         currentInput: {
+          goalMode,
+          targetLimiter,
+          durationWeeks,
           raceName,
           raceDate,
           raceType,
@@ -203,12 +439,16 @@ export function RacePlanView({
           strengthDays,
           weekendHardRide,
           coachNotes,
+          gpxProfile,
         },
       });
 
       if (res.audit) setAudit30d(res.audit);
       const p = res.extractedPatch || {};
       let patched = false;
+      if (p.goalMode) { setGoalMode(p.goalMode); patched = true; }
+      if (p.targetLimiter) { setTargetLimiter(p.targetLimiter); patched = true; }
+      if (typeof p.durationWeeks === 'number') { setDurationWeeks(p.durationWeeks); patched = true; }
       if (p.raceName) { setRaceName(p.raceName); patched = true; }
       if (p.raceDate) { setRaceDate(p.raceDate); patched = true; }
       if (p.raceType) { setRaceType(p.raceType); patched = true; }
@@ -244,9 +484,18 @@ export function RacePlanView({
     setGenerating(true);
     setToast(null);
     try {
+      const effectiveRaceDate =
+        goalMode === 'improvement' ? defaultFutureDate(durationWeeks * 7 - 1) : raceDate;
       const input: RacePlanInput = {
-        raceName,
-        raceDate,
+        goalMode,
+        targetLimiter: goalMode === 'improvement' ? targetLimiter : audit30d?.abilityProfile?.limiter.key,
+        durationWeeks: goalMode === 'improvement' ? durationWeeks : undefined,
+        raceName:
+          raceName.trim() ||
+          (goalMode === 'improvement'
+            ? `${LIMITER_OPTIONS.find((l) => l.key === targetLimiter)?.short || '能力'} ${durationWeeks} 周提升`
+            : '个性化骑行目标'),
+        raceDate: effectiveRaceDate,
         raceType,
         distanceKm: Number(distanceKm) || 50,
         elevationM: Number(elevationM) || 500,
@@ -257,9 +506,13 @@ export function RacePlanView({
         weightKg: profile.weightKg,
         ftp: profile.ftp,
         coachNotes: coachNotes.trim() || undefined,
+        gpxProfile: goalMode === 'race' ? gpxProfile : null,
       };
       const res = await apiClient.generatePlan(input, true);
       analytics.track('plan_generate', {
+        goalMode: input.goalMode,
+        targetLimiter: input.targetLimiter,
+        hasGpx: Boolean(input.gpxProfile),
         raceType: input.raceType,
         distanceKm: input.distanceKm,
         elevationM: input.elevationM,
@@ -273,13 +526,14 @@ export function RacePlanView({
       setSelectedWeek(1);
       setToast({
         type: 'ok',
-        text: `已生成 ${res.plan.totalWeeks} 周备赛方案预览 · 请在下方审阅课表后点击「应用到训练日历」`,
+        text: `已生成 ${res.plan.totalWeeks} 周个性化方案预览 · 请在下方审阅后点击「应用到训练日历」`,
       });
       window.setTimeout(() => {
         planPreviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 90);
     } catch (e: any) {
       analytics.track('plan_generate', {
+        goalMode,
         raceType,
         ok: false,
       });
@@ -342,7 +596,7 @@ export function RacePlanView({
       onPlanUpdated(res.plan);
       setToast({
         type: 'ok',
-        text: '已从训练日历撤回该备赛方案，你可继续在此调整参数或重新应用',
+        text: '已从训练日历撤回该方案，你可继续在此调整参数或重新应用',
       });
     } catch (e: any) {
       setToast({ type: 'err', text: e?.message || '撤回失败' });
@@ -412,12 +666,17 @@ export function RacePlanView({
   const planFirstDate = activePlan?.days[0]?.date || '';
   const isPlanApplied = Boolean(activePlan?.appliedToCalendar);
 
+  const w90 = audit30d?.window90d;
+  const ab = audit30d?.abilityProfile;
+  const has90dRides = Boolean(w90 ? w90.totalRides > 0 : audit30d && audit30d.totalRides > 0);
+  const trendBuckets = w90?.monthlyBuckets || audit30d?.weeklyBuckets || [];
+
   return (
     <div className="space-y-4 sm:space-y-5">
       {/* Standalone Header (omitted when embedded inside CalendarHubView to avoid duplicate <h1>) */}
       {!embedded && (
         <section className="flex items-center justify-between gap-3 flex-wrap">
-          <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">AI 周期化备赛</h1>
+          <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">AI 教练</h1>
           {!isPro && (
             <button
               type="button"
@@ -430,57 +689,102 @@ export function RacePlanView({
         </section>
       )}
 
-      {/* Shared 30-Day Baseline Telemetry Bar */}
-      <section className="p-4 sm:px-5 rounded-[20px] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+      {/* 90-Day Comprehensive Ability, Volume & 6D Limiter Assessment Sheet */}
+      <section className="p-4 sm:px-5 sm:py-4 rounded-[20px] bg-white space-y-3 text-xs">
         {auditLoading && !audit30d ? (
-          <span className="text-[11px] text-[#8C9099]">正在读取近 30 天骑行负荷…</span>
-        ) : audit30d && audit30d.totalRides > 0 ? (
+          <span className="text-[11px] text-[#8C9099]">正在综合评估近 90 天训练量、功率曲线与六维短板…</span>
+        ) : has90dRides && audit30d ? (
           <>
-            <div className="flex items-center gap-2.5 flex-wrap text-[11px] text-[#5E626B] num-tabular">
-              <span className="text-xs font-medium text-[#D94E1F]">
-                {audit30d.statusTag}
-              </span>
-              <span>
-                近30天 <strong className="text-[#18181B]">{audit30d.totalRides}</strong> 场
-              </span>
-              <span>
-                周均 <strong className="text-[#18181B]">{audit30d.avgWeeklyHours}h</strong>
-              </span>
-              <span>
-                <strong className="text-[#18181B]">{audit30d.totalTss}</strong> TSS
-              </span>
-              <span>
-                质量 <strong className="text-[#18181B]">{audit30d.qualityCount}</strong> 次
-              </span>
-              <span>
-                最长 <strong className="text-[#18181B]">{Math.round(audit30d.longestRideMin)}m</strong>
-              </span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 flex-wrap text-[11.5px] text-[#5E626B] num-tabular">
+                <span className="px-2 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] font-semibold">
+                  {audit30d.statusTag}
+                </span>
+                <span>
+                  近 90 天 <strong className="text-[#18181B]">{w90 ? w90.totalRides : audit30d.totalRides}</strong> 场
+                </span>
+                <span>
+                  周均 <strong className="text-[#18181B]">{w90 ? w90.avgWeeklyHours : audit30d.avgWeeklyHours}h</strong>
+                </span>
+                <span>
+                  周均 <strong className="text-[#18181B]">{w90 ? w90.avgWeeklyTss : audit30d.avgWeeklyTss}</strong> TSS
+                </span>
+                <span>
+                  最长 <strong className="text-[#18181B]">{w90 ? w90.longestRideMin : audit30d.longestRideMin}m</strong>
+                </span>
+                {ab?.estimatedFtp && (
+                  <span>
+                    估算 eFTP <strong className="text-[#18181B]">{ab.estimatedFtp}W</strong>
+                  </span>
+                )}
+              </div>
+
+              <div
+                className={`grid ${
+                  trendBuckets.length === 3 ? 'grid-cols-3 sm:w-52' : 'grid-cols-4 sm:w-56'
+                } gap-2.5 shrink-0`}
+              >
+                {trendBuckets.map((bk, bi) => {
+                  const maxH = Math.max(1, ...trendBuckets.map((b) => b.hours));
+                  const pct = Math.round((bk.hours / maxH) * 100);
+                  const isLatest = bi === trendBuckets.length - 1;
+                  return (
+                    <div key={bk.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] num-tabular">
+                        <span>{bk.label}</span>
+                        <span className="text-[#18181B] font-medium">{bk.hours}h</span>
+                      </div>
+                      <div className="h-1 rounded-full bg-[#EFEFED] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${isLatest ? 'bg-[#D94E1F]' : 'bg-[#646B78]'}`}
+                          style={{ width: `${Math.max(bk.hours > 0 ? 10 : 0, pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="grid grid-cols-4 gap-2.5 sm:w-56 shrink-0">
-              {audit30d.weeklyBuckets.map((wk, wi) => {
-                const maxH = Math.max(1, ...audit30d.weeklyBuckets.map((b) => b.hours));
-                const pct = Math.round((wk.hours / maxH) * 100);
-                return (
-                  <div key={wk.label} className="space-y-1">
-                    <div className="flex items-center justify-between text-[10px] text-[#A1A1AA] num-tabular">
-                      <span>{wk.label}</span>
-                      <span className="text-[#18181B] font-medium">{wk.hours}h</span>
-                    </div>
-                    <div className="h-1 rounded-full bg-[#EFEFED] overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${wi === 3 ? 'bg-[#D94E1F]' : 'bg-[#646B78]'}`}
-                        style={{ width: `${Math.max(wk.hours > 0 ? 10 : 0, pct)}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            {ab && (
+              <div className="pt-2.5 border-t border-[#F2F2EE] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11.5px]">
+                <div className="flex items-center gap-2 flex-wrap text-[#52525B]">
+                  <span>
+                    画像 <strong className="text-[#18181B] font-semibold">{ab.riderType}</strong>
+                  </span>
+                  <span className="text-[#D4D4D8]">·</span>
+                  <span>
+                    优势{' '}
+                    <strong className="text-[#18181B] font-medium">
+                      {ab.strength.shortLabel}
+                      {isPro || FREE_VISIBLE_DIM_KEYS.has(ab.strength.key)
+                        ? ` (Top ${Math.max(1, Math.round(100 - ab.strength.percentile))}%)`
+                        : ''}
+                    </strong>
+                  </span>
+                  <span className="text-[#D4D4D8]">·</span>
+                  <span>
+                    第一短板{' '}
+                    <strong className="text-[#D94E1F] font-semibold">{ab.limiter.label}</strong>
+                  </span>
+                  <span className="text-[#A1A1AA]">
+                    （次短板：{ab.secondaryLimiter.shortLabel}）
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleQuickTailorLimiter}
+                  className="text-left sm:text-right font-semibold text-[#D94E1F] hover:underline shrink-0"
+                >
+                  按短板定制提升计划 →
+                </button>
+              </div>
+            )}
           </>
         ) : (
           <div className="flex items-center justify-between gap-2 w-full text-[11px] text-[#8C9099]">
-            <span>近 30 天暂无同步骑行，按 FTP {profile.ftp}W 基准编排</span>
+            <span>近 90 天暂无同步骑行，当前按 FTP {profile.ftp}W 基准编排（连接平台后可自动诊断六维短板）</span>
             <button type="button" onClick={onGoConnect} className="text-[#D94E1F] font-medium shrink-0">
               去同步骑行 →
             </button>
@@ -499,10 +803,8 @@ export function RacePlanView({
               : 'text-[#5E626B] hover:text-[#111214]'
           }`}
         >
-          <span>参数生成</span>
-          {syncedFromChat && (
-            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
-          )}
+          <span>目标与路书参数</span>
+          {syncedFromChat && <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />}
         </button>
         <button
           type="button"
@@ -513,20 +815,23 @@ export function RacePlanView({
               : 'text-[#5E626B] hover:text-[#111214]'
           }`}
         >
-          AI 对话定制
+          AI 教练对话
         </button>
       </div>
 
-      {/* 2-Column Conversational Planning Studio — borderless gallery sheets */}
+      {/* 2-Column Conversational AI Coach Studio — borderless gallery sheets */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left: AI Coach Intake Chat Window */}
+        {/* Left: AI Coach Conversational Window */}
         <div
           className={`lg:col-span-7 bg-white rounded-[20px] p-6 sm:p-7 flex-col justify-between gap-4 ${
             mobileStudioTab === 'chat' ? 'flex' : 'hidden lg:flex'
           }`}
         >
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F2F2EE]">
-            <h2 className="text-sm font-semibold text-[#18181B]">AI 备赛顾问</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-[#18181B]">AI 教练一对一评估</h2>
+              <span className="text-[11px] text-[#A1A1AA]">基于近 90 天负荷与短板</span>
+            </div>
             {chatMessages.length > 1 && (
               <button
                 type="button"
@@ -544,7 +849,7 @@ export function RacePlanView({
           {/* Scrollable Messages */}
           <div
             ref={chatScrollRef}
-            className="flex-1 min-h-[200px] max-h-[360px] overflow-y-auto space-y-3 pr-1"
+            className="flex-1 min-h-[210px] max-h-[380px] overflow-y-auto space-y-3 pr-1"
           >
             {chatMessages.map((m, idx) => {
               const isUser = m.role === 'user';
@@ -563,7 +868,7 @@ export function RacePlanView({
 
                   {!isUser && m.patchSummary && m.patchSummary.length > 0 && (
                     <div className="flex items-center gap-2 flex-wrap pl-1 text-[11px] text-[#71717A]">
-                      <span>已同步：{m.patchSummary.join(' · ')}</span>
+                      <span>已同步参数：{m.patchSummary.join(' · ')}</span>
                     </div>
                   )}
 
@@ -575,7 +880,7 @@ export function RacePlanView({
                         onClick={handleGenerate}
                         className="btn-primary px-4 py-1.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
                       >
-                        {generating ? '正在编排周期计划…' : '按以上参数生成计划 →'}
+                        {generating ? '正在编排个性化计划…' : '按以上评估生成计划 →'}
                       </button>
                     </div>
                   )}
@@ -587,7 +892,7 @@ export function RacePlanView({
               <div className="flex items-start">
                 <div className="px-4 py-2.5 rounded-2xl rounded-bl-sm bg-[#F7F7F5] text-xs text-[#A1A1AA] flex items-center gap-2">
                   <span className="inline-block w-3.5 h-3.5 border-2 border-[#E5E5E0] border-t-[#18181B] rounded-full animate-spin" />
-                  <span>正在整理备赛方案…</span>
+                  <span>正在综合 90 天数据与地形评估…</span>
                 </div>
               </div>
             )}
@@ -596,7 +901,7 @@ export function RacePlanView({
           {/* Concise Topic Chips */}
           {chatMessages.length === 1 && (
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-              {CHAT_STARTERS.map((s) => (
+              {chatStarters.map((s) => (
                 <button
                   key={s.label}
                   type="button"
@@ -622,7 +927,7 @@ export function RacePlanView({
               type="text"
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
-              placeholder="输入赛事、每周可用时间、团练或出差安排…"
+              placeholder="告诉教练想补强的短板、赛事目标、每周可练时间或身体限制…"
               className="field flex-1 min-w-0 h-9 px-3.5 rounded-[10px] text-xs"
             />
             <button
@@ -635,7 +940,7 @@ export function RacePlanView({
           </form>
         </div>
 
-        {/* Right: Live Synced Plan Parameter Sheet */}
+        {/* Right: Dual-Mode Plan Parameter & Real-Time GPX Terrain Analyzer Sheet */}
         <div
           className={`lg:col-span-5 bg-white rounded-[20px] p-6 sm:p-7 flex-col justify-between gap-5 ${
             mobileStudioTab === 'params' ? 'flex' : 'hidden lg:flex'
@@ -643,77 +948,320 @@ export function RacePlanView({
         >
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F2F2EE]">
-              <h2 className="text-sm font-semibold text-[#18181B]">计划参数确认</h2>
+              <h2 className="text-sm font-semibold text-[#18181B]">个性化训练目标</h2>
               {syncedFromChat && (
                 <span className="text-[11px] text-[#D94E1F] font-medium">已随对话更新</span>
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {RACE_PRESETS.map((p) => (
-                <button
-                  key={p.type}
-                  type="button"
-                  onClick={() => applyPreset(p)}
-                  className={`px-3 py-1 rounded-lg text-xs ${
-                    raceType === p.type ? 'chip-selected' : 'chip-selectable'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
+            {/* Dual Mode Switcher: Race / GPX Prep vs Personal Limiter Improvement */}
+            <div className="segmented-track grid grid-cols-2 p-[3px] rounded-[10px] gap-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setGoalMode('race')}
+                className={`py-1.5 rounded-[8px] transition-all ${
+                  goalMode === 'race' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+                }`}
+              >
+                赛事 / GPX 备赛
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const lim = audit30d?.abilityProfile?.limiter.key || targetLimiter;
+                  selectImprovementLimiter(lim, durationWeeks);
+                }}
+                className={`py-1.5 rounded-[8px] transition-all ${
+                  goalMode === 'improvement' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+                }`}
+              >
+                个人短板提升
+              </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="col-span-2">
-                <label className="block text-[11px] text-[#A1A1AA] mb-1">目标赛事 / 路线</label>
-                <input
-                  type="text"
-                  value={raceName}
-                  onChange={(e) => setRaceName(e.target.value)}
-                  className="field w-full h-9 px-3 rounded-[10px]"
-                />
+            {goalMode === 'race' ? (
+              <div className="space-y-3.5">
+                {/* Real-Time GPX Upload & Terrain Analysis Card */}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setGpxDragActive(true);
+                  }}
+                  onDragLeave={() => setGpxDragActive(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setGpxDragActive(false);
+                    const file = e.dataTransfer.files?.[0];
+                    void handleGpxFile(file);
+                  }}
+                  className={`rounded-2xl p-3.5 transition-colors ${
+                    gpxDragActive ? 'bg-[#FFF4F0]' : 'bg-[#F7F7F5]'
+                  }`}
+                >
+                  <input
+                    id={gpxInputId}
+                    type="file"
+                    accept=".gpx,application/gpx+xml,text/xml,.xml"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      void handleGpxFile(f);
+                      e.target.value = '';
+                    }}
+                    className="sr-only-live"
+                  />
+
+                  {!gpxProfile ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-semibold text-[#18181B]">
+                          上传比赛 / 路线 .GPX 路书
+                        </div>
+                        <p className="text-[11px] text-[#71717A] leading-snug">
+                          实时识别海拔剖面、关键爬坡坡度与你的预计完赛耗时，精准匹配专项课表
+                        </p>
+                      </div>
+                      <label
+                        htmlFor={gpxInputId}
+                        className="btn-surface h-8.5 px-3 rounded-[9px] text-xs font-medium inline-flex items-center shrink-0 cursor-pointer bg-white hover:bg-[#EFEFED]"
+                      >
+                        选择 GPX
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="px-1.5 py-0.5 rounded bg-[#D94E1F] text-white text-[10px] font-semibold">
+                              GPX 地形已解析
+                            </span>
+                            <strong className="text-[#18181B] font-semibold truncate">
+                              {gpxProfile.routeName}
+                            </strong>
+                          </div>
+                          <div className="text-[11px] text-[#52525B] num-tabular mt-1">
+                            {gpxProfile.distanceKm} km · ↗{gpxProfile.elevationGainM} m · 预计完赛{' '}
+                            <strong className="text-[#18181B]">{formatHm(gpxProfile.estimatedFinishMin)}</strong> · ~{gpxProfile.estimatedWorkKj} kJ
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                          <label
+                            htmlFor={gpxInputId}
+                            className="text-[#71717A] hover:text-[#18181B] cursor-pointer"
+                          >
+                            更换
+                          </label>
+                          <button
+                            type="button"
+                            onClick={clearGpxProfile}
+                            className="text-[#A1A1AA] hover:text-[#B42318]"
+                          >
+                            移除
+                          </button>
+                        </div>
+                      </div>
+
+                      {gpxProfile.hasElevation && (
+                        <div className="rounded-xl bg-white px-2.5 pt-2 pb-1">
+                          <GpxElevationSvg gpx={gpxProfile} />
+                        </div>
+                      )}
+
+                      {gpxProfile.climbs.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10.5px] text-[#71717A] flex items-center justify-between">
+                            <span>识别 {gpxProfile.climbs.length} 段核心爬坡（按当前 {profile.ftp}W/{profile.weightKg}kg 测算）</span>
+                            {gpxProfile.lowCadenceTorqueNeeded && (
+                              <span className="text-[#D94E1F] font-medium">最大 {gpxProfile.maxGradePct}% 需低踏频扭矩</span>
+                            )}
+                          </div>
+                          <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                            {gpxProfile.climbs.slice(0, 4).map((c) => (
+                              <div
+                                key={c.index}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white text-[11px] num-tabular"
+                              >
+                                <span className="truncate text-[#18181B]">
+                                  <strong className="text-[#D94E1F] font-semibold mr-1">{c.category}</strong>
+                                  km {c.startKm}–{c.endKm} · {c.lengthKm}km @ {c.avgGradePct}%
+                                </span>
+                                <span className="text-[#52525B] shrink-0">
+                                  约 {c.estMinutes}m · {Math.round(c.targetPctFtp * 100)}%FTP
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+                        <span className="text-[#71717A] truncate">{gpxProfile.terrainArchetype}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileStudioTab('chat');
+                            void handleSendChat(
+                              `结合我上传的「${gpxProfile.routeName}」GPX 地形坡段与我近 90 天的能力短板，帮我评估完赛配速策略并建议训练重点`
+                            );
+                          }}
+                          className="text-[#D94E1F] font-semibold hover:underline shrink-0"
+                        >
+                          让 AI 教练解读路书 →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {gpxError && (
+                    <p className="mt-2 text-[11px] text-[#B42318]">{gpxError}</p>
+                  )}
+                </div>
+
+                {/* Preset Race Archetypes */}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {RACE_PRESETS.map((p) => (
+                    <button
+                      key={p.type}
+                      type="button"
+                      onClick={() => applyPreset(p)}
+                      className={`px-2.5 py-1 rounded-lg text-xs ${
+                        raceType === p.type ? 'chip-selected' : 'chip-selectable'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="col-span-2">
+                    <label className="block text-[11px] text-[#A1A1AA] mb-1">目标赛事 / 路线名称</label>
+                    <input
+                      type="text"
+                      value={raceName}
+                      onChange={(e) => setRaceName(e.target.value)}
+                      className="field w-full h-9 px-3 rounded-[10px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#A1A1AA] mb-1">目标日期</label>
+                    <input
+                      type="date"
+                      value={raceDate}
+                      onChange={(e) => setRaceDate(e.target.value)}
+                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#A1A1AA] mb-1">每周训练时长 (h)</label>
+                    <input
+                      type="number"
+                      min={3}
+                      max={25}
+                      step={0.5}
+                      value={weeklyHours}
+                      onChange={(e) => setWeeklyHours(Number(e.target.value))}
+                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#A1A1AA] mb-1">距离 (km)</label>
+                    <input
+                      type="number"
+                      value={distanceKm}
+                      onChange={(e) => setDistanceKm(Number(e.target.value))}
+                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#A1A1AA] mb-1">累计爬升 (m)</label>
+                    <input
+                      type="number"
+                      value={elevationM}
+                      onChange={(e) => setElevationM(Number(e.target.value))}
+                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                    />
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-[#A1A1AA] mb-1">目标日期</label>
-                <input
-                  type="date"
-                  value={raceDate}
-                  onChange={(e) => setRaceDate(e.target.value)}
-                  className="field w-full h-9 px-3 rounded-[10px] num-tabular"
-                />
+            ) : (
+              <div className="space-y-3.5 text-xs">
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] text-[#A1A1AA]">选择重点突破的能力维度</span>
+                    {ab?.limiter && (
+                      <span className="text-[10.5px] text-[#D94E1F]">
+                        90天诊断短板：{ab.limiter.shortLabel}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {LIMITER_OPTIONS.map((opt) => {
+                      const isPrimaryLim = ab?.limiter.key === opt.key;
+                      const selected = targetLimiter === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => selectImprovementLimiter(opt.key, durationWeeks)}
+                          className={`px-3 py-2 rounded-[10px] text-xs flex items-center justify-between gap-1 ${
+                            selected ? 'chip-selected' : 'chip-selectable'
+                          }`}
+                        >
+                          <span className="truncate">{opt.short}</span>
+                          {isPrimaryLim && (
+                            <span className="text-[10px] font-semibold text-[#D94E1F] shrink-0">
+                              短板
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <span className="block text-[11px] text-[#A1A1AA] mb-1">训练周期</span>
+                    <div className="grid grid-cols-4 gap-1">
+                      {IMPROVEMENT_WEEK_OPTIONS.map((wk) => (
+                        <button
+                          key={wk}
+                          type="button"
+                          onClick={() => selectImprovementLimiter(targetLimiter, wk)}
+                          className={`h-9 rounded-[9px] text-xs num-tabular ${
+                            durationWeeks === wk ? 'chip-selected' : 'chip-selectable'
+                          }`}
+                        >
+                          {wk}周
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#A1A1AA] mb-1">每周训练时长 (h)</label>
+                    <input
+                      type="number"
+                      min={3}
+                      max={25}
+                      step={0.5}
+                      value={weeklyHours}
+                      onChange={(e) => setWeeklyHours(Number(e.target.value))}
+                      className="field w-full h-9 px-3 rounded-[10px] num-tabular"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-[11px] text-[#A1A1AA] mb-1">训练计划名称</label>
+                    <input
+                      type="text"
+                      value={raceName}
+                      onChange={(e) => setRaceName(e.target.value)}
+                      className="field w-full h-9 px-3 rounded-[10px]"
+                    />
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-[#A1A1AA] mb-1">每周训练时长 (h)</label>
-                <input
-                  type="number"
-                  min={3}
-                  max={25}
-                  step={0.5}
-                  value={weeklyHours}
-                  onChange={(e) => setWeeklyHours(Number(e.target.value))}
-                  className="field w-full h-9 px-3 rounded-[10px] num-tabular"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#A1A1AA] mb-1">距离 (km)</label>
-                <input
-                  type="number"
-                  value={distanceKm}
-                  onChange={(e) => setDistanceKm(Number(e.target.value))}
-                  className="field w-full h-9 px-3 rounded-[10px] num-tabular"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#A1A1AA] mb-1">爬升 (m)</label>
-                <input
-                  type="number"
-                  value={elevationM}
-                  onChange={(e) => setElevationM(Number(e.target.value))}
-                  className="field w-full h-9 px-3 rounded-[10px] num-tabular"
-                />
-              </div>
-            </div>
+            )}
 
             <div className="space-y-3 text-xs pt-3 border-t border-[#F2F2EE]">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -764,7 +1312,7 @@ export function RacePlanView({
                   rows={2}
                   value={coachNotes}
                   onChange={(e) => setCoachNotes(e.target.value)}
-                  placeholder="左侧聊天后会自动整理到这里，也可手动补充…"
+                  placeholder="左侧与 AI 教练沟通后会自动整理到这里，也可手动补充…"
                   className="field w-full px-3 py-2 rounded-[10px] text-xs resize-none"
                 />
               </div>
@@ -778,7 +1326,13 @@ export function RacePlanView({
               onClick={handleGenerate}
               className="btn-primary w-full h-10 rounded-[10px] font-medium text-xs disabled:opacity-50"
             >
-              {generating ? '正在编排周期计划…' : '生成 AI 备赛计划'}
+              {generating
+                ? 'AI 教练正在编排周期计划…'
+                : goalMode === 'improvement'
+                  ? `生成 ${durationWeeks} 周短板提升计划`
+                  : gpxProfile
+                    ? '基于 GPX 地形与 90 天能力生成计划'
+                    : '生成个性化备赛计划'}
             </button>
 
             {toast && (
@@ -796,7 +1350,7 @@ export function RacePlanView({
         </div>
       </section>
 
-      {/* Active Plan Display */}
+      {/* Active / Preview Plan Display */}
       {activePlan && (
         <div ref={planPreviewRef} className="space-y-6 scroll-mt-16">
           {activePlan.dynamicAdjustmentAlert && (
@@ -824,7 +1378,9 @@ export function RacePlanView({
               <div className="space-y-1 min-w-0">
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <h2 className="font-editorial text-xl font-bold text-[#18181B]">
-                    {activePlan.input.raceName} · {activePlan.input.distanceKm} km / ↗{activePlan.input.elevationM} m
+                    {activePlan.input.goalMode === 'improvement'
+                      ? activePlan.input.raceName
+                      : `${activePlan.input.raceName} · ${activePlan.input.distanceKm} km / ↗${activePlan.input.elevationM} m`}
                   </h2>
                   {isPlanApplied ? (
                     <span className="px-2 py-0.5 rounded-md bg-[#ECFDF3] text-[#15803D] text-[11px] font-medium">
@@ -837,7 +1393,12 @@ export function RacePlanView({
                   )}
                 </div>
                 <div className="text-xs text-[#A1A1AA] num-tabular">
-                  共 {activePlan.totalWeeks} 周（{planWorkoutDaysCount} 节结构化骑行课）· 比赛日 {activePlan.input.raceDate}
+                  共 {activePlan.totalWeeks} 周（{planWorkoutDaysCount} 节结构化骑行课）·{' '}
+                  {activePlan.input.goalMode === 'improvement' ? '复测验收日' : '目标日'}{' '}
+                  {activePlan.input.raceDate}
+                  {activePlan.input.gpxProfile
+                    ? ` · 已结合 GPX 路书 ${activePlan.input.gpxProfile.climbs.length} 段爬坡地形`
+                    : ''}
                 </div>
               </div>
 
@@ -886,7 +1447,8 @@ export function RacePlanView({
                     <div className="h-[1px] flex-1 bg-[#EFEFED]" />
                   </div>
                   <div className="text-xs font-semibold text-[#18181B]">
-                    0{idx + 1} {p.label} <span className="text-[#A1A1AA] font-normal num-tabular">({p.weeks}周)</span>
+                    0{idx + 1} {p.label}{' '}
+                    <span className="text-[#A1A1AA] font-normal num-tabular">({p.weeks}周)</span>
                   </div>
                   <p className="text-[11px] text-[#71717A] leading-snug">{p.focus}</p>
                 </div>
@@ -895,7 +1457,7 @@ export function RacePlanView({
 
             {activePlan.aiCoachBrief && (
               <div className="pt-4 border-t border-[#F2F2EE] space-y-1.5">
-                <h3 className="text-xs font-semibold text-[#18181B]">教练备赛策略</h3>
+                <h3 className="text-xs font-semibold text-[#18181B]">AI 教练综合策略</h3>
                 <p className="text-[13px] text-[#71717A] leading-relaxed whitespace-pre-line">
                   {activePlan.aiCoachBrief}
                 </p>
@@ -930,14 +1492,14 @@ export function RacePlanView({
                 升级 Pro 解锁第 {selectedWeek}–{activePlan.totalWeeks} 周完整计划
               </h3>
               <p className="text-xs text-[#71717A] max-w-md mx-auto leading-relaxed">
-                免费开放第 1 周完整结构化课表与营养计算；升级 Pro 解锁全周期、动态调课与一键同步。
+                免费开放第 1 周完整结构化课表与营养计算；升级 Pro 解锁全周期短板/备赛排课、动态调课与一键同步。
               </p>
               <button
                 type="button"
                 onClick={() => onOpenPro('plan_week_lock')}
                 className="btn-primary px-5 py-2.5 rounded-[10px] font-medium text-xs"
               >
-                解锁全周期备赛计划
+                解锁全周期计划
               </button>
             </div>
           ) : (
@@ -955,10 +1517,17 @@ export function RacePlanView({
                       <div className="flex items-center gap-2.5 num-tabular">
                         {day.workout && (
                           <span className="text-[#71717A]">
-                            {formatDuration(day.workout.duration_seconds)} · NP {Math.round(day.workout.normalized_power_pct * 100)}%
+                            {formatDuration(day.workout.duration_seconds)} · NP{' '}
+                            {Math.round(day.workout.normalized_power_pct * 100)}%
                           </span>
                         )}
-                        <span className={day.dayType === 'quality' || day.dayType === 'long' ? 'text-[#D94E1F] font-medium' : ''}>
+                        <span
+                          className={
+                            day.dayType === 'quality' || day.dayType === 'long'
+                              ? 'text-[#D94E1F] font-medium'
+                              : ''
+                          }
+                        >
                           {day.dayType === 'quality'
                             ? '质量课'
                             : day.dayType === 'long'
@@ -986,7 +1555,9 @@ export function RacePlanView({
                     <div className="pt-3 border-t border-[#F2F2EE] text-[11px] space-y-1 text-[#A1A1AA]">
                       <div className="font-medium text-[#52525B] num-tabular">{day.nutrition.icuNoteTitle}</div>
                       <div className="num-tabular">
-                        碳水 {day.nutrition.carbLowG}–{day.nutrition.carbHighG}g · 蛋白 {day.nutrition.proteinLowG}–{day.nutrition.proteinHighG}g · 脂肪 {day.nutrition.fatLowG}–{day.nutrition.fatHighG}g
+                        碳水 {day.nutrition.carbLowG}–{day.nutrition.carbHighG}g · 蛋白{' '}
+                        {day.nutrition.proteinLowG}–{day.nutrition.proteinHighG}g · 脂肪{' '}
+                        {day.nutrition.fatLowG}–{day.nutrition.fatHighG}g
                       </div>
                     </div>
                   </div>
@@ -1030,7 +1601,7 @@ export function RacePlanView({
 
       <ConfirmDialog
         open={showApplyDialog && activePlan !== null}
-        title="应用备赛计划到训练日历"
+        title="应用训练计划到日历"
         confirmLabel="确认应用到日历"
         busy={applyingPlan}
         onCancel={() => setShowApplyDialog(false)}
@@ -1076,10 +1647,12 @@ export function RacePlanView({
         {pendingPushDay?.kind === 'workout' ? (
           <div className="space-y-2 text-xs">
             <p className="text-[#111214]">
-              日期：<strong className="num-tabular">{pendingPushDay.day.date}</strong> · 课程：<strong>{pendingPushDay.day.title}</strong>
+              日期：<strong className="num-tabular">{pendingPushDay.day.date}</strong> · 课程：
+              <strong>{pendingPushDay.day.title}</strong>
             </p>
             <p>
-              使用原生 <code className="px-1 py-0.5 rounded bg-[#F1F0EB] text-[#111214]">workout_doc (%ftp)</code> 写入 Intervals.icu，自动下发至 Zwift / Garmin / COROS / Wahoo，并在写后聚焦回读校验。
+              使用原生 <code className="px-1 py-0.5 rounded bg-[#F1F0EB] text-[#111214]">workout_doc (%ftp)</code>{' '}
+              写入 Intervals.icu，自动下发至 Zwift / Garmin / COROS / Wahoo，并在写后聚焦回读校验。
             </p>
           </div>
         ) : pendingPushDay?.kind === 'note' ? (

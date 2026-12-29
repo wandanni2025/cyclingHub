@@ -310,7 +310,50 @@ export type RaceType = 'climb' | 'gran_fondo' | 'lake_endurance' | 'criterium';
 
 export type PlanPhase = 'Capacity' | 'Specificity' | 'Simulation' | 'Taper';
 
+export type CoachGoalMode = 'race' | 'improvement';
+
+export interface GpxClimbSegment {
+  index: number;
+  startKm: number;
+  endKm: number;
+  lengthKm: number;
+  gainM: number;
+  avgGradePct: number;
+  maxGradePct: number;
+  endEleM: number;
+  category: 'HC' | 'Cat 1' | 'Cat 2' | 'Cat 3' | 'Cat 4';
+  estMinutes: number;
+  targetPctFtp: number;
+  demandLabel: string;
+}
+
+export interface GpxRouteProfile {
+  routeName: string;
+  pointCount: number;
+  hasElevation: boolean;
+  distanceKm: number;
+  elevationGainM: number;
+  elevationLossM: number;
+  minEleM: number;
+  maxEleM: number;
+  avgClimbGradePct: number;
+  maxGradePct: number;
+  recommendedRaceType: RaceType;
+  terrainArchetype: string;
+  estimatedFinishMin: number;
+  estimatedWorkKj: number;
+  estimatedTss: number;
+  lowCadenceTorqueNeeded: boolean;
+  demandSummary: string;
+  climbs: GpxClimbSegment[];
+  /** Downsampled [km, eleM, gradePct] tuples (<= 140 pts) for instant SVG profile rendering */
+  profilePoints: Array<[number, number, number]>;
+}
+
 export interface RacePlanInput {
+  goalMode?: CoachGoalMode;
+  targetLimiter?: HexagonDimensionKey;
+  durationWeeks?: number;
   raceName: string;
   raceDate: string; // YYYY-MM-DD
   raceType: RaceType;
@@ -324,6 +367,7 @@ export interface RacePlanInput {
   ftp: number;
   startDate?: string;
   coachNotes?: string;
+  gpxProfile?: GpxRouteProfile | null;
 }
 
 export interface PlanChatMessage {
@@ -381,6 +425,82 @@ export interface TrainingAudit30d {
     decouplingPct: number | null;
     workBlockSummary: string;
   }>;
+  /** Extended 90-day training volume + 3-month progression + 90-day CP curve */
+  window90d?: {
+    startDate: string;
+    endDate: string;
+    totalRides: number;
+    totalHours: number;
+    avgWeeklyHours: number;
+    totalDistanceKm: number;
+    totalElevationM: number;
+    totalKj: number;
+    totalTss: number;
+    avgWeeklyTss: number;
+    qualityCount: number;
+    longestRideMin: number;
+    avgDecouplingPct: number | null;
+    loadTrendLabel: string;
+    monthlyBuckets: Array<{
+      label: string;
+      rides: number;
+      hours: number;
+      tss: number;
+      quality: number;
+    }>;
+    cpPeaks90d: Array<{
+      key: string;
+      label: string;
+      watts: number;
+      wKg: number;
+      pctFtp: number;
+      date: string;
+    }>;
+  };
+  /** Comprehensive 90-day physiological ability, eFTP & 6-dimension limiter assessment */
+  abilityProfile?: {
+    estimatedFtp: number | null;
+    ftpGapWatts: number | null;
+    riderType: string;
+    overallScore: number;
+    overallPercentile: number;
+    strength: {
+      key: HexagonDimensionKey;
+      label: string;
+      shortLabel: string;
+      score: number;
+      percentile: number;
+      rawValue: number;
+      rawUnit: string;
+    };
+    limiter: {
+      key: HexagonDimensionKey;
+      label: string;
+      shortLabel: string;
+      score: number;
+      percentile: number;
+      rawValue: number;
+      rawUnit: string;
+      recommendedTags: string[];
+    };
+    secondaryLimiter: {
+      key: HexagonDimensionKey;
+      label: string;
+      shortLabel: string;
+      score: number;
+      percentile: number;
+      rawValue: number;
+      rawUnit: string;
+      recommendedTags: string[];
+    };
+    dimensions: Array<{
+      key: HexagonDimensionKey;
+      shortLabel: string;
+      score: number;
+      percentile: number;
+    }>;
+    prescriptionHeadline: string;
+  };
 }
 
 export interface PlanDayItem {

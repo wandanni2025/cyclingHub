@@ -12,10 +12,13 @@
 import type {
   ActivityRecord,
   DayType,
+  GpxClimbSegment,
+  HexagonDimensionKey,
   PlanDayItem,
   PlanPhase,
   RacePlanInput,
   RaceType,
+  TrainingAudit30d,
   TrainingPlan,
   Workout,
 } from '../../src/types.ts';
@@ -127,6 +130,144 @@ const STIMULUS_ROTATION: Record<RaceType, Record<PlanPhase, StimulusSlot[]>> = {
     ],
   },
 };
+
+const LIMITER_LABELS: Record<HexagonDimensionKey, string> = {
+  sprint: '冲刺爆发 (≤15s)',
+  anaerobic: '无氧能力 (30s–1m)',
+  vo2max: '最大摄氧 (5m VO2max)',
+  threshold: '乳酸阈值 (FTP)',
+  durability: '有氧耐久 (长距离抗衰减)',
+  climbing: '爬坡专项功重比',
+};
+
+const LIMITER_ROTATION: Record<HexagonDimensionKey, Record<PlanPhase, StimulusSlot[]>> = {
+  sprint: {
+    Capacity: [
+      { tag: 'cadence_neuro', label: '高踏频神经招募 + 有氧底盘', purpose: '打通 110+ rpm 神经肌肉协调，稳固甜区底座', searchTags: ['sprint', 'sweetspot', 'interval'], minNp: 0.70, maxNp: 0.84 },
+      { tag: 'anaerobic_prep', label: '短间歇无氧预备', purpose: '提升磷酸原系统恢复速率', searchTags: ['anaerobic', 'sprint'], minNp: 0.72, maxNp: 0.88 },
+    ],
+    Specificity: [
+      { tag: 'max_sprint', label: '10–15s 峰值冲刺重复', purpose: '拉高神经肌肉峰值扭矩与坐摇切换效率', searchTags: ['sprint', 'anaerobic'], minNp: 0.68, maxNp: 0.86 },
+      { tag: 'race_finish', label: '阈值巡航后冲刺开火', purpose: '模拟集团高速带冲后的末端爆发力', searchTags: ['sprint', 'threshold'], minNp: 0.76, maxNp: 0.90 },
+    ],
+    Simulation: [
+      { tag: 'leadout_sim', label: '带冲 + 终点冲刺转化', purpose: '在高功率底速下保持最后 15s 不掉速', searchTags: ['sprint', 'anaerobic'], minNp: 0.72, maxNp: 0.89 },
+      { tag: 'sweetspot_keep', label: '甜区有氧巩固', purpose: '维持有氧阈值不因短冲训练下滑', searchTags: ['sweetspot', 'tempo'], minNp: 0.75, maxNp: 0.85 },
+    ],
+    Taper: [
+      { tag: 'openers', label: '复测前神经唤醒', purpose: '降量排酸，保留 3 组 8s 高踏频唤醒', searchTags: ['sprint', 'interval'], minNp: 0.62, maxNp: 0.76 },
+    ],
+  },
+  anaerobic: {
+    Capacity: [
+      { tag: 'sweetspot_base', label: '甜区乳酸清除底座', purpose: '提升有氧清酸速率，支撑高频无氧拉扯', searchTags: ['sweetspot', 'threshold'], minNp: 0.76, maxNp: 0.87 },
+      { tag: 'microburst_30_15', label: '30/15 变速间歇', purpose: '建立无氧与有氧交替供能耐受', searchTags: ['anaerobic', 'vo2max'], minNp: 0.76, maxNp: 0.92 },
+    ],
+    Specificity: [
+      { tag: 'anaerobic_1m', label: '45s–1m 无氧容量攻坚', purpose: '突破 W′ 无氧做功储备与高乳酸耐受', searchTags: ['anaerobic'], minNp: 0.76, maxNp: 0.95 },
+      { tag: 'over_under_surge', label: '突击拉扯 + 阈值回血', purpose: '强化攻击后不退回 Z1 直接在阈值恢复的能力', searchTags: ['anaerobic', 'threshold'], minNp: 0.78, maxNp: 0.93 },
+    ],
+    Simulation: [
+      { tag: 'attack_sim', label: '连续突围模拟课', purpose: '检验多轮 1m 高功率输出抗衰减表现', searchTags: ['anaerobic', 'vo2max'], minNp: 0.78, maxNp: 0.94 },
+      { tag: 'tempo_flush', label: '节奏有氧稳固', purpose: '巩固有氧代谢底盘', searchTags: ['tempo', 'sweetspot'], minNp: 0.74, maxNp: 0.84 },
+    ],
+    Taper: [
+      { tag: 'openers', label: '复测前轻激活', purpose: '充分超量恢复，迎接 1m / 5m 能力复测', searchTags: ['interval', 'tempo'], minNp: 0.64, maxNp: 0.78 },
+    ],
+  },
+  vo2max: {
+    Capacity: [
+      { tag: 'sweetspot_cap', label: '甜区每搏输出打底', purpose: '扩大有氧心输出量，为高摄氧阶段蓄力', searchTags: ['sweetspot', 'threshold'], minNp: 0.76, maxNp: 0.88 },
+      { tag: 'ronnestad_30_15', label: '30/15 高摄氧微间歇', purpose: '高效拉长 ≥90% VO2max 停留时长', searchTags: ['vo2max', 'interval'], minNp: 0.78, maxNp: 0.94 },
+    ],
+    Specificity: [
+      { tag: 'vo2_classic', label: '4–5m 经典 VO2max 攻坚', purpose: '直接抬升 5 分钟最大有氧功率天花板', searchTags: ['vo2max'], minNp: 0.80, maxNp: 0.96 },
+      { tag: 'over_under_vo2', label: '高阈值–VO2 递进间歇', purpose: '打通阈值向最大摄氧过渡区', searchTags: ['vo2max', 'threshold'], minNp: 0.79, maxNp: 0.94 },
+    ],
+    Simulation: [
+      { tag: 'vo2_hold', label: '5m 峰值摄氧巩固', purpose: '强化高踏频高心率下的稳定输出能力', searchTags: ['vo2max'], minNp: 0.78, maxNp: 0.94 },
+      { tag: 'threshold_bridge', label: '摄氧天花板向 FTP 转化', purpose: '把抬升的 VO2max 转化为更高可持续阈值', searchTags: ['threshold', 'sweetspot'], minNp: 0.78, maxNp: 0.90 },
+    ],
+    Taper: [
+      { tag: 'openers', label: '复测前通腿唤醒', purpose: '降低疲劳指数，保持心肺敏锐响应', searchTags: ['tempo', 'interval'], minNp: 0.64, maxNp: 0.78 },
+    ],
+  },
+  threshold: {
+    Capacity: [
+      { tag: 'sweetspot_prog', label: '甜区 Time-in-Zone 延展', purpose: '从 3×12m 渐进扩展甜区持续时长，抬升乳酸稳态', searchTags: ['sweetspot'], minNp: 0.77, maxNp: 0.87 },
+      { tag: 'tempo_cruise', label: '长时节奏稳态巡航', purpose: '提升肌糖原效率与持续踏频稳定性', searchTags: ['tempo', 'sweetspot'], minNp: 0.74, maxNp: 0.84 },
+    ],
+    Specificity: [
+      { tag: 'over_under', label: 'Over-Under 乳酸穿梭攻坚', purpose: '强化 92%↔105% FTP 波动下的乳酸再利用率', searchTags: ['threshold', 'sweetspot'], minNp: 0.80, maxNp: 0.92 },
+      { tag: 'threshold_blocks', label: '2×20m / 3×15m 稳态阈值', purpose: '直接推高 CP20–CP60 可持续功能阈值功率', searchTags: ['threshold'], minNp: 0.80, maxNp: 0.92 },
+    ],
+    Simulation: [
+      { tag: 'tte_extend', label: 'FTP 持续耐受延展 (TTE)', purpose: '延长 95–100% FTP 连续不掉瓦时长', searchTags: ['threshold'], minNp: 0.80, maxNp: 0.93 },
+      { tag: 'vo2_ceiling', label: '短组 VO2max 破顶刺激', purpose: '用轻度摄氧刺激打开阈值上升空间', searchTags: ['vo2max', 'threshold'], minNp: 0.78, maxNp: 0.93 },
+    ],
+    Taper: [
+      { tag: 'openers', label: 'eFTP 复测前轻激活', purpose: '排空累积疲劳，准备验收新阈值', searchTags: ['tempo', 'interval'], minNp: 0.64, maxNp: 0.78 },
+    ],
+  },
+  durability: {
+    Capacity: [
+      { tag: 'aerobic_tempo', label: '长时 Z2–Z3 有氧效率课', purpose: '增加线粒体密度，压低长骑心率漂移解耦率', searchTags: ['endurance', 'tempo'], minNp: 0.70, maxNp: 0.82 },
+      { tag: 'sweetspot_dur', label: '长间歇甜区耐力', purpose: '强化高做功千焦下的糖脂混合供能', searchTags: ['sweetspot', 'tempo'], minNp: 0.76, maxNp: 0.86 },
+    ],
+    Specificity: [
+      { tag: 'late_sweetspot', label: '疲劳后末段甜区攻坚', purpose: '专治 2h / 1500kJ 之后功率大幅衰减', searchTags: ['sweetspot', 'endurance'], minNp: 0.75, maxNp: 0.87 },
+      { tag: 'sustained_thr', label: '长段稳态阈值耐受', purpose: '拉平 CP20 到 CP60 的功率衰减斜率', searchTags: ['threshold', 'tempo'], minNp: 0.78, maxNp: 0.89 },
+    ],
+    Simulation: [
+      { tag: 'durability_sim', label: '高千焦抗衰减转化课', purpose: '演练每小时 60–90g 补碳与后半程零掉瓦输出', searchTags: ['tempo', 'sweetspot', 'endurance'], minNp: 0.74, maxNp: 0.86 },
+      { tag: 'over_under_hold', label: '阈值保持巩固', purpose: '兼顾巡航速度与心率稳定度', searchTags: ['threshold', 'sweetspot'], minNp: 0.78, maxNp: 0.89 },
+    ],
+    Taper: [
+      { tag: 'openers', label: '恢复周轻度唤醒', purpose: '充分补满肌糖原，超量恢复有氧耐力', searchTags: ['endurance', 'tempo'], minNp: 0.62, maxNp: 0.75 },
+    ],
+  },
+  climbing: {
+    Capacity: [
+      { tag: 'low_cad_ss', label: '65–75rpm 低踏频爬坡甜区', purpose: '强化爬坡股四头肌/臀肌扭矩耐力与死点圆滑度', searchTags: ['sweetspot', 'tempo'], minNp: 0.76, maxNp: 0.87 },
+      { tag: 'climb_thr', label: '持续爬坡阈值间歇', purpose: '提升 12–20m 长坡功重比输出稳定性', searchTags: ['threshold'], minNp: 0.79, maxNp: 0.91 },
+    ],
+    Specificity: [
+      { tag: 'grade_over_under', label: '坡度变化 Over-Under', purpose: '适应缓坡坐踩与陡坡变节奏摇车切换', searchTags: ['threshold', 'sweetspot'], minNp: 0.80, maxNp: 0.92 },
+      { tag: 'steep_vo2', label: '陡坡 3–5m VO2max 攻坚', purpose: '突破 8–12% 陡坡有氧功重比瓶颈', searchTags: ['vo2max'], minNp: 0.80, maxNp: 0.95 },
+    ],
+    Simulation: [
+      { tag: 'mountain_sim', label: '多坡连续爬升转化', purpose: '模拟前序消耗后决胜长坡不掉功率', searchTags: ['threshold', 'sweetspot'], minNp: 0.78, maxNp: 0.90 },
+      { tag: 'vo2_punch', label: '坡顶冲刺保持', purpose: '巩固坡顶加速过坡能力', searchTags: ['vo2max', 'anaerobic'], minNp: 0.77, maxNp: 0.92 },
+    ],
+    Taper: [
+      { tag: 'openers', label: '爬坡复测前轻激活', purpose: '降量恢复腿部张力，准备爬坡 PR 验收', searchTags: ['tempo', 'interval'], minNp: 0.64, maxNp: 0.78 },
+    ],
+  },
+};
+
+function buildMilestoneRetestWorkout(): Workout {
+  return {
+    id: `ai_retest_cp5_cp20`,
+    name: '阶段能力复测｜5m VO2 + 20m 阈值验收课',
+    description: '标准双锚点连续时间窗验收：充分热身后完成 5 分钟全力稳态与 20 分钟全力稳态，自动刷新 eFTP 与六维雷达分位。',
+    category: 'threshold',
+    source: 'CyclingHub AI',
+    sportType: 'bike',
+    tags: ['threshold', 'vo2max'],
+    author: 'CyclingHub AI',
+    duration_seconds: 3600,
+    normalized_power_pct: 0.89,
+    blocks: [
+      { type: 'Warmup', duration: 720, powerLow: 0.50, powerHigh: 0.75 },
+      { type: 'SteadyState', duration: 180, power: 0.55 },
+      { type: 'SteadyState', duration: 300, power: 1.12, cadence: 92 },
+      { type: 'SteadyState', duration: 600, power: 0.52 },
+      { type: 'SteadyState', duration: 1200, power: 1.02, cadence: 88 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.60, powerHigh: 0.45 },
+    ],
+    raw_zwo_file: '',
+  };
+}
 
 function matchWorkoutFromCatalog(
   catalog: Workout[],
@@ -251,10 +392,32 @@ export function generateRacePlan(params: {
   catalog: Workout[];
   recentActivities?: ActivityRecord[];
   gender?: 'M' | 'F';
+  audit?: TrainingAudit30d;
 }): TrainingPlan {
-  const { input, catalog, recentActivities = [], gender = 'F' } = params;
+  const { input, catalog, recentActivities = [], gender = 'F', audit } = params;
+  const isImprovement = input.goalMode === 'improvement';
+  const resolvedLimiter: HexagonDimensionKey =
+    input.targetLimiter || audit?.abilityProfile?.limiter.key || 'threshold';
+  const gpx = !isImprovement && input.gpxProfile ? input.gpxProfile : null;
+  const keyGpxClimb: GpxClimbSegment | null =
+    gpx && gpx.climbs.length > 0
+      ? [...gpx.climbs].sort((a, b) => b.gainM - a.gainM)[0]
+      : null;
+  const punchyGpxClimbs = gpx ? gpx.climbs.filter((c) => c.estMinutes >= 2 && c.estMinutes <= 9) : [];
+
   const startDate = input.startDate || toYmd(new Date());
-  const rawDays = Math.max(7, Math.min(112, daysBetween(startDate, input.raceDate)));
+  const effectiveTargetDate =
+    isImprovement && input.durationWeeks && input.durationWeeks >= 2
+      ? addDays(startDate, Math.max(2, Math.min(16, Math.round(input.durationWeeks))) * 7 - 1)
+      : input.raceDate;
+  const normalizedInput: RacePlanInput = {
+    ...input,
+    goalMode: isImprovement ? 'improvement' : 'race',
+    targetLimiter: isImprovement ? resolvedLimiter : input.targetLimiter,
+    raceDate: effectiveTargetDate,
+  };
+
+  const rawDays = Math.max(7, Math.min(112, daysBetween(startDate, effectiveTargetDate)));
   const totalWeeks = Math.max(2, Math.min(16, Math.ceil(rawDays / 7)));
 
   // Split weeks across Capacity -> Specificity -> Simulation -> Taper
@@ -265,17 +428,35 @@ export function generateRacePlan(params: {
   const capW = Math.max(0, remaining - simW - specW);
 
   const phases: TrainingPlan['phases'] = [];
-  if (capW > 0) phases.push({ phase: 'Capacity', label: '基础容量期', weeks: capW, focus: '打牢有氧底盘、积累甜区与可持续做功容量' });
-  if (specW > 0) phases.push({ phase: 'Specificity', label: '专项强化期', weeks: specW, focus: '围绕赛道需求轮换阈值/Over-Under/VO2 质量刺激' });
-  if (simW > 0) phases.push({ phase: 'Simulation', label: '赛前模拟期', weeks: simW, focus: '演练真实比赛配速、后程抗衰减与每小时补给策略' });
-  phases.push({ phase: 'Taper', label: '减量保锋期', weeks: taperW, focus: '训练量降至 55% 充分超量恢复，保留短激活保持腿感' });
+  if (isImprovement) {
+    const limName = LIMITER_LABELS[resolvedLimiter];
+    if (capW > 0) phases.push({ phase: 'Capacity', label: '有氧底座期', weeks: capW, focus: '结合近 90 天骑量稳步建量，夯实有氧代谢与恢复底盘' });
+    if (specW > 0) phases.push({ phase: 'Specificity', label: '短板攻坚期', weeks: specW, focus: `定向突破「${limName}」，每周 2 次精准刺激不叠加疲劳` });
+    if (simW > 0) phases.push({ phase: 'Simulation', label: '综合转化期', weeks: simW, focus: '将短板专项增益融入实战稳态输出与长距离耐力' });
+    phases.push({ phase: 'Taper', label: '恢复与复测周', weeks: taperW, focus: '降量排酸超量恢复，周末完成阶段功率复测验收进步' });
+  } else {
+    const specFocus = keyGpxClimb
+      ? `对标 GPX 路书 ${gpx!.climbs.length} 段爬坡（核心坡 ${keyGpxClimb.lengthKm}km@${keyGpxClimb.avgGradePct}%，约 ${keyGpxClimb.estMinutes}m）强化专项功率`
+      : '围绕赛道需求轮换阈值/Over-Under/VO2 质量刺激';
+    const simFocus = gpx
+      ? `按路书预计完赛 ${(gpx.estimatedFinishMin / 60).toFixed(1)}h（~${gpx.estimatedWorkKj}kJ）演练真实配速、后程抗衰减与补碳`
+      : '演练真实比赛配速、后程抗衰减与每小时补给策略';
+    if (capW > 0) phases.push({ phase: 'Capacity', label: '基础容量期', weeks: capW, focus: '打牢有氧底盘、积累甜区与可持续做功容量' });
+    if (specW > 0) phases.push({ phase: 'Specificity', label: '专项强化期', weeks: specW, focus: specFocus });
+    if (simW > 0) phases.push({ phase: 'Simulation', label: '赛前模拟期', weeks: simW, focus: simFocus });
+    phases.push({ phase: 'Taper', label: '减量保锋期', weeks: taperW, focus: '训练量降至 55% 充分超量恢复，保留短激活保持腿感' });
+  }
 
   const weekPhaseMap: PlanPhase[] = [];
   for (const p of phases) {
     for (let w = 0; w < p.weeks; w++) weekPhaseMap.push(p.phase);
   }
 
-  const avail = input.availableDays.length >= 2 ? [...input.availableDays].sort((a, b) => a - b) : [2, 4, 6, 7];
+  const baseline90WeeklyH = audit?.window90d?.avgWeeklyHours ?? 0;
+  const needsWeek1RampGuard =
+    baseline90WeeklyH > 0 && normalizedInput.weeklyHours > baseline90WeeklyH * 1.32;
+
+  const avail = normalizedInput.availableDays.length >= 2 ? [...normalizedInput.availableDays].sort((a, b) => a - b) : [2, 4, 6, 7];
   const usedIds = new Set<string>();
   const days: PlanDayItem[] = [];
   const totalDays = Math.min(rawDays + 1, totalWeeks * 7);
@@ -285,32 +466,74 @@ export function generateRacePlan(params: {
     const weekday = getIsoWeekday(date);
     const weekIndex = Math.min(totalWeeks - 1, Math.floor(dIdx / 7));
     const phase = weekPhaseMap[weekIndex] || 'Taper';
-    const isRaceDay = date === input.raceDate;
+    const isRaceDay = date === effectiveTargetDate;
     const isDeloadWeek = totalWeeks >= 6 && weekIndex > 0 && weekIndex % 4 === 3 && phase !== 'Taper';
-    const weekScale = phase === 'Taper' ? 0.58 : isDeloadWeek ? 0.78 : 1.0;
-    const targetWeekSec = input.weeklyHours * 3600 * weekScale;
+    const weekScale =
+      phase === 'Taper'
+        ? 0.58
+        : isDeloadWeek
+          ? 0.78
+          : weekIndex === 0 && needsWeek1RampGuard
+            ? 0.86
+            : 1.0;
+    const targetWeekSec = normalizedInput.weeklyHours * 3600 * weekScale;
 
     if (isRaceDay) {
-      const estRaceHours = Math.max(1.2, input.distanceKm / (input.raceType === 'climb' ? 18 : 30));
+      if (isImprovement) {
+        const retestWorkout = buildMilestoneRetestWorkout();
+        const retestWatts = Math.round(normalizedInput.ftp * 0.84);
+        const nutrition = calculateDailyNutrition({
+          date,
+          weightKg: normalizedInput.weightKg,
+          gender,
+          movingSec: retestWorkout.duration_seconds,
+          avgWatts: retestWatts,
+          isQuality: true,
+          workSourceLabel: `能力复测日约 ${retestWatts}W × 1.0h`,
+        });
+        days.push({
+          date,
+          weekday,
+          weekIndex: weekIndex + 1,
+          phase: 'Taper',
+          dayType: 'quality',
+          title: `📊 阶段能力复测｜${normalizedInput.raceName}`,
+          purpose: `检验 ${totalWeeks} 周「${LIMITER_LABELS[resolvedLimiter]}」提升成果，完成后同步数据即可自动刷新 eFTP 与六维能力雷达。`,
+          stimulusTag: 'milestone_retest',
+          workoutId: retestWorkout.id,
+          workout: retestWorkout,
+          nutrition,
+        });
+        continue;
+      }
+
+      const estRaceHours = gpx
+        ? Math.max(0.8, gpx.estimatedFinishMin / 60)
+        : Math.max(1.2, normalizedInput.distanceKm / (normalizedInput.raceType === 'climb' ? 18 : 30));
       const raceSec = Math.round(estRaceHours * 3600);
-      const raceAvgW = Math.round(input.ftp * (estRaceHours >= 3 ? 0.76 : 0.86));
+      const raceAvgW = gpx
+        ? Math.max(90, Math.round((gpx.estimatedWorkKj * 1000) / Math.max(900, raceSec)))
+        : Math.round(normalizedInput.ftp * (estRaceHours >= 3 ? 0.76 : 0.86));
       const nutrition = calculateDailyNutrition({
         date,
-        weightKg: input.weightKg,
+        weightKg: normalizedInput.weightKg,
         gender,
         movingSec: raceSec,
         avgWatts: raceAvgW,
         isQuality: true,
-        workSourceLabel: `比赛日预估 ${raceAvgW}W × ${(estRaceHours).toFixed(1)}h`,
+        workSourceLabel: `比赛日预估 ${raceAvgW}W × ${estRaceHours.toFixed(1)}h`,
       });
+      const gpxRaceHint = keyGpxClimb
+        ? `重点控好 km ${keyGpxClimb.startKm} 决胜坡（${keyGpxClimb.lengthKm}km @ ${keyGpxClimb.avgGradePct}%，目标 ~${Math.round(keyGpxClimb.targetPctFtp * 100)}% FTP）`
+        : '前段克制稳住有氧节奏';
       days.push({
         date,
         weekday,
         weekIndex: weekIndex + 1,
         phase: 'Taper',
         dayType: raceSec >= 10800 ? 'long' : 'quality',
-        title: `🏁 比赛日｜${input.raceName}`,
-        purpose: `${input.distanceKm} km / 爬升 ${input.elevationM} m · 前段克制、按计划每小时 60–90g 碳水补给，后程释放！`,
+        title: `🏁 比赛日｜${normalizedInput.raceName}`,
+        purpose: `${normalizedInput.distanceKm} km / 爬升 ${normalizedInput.elevationM} m（预计约 ${estRaceHours.toFixed(1)}h）· ${gpxRaceHint}，按每小时 60–90g 碳水稳定补给！`,
         stimulusTag: 'race_day',
         nutrition,
       });
@@ -364,9 +587,14 @@ export function generateRacePlan(params: {
     let stimulusTag: string;
 
     if (weekday === longDay) {
-      // Long ride ~38% of weekly volume — prioritize matching real long endurance/tempo workouts from the 1,392 catalog!
-      const longSec = Math.max(5400, Math.min(18000, Math.round((targetWeekSec * 0.38) / 600) * 600));
-      if (input.weekendHardRide && phase !== 'Taper') {
+      // Long ride ~38-43% of weekly volume (progressing toward GPX estimated finish duration when GPX is uploaded)
+      let rawLongSec = targetWeekSec * 0.38;
+      if (gpx && phase !== 'Taper') {
+        const gpxTargetSec = gpx.estimatedFinishMin * 60 * (phase === 'Simulation' ? 0.88 : 0.74);
+        rawLongSec = Math.min(targetWeekSec * 0.45, Math.max(rawLongSec, gpxTargetSec));
+      }
+      const longSec = Math.max(5400, Math.min(18000, Math.round(rawLongSec / 600) * 600));
+      if (normalizedInput.weekendHardRide && phase !== 'Taper') {
         workout = matchWorkoutFromCatalog(
           catalog,
           longSec,
@@ -401,29 +629,85 @@ export function generateRacePlan(params: {
             fallback: () => buildLongEnduranceWorkout(longSec, phase),
           }
         );
-        purpose = phase === 'Taper' ? '赛前轻量耐力巡航，严控强度不透支' : '有氧长骑打底与比赛补给胃肠适应';
+        purpose =
+          phase === 'Taper'
+            ? '减量周轻量耐力巡航，严控强度不透支'
+            : gpx
+              ? `对标 GPX 路书预计完赛 ${(gpx.estimatedFinishMin / 60).toFixed(1)}h 稳步拉长有氧耐力与补碳胃肠适应`
+              : '有氧长骑打底与抗衰减能力建设';
         stimulusTag = 'long_endurance';
         dayType = workout.duration_seconds >= 10800 ? 'long' : 'easy';
       }
     } else if (qualityDays.includes(weekday)) {
-      const notes = input.coachNotes || '';
+      const notes = normalizedInput.coachNotes || '';
       const capWeekday60 = /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
-      const gentleStart = weekIndex === 0 && /恢复|刚复骑|膝盖|伤|温和|别太狠|减脂/i.test(notes);
-      const slotList = STIMULUS_ROTATION[input.raceType][phase];
+      const gentleStart =
+        weekIndex === 0 &&
+        (/恢复|刚复骑|膝盖|伤|温和|别太狠|减脂/i.test(notes) || audit?.statusTag === '近期负荷偏高');
+      const baseRotation = isImprovement
+        ? LIMITER_ROTATION[resolvedLimiter]
+        : STIMULUS_ROTATION[normalizedInput.raceType];
+      const slotList = baseRotation[phase];
       const qIdx = qualityDays.indexOf(weekday);
-      const slot = slotList[(weekIndex + qIdx) % slotList.length];
-      const rawQDur = Math.max(3000, Math.min(capWeekday60 ? 3600 : 6300, Math.round((targetWeekSec * 0.22) / 300) * 300));
-      // Do not schedule full race sim within 10 days of race day
-      const daysToRace = daysBetween(date, input.raceDate);
+      let slot = slotList[(weekIndex + qIdx) % slotList.length];
+
+      // GPX Terrain-Specific Quality Slot Adaptation (matches real detected climb durations & steepness)
+      if (gpx && (phase === 'Specificity' || phase === 'Simulation')) {
+        if (qIdx === 0 && keyGpxClimb && keyGpxClimb.estMinutes >= 15) {
+          slot = {
+            tag: 'gpx_key_climb',
+            label: `路书决胜坡专项 (${keyGpxClimb.lengthKm}km @ ${keyGpxClimb.avgGradePct}%)`,
+            purpose: `精准模拟路书 km ${keyGpxClimb.startKm} 核心坡段（预计约 ${keyGpxClimb.estMinutes} 分钟，目标 ${Math.round(keyGpxClimb.targetPctFtp * 100)}% FTP）${
+              gpx.lowCadenceTorqueNeeded ? `，兼顾最大 ${gpx.maxGradePct}% 陡坡 65rpm 低踏频扭矩耐受` : ''
+            }`,
+            searchTags: keyGpxClimb.estMinutes >= 28 ? ['sweetspot', 'threshold'] : ['threshold'],
+            minNp: 0.79,
+            maxNp: 0.92,
+          };
+        } else if (punchyGpxClimbs.length >= 2 && (qIdx === 1 || !keyGpxClimb || keyGpxClimb.estMinutes < 15)) {
+          slot = {
+            tag: 'gpx_punch_hills',
+            label: `路书多坡拉扯专项 (${punchyGpxClimbs.length} 段起伏陡坡)`,
+            purpose: `针对 GPX 识别的 ${punchyGpxClimbs.length} 段中短陡坡强化 VO2max 反复冲坡与坡顶快速清酸能力`,
+            searchTags: ['vo2max', 'threshold'],
+            minNp: 0.79,
+            maxNp: 0.95,
+          };
+        }
+      } else if (
+        !isImprovement &&
+        phase === 'Capacity' &&
+        qIdx === 1 &&
+        audit?.abilityProfile?.limiter
+      ) {
+        // In race prep Capacity phase, blend 1 limiter-reinforcement session from the athlete's 90-day 6D assessment
+        const limKey = audit.abilityProfile.limiter.key;
+        const limSlot = LIMITER_ROTATION[limKey].Capacity[0];
+        slot = {
+          ...limSlot,
+          purpose: `结合你近 90 天第一短板「${audit.abilityProfile.limiter.shortLabel}」定向补强：${limSlot.purpose}`,
+        };
+      }
+
+      const gpxMinClimbDur =
+        keyGpxClimb && slot.tag === 'gpx_key_climb' && !capWeekday60
+          ? Math.min(5400, Math.max(3300, Math.round(keyGpxClimb.estMinutes * 60 * 1.4)))
+          : 3000;
+      const rawQDur = Math.max(
+        gpxMinClimbDur,
+        Math.min(capWeekday60 ? 3600 : 6300, Math.round((targetWeekSec * 0.22) / 300) * 300)
+      );
+      // Do not schedule full race sim within 10 days of target date
+      const daysToRace = daysBetween(date, effectiveTargetDate);
       let safeSlot =
         daysToRace <= 10 && slot.tag.includes('sim')
-          ? STIMULUS_ROTATION[input.raceType].Taper[0]
+          ? baseRotation.Taper[0]
           : slot;
       if (gentleStart && (safeSlot.tag.includes('vo2') || safeSlot.tag.includes('anaerobic') || safeSlot.tag.includes('microburst'))) {
         safeSlot = {
           tag: 'sweetspot_gentle',
           label: '温和甜区过渡',
-          purpose: '顺应你的恢复/减负诉求，首周以可控甜区打底、不强上高强度',
+          purpose: '顺应你近期负荷/恢复状态，首周以可控甜区过渡激活、不强上极高强度',
           searchTags: ['sweetspot', 'tempo'],
           minNp: 0.72,
           maxNp: 0.84,
@@ -511,7 +795,7 @@ export function generateRacePlan(params: {
   return {
     id: `plan_${Date.now()}`,
     createdAt: new Date().toISOString(),
-    input,
+    input: normalizedInput,
     totalWeeks,
     phases,
     days,
