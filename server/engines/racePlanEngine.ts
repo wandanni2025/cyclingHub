@@ -13,14 +13,19 @@ import type {
   ActivityRecord,
   DayType,
   GpxClimbSegment,
+  GpxRouteProfile,
+  GpxSpecialtyRecommendation,
   HexagonDimensionKey,
   PlanDayItem,
+  PlanDayQuickAction,
   PlanPhase,
+  PlanRevisionOp,
   RacePlanInput,
   RaceType,
   TrainingAudit30d,
   TrainingPlan,
   Workout,
+  WorkoutBlock,
 } from '../../src/types.ts';
 import { calculateDailyNutrition } from './nutrition.ts';
 
@@ -387,6 +392,287 @@ function buildEasyRecoveryWorkout(durationSec: number): Workout {
   };
 }
 
+/**
+ * Synthesizes a 1:1 GPX Route Terrain Simulation Workout using native %FTP blocks.
+ * Mirrors the route's top detected climbs (relative duration, target %FTP, low-cadence steep torque)
+ * or aero tempo cruising for flat/rolling routes so riders can rehearse the exact course demands indoors.
+ */
+export function buildGpxRouteSimulationWorkout(gpx: GpxRouteProfile): Workout {
+  const blocks: WorkoutBlock[] = [{ type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.72 }];
+  const climbs = [...(gpx.climbs || [])];
+  const shortRoute = (gpx.routeName || '目标赛道').trim().slice(0, 18);
+
+  if (climbs.length > 0) {
+    // Select up to 3 most significant climbs by elevation gain, then arrange in chronological route order
+    const picked = climbs
+      .sort((a, b) => b.gainM - a.gainM)
+      .slice(0, 3)
+      .sort((a, b) => a.startKm - b.startKm);
+    const rawClimbMinSum = picked.reduce((s, c) => s + Math.max(3, c.estMinutes), 0);
+    const maxWorkMin = 48;
+    const compress = rawClimbMinSum > maxWorkMin ? maxWorkMin / rawClimbMinSum : 1;
+
+    picked.forEach((c, idx) => {
+      const targetMin = Math.max(3, Math.round(c.estMinutes * compress));
+      const totalSec = Math.max(180, Math.min(1800, Math.round((targetMin * 60) / 30) * 30));
+      const basePct = Math.max(0.84, Math.min(1.06, Math.round((c.targetPctFtp || 0.92) * 100) / 100));
+      const isSteep = c.maxGradePct >= 9 || c.avgGradePct >= 7.2;
+
+      if (isSteep && totalSec >= 480) {
+        const steadySec = Math.round((totalSec * 0.72) / 30) * 30;
+        const kickSec = Math.max(90, totalSec - steadySec);
+        blocks.push({
+          type: 'SteadyState',
+          duration: steadySec,
+          power: basePct,
+          cadence: 72,
+          text: `${c.category} km${c.startKm} (${c.avgGradePct}%) 低踏频稳态爬坡`,
+        });
+        blocks.push({
+          type: 'SteadyState',
+          duration: kickSec,
+          power: Math.min(1.12, Math.round((basePct + 0.08) * 100) / 100),
+          cadence: 68,
+          text: `陡坡段最大 ${c.maxGradePct}% 扭矩推进`,
+        });
+      } else {
+        blocks.push({
+          type: 'SteadyState',
+          duration: totalSec,
+          power: basePct,
+          cadence: isSteep ? 70 : 84,
+          text: `${c.category} km${c.startKm}–${c.endKm} (${c.lengthKm}km @ ${c.avgGradePct}%)`,
+        });
+      }
+
+      if (idx < picked.length - 1) {
+        blocks.push({
+          type: 'SteadyState',
+          duration: 300,
+          power: 0.6,
+          cadence: 90,
+          text: '坡间谷底回血与补水补碳',
+        });
+      }
+    });
+  } else {
+    // Flat / rolling TT endurance route simulation
+    const reps = gpx.distanceKm >= 80 ? 3 : 2;
+    for (let i = 0; i < reps; i++) {
+      blocks.push({
+        type: 'SteadyState',
+        duration: 900,
+        power: gpx.distanceKm >= 100 ? 0.84 : 0.9,
+        cadence: 90,
+        text: `平路巡航模拟 #${i + 1}`,
+      });
+      if (i < reps - 1) {
+        blocks.push({ type: 'SteadyState', duration: 240, power: 0.62, cadence: 90 });
+      }
+    }
+  }
+
+  blocks.push({ type: 'Cooldown', duration: 480, powerLow: 0.62, powerHigh: 0.45 });
+
+  let totalSec = 0;
+  let weightedPow4 = 0;
+  for (const b of blocks) {
+    const d = Math.max(0, Number(b.duration) || 0);
+    const p =
+      typeof b.power === 'number'
+        ? b.power
+        : ((Number(b.powerLow) || 0.55) + (Number(b.powerHigh) || 0.65)) / 2;
+    totalSec += d;
+    weightedPow4 += d * Math.pow(p, 4);
+  }
+  const npPct = totalSec > 0 ? Math.round(Math.pow(weightedPow4 / totalSec, 0.25) * 100) / 100 : 0.82;
+  const climbDesc =
+    climbs.length > 0
+      ? `按路书 ${climbs.length} 段核心爬坡（累计 +${gpx.elevationGainM}m，最大坡度 ${gpx.maxGradePct}%）浓缩建模的原生 %FTP 赛道模拟课`
+      : `按 ${gpx.distanceKm}km 平路/缓起伏路线建模的巡航配速模拟课`;
+
+  return {
+    id: `ai_gpx_sim_${Math.round(gpx.distanceKm)}_${gpx.elevationGainM}`,
+    name: `GPX 赛道模拟｜${shortRoute}`,
+    description: `${climbDesc}，支持直接导出 .ZWO / .FIT 或推送至 Intervals.icu 室内骑行台实景预演。`,
+    category: climbs.length > 0 ? 'threshold' : 'tempo',
+    source: 'CyclingHub AI',
+    sportType: 'bike',
+    tags: climbs.length > 0 ? ['threshold', 'sweetspot', 'climbing'] : ['tempo', 'endurance'],
+    author: 'CyclingHub AI',
+    duration_seconds: totalSec,
+    normalized_power_pct: npPct,
+    blocks,
+    raw_zwo_file: '',
+  };
+}
+
+/**
+ * Recommends 3–4 concrete GPX specialty workouts tailored to the parsed GPX route's
+ * climbs, steepness, total finish duration/kJ, and the athlete's 90-day 6D limiter.
+ */
+export function recommendGpxSpecialtyWorkouts(params: {
+  gpx: GpxRouteProfile;
+  catalog: Workout[];
+  audit?: TrainingAudit30d;
+}): GpxSpecialtyRecommendation[] {
+  const { gpx, catalog, audit } = params;
+  const recs: GpxSpecialtyRecommendation[] = [];
+  const usedIds = new Set<string>();
+  const climbs = gpx.climbs || [];
+  const keyClimb = climbs.length > 0 ? [...climbs].sort((a, b) => b.gainM - a.gainM)[0] : null;
+  const punchyClimbs = climbs.filter((c) => c.estMinutes >= 2 && c.estMinutes <= 9);
+
+  // 1. Always lead with the 1:1 GPX Terrain Simulation Workout
+  const simWorkout = buildGpxRouteSimulationWorkout(gpx);
+  usedIds.add(simWorkout.id);
+  recs.push({
+    id: `rec_gpx_sim`,
+    badge: '1:1 路书模拟',
+    isGpxSimulation: true,
+    targetClimbLabel: keyClimb
+      ? `核心坡 ${keyClimb.category} · ${keyClimb.lengthKm}km @ ${keyClimb.avgGradePct}%`
+      : `${gpx.distanceKm}km · 预计 ${Math.floor(gpx.estimatedFinishMin / 60)}h${gpx.estimatedFinishMin % 60}m`,
+    reason: keyClimb
+      ? `按路书核心爬坡（km ${keyClimb.startKm}，约 ${keyClimb.estMinutes}m @ ${Math.round(keyClimb.targetPctFtp * 100)}%FTP${
+          gpx.lowCadenceTorqueNeeded ? `，含 ${gpx.maxGradePct}% 陡段 68–72rpm 低踏频` : ''
+        }）1:1 浓缩建模，骑行台直接预演决胜坡。`
+      : `按路书 ${gpx.distanceKm}km 巡航配速建模，打磨稳定输出节奏与补给习惯。`,
+    workout: simWorkout,
+  });
+
+  // 2. Primary library course matching the main physiological limiter of the route
+  let usedVo2 = false;
+  if (keyClimb && keyClimb.estMinutes >= 15) {
+    const durTarget = Math.min(4800, Math.max(3300, Math.round(keyClimb.estMinutes * 60 * 1.45)));
+    const w = matchWorkoutFromCatalog(
+      catalog,
+      durTarget,
+      {
+        searchTags: keyClimb.estMinutes >= 28 ? ['sweetspot', 'threshold'] : ['threshold'],
+        minNp: 0.79,
+        maxNp: 0.92,
+      },
+      usedIds,
+      { minDurationSec: 2700, maxDurationSec: 5400 }
+    );
+    recs.push({
+      id: `rec_gpx_primary`,
+      badge: gpx.lowCadenceTorqueNeeded ? '长坡阈值 + 低踏频' : '决胜长坡阈值',
+      targetClimbLabel: `${keyClimb.category} · 约 ${keyClimb.estMinutes} 分钟持续爬升`,
+      reason: `对标 km ${keyClimb.startKm}–${keyClimb.endKm}（+${keyClimb.gainM}m）持续爬坡需求，延长 ${Math.round(
+        keyClimb.targetPctFtp * 100
+      )}% FTP 连续抗压时长${gpx.lowCadenceTorqueNeeded ? '，间歇段可刻意用 68–74rpm 练扭矩' : ''}。`,
+      workout: w,
+    });
+  } else if (punchyClimbs.length >= 2) {
+    usedVo2 = true;
+    const w = matchWorkoutFromCatalog(
+      catalog,
+      3600,
+      { searchTags: ['vo2max', 'threshold'], minNp: 0.79, maxNp: 0.95 },
+      usedIds,
+      { minDurationSec: 2400, maxDurationSec: 4500 }
+    );
+    recs.push({
+      id: `rec_gpx_primary`,
+      badge: '多坡 VO2 拉扯',
+      targetClimbLabel: `${punchyClimbs.length} 段中短陡坡`,
+      reason: `路书包含 ${punchyClimbs.length} 段 2–9 分钟起伏陡坡，强化反复高强度攻坡与坡顶快速清酸能力。`,
+      workout: w,
+    });
+  } else {
+    const w = matchWorkoutFromCatalog(
+      catalog,
+      4200,
+      { searchTags: ['tempo', 'sweetspot', 'threshold'], minNp: 0.75, maxNp: 0.89 },
+      usedIds,
+      { minDurationSec: 2700, maxDurationSec: 5400 }
+    );
+    recs.push({
+      id: `rec_gpx_primary`,
+      badge: '巡航稳态阈值',
+      targetClimbLabel: `${gpx.distanceKm}km · 均坡可控`,
+      reason: `提升平路与缓起伏巡航经济性，用更低心率稳住高均速巡航。`,
+      workout: w,
+    });
+  }
+
+  // 3. Secondary route demand: steep punch VO2 OR high-kJ long endurance durability
+  if (!usedVo2 && (gpx.maxGradePct >= 8.5 || punchyClimbs.length >= 1)) {
+    const w = matchWorkoutFromCatalog(
+      catalog,
+      3600,
+      { searchTags: ['vo2max', 'anaerobic'], minNp: 0.78, maxNp: 0.95 },
+      usedIds,
+      { minDurationSec: 2400, maxDurationSec: 4500 }
+    );
+    recs.push({
+      id: `rec_gpx_secondary`,
+      badge: '陡坡上限 / 防拉爆',
+      targetClimbLabel: `最大坡度 ${gpx.maxGradePct}%`,
+      reason: `针对路书最高 ${gpx.maxGradePct}% 陡坡与集团拉扯，抬高 3–5 分钟有氧上限，确保关键坡段不掉队。`,
+      workout: w,
+    });
+  } else if (gpx.estimatedFinishMin >= 135) {
+    const durTarget = Math.min(9000, Math.max(4800, Math.round(gpx.estimatedFinishMin * 60 * 0.6)));
+    const w = matchWorkoutFromCatalog(
+      catalog,
+      durTarget,
+      { searchTags: ['endurance', 'tempo', 'sweetspot'], minNp: 0.68, maxNp: 0.82 },
+      usedIds,
+      {
+        minDurationSec: 4500,
+        maxDurationSec: 10800,
+        fallback: () => buildLongEnduranceWorkout(durTarget, 'Simulation'),
+      }
+    );
+    recs.push({
+      id: `rec_gpx_secondary`,
+      badge: '长距抗衰减 & 补碳',
+      targetClimbLabel: `预计完赛 ~${gpx.estimatedWorkKj} kJ`,
+      reason: `对标全场约 ${gpx.estimatedWorkKj} kJ 消耗，练稳后程功率不衰减并提前测试每小时 60–90g 碳水补给。`,
+      workout: w,
+    });
+  } else {
+    const w = matchWorkoutFromCatalog(
+      catalog,
+      3600,
+      { searchTags: ['sweetspot', 'tempo'], minNp: 0.75, maxNp: 0.86 },
+      usedIds,
+      { minDurationSec: 2400, maxDurationSec: 4500 }
+    );
+    recs.push({
+      id: `rec_gpx_secondary`,
+      badge: '甜区有氧底盘',
+      targetClimbLabel: `${gpx.terrainArchetype}`,
+      reason: `高效积累有氧容量、压低中后段心率漂移，为高强度专项打底。`,
+      workout: w,
+    });
+  }
+
+  // 4. Athlete's 90-day personal limiter synergy (when available)
+  const limiter = audit?.abilityProfile?.limiter;
+  if (limiter && limiter.recommendedTags.length > 0) {
+    const w = matchWorkoutFromCatalog(
+      catalog,
+      3600,
+      { searchTags: limiter.recommendedTags, minNp: 0.72, maxNp: 0.94 },
+      usedIds,
+      { minDurationSec: 2400, maxDurationSec: 4800 }
+    );
+    recs.push({
+      id: `rec_gpx_limiter`,
+      badge: `补强 90 天短板 · ${limiter.shortLabel}`,
+      targetClimbLabel: `当前短板 ${limiter.rawValue}${limiter.rawUnit}`,
+      reason: `结合你近 90 天第一短板「${limiter.label}」，赛前穿插补齐短板，避免赛道中后程暴露短板掉速。`,
+      workout: w,
+    });
+  }
+
+  return recs;
+}
+
 export function generateRacePlan(params: {
   input: RacePlanInput;
   catalog: Workout[];
@@ -713,12 +999,18 @@ export function generateRacePlan(params: {
           maxNp: 0.84,
         };
       }
-      workout = matchWorkoutFromCatalog(catalog, rawQDur, safeSlot, usedIds, {
-        minDurationSec: 1800,
-        maxDurationSec: capWeekday60 ? 3900 : 7200,
-      });
-      purpose = `${safeSlot.label}：${safeSlot.purpose}`;
-      stimulusTag = safeSlot.tag;
+      if (gpx && phase === 'Simulation' && qIdx === 0 && daysToRace > 10 && !gentleStart) {
+        workout = buildGpxRouteSimulationWorkout(gpx);
+        purpose = `GPX 1:1 赛道模拟：按路书核心爬坡段浓缩预演目标配速与踏频节奏，检验赛前状态`;
+        stimulusTag = 'gpx_route_sim';
+      } else {
+        workout = matchWorkoutFromCatalog(catalog, rawQDur, safeSlot, usedIds, {
+          minDurationSec: 1800,
+          maxDurationSec: capWeekday60 ? 3900 : 7200,
+        });
+        purpose = `${safeSlot.label}：${safeSlot.purpose}`;
+        stimulusTag = safeSlot.tag;
+      }
       dayType = 'quality';
     } else {
       const notes = input.coachNotes || '';
@@ -801,4 +1093,400 @@ export function generateRacePlan(params: {
     days,
     dynamicAdjustmentAlert,
   };
+}
+
+const REVISION_CATEGORY_SPEC: Record<
+  'recovery' | 'endurance' | 'tempo' | 'sweetspot' | 'threshold' | 'vo2max' | 'anaerobic' | 'sprint',
+  { label: string; dayType: DayType; searchTags: string[]; minNp: number; maxNp: number; defaultMin: number }
+> = {
+  recovery: {
+    label: '轻松恢复排酸',
+    dayType: 'easy',
+    searchTags: ['recovery', 'endurance'],
+    minNp: 0.45,
+    maxNp: 0.65,
+    defaultMin: 50,
+  },
+  endurance: {
+    label: '稳态有氧耐力',
+    dayType: 'easy',
+    searchTags: ['endurance', 'tempo'],
+    minNp: 0.6,
+    maxNp: 0.74,
+    defaultMin: 75,
+  },
+  tempo: {
+    label: '节奏巡航 Tempo',
+    dayType: 'quality',
+    searchTags: ['tempo', 'sweetspot'],
+    minNp: 0.72,
+    maxNp: 0.83,
+    defaultMin: 60,
+  },
+  sweetspot: {
+    label: '甜区有氧强化',
+    dayType: 'quality',
+    searchTags: ['sweetspot', 'tempo'],
+    minNp: 0.76,
+    maxNp: 0.87,
+    defaultMin: 60,
+  },
+  threshold: {
+    label: '阈值攻坚',
+    dayType: 'quality',
+    searchTags: ['threshold', 'sweetspot'],
+    minNp: 0.79,
+    maxNp: 0.92,
+    defaultMin: 60,
+  },
+  vo2max: {
+    label: 'VO2max 最大摄氧',
+    dayType: 'quality',
+    searchTags: ['vo2max', 'interval'],
+    minNp: 0.79,
+    maxNp: 0.95,
+    defaultMin: 60,
+  },
+  anaerobic: {
+    label: '无氧拉扯专项',
+    dayType: 'quality',
+    searchTags: ['anaerobic', 'vo2max'],
+    minNp: 0.76,
+    maxNp: 0.95,
+    defaultMin: 55,
+  },
+  sprint: {
+    label: '神经冲刺爆发',
+    dayType: 'quality',
+    searchTags: ['sprint', 'anaerobic'],
+    minNp: 0.66,
+    maxNp: 0.86,
+    defaultMin: 50,
+  },
+};
+
+function recalcDayNutrition(
+  day: PlanDayItem,
+  input: RacePlanInput,
+  gender: 'M' | 'F'
+) {
+  if (!day.workout || day.dayType === 'rest') {
+    return calculateDailyNutrition({
+      date: day.date,
+      weightKg: input.weightKg,
+      gender,
+      movingSec: 0,
+      avgWatts: 0,
+      workSourceLabel: day.stimulusTag === 'strength' ? '休息/力量日（无骑行）' : '完全休息日',
+    });
+  }
+  const estAvgWatts = Math.round(input.ftp * Math.max(0.52, day.workout.normalized_power_pct * 0.94));
+  return calculateDailyNutrition({
+    date: day.date,
+    weightKg: input.weightKg,
+    gender,
+    movingSec: day.workout.duration_seconds,
+    avgWatts: estAvgWatts,
+    isQuality: day.dayType === 'quality',
+    workSourceLabel: `计划约 ${estAvgWatts}W × ${(day.workout.duration_seconds / 3600).toFixed(1)}h`,
+  });
+}
+
+/**
+ * Applies surgical, date-accurate user modification operations onto an existing TrainingPlan
+ * without wiping unaffected days or losing appliedToCalendar status.
+ */
+export function applyPlanRevisionOps(params: {
+  plan: TrainingPlan;
+  ops: PlanRevisionOp[];
+  catalog: Workout[];
+  gender?: 'M' | 'F';
+}): { plan: TrainingPlan; appliedChanges: string[] } {
+  const { catalog, gender = 'F' } = params;
+  const nextPlan: TrainingPlan = {
+    ...params.plan,
+    days: params.plan.days.map((d) => ({ ...d })),
+  };
+  const appliedChanges: string[] = [];
+
+  const getWeekUsedIds = (weekIndex: number, excludeDate?: string) => {
+    const s = new Set<string>();
+    for (const d of nextPlan.days) {
+      if (d.weekIndex === weekIndex && d.date !== excludeDate && d.workoutId) {
+        s.add(d.workoutId);
+      }
+    }
+    return s;
+  };
+
+  for (const op of params.ops) {
+    if (op.op === 'set_rest') {
+      const target = nextPlan.days.find((d) => d.date === op.date);
+      if (!target || target.stimulusTag === 'race_day') continue;
+      target.dayType = 'rest';
+      target.stimulusTag = op.isStrength ? 'strength' : 'rest';
+      target.title = op.isStrength ? '核心力量 & 恢复日' : '完全休息日';
+      target.purpose = op.reason?.trim() || (op.isStrength ? '按你要求改为核心/力量恢复日，不安排骑行' : '按你的日程意见改为完全休息日，专注恢复');
+      target.workout = undefined;
+      target.workoutId = undefined;
+      target.nutrition = recalcDayNutrition(target, nextPlan.input, gender);
+      appliedChanges.push(`${target.date} 改为${op.isStrength ? '力量恢复日' : '休息日'}`);
+    } else if (op.op === 'swap_day') {
+      const a = nextPlan.days.find((d) => d.date === op.dateA);
+      const b = nextPlan.days.find((d) => d.date === op.dateB);
+      if (!a || !b || a.date === b.date) continue;
+      const fields = ['dayType', 'title', 'purpose', 'stimulusTag', 'workoutId', 'workout', 'replacedByActivityId', 'replacementReason'] as const;
+      const snapA = Object.fromEntries(fields.map((k) => [k, a[k]]));
+      for (const k of fields) {
+        (a as any)[k] = b[k];
+        (b as any)[k] = snapA[k];
+      }
+      a.nutrition = recalcDayNutrition(a, nextPlan.input, gender);
+      b.nutrition = recalcDayNutrition(b, nextPlan.input, gender);
+      appliedChanges.push(`互换 ${a.date} 与 ${b.date} 的训练安排`);
+    } else if (op.op === 'replace_workout') {
+      const target = nextPlan.days.find((d) => d.date === op.date);
+      if (!target || target.stimulusTag === 'race_day') continue;
+      const used = getWeekUsedIds(target.weekIndex, target.date);
+      if (target.workoutId) used.add(target.workoutId);
+
+      let picked: Workout;
+      let nextDayType: DayType;
+      let label: string;
+
+      if (op.targetCategory === 'gpx_sim' && nextPlan.input.gpxProfile) {
+        picked = buildGpxRouteSimulationWorkout(nextPlan.input.gpxProfile);
+        nextDayType = 'quality';
+        label = 'GPX 1:1 赛道模拟';
+      } else {
+        const cat = op.targetCategory === 'gpx_sim' ? 'threshold' : op.targetCategory;
+        const spec = REVISION_CATEGORY_SPEC[cat] || REVISION_CATEGORY_SPEC.sweetspot;
+        const durMin = Math.max(30, Math.min(240, Math.round(op.durationMin || spec.defaultMin)));
+        const durSec = durMin * 60;
+        const maxNp = op.maxNpPct ? Math.min(spec.maxNp, op.maxNpPct) : spec.maxNp;
+        picked = matchWorkoutFromCatalog(
+          catalog,
+          durSec,
+          { searchTags: spec.searchTags, minNp: Math.min(spec.minNp, maxNp), maxNp },
+          used,
+          {
+            minDurationSec: Math.max(1800, Math.round(durSec * 0.68)),
+            maxDurationSec: Math.max(durSec + 900, Math.round(durSec * 1.25)),
+            fallback: () =>
+              cat === 'recovery'
+                ? buildEasyRecoveryWorkout(durSec)
+                : durSec >= 5400 && cat === 'endurance'
+                  ? buildLongEnduranceWorkout(durSec, target.phase)
+                  : buildEasyRecoveryWorkout(durSec),
+          }
+        );
+        nextDayType = picked.duration_seconds >= 10800 ? 'long' : spec.dayType;
+        label = spec.label;
+      }
+
+      target.dayType = nextDayType;
+      target.title = picked.name;
+      target.workoutId = picked.id;
+      target.workout = picked;
+      target.stimulusTag = `revised_${op.targetCategory}`;
+      target.purpose = op.focusNote?.trim()
+        ? `${label}：${op.focusNote.trim()}`
+        : `已按你的意见调整为${label}（${Math.round(picked.duration_seconds / 60)}m · NP ${Math.round(
+            picked.normalized_power_pct * 100
+          )}% FTP）`;
+      target.nutrition = recalcDayNutrition(target, nextPlan.input, gender);
+      appliedChanges.push(`${target.date} 换为「${picked.name}」(${Math.round(picked.duration_seconds / 60)}m)`);
+    } else if (op.op === 'scale_week_intensity') {
+      const wDays = nextPlan.days.filter(
+        (d) => d.weekIndex === op.weekIndex && d.workout && d.dayType !== 'rest' && d.stimulusTag !== 'race_day' && d.stimulusTag !== 'milestone_retest'
+      );
+      const used = getWeekUsedIds(op.weekIndex);
+      let count = 0;
+      for (const d of wDays) {
+        if (op.direction === 'shorter') {
+          const capMin = Math.max(30, Math.min(180, op.maxDurationMin || 60));
+          const capSec = capMin * 60;
+          if ((d.workout?.duration_seconds || 0) <= capSec + 300) continue;
+          const catTags =
+            d.dayType === 'quality'
+              ? ['sweetspot', 'threshold', 'tempo']
+              : ['endurance', 'recovery'];
+          const picked = matchWorkoutFromCatalog(
+            catalog,
+            capSec,
+            {
+              searchTags: catTags,
+              minNp: d.dayType === 'quality' ? 0.72 : 0.52,
+              maxNp: d.dayType === 'quality' ? 0.88 : 0.72,
+            },
+            used,
+            {
+              minDurationSec: 1800,
+              maxDurationSec: capSec + 300,
+              fallback: () => buildEasyRecoveryWorkout(capSec),
+            }
+          );
+          d.workout = picked;
+          d.workoutId = picked.id;
+          d.title = picked.name;
+          d.dayType = picked.duration_seconds >= 10800 ? 'long' : d.dayType === 'long' ? 'easy' : d.dayType;
+          d.purpose = `已按你的时长要求压缩至 ${Math.round(picked.duration_seconds / 60)} 分钟，保留核心训练效率`;
+          d.nutrition = recalcDayNutrition(d, nextPlan.input, gender);
+          count++;
+        } else if (op.direction === 'easier') {
+          if (d.dayType !== 'quality' && d.dayType !== 'long') continue;
+          const targetSec = Math.min(d.workout!.duration_seconds, d.dayType === 'long' ? 7200 : 3600);
+          const isHighIntensity = (d.workout?.normalized_power_pct || 0) >= 0.84;
+          const picked = matchWorkoutFromCatalog(
+            catalog,
+            targetSec,
+            isHighIntensity
+              ? { searchTags: ['sweetspot', 'tempo'], minNp: 0.72, maxNp: 0.82 }
+              : { searchTags: ['recovery', 'endurance'], minNp: 0.5, maxNp: 0.68 },
+            used,
+            {
+              minDurationSec: 2100,
+              maxDurationSec: targetSec + 600,
+              fallback: () => buildEasyRecoveryWorkout(targetSec),
+            }
+          );
+          d.workout = picked;
+          d.workoutId = picked.id;
+          d.title = picked.name;
+          d.dayType = isHighIntensity ? 'quality' : 'easy';
+          d.purpose = `已按你的反馈降阶一档（NP ${Math.round(picked.normalized_power_pct * 100)}% FTP），降低疲劳积累`;
+          d.nutrition = recalcDayNutrition(d, nextPlan.input, gender);
+          count++;
+        } else if (op.direction === 'harder') {
+          if (d.dayType !== 'quality') continue;
+          const targetSec = Math.max(3600, Math.min(5400, d.workout!.duration_seconds));
+          const picked = matchWorkoutFromCatalog(
+            catalog,
+            targetSec,
+            { searchTags: ['threshold', 'vo2max'], minNp: 0.82, maxNp: 0.95 },
+            used,
+            { minDurationSec: 2700, maxDurationSec: 5400 }
+          );
+          d.workout = picked;
+          d.workoutId = picked.id;
+          d.title = picked.name;
+          d.purpose = `已按你的意见进阶强化刺激（NP ${Math.round(picked.normalized_power_pct * 100)}% FTP）`;
+          d.nutrition = recalcDayNutrition(d, nextPlan.input, gender);
+          count++;
+        }
+      }
+      if (count > 0) {
+        appliedChanges.push(
+          op.direction === 'shorter'
+            ? `第 ${op.weekIndex} 周 ${count} 节课表压缩至 ≤${op.maxDurationMin || 60}m`
+            : op.direction === 'easier'
+              ? `第 ${op.weekIndex} 周 ${count} 节主课强度降一档`
+              : `第 ${op.weekIndex} 周 ${count} 节质量课进阶强化`
+        );
+      }
+    }
+  }
+
+  return { plan: nextPlan, appliedChanges };
+}
+
+/**
+ * Instant one-click single-day modification directly from a day card in RacePlanView.
+ */
+export function applySingleDayQuickAction(params: {
+  plan: TrainingPlan;
+  date: string;
+  action: PlanDayQuickAction;
+  catalog: Workout[];
+  gender?: 'M' | 'F';
+}): { plan: TrainingPlan; summary: string } {
+  const { plan, date, action, catalog, gender = 'F' } = params;
+  const target = plan.days.find((d) => d.date === date);
+  if (!target) {
+    return { plan, summary: '未找到对应日期' };
+  }
+
+  if (action === 'set_rest') {
+    const res = applyPlanRevisionOps({
+      plan,
+      ops: [{ op: 'set_rest', date, reason: '已按你的操作调整为完全休息日' }],
+      catalog,
+      gender,
+    });
+    return { plan: res.plan, summary: res.appliedChanges[0] || `${date} 已改为休息日` };
+  }
+
+  if (action === 'downgrade_recovery') {
+    const res = applyPlanRevisionOps({
+      plan,
+      ops: [
+        {
+          op: 'replace_workout',
+          date,
+          targetCategory: 'recovery',
+          durationMin: 50,
+          focusNote: '主动排酸恢复，心率控制在轻松对话区',
+        },
+      ],
+      catalog,
+      gender,
+    });
+    return { plan: res.plan, summary: res.appliedChanges[0] || `${date} 已降阶为恢复课` };
+  }
+
+  if (action === 'add_easy') {
+    const res = applyPlanRevisionOps({
+      plan,
+      ops: [
+        {
+          op: 'replace_workout',
+          date,
+          targetCategory: 'endurance',
+          durationMin: 60,
+          focusNote: '轻松有氧加练，保持 Z2 舒适踏频',
+        },
+      ],
+      catalog,
+      gender,
+    });
+    return { plan: res.plan, summary: res.appliedChanges[0] || `${date} 已加练有氧课` };
+  }
+
+  // swap_alt: find a fresh alternative workout matching this day's stimulus & approximate duration
+  const curW = target.workout;
+  const curDurMin = curW ? Math.round(curW.duration_seconds / 60) : 60;
+  const inferredCat: 'recovery' | 'endurance' | 'tempo' | 'sweetspot' | 'threshold' | 'vo2max' | 'anaerobic' | 'sprint' =
+    target.dayType === 'rest' || target.dayType === 'easy'
+      ? curW && curW.normalized_power_pct <= 0.64
+        ? 'recovery'
+        : 'endurance'
+      : target.dayType === 'long'
+        ? 'endurance'
+        : curW?.category === 'vo2max' || target.stimulusTag.includes('vo2')
+          ? 'vo2max'
+          : curW?.category === 'anaerobic' || target.stimulusTag.includes('anaerobic')
+            ? 'anaerobic'
+            : curW?.category === 'sprint' || target.stimulusTag.includes('sprint')
+              ? 'sprint'
+              : curW?.category === 'threshold' || target.stimulusTag.includes('threshold') || target.stimulusTag.includes('climb')
+                ? 'threshold'
+                : curW?.category === 'tempo'
+                  ? 'tempo'
+                  : 'sweetspot';
+
+  const res = applyPlanRevisionOps({
+    plan,
+    ops: [
+      {
+        op: 'replace_workout',
+        date,
+        targetCategory: inferredCat,
+        durationMin: curDurMin,
+        focusNote: '已从 950+ 课表库为你切换同类型备选课表',
+      },
+    ],
+    catalog,
+    gender,
+  });
+  return { plan: res.plan, summary: res.appliedChanges[0] || `${date} 已更换同类型课表` };
 }

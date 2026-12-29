@@ -8,12 +8,16 @@ import type {
   FtpEstimateReport,
   FtpSyncResponse,
   FtpSyncTargetsStatus,
+  GpxRouteProfile,
+  GpxSpecialtyRecommendation,
   HexagonReport,
   MealLogEntry,
   MealSlot,
   NutritionDayPlan,
   NutritionGapFillPlan,
   NutritionGoal,
+  PlanDayQuickAction,
+  PlanRevisionResponse,
   ProgressCompareReport,
   RaceCarbLoadPlan,
   RacePlanInput,
@@ -412,6 +416,27 @@ export const apiClient = {
     apiFetch<{ plan: TrainingPlan }>('/api/plan/generate', {
       method: 'POST',
       body: JSON.stringify({ input, withAiBrief }),
+    }),
+
+  getGpxRecommendations: (gpxProfile: GpxRouteProfile) =>
+    apiFetch<{ ok: boolean; recommendations: GpxSpecialtyRecommendation[] }>(
+      '/api/plan/gpx-recommendations',
+      {
+        method: 'POST',
+        body: JSON.stringify({ gpxProfile }),
+      }
+    ),
+
+  revisePlanWithAi: (payload: { feedback: string; selectedWeek?: number }) =>
+    apiFetch<PlanRevisionResponse>('/api/plan/revise', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  applyPlanDayAction: (payload: { date: string; action: PlanDayQuickAction }) =>
+    apiFetch<{ ok: boolean; plan: TrainingPlan; summary: string }>('/api/plan/day-action', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   applyPlanReplacement: () =>

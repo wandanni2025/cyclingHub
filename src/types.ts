@@ -370,6 +370,62 @@ export interface RacePlanInput {
   gpxProfile?: GpxRouteProfile | null;
 }
 
+export interface GpxSpecialtyRecommendation {
+  id: string;
+  badge: string;
+  reason: string;
+  targetClimbLabel?: string;
+  isGpxSimulation?: boolean;
+  workout: Workout;
+}
+
+export type PlanDayQuickAction = 'swap_alt' | 'downgrade_recovery' | 'set_rest' | 'add_easy';
+
+export type PlanRevisionOp =
+  | {
+      op: 'set_rest';
+      date: string;
+      isStrength?: boolean;
+      reason?: string;
+    }
+  | {
+      op: 'swap_day';
+      dateA: string;
+      dateB: string;
+    }
+  | {
+      op: 'replace_workout';
+      date: string;
+      targetCategory:
+        | 'recovery'
+        | 'endurance'
+        | 'tempo'
+        | 'sweetspot'
+        | 'threshold'
+        | 'vo2max'
+        | 'anaerobic'
+        | 'sprint'
+        | 'gpx_sim';
+      durationMin?: number;
+      maxNpPct?: number;
+      focusNote?: string;
+    }
+  | {
+      op: 'scale_week_intensity';
+      weekIndex: number;
+      direction: 'easier' | 'harder' | 'shorter';
+      maxDurationMin?: number;
+    };
+
+export interface PlanRevisionResponse {
+  ok: boolean;
+  plan: TrainingPlan;
+  reply: string;
+  changesSummary: string[];
+  mode: 'patch_days' | 'regenerate_with_patch';
+  live?: boolean;
+}
+
 export interface PlanChatMessage {
   role: 'user' | 'assistant';
   content: string;

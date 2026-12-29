@@ -16,9 +16,11 @@ import type {
   CoachMemoryProfile,
   DailyNutritionDashboard,
   FoodItemEstimate,
+  GpxSpecialtyRecommendation,
   HexagonReport,
   MealSlot,
   PlanChatMessage,
+  PlanRevisionOp,
   RacePlanInput,
   RaceType,
   TodayCoachRecommendation,
@@ -609,6 +611,7 @@ export async function chatForRacePlanIntake(params: {
   activePlan?: TrainingPlan | null;
   coachMemory?: CoachMemoryProfile | null;
   audit?: TrainingAudit30d;
+  gpxRecommendations?: GpxSpecialtyRecommendation[];
 }): Promise<{
   reply: string;
   extractedPatch: Partial<RacePlanInput>;
@@ -622,6 +625,18 @@ export async function chatForRacePlanIntake(params: {
   const audit90 = params.audit || buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
   const auditPromptText = formatAudit30dForPrompt(audit90);
   const gpxPromptText = formatGpxProfileForPrompt(params.currentInput.gpxProfile);
+  const gpxRecText =
+    params.gpxRecommendations && params.gpxRecommendations.length > 0
+      ? [
+          '【系统已为该 GPX 路书匹配好的专项推荐课表（回复时请主动点名推荐其中 2–3 节及排课顺序）】',
+          ...params.gpxRecommendations.map(
+            (r, i) =>
+              `  ${i + 1}. [${r.badge}]「${r.workout.name}」（${Math.round(r.workout.duration_seconds / 60)}m，NP ${Math.round(
+                r.workout.normalized_power_pct * 100
+              )}%FTP）— ${r.reason}`
+          ),
+        ].join('\n')
+      : '';
 
   const historyLines = params.messages
     .slice(-10)
@@ -630,10 +645,10 @@ export async function chatForRacePlanIntake(params: {
 
   const systemPrompt = [
     '你是 CyclingHub 的资深功率训练学 AI 教练，既支持【赛事/GPX路书精准备赛】，也支持【非比赛期的个人能力与六维短板定向提升】。',
-    '你必须先阅读并引用车手【近 90 天能力、训练量与六维短板综合评估】（周均时长、3个月负荷趋势、90天 CP 峰值、eFTP、车手画像与第一/第二短板）以及（若已上传）【GPX 赛道路书地形与爬坡分段耗时】，再结合对话诉求给出量身定制的建议与参数更新。',
+    '你必须先阅读并引用车手【近 90 天能力、训练量与六维短板综合评估】（周均时长、3个月负荷趋势、90天 CP 峰值、eFTP、车手画像与第一/第二短板）以及（若已上传）【GPX 赛道路书地形与爬坡分段耗时】和【GPX 专项推荐课表】，再结合对话诉求给出量身定制的建议与参数更新。',
     '输出必须是严格合法的 JSON 对象（不要输出 markdown 代码块或额外解释），格式如下：',
     '{',
-    '  "reply": "给车手的自然中文回复（130-260字）：1) 先明确引用车手近 90 天真实训练量、能力峰值与第一短板（若有 GPX 路书也一并结合关键坡段坡度与耗时分析）；2) 若关键信息（目标赛事或想补强的短板方向、周期周数/日期、每周可用时间）还不全，温和追问1-2个核心问题；3) 若信息已足够，给出清晰周期安排建议并提示可点下方按钮生成计划",',
+    '  "reply": "给车手的自然中文回复（130-260字）：1) 先明确引用车手近 90 天真实训练量、能力峰值与第一短板（若有 GPX 路书也一并结合关键坡段坡度与耗时分析，并直接点名上面提供的 GPX 专项推荐课表）；2) 若关键信息（目标赛事或想补强的短板方向、周期周数/日期、每周可用时间）还不全，温和追问1-2个核心问题；3) 若信息已足够，给出清晰周期安排建议并提示可点下方按钮生成计划（生成后也能随时提意见微调任意一天）",',
     '  "extractedPatch": {',
     '    "goalMode": "race | improvement（若用户是为了提升个人能力/补短板/提FTP而非特定比赛，设为 improvement；若是准备具体比赛/路书挑战，设为 race）",',
     '    "targetLimiter": "sprint | anaerobic | vo2max | threshold | durability | climbing（当 goalMode 为 improvement 或用户提到具体想补强的能力维度时填写）",',
@@ -662,6 +677,7 @@ export async function chatForRacePlanIntake(params: {
     `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
     auditPromptText,
     gpxPromptText,
+    gpxRecText,
     memoryPromptText,
     `当前表单草稿：${JSON.stringify({
       goalMode: params.currentInput.goalMode || 'race',
@@ -1015,6 +1031,344 @@ export async function generateTodayCoachDecision(params: {
     outdoorTip: null,
     plannedTitle: params.todayPlannedTitle || null,
     recommendedWorkouts: params.candidates.slice(0, 2),
+  };
+}
+
+const WEEKDAY_ZH_LIST = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+function parseChineseWeekdayMentions(text: string): number[] {
+  const map: Array<[RegExp, number]> = [
+    [/周一|星期一|礼拜一/, 1],
+    [/周二|星期二|礼拜二/, 2],
+    [/周三|星期三|礼拜三/, 3],
+    [/周四|星期四|礼拜四/, 4],
+    [/周五|星期五|礼拜五/, 5],
+    [/周六|星期六|礼拜六/, 6],
+    [/周日|周天|星期日|星期天|礼拜天/, 7],
+  ];
+  const found: number[] = [];
+  for (const [re, wd] of map) {
+    if (re.test(text)) found.push(wd);
+  }
+  return found;
+}
+
+/**
+ * Translates natural-language user modification feedback on an existing TrainingPlan
+ * into surgical day-level operations (or a structural plan patch when weekly schedule changes).
+ */
+export async function reviseTrainingPlanWithAi(params: {
+  plan: TrainingPlan;
+  feedback: string;
+  selectedWeek?: number;
+  ftp: number;
+  weightKg: number;
+  coachMemory?: CoachMemoryProfile | null;
+}): Promise<{
+  mode: 'patch_days' | 'regenerate_with_patch';
+  reply: string;
+  dayOps: PlanRevisionOp[];
+  inputPatch?: Partial<RacePlanInput>;
+  live: boolean;
+}> {
+  const { plan, feedback, ftp, weightKg } = params;
+  const focusWeek = Math.max(1, Math.min(plan.totalWeeks, params.selectedWeek || 1));
+
+  // Include focused week + next week so AI sees exact dates and weekday mappings
+  const visibleDays = plan.days.filter(
+    (d) => d.weekIndex === focusWeek || d.weekIndex === focusWeek + 1 || d.weekIndex === 1
+  );
+  const scheduleLines = visibleDays
+    .slice(0, 21)
+    .map(
+      (d) =>
+        `W${d.weekIndex} ${d.date} (${WEEKDAY_ZH_LIST[d.weekday]}): [${d.dayType}] 「${d.title}」${
+          d.workout
+            ? ` ${Math.round(d.workout.duration_seconds / 60)}m / NP ${Math.round(
+                d.workout.normalized_power_pct * 100
+              )}%FTP`
+            : ''
+        }`
+    )
+    .join('\n');
+
+  const gpxPrompt = formatGpxProfileForPrompt(plan.input.gpxProfile);
+  const memoryPrompt = formatCoachMemoryForPrompt(params.coachMemory);
+
+  const systemPrompt = [
+    '你是 CyclingHub 的 AI 骑行教练，正在根据车手对【已生成训练计划】的修改意见，精准修改课表。',
+    '规则：',
+    '1. 绝大多数修改（换某天课、某天改休息、互换两天、降低/提高某周强度、缩短工作日或周末时长、增加低踏频爬坡/GPX模拟课、去掉太难的VO2课）必须优先选 mode="patch_days"，通过精确的 dayOps 修改对应日期，绝不打乱用户满意的其他日期！',
+    '2. 仅当用户明确修改【整套计划的全局结构】（如每周总时长从 8h 改成 10h、所有周的可骑星期几整体重排、总周期从 6 周改为 8 周、比赛日期改变）时才用 mode="regenerate_with_patch" 并填 inputPatch。',
+    '3. 所有日期必须严格使用给定排期里的 YYYY-MM-DD（优先针对车手正在看的第 ' +
+      focusWeek +
+      ' 周，除非用户明确提到“下周/第X周”）。',
+    '4. targetCategory 仅允许：recovery | endurance | tempo | sweetspot | threshold | vo2max | anaerobic | sprint | gpx_sim（有 GPX 路书时可用 gpx_sim 安排 1:1 路书坡段模拟课）。',
+    '严格只输出合法 JSON 对象（不要 markdown 代码块或额外解释）：',
+    '{',
+    '  "mode": "patch_days | regenerate_with_patch",',
+    '  "reply": "给车手的简明修改说明（65-140字，直接说改了哪天/为什么这样改，语气自然无废话）",',
+    '  "dayOps": [',
+    '    {"op": "set_rest", "date": "YYYY-MM-DD", "isStrength": false, "reason": "..."},',
+    '    {"op": "swap_day", "dateA": "YYYY-MM-DD", "dateB": "YYYY-MM-DD"},',
+    '    {"op": "replace_workout", "date": "YYYY-MM-DD", "targetCategory": "sweetspot", "durationMin": 60, "maxNpPct": 0.85, "focusNote": "低踏频爬坡甜区"},',
+    '    {"op": "scale_week_intensity", "weekIndex": 1, "direction": "easier | harder | shorter", "maxDurationMin": 60}',
+    '  ],',
+    '  "inputPatch": {',
+    '    "weeklyHours": 8,',
+    '    "availableDays": [2,4,6,7],',
+    '    "strengthDays": [3],',
+    '    "weekendHardRide": true,',
+    '    "durationWeeks": 6,',
+    '    "coachNotes": "合并后的长期偏好"',
+    '  }',
+    '}',
+  ].join('\n');
+
+  const userPrompt = [
+    `当前计划：「${plan.input.raceName}」（共 ${plan.totalWeeks} 周，每周 ${plan.input.weeklyHours}h，骑行日 ${plan.input.availableDays
+      .map((w) => WEEKDAY_ZH_LIST[w])
+      .join('、')}）`,
+    `车手参数：FTP ${ftp}W，体重 ${weightKg}kg`,
+    plan.input.coachNotes ? `现有备忘：${plan.input.coachNotes}` : '',
+    gpxPrompt,
+    memoryPrompt,
+    `用户当前正在查看：第 ${focusWeek} 周`,
+    `当前排期明细：\n${scheduleLines}`,
+    `车手修改意见：${feedback.trim()}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const res = await callStepFunChat({
+    system: systemPrompt,
+    user: userPrompt,
+    maxTokens: 2000,
+    timeoutMs: 18000,
+    reasoningEffort: 'low',
+  });
+
+  const validDates = new Set(plan.days.map((d) => d.date));
+  const validCats = new Set([
+    'recovery',
+    'endurance',
+    'tempo',
+    'sweetspot',
+    'threshold',
+    'vo2max',
+    'anaerobic',
+    'sprint',
+    'gpx_sim',
+  ]);
+
+  if (res.live && res.text) {
+    try {
+      const cleaned = res.text.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
+      const first = cleaned.indexOf('{');
+      const last = cleaned.lastIndexOf('}');
+      if (first >= 0 && last > first) {
+        const parsed = JSON.parse(cleaned.slice(first, last + 1));
+        const mode: 'patch_days' | 'regenerate_with_patch' =
+          parsed.mode === 'regenerate_with_patch' ? 'regenerate_with_patch' : 'patch_days';
+
+        const dayOps: PlanRevisionOp[] = [];
+        if (Array.isArray(parsed.dayOps)) {
+          for (const raw of parsed.dayOps) {
+            if (!raw || typeof raw !== 'object') continue;
+            if (raw.op === 'set_rest' && validDates.has(String(raw.date))) {
+              dayOps.push({
+                op: 'set_rest',
+                date: String(raw.date),
+                isStrength: Boolean(raw.isStrength),
+                reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 100) : undefined,
+              });
+            } else if (
+              raw.op === 'swap_day' &&
+              validDates.has(String(raw.dateA)) &&
+              validDates.has(String(raw.dateB))
+            ) {
+              dayOps.push({ op: 'swap_day', dateA: String(raw.dateA), dateB: String(raw.dateB) });
+            } else if (
+              raw.op === 'replace_workout' &&
+              validDates.has(String(raw.date)) &&
+              validCats.has(String(raw.targetCategory))
+            ) {
+              dayOps.push({
+                op: 'replace_workout',
+                date: String(raw.date),
+                targetCategory: raw.targetCategory,
+                durationMin: typeof raw.durationMin === 'number' ? raw.durationMin : undefined,
+                maxNpPct: typeof raw.maxNpPct === 'number' ? raw.maxNpPct : undefined,
+                focusNote: typeof raw.focusNote === 'string' ? raw.focusNote.slice(0, 120) : undefined,
+              });
+            } else if (
+              raw.op === 'scale_week_intensity' &&
+              ['easier', 'harder', 'shorter'].includes(String(raw.direction))
+            ) {
+              const wi = Math.max(1, Math.min(plan.totalWeeks, Math.round(Number(raw.weekIndex) || focusWeek)));
+              dayOps.push({
+                op: 'scale_week_intensity',
+                weekIndex: wi,
+                direction: raw.direction,
+                maxDurationMin: typeof raw.maxDurationMin === 'number' ? raw.maxDurationMin : undefined,
+              });
+            }
+          }
+        }
+
+        let inputPatch: Partial<RacePlanInput> | undefined;
+        if (parsed.inputPatch && typeof parsed.inputPatch === 'object') {
+          const rp = parsed.inputPatch;
+          const patch: Partial<RacePlanInput> = {};
+          if (typeof rp.weeklyHours === 'number' && rp.weeklyHours >= 3 && rp.weeklyHours <= 25) {
+            patch.weeklyHours = Math.round(rp.weeklyHours * 2) / 2;
+          }
+          if (Array.isArray(rp.availableDays)) {
+            const days = Array.from(
+              new Set(rp.availableDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 1 && d <= 7))
+            ).sort((a, b) => a - b) as number[];
+            if (days.length >= 2) patch.availableDays = days;
+          }
+          if (Array.isArray(rp.strengthDays)) {
+            patch.strengthDays = Array.from(
+              new Set(rp.strengthDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 1 && d <= 7))
+            ).sort((a, b) => a - b) as number[];
+          }
+          if (typeof rp.weekendHardRide === 'boolean') patch.weekendHardRide = rp.weekendHardRide;
+          if (typeof rp.durationWeeks === 'number' && rp.durationWeeks >= 3 && rp.durationWeeks <= 16) {
+            patch.durationWeeks = Math.round(rp.durationWeeks);
+          }
+          if (typeof rp.coachNotes === 'string' && rp.coachNotes.trim()) {
+            patch.coachNotes = rp.coachNotes.trim().slice(0, 260);
+          }
+          if (Object.keys(patch).length > 0) inputPatch = patch;
+        }
+
+        if ((mode === 'patch_days' && dayOps.length > 0) || (mode === 'regenerate_with_patch' && inputPatch)) {
+          return {
+            mode,
+            reply:
+              typeof parsed.reply === 'string' && parsed.reply.trim()
+                ? parsed.reply.trim()
+                : '已按你的修改意见更新对应训练课表与营养预算。',
+            dayOps,
+            inputPatch,
+            live: true,
+          };
+        }
+      }
+    } catch {
+      // fall through to deterministic parser below
+    }
+  }
+
+  // Deterministic Chinese revision fallback so feedback ALWAYS works cleanly
+  const txt = feedback.trim();
+  const weekDays = plan.days.filter((d) => d.weekIndex === focusWeek);
+  const mentionedWeekdays = parseChineseWeekdayMentions(txt);
+  const dayOps: PlanRevisionOp[] = [];
+
+  if (/互换|调换|挪到|改到/.test(txt) && mentionedWeekdays.length >= 2) {
+    const da = weekDays.find((d) => d.weekday === mentionedWeekdays[0]);
+    const db = weekDays.find((d) => d.weekday === mentionedWeekdays[1]);
+    if (da && db) {
+      dayOps.push({ op: 'swap_day', dateA: da.date, dateB: db.date });
+    }
+  } else if (/休息|出差|没空|不骑|停一天/.test(txt) && mentionedWeekdays.length >= 1) {
+    const isStrength = /力量/.test(txt);
+    for (const wd of mentionedWeekdays) {
+      const target = weekDays.find((d) => d.weekday === wd);
+      if (target) dayOps.push({ op: 'set_rest', date: target.date, isStrength, reason: txt.slice(0, 80) });
+    }
+  } else if (/周末.*(?:短|压缩|减|改到|不超过)|长骑.*(?:短|压缩|小时|h)/i.test(txt)) {
+    const hm = txt.match(/(\d+(?:\.\d+)?)\s*(?:小时|h)/i);
+    const minM = txt.match(/(\d{2,3})\s*(?:分|m)/i);
+    const durMin = hm ? Math.round(parseFloat(hm[1]) * 60) : minM ? parseInt(minM[1], 10) : 120;
+    const longTarget = [...weekDays].reverse().find((d) => d.dayType === 'long' || d.weekday >= 6);
+    if (longTarget) {
+      dayOps.push({
+        op: 'replace_workout',
+        date: longTarget.date,
+        targetCategory: 'endurance',
+        durationMin: Math.max(45, Math.min(240, durMin)),
+        focusNote: `按你的意见调整周末长骑时长至约 ${durMin} 分钟`,
+      });
+    }
+  } else if (/工作日|周中/.test(txt) && /(?:不超过|最多|压缩|以内|分钟|小时|h)/i.test(txt)) {
+    const minM = txt.match(/(\d{2,3})\s*(?:分|m)/i);
+    const capMin = minM ? parseInt(minM[1], 10) : 60;
+    for (const d of weekDays) {
+      if (d.weekday <= 5 && d.workout && d.workout.duration_seconds > capMin * 60 + 300) {
+        dayOps.push({
+          op: 'replace_workout',
+          date: d.date,
+          targetCategory: d.dayType === 'quality' ? 'sweetspot' : 'endurance',
+          durationMin: capMin,
+          focusNote: `工作日单次时长控制在 ${capMin} 分钟内`,
+        });
+      }
+    }
+  } else if (/模拟|路书|gpx/i.test(txt) && plan.input.gpxProfile) {
+    const qTarget =
+      (mentionedWeekdays[0] && weekDays.find((d) => d.weekday === mentionedWeekdays[0])) ||
+      weekDays.find((d) => d.dayType === 'quality') ||
+      weekDays.find((d) => d.dayType !== 'rest');
+    if (qTarget) {
+      dayOps.push({
+        op: 'replace_workout',
+        date: qTarget.date,
+        targetCategory: 'gpx_sim',
+        focusNote: '按你的要求排入 GPX 1:1 赛道核心坡段模拟课',
+      });
+    }
+  } else if (/低踏频|爬坡|甜区|阈值|vo2|无氧|冲刺|恢复|轻松/i.test(txt)) {
+    const targetCat:
+      | 'recovery'
+      | 'endurance'
+      | 'tempo'
+      | 'sweetspot'
+      | 'threshold'
+      | 'vo2max'
+      | 'anaerobic'
+      | 'sprint' = /恢复|轻松|排酸/.test(txt)
+      ? 'recovery'
+      : /vo2|摄氧/i.test(txt) && !/不要|别|去掉|换掉.*vo2/i.test(txt)
+        ? 'vo2max'
+        : /无氧/.test(txt)
+          ? 'anaerobic'
+          : /冲刺/.test(txt)
+            ? 'sprint'
+            : /低踏频|爬坡/.test(txt)
+              ? 'threshold'
+              : /阈值/.test(txt)
+                ? 'threshold'
+                : 'sweetspot';
+    const targetDay =
+      (mentionedWeekdays[0] && weekDays.find((d) => d.weekday === mentionedWeekdays[0])) ||
+      weekDays.find((d) => d.dayType === 'quality') ||
+      weekDays.find((d) => d.dayType !== 'rest');
+    if (targetDay) {
+      dayOps.push({
+        op: 'replace_workout',
+        date: targetDay.date,
+        targetCategory: targetCat,
+        durationMin: targetDay.workout ? Math.round(targetDay.workout.duration_seconds / 60) : 60,
+        focusNote: txt.slice(0, 90),
+      });
+    }
+  } else if (/降|轻松|太难|太累|太狠|减量/.test(txt)) {
+    dayOps.push({ op: 'scale_week_intensity', weekIndex: focusWeek, direction: 'easier' });
+  } else if (/加难|太轻|太简单|加强度|狠一点/.test(txt)) {
+    dayOps.push({ op: 'scale_week_intensity', weekIndex: focusWeek, direction: 'harder' });
+  } else {
+    dayOps.push({ op: 'scale_week_intensity', weekIndex: focusWeek, direction: 'easier' });
+  }
+
+  return {
+    mode: 'patch_days',
+    reply: `收到你的意见，已直接为你调整第 ${focusWeek} 周对应课表，并同步更新了当日训练热量与碳水预算。`,
+    dayOps,
+    live: false,
   };
 }
 

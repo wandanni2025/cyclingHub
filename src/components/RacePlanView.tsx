@@ -8,9 +8,11 @@ import type {
   AthleteProfile,
   CoachGoalMode,
   GpxRouteProfile,
+  GpxSpecialtyRecommendation,
   HexagonDimensionKey,
   PlanChatMessage,
   PlanDayItem,
+  PlanDayQuickAction,
   RacePlanInput,
   RaceType,
   TrainingAudit30d,
@@ -199,13 +201,24 @@ export function RacePlanView({
   const [weekendHardRide, setWeekendHardRide] = useState(activePlan?.input.weekendHardRide ?? true);
   const [coachNotes, setCoachNotes] = useState(activePlan?.input.coachNotes || '');
 
-  // Real-time GPX route terrain state
+  // Real-time GPX route terrain state & matched specialty workouts
   const [gpxProfile, setGpxProfile] = useState<GpxRouteProfile | null>(
     activePlan?.input.gpxProfile || null
   );
+  const [gpxRecs, setGpxRecs] = useState<GpxSpecialtyRecommendation[]>([]);
+  const [gpxRecsLoading, setGpxRecsLoading] = useState(false);
   const [gpxError, setGpxError] = useState<string | null>(null);
   const [gpxDragActive, setGpxDragActive] = useState(false);
   const rawGpxXmlRef = useRef<{ xml: string; fileName: string } | null>(null);
+
+  // Plan feedback revision & single-day quick tweak states
+  const [reviseInput, setReviseInput] = useState('');
+  const [revisingPlan, setRevisingPlan] = useState(false);
+  const [revisionBanner, setRevisionBanner] = useState<{
+    reply: string;
+    changesSummary: string[];
+  } | null>(null);
+  const [busyDayDate, setBusyDayDate] = useState<string | null>(null);
 
   // 90-day + 30-day physiological ability, volume & limiter assessment
   const [audit30d, setAudit30d] = useState<TrainingAudit30d | null>(null);
@@ -294,6 +307,30 @@ export function RacePlanView({
       // keep previous profile
     }
   }, [profile.ftp, profile.weightKg]);
+
+  // Fetch concrete GPX specialty recommended workouts whenever a GPX route is parsed or loaded
+  useEffect(() => {
+    if (!gpxProfile) {
+      setGpxRecs([]);
+      return;
+    }
+    let active = true;
+    setGpxRecsLoading(true);
+    apiClient
+      .getGpxRecommendations(gpxProfile)
+      .then((res) => {
+        if (active) setGpxRecs(res.recommendations || []);
+      })
+      .catch(() => {
+        if (active) setGpxRecs([]);
+      })
+      .finally(() => {
+        if (active) setGpxRecsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [gpxProfile]);
 
   useEffect(() => {
     const el = chatScrollRef.current;
@@ -602,6 +639,57 @@ export function RacePlanView({
       setToast({ type: 'err', text: e?.message || '撤回失败' });
     } finally {
       setUnapplyingPlan(false);
+    }
+  };
+
+  const handleRevisePlan = async (presetFeedback?: string) => {
+    const text = (presetFeedback ?? reviseInput).trim();
+    if (!text || revisingPlan || !activePlan) return;
+    setRevisingPlan(true);
+    setToast(null);
+    try {
+      const res = await apiClient.revisePlanWithAi({
+        feedback: text,
+        selectedWeek,
+      });
+      analytics.track('plan_ai_revise', {
+        isQuickChip: Boolean(presetFeedback),
+        selectedWeek,
+        mode: res.mode,
+        changeCount: res.changesSummary.length,
+        ok: true,
+      });
+      onPlanUpdated(res.plan);
+      setRevisionBanner({
+        reply: res.reply,
+        changesSummary: res.changesSummary,
+      });
+      if (!presetFeedback) setReviseInput('');
+    } catch (e: any) {
+      analytics.track('plan_ai_revise', { selectedWeek, ok: false });
+      setToast({ type: 'err', text: e?.message || '修改计划失败，请稍后重试' });
+    } finally {
+      setRevisingPlan(false);
+    }
+  };
+
+  const handleDayQuickAction = async (date: string, action: PlanDayQuickAction) => {
+    if (busyDayDate || !activePlan) return;
+    setBusyDayDate(date);
+    setToast(null);
+    try {
+      const res = await apiClient.applyPlanDayAction({ date, action });
+      analytics.track('plan_day_quick_action', { date, action, ok: true });
+      onPlanUpdated(res.plan);
+      setRevisionBanner({
+        reply: res.summary,
+        changesSummary: [res.summary],
+      });
+    } catch (e: any) {
+      analytics.track('plan_day_quick_action', { date, action, ok: false });
+      setToast({ type: 'err', text: e?.message || '单日调课失败' });
+    } finally {
+      setBusyDayDate(null);
     }
   };
 
@@ -1350,6 +1438,119 @@ export function RacePlanView({
         </div>
       </section>
 
+      {/* GPX Terrain-Matched Specialty Recommended Courses */}
+      {goalMode === 'race' && gpxProfile && (
+        <section className="bg-white rounded-[20px] p-6 sm:p-7 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#F2F2EE]">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-semibold text-[#18181B]">GPX 赛道专项推荐课程</h2>
+                <span className="text-[11px] text-[#A1A1AA] num-tabular">
+                  {gpxProfile.routeName} · {gpxProfile.climbs.length > 0 ? `${gpxProfile.climbs.length} 段核心坡` : `${gpxProfile.distanceKm} km 巡航`}
+                </span>
+              </div>
+              <p className="text-xs text-[#71717A]">
+                按路书爬坡时长、最大坡度与你的 90 天短板自动匹配，可直接导出 / 排课，生成计划时也会自动融入对应周期
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={generating}
+              onClick={handleGenerate}
+              className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 self-start sm:self-center disabled:opacity-50"
+            >
+              {generating ? '编排中…' : '将这些专项排进周期计划 →'}
+            </button>
+          </div>
+
+          {gpxRecsLoading && gpxRecs.length === 0 ? (
+            <div className="skeleton-surface grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
+              <div className="skeleton-block h-40 rounded-2xl" />
+              <div className="skeleton-block h-40 rounded-2xl" />
+            </div>
+          ) : gpxRecs.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {gpxRecs.map((rec) => (
+                <div
+                  key={rec.id}
+                  className="rounded-2xl bg-[#F7F7F5] p-4 flex flex-col justify-between space-y-3"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span
+                        className={`px-2 py-0.5 rounded-md font-semibold ${
+                          rec.isGpxSimulation
+                            ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                            : 'bg-white text-[#52525B]'
+                        }`}
+                      >
+                        {rec.badge}
+                      </span>
+                      <span className="text-[#71717A] num-tabular">
+                        {formatDuration(rec.workout.duration_seconds)} · NP{' '}
+                        {Math.round(rec.workout.normalized_power_pct * 100)}%
+                      </span>
+                    </div>
+
+                    <div>
+                      <h3 className="text-[13.5px] font-semibold text-[#18181B] leading-snug">
+                        {rec.workout.name}
+                      </h3>
+                      {rec.targetClimbLabel && (
+                        <div className="text-[11px] text-[#D94E1F] font-medium mt-0.5 num-tabular">
+                          {rec.targetClimbLabel}
+                        </div>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-[#71717A] leading-relaxed">{rec.reason}</p>
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectWorkout?.(rec.workout)}
+                      className="block w-full rounded-xl bg-white px-2.5 py-2 text-left"
+                    >
+                      <WorkoutBarChart workout={rec.workout} compact height={50} ftp={profile.ftp} />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#EAEAE4] text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileStudioTab('chat');
+                        void handleSendChat(
+                          `关于推荐的 GPX 专项课「${rec.workout.name}」（${rec.badge}），结合我近 90 天状态应该怎么执行、强度或踏频要注意什么？`
+                        );
+                      }}
+                      className="text-[#71717A] hover:text-[#D94E1F] transition-colors"
+                    >
+                      问 AI 怎么练
+                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onEditWorkoutInCustomForm(rec.workout)}
+                        className="text-[#71717A] hover:text-[#18181B]"
+                      >
+                        微调
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSelectWorkout?.(rec.workout)}
+                        className="btn-surface bg-white hover:bg-[#EFEFED] h-7.5 px-3 rounded-[8px] font-medium"
+                      >
+                        查看 / 导出
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      )}
+
       {/* Active / Preview Plan Display */}
       {activePlan && (
         <div ref={planPreviewRef} className="space-y-6 scroll-mt-16">
@@ -1463,6 +1664,90 @@ export function RacePlanView({
                 </p>
               </div>
             )}
+
+            {/* Natural-Language Plan Revision Feedback Bar */}
+            <div className="pt-4 border-t border-[#F2F2EE] space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="text-xs font-semibold text-[#18181B]">
+                  对当前课表提修改意见
+                </h3>
+                <span className="text-[11px] text-[#A1A1AA]">
+                  针对第 {selectedWeek} 周或全周期直接修改 · 营养预算自动同步重算
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
+                {[
+                  '周中工作日课表压缩到 60 分钟以内',
+                  `第 ${selectedWeek} 周强度降一档，偏恢复`,
+                  '周末长骑改短到 2 小时',
+                  '增加低踏频爬坡专项，减少纯 VO2',
+                  ...(activePlan.input.gpxProfile ? ['排入一节 GPX 1:1 赛道核心坡段模拟课'] : []),
+                  '把周三改成完全休息日',
+                ].map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    disabled={revisingPlan}
+                    onClick={() => void handleRevisePlan(chip)}
+                    className="chip-selectable px-3 py-1 rounded-lg shrink-0 disabled:opacity-50"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleRevisePlan();
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={reviseInput}
+                  onChange={(e) => setReviseInput(e.target.value)}
+                  placeholder="输入你的意见，如：周四太难换成甜区 / 周二和周三互换 / 下周五出差改为休息日…"
+                  className="field flex-1 min-w-0 h-9.5 px-3.5 rounded-[10px] text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={revisingPlan || !reviseInput.trim()}
+                  className="btn-primary h-9.5 px-4 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-45"
+                >
+                  {revisingPlan ? '修改中…' : '让 AI 修改计划'}
+                </button>
+              </form>
+
+              {revisionBanner && (
+                <div className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="text-[#3F3F46] leading-relaxed">{revisionBanner.reply}</p>
+                    <button
+                      type="button"
+                      onClick={() => setRevisionBanner(null)}
+                      aria-label="关闭修改提示"
+                      className="text-[#A1A1AA] hover:text-[#18181B] shrink-0 px-1"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  {revisionBanner.changesSummary.length > 0 && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {revisionBanner.changesSummary.map((item, i) => (
+                        <span
+                          key={i}
+                          className="px-2.5 py-0.5 rounded-md bg-white text-[#18181B] text-[11px] font-medium num-tabular"
+                        >
+                          ✓ {item}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Week Tabs */}
@@ -1562,35 +1847,80 @@ export function RacePlanView({
                     </div>
                   </div>
 
-                  {/* Clean Action Footer */}
-                  <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#F2F2EE] flex-wrap text-xs">
-                    {day.workout && (
-                      <>
+                  {/* Clean Action Footer with Instant Single-Day Quick Tweaks */}
+                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#F2F2EE] flex-wrap text-xs">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      {day.workout && day.stimulusTag !== 'race_day' && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyDayDate === day.date}
+                            onClick={() => void handleDayQuickAction(day.date, 'swap_alt')}
+                            className="text-[#71717A] hover:text-[#18181B] disabled:opacity-40 transition-colors"
+                          >
+                            {busyDayDate === day.date ? '调整中…' : '换一节'}
+                          </button>
+                          {(day.dayType === 'quality' || day.dayType === 'long') && (
+                            <button
+                              type="button"
+                              disabled={busyDayDate === day.date}
+                              onClick={() => void handleDayQuickAction(day.date, 'downgrade_recovery')}
+                              className="text-[#71717A] hover:text-[#D94E1F] disabled:opacity-40 transition-colors"
+                            >
+                              降阶恢复
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyDayDate === day.date}
+                            onClick={() => void handleDayQuickAction(day.date, 'set_rest')}
+                            className="text-[#A1A1AA] hover:text-[#B42318] disabled:opacity-40 transition-colors"
+                          >
+                            改休息
+                          </button>
+                        </>
+                      )}
+                      {day.dayType === 'rest' && (
                         <button
                           type="button"
-                          onClick={() => onEditWorkoutInCustomForm(day.workout!)}
-                          className="text-[#71717A] hover:text-[#18181B] transition-colors"
+                          disabled={busyDayDate === day.date}
+                          onClick={() => void handleDayQuickAction(day.date, 'add_easy')}
+                          className="text-[#71717A] hover:text-[#D94E1F] disabled:opacity-40 transition-colors"
                         >
-                          微调
+                          {busyDayDate === day.date ? '调整中…' : '+ 加练轻松有氧'}
                         </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3 flex-wrap">
+                      {day.workout && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onEditWorkoutInCustomForm(day.workout!)}
+                            className="text-[#71717A] hover:text-[#18181B] transition-colors"
+                          >
+                            微调
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSelectWorkout?.(day.workout!, day.date)}
+                            className="btn-surface h-8 px-3.5 rounded-[9px] font-medium"
+                          >
+                            查看 / 导出
+                          </button>
+                        </>
+                      )}
+                      {icuConnected && (
                         <button
                           type="button"
-                          onClick={() => onSelectWorkout?.(day.workout!, day.date)}
-                          className="btn-surface h-8 px-3.5 rounded-[9px] font-medium"
+                          onClick={() => setPendingPushDay({ day, kind: 'note' })}
+                          className="text-[#71717A] hover:text-[#18181B]"
                         >
-                          查看 / 导出
+                          同步营养 NOTE
                         </button>
-                      </>
-                    )}
-                    {icuConnected && (
-                      <button
-                        type="button"
-                        onClick={() => setPendingPushDay({ day, kind: 'note' })}
-                        className="text-[#71717A] hover:text-[#18181B]"
-                      >
-                        同步营养 NOTE
-                      </button>
-                    )}
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}

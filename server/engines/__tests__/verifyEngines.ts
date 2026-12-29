@@ -31,7 +31,13 @@ import {
   mergeStravaDescription,
   renderRiduckBlock,
 } from '../stravaWriteback.ts';
-import { generateRacePlan } from '../racePlanEngine.ts';
+import {
+  applyPlanRevisionOps,
+  applySingleDayQuickAction,
+  buildGpxRouteSimulationWorkout,
+  generateRacePlan,
+  recommendGpxSpecialtyWorkouts,
+} from '../racePlanEngine.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
 import { buildProgressCompareReport } from '../progressCompare.ts';
@@ -1724,5 +1730,162 @@ await (async () => {
   assert.ok(preRideBudget.rideFuelTip.includes('骑行中建议'));
 }
 
+// 25. GPX Specialty Recommended Courses (incl. 1:1 GPX Terrain Simulation) + Surgical Plan Revisions & Single-Day Quick Tweaks
+{
+  const gpxFixture: NonNullable<RacePlanInput['gpxProfile']> = {
+    routeName: '妙峰山经典爬坡赛',
+    pointCount: 240,
+    hasElevation: true,
+    distanceKm: 21.5,
+    elevationGainM: 880,
+    elevationLossM: 40,
+    minEleM: 120,
+    maxEleM: 1000,
+    avgClimbGradePct: 5.4,
+    maxGradePct: 10.6,
+    recommendedRaceType: 'climb',
+    terrainArchetype: '长爬坡专项赛道',
+    estimatedFinishMin: 68,
+    estimatedWorkKj: 780,
+    estimatedTss: 92,
+    lowCadenceTorqueNeeded: true,
+    demandSummary: '20.5km 持续爬坡 + 最大 10.6% 陡段',
+    climbs: [
+      {
+        index: 1,
+        startKm: 0.8,
+        endKm: 21.3,
+        lengthKm: 20.5,
+        gainM: 865,
+        avgGradePct: 4.2,
+        maxGradePct: 10.6,
+        endEleM: 1000,
+        category: 'HC',
+        estMinutes: 64,
+        targetPctFtp: 0.92,
+        demandLabel: '长坡可持续阈值 + 低踏频扭矩',
+      },
+    ],
+    profilePoints: [
+      [0, 120, 0],
+      [10, 540, 4.2],
+      [21.5, 1000, 5.8],
+    ],
+  };
+
+  const simW = buildGpxRouteSimulationWorkout(gpxFixture);
+  assert.ok(simW.name.includes('GPX 赛道模拟'));
+  assert.ok(simW.blocks.length >= 4, 'GPX 1:1 simulation must emit structured %FTP climb blocks');
+  assert.ok(simW.duration_seconds >= 2400 && simW.duration_seconds <= 5400);
+
+  const gpxCatalog: Workout[] = [
+    repeatFixtureWorkout,
+    {
+      ...repeatFixtureWorkout,
+      id: 'gpx_cat_ss_60',
+      name: '甜区长爬坡 3×15m',
+      category: 'sweetspot',
+      tags: ['sweetspot', 'threshold'],
+      duration_seconds: 3600,
+      normalized_power_pct: 0.84,
+    },
+    {
+      ...repeatFixtureWorkout,
+      id: 'gpx_cat_vo2_55',
+      name: '陡坡 VO2 5×4m',
+      category: 'vo2max',
+      tags: ['vo2max'],
+      duration_seconds: 3300,
+      normalized_power_pct: 0.88,
+    },
+    {
+      ...repeatFixtureWorkout,
+      id: 'gpx_cat_rec_45',
+      name: '轻松恢复排酸 45m',
+      category: 'recovery',
+      tags: ['recovery', 'endurance'],
+      duration_seconds: 2700,
+      normalized_power_pct: 0.56,
+    },
+  ];
+
+  const recs = recommendGpxSpecialtyWorkouts({
+    gpx: gpxFixture,
+    catalog: gpxCatalog,
+    audit: audit30d,
+  });
+  assert.ok(recs.length >= 3, `Expected >=3 GPX specialty recommendations, got ${recs.length}`);
+  assert.equal(recs[0].isGpxSimulation, true, 'First recommendation must be 1:1 GPX simulation');
+  assert.ok(recs.some((r) => r.workout.id === 'gpx_cat_vo2_55'), 'Steep 10.6% route must recommend VO2 climb course');
+
+  // Generate plan with GPX, then apply surgical AI revisions & single-day quick actions
+  const gpxPlan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      raceName: '妙峰山经典爬坡赛',
+      raceDate: '2027-02-14',
+      raceType: 'climb',
+      distanceKm: 22,
+      elevationM: 880,
+      weeklyHours: 8,
+      availableDays: [2, 4, 6, 7],
+      strengthDays: [3],
+      weekendHardRide: false,
+      weightKg: 52,
+      ftp: 205,
+      startDate: '2026-12-28',
+      gpxProfile: gpxFixture,
+    },
+    catalog: gpxCatalog,
+    recentActivities: [sampleActivity],
+    gender: 'F',
+    audit: audit30d,
+  });
+  assert.ok(
+    gpxPlan.days.some((d) => d.stimulusTag === 'gpx_route_sim'),
+    'GPX race plan Simulation week must embed the 1:1 GPX route simulation workout'
+  );
+
+  const w1Quality = gpxPlan.days.find((d) => d.weekIndex === 1 && d.dayType === 'quality')!;
+  const w1Rest = gpxPlan.days.find((d) => d.weekIndex === 1 && d.dayType === 'rest')!;
+  assert.ok(w1Quality && w1Rest);
+
+  const revRes = applyPlanRevisionOps({
+    plan: gpxPlan,
+    ops: [
+      { op: 'replace_workout', date: w1Quality.date, targetCategory: 'gpx_sim', focusNote: '提前演练妙峰山坡段' },
+      { op: 'swap_day', dateA: w1Quality.date, dateB: w1Rest.date },
+    ],
+    catalog: gpxCatalog,
+    gender: 'F',
+  });
+  assert.equal(revRes.appliedChanges.length, 2);
+  const movedDay = revRes.plan.days.find((d) => d.date === w1Rest.date)!;
+  const vacatedDay = revRes.plan.days.find((d) => d.date === w1Quality.date)!;
+  assert.equal(movedDay.stimulusTag, 'revised_gpx_sim');
+  assert.equal(vacatedDay.dayType, 'rest');
+  assert.equal(vacatedDay.nutrition.trainingKj, 0, 'Swapped rest day must recalculate trainingKj to 0');
+
+  const quickDown = applySingleDayQuickAction({
+    plan: revRes.plan,
+    date: movedDay.date,
+    action: 'downgrade_recovery',
+    catalog: gpxCatalog,
+    gender: 'F',
+  });
+  const afterDown = quickDown.plan.days.find((d) => d.date === movedDay.date)!;
+  assert.equal(afterDown.dayType, 'easy');
+  assert.ok((afterDown.workout?.normalized_power_pct || 1) <= 0.65);
+
+  const quickAdd = applySingleDayQuickAction({
+    plan: quickDown.plan,
+    date: vacatedDay.date,
+    action: 'add_easy',
+    catalog: gpxCatalog,
+    gender: 'F',
+  });
+  assert.ok(quickAdd.plan.days.find((d) => d.date === vacatedDay.date)!.workout, 'add_easy must attach a workout');
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 24 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 25 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');

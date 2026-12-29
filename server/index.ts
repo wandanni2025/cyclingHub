@@ -69,7 +69,12 @@ import {
   buildHexagonReport,
   type CohortFilter,
 } from './engines/hexagonBenchmark.ts';
-import { generateRacePlan } from './engines/racePlanEngine.ts';
+import {
+  applyPlanRevisionOps,
+  applySingleDayQuickAction,
+  generateRacePlan,
+  recommendGpxSpecialtyWorkouts,
+} from './engines/racePlanEngine.ts';
 import { buildLast30DaysAudit } from './engines/trainingAudit.ts';
 import { estimateCurrentFtp } from './engines/ftpEstimator.ts';
 import { buildProgressCompareReport } from './engines/progressCompare.ts';
@@ -81,6 +86,7 @@ import {
   generateTodayCoachDecision,
   chatForRacePlanIntake,
   parseMealWithAi,
+  reviseTrainingPlanWithAi,
 } from './services/stepfunClient.ts';
 import {
   buildRaceCarbLoadPlan,
@@ -112,9 +118,11 @@ import {
 } from './services/overseasRelay.ts';
 import type {
   DailyNutritionDashboard,
+  GpxRouteProfile,
   MealLogEntry,
   MealSlot,
   NutritionGoal,
+  PlanDayQuickAction,
   RacePlanInput,
   ScheduledWorkoutSource,
   Workout,
@@ -1958,6 +1966,39 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, audit }, allowOrigin);
     }
 
+    if (req.method === 'POST' && pathname === '/api/plan/gpx-recommendations') {
+      const body = await readJsonBody<{ gpxProfile?: GpxRouteProfile | null }>(req);
+      if (!body.gpxProfile || typeof body.gpxProfile.distanceKm !== 'number') {
+        return sendJson(res, 400, { error: '请先上传并解析有效的 GPX 路线文件' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      const catalog = loadServerWorkoutCatalog();
+      const audit = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
+        profile: st.profile,
+        empiricalPool: getEmpiricalPool(),
+      });
+      const rawRecs = recommendGpxSpecialtyWorkouts({
+        gpx: body.gpxProfile,
+        catalog,
+        audit,
+      });
+      const recommendations = rawRecs.map((rec) => ({
+        ...rec,
+        workout: hydrateWorkoutServerSide(rec.workout),
+      }));
+      trackServerEvent('server_gpx_specialty_recs', {
+        userId: uid,
+        path: pathname,
+        props: {
+          distanceKm: body.gpxProfile.distanceKm,
+          elevationGainM: body.gpxProfile.elevationGainM,
+          climbCount: body.gpxProfile.climbs?.length || 0,
+          recCount: recommendations.length,
+        },
+      });
+      return sendJson(res, 200, { ok: true, recommendations }, allowOrigin);
+    }
+
     if (req.method === 'POST' && pathname === '/api/plan/chat') {
       const body = await readJsonBody<{
         messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -1970,6 +2011,13 @@ const server = http.createServer(async (req, res) => {
         profile: st.profile,
         empiricalPool: getEmpiricalPool(),
       });
+      const gpxRecommendations = body.currentInput?.gpxProfile
+        ? recommendGpxSpecialtyWorkouts({
+            gpx: body.currentInput.gpxProfile,
+            catalog: loadServerWorkoutCatalog(),
+            audit,
+          })
+        : undefined;
       const startedAt = Date.now();
       const chatRes = await chatForRacePlanIntake({
         messages: msgs,
@@ -1980,14 +2028,149 @@ const server = http.createServer(async (req, res) => {
         activePlan: st.activePlan,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         audit,
+        gpxRecommendations,
       });
       trackServerEvent('server_ai_plan_chat', {
         userId: uid,
         path: pathname,
         durationMs: Date.now() - startedAt,
-        props: { msgCount: msgs.length, readyToGenerate: Boolean(chatRes.readyToGenerate) },
+        props: {
+          msgCount: msgs.length,
+          readyToGenerate: Boolean(chatRes.readyToGenerate),
+          hasGpx: Boolean(body.currentInput?.gpxProfile),
+        },
       });
       return sendJson(res, 200, { ok: true, audit, ...chatRes }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/plan/revise') {
+      const body = await readJsonBody<{ feedback?: string; selectedWeek?: number }>(req);
+      const feedback = String(body.feedback || '').trim();
+      if (!feedback) return sendJson(res, 400, { error: '请输入你的修改意见' }, allowOrigin);
+      const st = getUserState(uid);
+      if (!st.activePlan) {
+        return sendJson(res, 400, { error: '请先生成一份训练计划，再对课表提出修改意见' }, allowOrigin);
+      }
+
+      const startedAt = Date.now();
+      const catalog = loadServerWorkoutCatalog();
+      const rev = await reviseTrainingPlanWithAi({
+        plan: st.activePlan,
+        feedback,
+        selectedWeek: body.selectedWeek || 1,
+        ftp: st.profile.ftp,
+        weightKg: st.profile.weightKg,
+        coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+      });
+
+      let updatedPlan = st.activePlan;
+      let changesSummary: string[] = [];
+
+      if (rev.mode === 'regenerate_with_patch' && rev.inputPatch) {
+        const audit90d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
+          profile: st.profile,
+          empiricalPool: getEmpiricalPool(),
+        });
+        const mergedInput: RacePlanInput = {
+          ...st.activePlan.input,
+          ...rev.inputPatch,
+          coachNotes:
+            rev.inputPatch.coachNotes ||
+            (st.activePlan.input.coachNotes
+              ? `${st.activePlan.input.coachNotes}；${feedback.slice(0, 80)}`
+              : feedback.slice(0, 120)),
+        };
+        const regenerated = generateRacePlan({
+          input: mergedInput,
+          catalog,
+          recentActivities: st.activities,
+          gender: st.profile.gender,
+          audit: audit90d,
+        });
+        regenerated.days = regenerated.days.map((d) =>
+          d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
+        );
+        regenerated.aiCoachBrief = st.activePlan.aiCoachBrief;
+        regenerated.appliedToCalendar = st.activePlan.appliedToCalendar;
+        regenerated.appliedAt = st.activePlan.appliedAt;
+        updatedPlan = regenerated;
+        if (rev.inputPatch.weeklyHours) changesSummary.push(`每周时长调整为 ${rev.inputPatch.weeklyHours}h`);
+        if (rev.inputPatch.durationWeeks) changesSummary.push(`总周期调整为 ${rev.inputPatch.durationWeeks} 周`);
+        if (rev.inputPatch.availableDays) changesSummary.push('已重排每周骑行日');
+        if (rev.inputPatch.weekendHardRide !== undefined) {
+          changesSummary.push(rev.inputPatch.weekendHardRide ? '开启周末团练替换' : '关闭周末团练替换');
+        }
+        if (changesSummary.length === 0) changesSummary.push('已按新目标参数重排全周期课表');
+      } else {
+        const applied = applyPlanRevisionOps({
+          plan: st.activePlan,
+          ops: rev.dayOps,
+          catalog,
+          gender: st.profile.gender,
+        });
+        applied.plan.days = applied.plan.days.map((d) =>
+          d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
+        );
+        updatedPlan = applied.plan;
+        changesSummary = applied.appliedChanges;
+      }
+
+      st.activePlan = updatedPlan;
+      saveUserState(uid, st);
+      trackServerEvent('server_ai_plan_revise', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: {
+          mode: rev.mode,
+          changeCount: changesSummary.length,
+          live: rev.live,
+        },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          plan: updatedPlan,
+          reply: rev.reply,
+          changesSummary,
+          mode: rev.mode,
+          live: rev.live,
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/plan/day-action') {
+      const body = await readJsonBody<{ date?: string; action?: PlanDayQuickAction }>(req);
+      const validActions: PlanDayQuickAction[] = ['swap_alt', 'downgrade_recovery', 'set_rest', 'add_easy'];
+      if (!body.date || !body.action || !validActions.includes(body.action)) {
+        return sendJson(res, 400, { error: '无效的单日修改参数' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      if (!st.activePlan) {
+        return sendJson(res, 400, { error: '当前暂无训练计划' }, allowOrigin);
+      }
+      const catalog = loadServerWorkoutCatalog();
+      const result = applySingleDayQuickAction({
+        plan: st.activePlan,
+        date: body.date,
+        action: body.action,
+        catalog,
+        gender: st.profile.gender,
+      });
+      result.plan.days = result.plan.days.map((d) =>
+        d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
+      );
+      st.activePlan = result.plan;
+      saveUserState(uid, st);
+      trackServerEvent('server_plan_day_action', {
+        userId: uid,
+        path: pathname,
+        props: { action: body.action, date: body.date },
+      });
+      return sendJson(res, 200, { ok: true, plan: result.plan, summary: result.summary }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/plan/generate') {
