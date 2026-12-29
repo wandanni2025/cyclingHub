@@ -306,8 +306,8 @@ export function ProUpgradeDialog({
             <div className="rounded-xl border border-[#E5E4DF] bg-[#F6F6F3] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="text-xs text-[#5E626B] leading-relaxed">
                 <div className="font-semibold text-[#111214]">
-                  自动发卡通道审核中，急用可小红书私信 <span className="text-[#D94E1F]">@tozuki</span> 或者 微信{' '}
-                  <span className="num-tabular font-display text-[#111214] select-all">18573242037</span> 领早鸟兑换码
+                  自动发卡通道审核中，急用可加微信{' '}
+                  <span className="num-tabular font-display text-[#D94E1F] select-all">18573242037</span> 领早鸟兑换码
                 </div>
                 <div className="mt-1">
                   拿到「{activePlan.name}」（<span className="num-tabular">¥{activePlan.price}</span>）兑换码后，粘贴到下方第 2 步即可秒开 Pro。
