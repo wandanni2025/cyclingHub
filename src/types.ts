@@ -9,7 +9,7 @@ export interface WorkoutBlock {
   cadenceHigh?: number;
   repeat?: number; // number of times to repeat this block (default 1)
   groupId?: string; // blocks with same groupId form a repeat group
-  text?: string; // optional coaching cue for the block
+  text?: string; // optional roadbook/coaching cue for the block
 }
 
 /** Compact preview bar tuple: [duration_s, powerLow, powerHigh, isFreeRide(0|1)] */
@@ -32,6 +32,7 @@ export interface Workout {
   favoriteAt?: string | null; // ISO timestamp when favorited, null = not favorited
   chunk?: string; // lazy-loaded detail chunk key
   preview_bars?: PreviewBarTuple[]; // compact bars for instant grid thumbnail rendering
+  hasCoachNote?: boolean; // true when description is an athlete-tailored AI Coach note (do not overwrite with raw catalog English)
 }
 
 export type Zone = 'Z1' | 'Z2' | 'Z3' | 'Z4' | 'Z5' | 'Z6' | 'Z7';
@@ -117,7 +118,13 @@ export function expandBlocks(blocks: WorkoutBlock[]): WorkoutBlock[] {
       const out: WorkoutBlock[] = [];
       for (let r = 0; r < rep; r++) {
         if (onDur > 0) {
-          out.push({ type: 'SteadyState', duration: onDur, power: onPow, ...(cad ? { cadence: cad } : {}) });
+          out.push({
+            type: 'SteadyState',
+            duration: onDur,
+            power: onPow,
+            ...(cad ? { cadence: cad } : {}),
+            ...(anyB.text ? { text: String(anyB.text) } : {}),
+          });
         }
         if (offDur > 0) {
           out.push({ type: 'SteadyState', duration: offDur, power: offPow });
@@ -365,7 +372,9 @@ export type RaceType = 'climb' | 'gran_fondo' | 'lake_endurance' | 'criterium';
 
 export type PlanPhase = 'Capacity' | 'Specificity' | 'Simulation' | 'Taper';
 
-export type CoachGoalMode = 'race' | 'improvement';
+export type CoachGoalMode = 'weekly_free' | 'improvement' | 'race';
+
+export type WeeklyFreeFocus = 'balanced' | 'endurance' | 'climbing' | 'threshold' | 'recovery';
 
 export interface GpxClimbSegment {
   index: number;
@@ -409,11 +418,14 @@ export interface WeekdayTrainingRule {
   durationMin: number;
   focus?: 'recovery' | 'endurance' | 'tempo' | 'sweetspot' | 'threshold' | 'vo2max' | 'climbing';
   label?: string;
+  /** When true (e.g. user said "每周三长骑" without fixing an exact hour count), duration scales progressively across phases */
+  progressiveDuration?: boolean;
   customWorkout?: AiCustomWorkoutSpec;
 }
 
 export interface RacePlanInput {
   goalMode?: CoachGoalMode;
+  weeklyFocus?: WeeklyFreeFocus;
   targetLimiter?: HexagonDimensionKey;
   durationWeeks?: number;
   raceName: string;
@@ -538,6 +550,7 @@ export interface PlanChatMessage {
   suggestedReplies?: string[];
   stage?: 'diagnose_and_align' | 'blueprint_ready';
   readyToGenerate?: boolean;
+  recommendGpxUpload?: boolean;
 }
 
 export interface TrainingAudit30d {

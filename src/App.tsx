@@ -235,7 +235,7 @@ function AuthGateCard({
 function App() {
   const oauth = useIntervalsOAuth({ passive: true });
   const { toggleFavorite, isFavorite, applyFavorites } = useFavorites();
-  const { customWorkouts, addCustomWorkout, deleteCustomWorkout } = useCustomWorkouts();
+  const { customWorkouts, addCustomWorkout, updateCustomWorkout, deleteCustomWorkout } = useCustomWorkouts();
 
   const initialShell = useMemo(() => offlineCache.readShellSync(), []);
   const [route, setRoute] = useState<AppRoute>(() => pathToRoute(window.location.pathname));
@@ -1523,13 +1523,17 @@ function App() {
             }
           >
             <CustomWorkoutForm
-              onSave={(workout) => {
+              onSave={(workout, mode) => {
                 analytics.track('custom_workout_save', {
                   blockCount: workout.blocks.length,
                   durationSec: workout.duration_seconds,
-                  isCopy: Boolean(copiedWorkout),
+                  isCopy: mode === 'create' && Boolean(copiedWorkout),
                 });
-                addCustomWorkout(workout);
+                if (mode === 'update') {
+                  updateCustomWorkout(workout.id, workout);
+                } else {
+                  addCustomWorkout(workout);
+                }
                 if (workout.favoriteAt && !isFavorite(workout.id)) {
                   toggleFavorite(workout.id);
                 }

@@ -28,10 +28,15 @@ import {
   type TrainingAudit30d,
   type TrainingPlan,
   type WeekdayTrainingRule,
+  type WeeklyFreeFocus,
   type Workout,
   type WorkoutBlock,
 } from '../../src/types.ts';
 import { calculateDailyNutrition } from './nutrition.ts';
+import {
+  enrichGpxRecsWithCoachNotes,
+  enrichPlanWithCoachNotes,
+} from '../../src/utils/coachWorkoutNotes.ts';
 
 function toYmd(d: Date): string {
   const y = d.getFullYear();
@@ -554,9 +559,13 @@ export function sanitizeAiCustomWorkout(
 }
 
 /**
- * Builds an exact-duration structured native %FTP workout tailored to a rider's explicit
- * duration & training focus (e.g. "每周周三固定 3 小时有氧耐力/长坡输出").
- * Guarantees the compiled total duration matches the requested `durationMin` cleanly.
+ * Builds an exact-duration, phase-periodized structured native %FTP workout tailored to a rider's
+ * explicit duration & training focus (e.g. "每周周三固定 3 小时有氧耐力/长坡输出").
+ *
+ * Critically: Across multi-week recurring rules, each week (W1 -> W2 -> W3 -> Deload -> Simulation -> Taper)
+ * synthesizes a DISTINCT progressive workout structure (aerobic base -> sweetspot extension -> low-cadence
+ * torque -> pre-fatigued durability -> race-pace negative split -> taper openers) rather than repeating
+ * one static clone every week, while guaranteeing `duration_seconds === durationMin * 60` to the exact second.
  */
 export function buildTailoredDurationWorkout(params: {
   durationMin: number;
@@ -564,140 +573,359 @@ export function buildTailoredDurationWorkout(params: {
   label?: string;
   phase?: PlanPhase;
   weekIndex?: number;
+  isDeloadWeek?: boolean;
   customWorkout?: AiCustomWorkoutSpec;
+  /** Only true for single-date/single-week bespoke edits; false for multi-week recurring weekday rules */
+  allowStaticCustom?: boolean;
 }): Workout {
   const targetMin = Math.max(25, Math.min(360, Math.round(params.durationMin)));
   const targetSec = targetMin * 60;
+  const wk = Math.max(1, Math.round(params.weekIndex || 1));
+  const phase: PlanPhase = params.phase || 'Capacity';
+  const isDeload = Boolean(params.isDeloadWeek) && phase !== 'Taper';
 
-  if (params.customWorkout) {
+  if (params.allowStaticCustom && params.customWorkout) {
     const compiled = sanitizeAiCustomWorkout(params.customWorkout, {
-      idPrefix: `ai_rule_w${params.weekIndex || 1}`,
+      idPrefix: `ai_rule_w${wk}`,
       fallbackName: params.label || `AI 定制｜${targetMin}m`,
     });
-    // Use AI's custom blocks directly whenever its total duration is within ±15% of the requested duration
     if (compiled && Math.abs(compiled.duration_seconds - targetSec) <= Math.max(600, targetSec * 0.15)) {
       return compiled;
     }
   }
 
-  const focus = params.focus || (targetMin >= 135 ? 'endurance' : 'sweetspot');
+  // Infer focus from customWorkout category if focus wasn't explicitly tagged
+  const inferredFromCustom: WeekdayTrainingRule['focus'] | undefined =
+    params.customWorkout?.category === 'vo2max'
+      ? 'vo2max'
+      : params.customWorkout?.category === 'threshold'
+        ? 'threshold'
+        : params.customWorkout?.category === 'sweetspot'
+          ? targetMin >= 135
+            ? 'climbing'
+            : 'sweetspot'
+          : params.customWorkout?.category === 'tempo'
+            ? 'tempo'
+            : params.customWorkout?.category === 'recovery'
+              ? 'recovery'
+              : undefined;
+
+  const focus = params.focus || inferredFromCustom || (targetMin >= 135 ? 'endurance' : 'sweetspot');
   const warmSec = targetMin >= 120 ? 900 : targetMin >= 50 ? 600 : 360;
   const coolSec = targetMin >= 120 ? 600 : targetMin >= 50 ? 480 : 300;
   const mainSec = Math.max(600, targetSec - warmSec - coolSec);
   const blocks: WorkoutBlock[] = [{ type: 'Warmup', duration: warmSec, powerLow: 0.48, powerHigh: 0.68 }];
 
   const durLabel = targetMin >= 120 && targetMin % 60 === 0 ? `${targetMin / 60}h` : `${targetMin}m`;
-  let name = params.label?.trim() || '';
+  const baseLabel = (params.label?.trim() || '').replace(/[｜|].*$/, '').trim();
+  let name = '';
   let desc = '';
   let category: Workout['category'] = 'endurance';
   let tags: string[] = ['endurance'];
 
-  if (focus === 'recovery') {
-    blocks.push({ type: 'SteadyState', duration: mainSec, power: 0.58, cadence: 92, text: '轻松高踏频排酸' });
-    name = name || `定制主动恢复｜${durLabel}`;
+  if (phase === 'Taper') {
+    // Taper week: light Z2 cruise + 3×3m crisp neuromuscular openers without fatigue accumulation
+    const openerCount = mainSec >= 2400 ? 3 : 2;
+    const onEach = 180;
+    const offEach = 180;
+    const openerSpan = openerCount * onEach + (openerCount - 1) * offEach;
+    const z2Rem = Math.max(300, mainSec - openerSpan);
+    const z2Front = Math.round((z2Rem * 0.55) / 30) * 30;
+    const z2Back = Math.max(120, z2Rem - z2Front);
+
+    blocks.push({ type: 'SteadyState', duration: z2Front, power: 0.63, cadence: 90, text: '赛前轻齿比有氧松腿' });
+    for (let i = 0; i < openerCount; i++) {
+      blocks.push({
+        type: 'SteadyState',
+        duration: onEach,
+        power: focus === 'recovery' ? 0.76 : 0.88,
+        cadence: 94,
+        text: `赛前神经唤醒 Openers #${i + 1}`,
+      });
+      if (i < openerCount - 1) {
+        blocks.push({ type: 'SteadyState', duration: offEach, power: 0.55, cadence: 90 });
+      }
+    }
+    blocks.push({ type: 'SteadyState', duration: z2Back, power: 0.6, cadence: 90, text: '轻松收尾不攒乳酸' });
+    name = `${baseLabel || '赛前减量保锋'}｜${durLabel} 轻巡航 + ${openerCount}×3m 唤醒`;
+    desc = `赛前减量周：保留固定骑行节奏的同时大幅降负荷，用 ${openerCount}×3m 轻快唤醒维持腿部张力。`;
+    category = 'endurance';
+    tags = ['endurance', 'recovery'];
+  } else if (isDeload && focus !== 'recovery') {
+    // Every 4th week deload: absorb cumulative block fatigue via low-IF aerobic flush + 2 brief tempo flushes
+    if (mainSec >= 3600) {
+      const flushEach = 480; // 8m light tempo flush
+      const recBetween = 360;
+      const z2Rem = Math.max(600, mainSec - (2 * flushEach + recBetween));
+      const z2Front = Math.round((z2Rem * 0.5) / 30) * 30;
+      const z2Back = Math.max(300, z2Rem - z2Front);
+      blocks.push({ type: 'SteadyState', duration: z2Front, power: 0.64, cadence: 90, text: '减载周低心率有氧吸收' });
+      blocks.push({ type: 'SteadyState', duration: flushEach, power: 0.76, cadence: 88, text: '轻节奏活腿 #1（不追高瓦）' });
+      blocks.push({ type: 'SteadyState', duration: recBetween, power: 0.58, cadence: 92 });
+      blocks.push({ type: 'SteadyState', duration: flushEach, power: 0.76, cadence: 88, text: '轻节奏活腿 #2' });
+      blocks.push({ type: 'SteadyState', duration: z2Back, power: 0.63, cadence: 90, text: '轻松有氧排酸收官' });
+    } else {
+      blocks.push({ type: 'SteadyState', duration: mainSec, power: 0.63, cadence: 90, text: '减载周稳态低有氧排酸' });
+    }
+    name = `${baseLabel || '阶段减载吸收'} W${wk}｜${durLabel} 轻有氧超量恢复`;
+    desc = `第 ${wk} 周减载吸收周：时长保持你的固定习惯，强度主动下调至 Z1–Z2 促进超量恢复。`;
+    category = 'endurance';
+    tags = ['endurance', 'recovery'];
+  } else if (focus === 'recovery') {
+    const p = wk % 2 === 1 ? 0.57 : 0.6;
+    blocks.push({ type: 'SteadyState', duration: mainSec, power: p, cadence: 92, text: '轻松高踏频排酸' });
+    name = `${baseLabel || '定制主动恢复'} W${wk}｜${durLabel}`;
     desc = `按你指定时长编排的 ${targetMin} 分钟 Z1–Z2 轻松恢复课，高踏频促循环、不叠加疲劳。`;
     category = 'recovery';
     tags = ['recovery', 'endurance'];
-  } else if (focus === 'climbing' || (focus === 'endurance' && targetMin >= 150)) {
-    // Rich long-ride or climbing-endurance progression totaling EXACTLY targetSec
+  } else if (focus === 'climbing' || (focus === 'endurance' && targetMin >= 135)) {
     const isClimbing = focus === 'climbing';
-    const climbPow = params.phase === 'Taper' ? 0.75 : isClimbing ? 0.84 : 0.78;
-    const basePow = params.phase === 'Taper' ? 0.63 : 0.68;
-    if (mainSec >= 5400) {
-      // Long >= 2h structure: Z2 aerobic base + 2-3 sustained climbing/tempo blocks + Z2 durability finish
-      const blockCount = mainSec >= 8400 ? 3 : 2;
-      const workEach = isClimbing ? 1200 : 900; // 20m or 15m sustained blocks
-      const recEach = 600;
-      const totalWorkBlock = blockCount * workEach + (blockCount - 1) * recEach;
-      const z2Rem = Math.max(600, mainSec - totalWorkBlock);
-      const z2Front = Math.round((z2Rem * 0.55) / 60) * 60;
-      const z2Back = Math.max(300, z2Rem - z2Front);
+    const prefix = baseLabel || (isClimbing ? '定制长坡耐力' : '定制长距离耐力');
 
-      blocks.push({ type: 'SteadyState', duration: z2Front, power: basePow, cadence: 88, text: '前半程稳态 Z2 有氧打底 + 提前补碳' });
-      for (let i = 0; i < blockCount; i++) {
+    if (mainSec >= 4800) {
+      // Determine distinct weekly progression stage (0..4) across the training cycle
+      const stage =
+        phase === 'Simulation'
+          ? 4
+          : phase === 'Capacity'
+            ? (wk - 1) % 2 // 0 = W1 aerobic foundation, 1 = W2 sweetspot/tempo extension
+            : 2 + ((wk - 1) % 2); // 2 = Specificity low-cadence torque, 3 = Specificity pre-fatigued late durability
+
+      if (stage === 0) {
+        // Stage 0 (W1 Capacity Foundation): Z2 base + 3×12m gentle Tempo rhythm
+        const reps = 3;
+        const workEach = Math.min(720, Math.floor((mainSec * 0.34) / reps / 30) * 30);
+        const recEach = 300;
+        const workSpan = reps * workEach + (reps - 1) * recEach;
+        const z2Rem = Math.max(600, mainSec - workSpan);
+        const z2Front = Math.round((z2Rem * 0.52) / 30) * 30;
+        const z2Back = Math.max(300, z2Rem - z2Front);
+        const workPow = isClimbing ? 0.8 : 0.75;
+
+        blocks.push({ type: 'SteadyState', duration: z2Front, power: 0.66, cadence: 89, text: '首周稳态 Z2 有氧建量' });
+        for (let i = 0; i < reps; i++) {
+          blocks.push({
+            type: 'SteadyState',
+            duration: workEach,
+            power: workPow,
+            cadence: isClimbing ? 80 : 88,
+            text: `有氧节奏建量 #${i + 1} (${Math.round(workPow * 100)}%FTP)`,
+          });
+          if (i < reps - 1) blocks.push({ type: 'SteadyState', duration: recEach, power: 0.6, cadence: 90 });
+        }
+        blocks.push({ type: 'SteadyState', duration: z2Back, power: 0.67, cadence: 88, text: '稳态有氧续航收尾' });
+        name = `${prefix} W${wk}｜${durLabel} 有氧建量 + ${reps}×${Math.round(workEach / 60)}m 节奏`;
+        category = isClimbing ? 'tempo' : 'endurance';
+      } else if (stage === 1) {
+        // Stage 1 (W2 Capacity Extension): Z2 base + 3×15m SweetSpot / upper-Tempo extension
+        const reps = 3;
+        const workEach = Math.min(900, Math.floor((mainSec * 0.44) / reps / 30) * 30);
+        const recEach = 360;
+        const workSpan = reps * workEach + (reps - 1) * recEach;
+        const z2Rem = Math.max(600, mainSec - workSpan);
+        const z2Front = Math.round((z2Rem * 0.5) / 30) * 30;
+        const z2Back = Math.max(300, z2Rem - z2Front);
+        const workPow = isClimbing ? 0.86 : 0.79;
+
+        blocks.push({ type: 'SteadyState', duration: z2Front, power: 0.68, cadence: 88, text: '前程稳态 Z2 预热底座' });
+        for (let i = 0; i < reps; i++) {
+          blocks.push({
+            type: 'SteadyState',
+            duration: workEach,
+            power: workPow,
+            cadence: isClimbing ? 76 : 86,
+            text: isClimbing ? `甜区长坡延展 #${i + 1}` : `中程节奏巡航延展 #${i + 1}`,
+          });
+          if (i < reps - 1) blocks.push({ type: 'SteadyState', duration: recEach, power: 0.61, cadence: 90 });
+        }
+        blocks.push({ type: 'SteadyState', duration: z2Back, power: 0.68, cadence: 88, text: '后程稳态 Z2 抗心率漂移' });
+        name = `${prefix} W${wk}｜${durLabel} Z2 + ${reps}×${Math.round(workEach / 60)}m ${isClimbing ? '甜区延展' : '节奏巡航'}`;
+        category = isClimbing ? 'sweetspot' : 'endurance';
+      } else if (stage === 2) {
+        // Stage 2 (Specificity Torque): Z2 + 3×18m low-cadence climbing sweetspot / negative-split aero
+        const reps = mainSec >= 7800 ? 3 : 2;
+        const workEach = Math.min(1080, Math.floor((mainSec * 0.5) / reps / 30) * 30);
+        const recEach = 360;
+        const workSpan = reps * workEach + (reps - 1) * recEach;
+        const z2Rem = Math.max(600, mainSec - workSpan);
+        const z2Front = Math.round((z2Rem * 0.45) / 30) * 30;
+        const z2Back = Math.max(300, z2Rem - z2Front);
+        const workPow = isClimbing ? 0.89 : 0.82;
+
+        blocks.push({ type: 'SteadyState', duration: z2Front, power: 0.68, cadence: 88, text: '前程有氧巡航 + 定时补碳' });
+        for (let i = 0; i < reps; i++) {
+          blocks.push({
+            type: 'SteadyState',
+            duration: workEach,
+            power: workPow,
+            cadence: isClimbing ? 71 : 86,
+            text: isClimbing
+              ? `低踏频长坡扭矩 #${i + 1} (${Math.round(workPow * 100)}%FTP · 70–72rpm)`
+              : `专项节奏稳态推进 #${i + 1}`,
+          });
+          if (i < reps - 1) blocks.push({ type: 'SteadyState', duration: recEach, power: 0.6, cadence: 90 });
+        }
+        blocks.push({ type: 'SteadyState', duration: z2Back, power: 0.69, cadence: 88, text: '后程耐力巩固' });
+        name = `${prefix} W${wk}｜${durLabel} ${reps}×${Math.round(workEach / 60)}m ${isClimbing ? '低踏频扭矩' : '专项节奏'}`;
+        category = isClimbing ? 'sweetspot' : 'tempo';
+      } else if (stage === 3) {
+        // Stage 3 (Specificity Pre-Fatigued Durability): Long Z2 pre-fatigue FIRST, then 2×20m late threshold/sweetspot!
+        const reps = 2;
+        const workEach = Math.min(1200, Math.floor((mainSec * 0.42) / reps / 30) * 30);
+        const recEach = 420;
+        const workSpan = reps * workEach + recEach;
+        const z2Rem = Math.max(900, mainSec - workSpan);
+        const z2PreFatigue = Math.round((z2Rem * 0.78) / 30) * 30;
+        const z2Tail = Math.max(180, z2Rem - z2PreFatigue);
+        const workPow = isClimbing ? 0.92 : 0.85;
+
+        blocks.push({
+          type: 'SteadyState',
+          duration: z2PreFatigue,
+          power: 0.7,
+          cadence: 88,
+          text: '长程 Z2 疲劳前置（消耗糖原储备后再进主坡）',
+        });
         blocks.push({
           type: 'SteadyState',
           duration: workEach,
-          power: climbPow,
-          cadence: isClimbing ? 72 : 85,
-          text: isClimbing ? `持续爬坡输出 #${i + 1} (${Math.round(climbPow * 100)}%FTP · 低踏频)` : `中后程节奏耐力 #${i + 1}`,
+          power: workPow,
+          cadence: isClimbing ? 74 : 86,
+          text: `后程抗衰减攻坚 #1 (${Math.round(workPow * 100)}%FTP)`,
         });
-        if (i < blockCount - 1) {
-          blocks.push({ type: 'SteadyState', duration: recEach, power: 0.62, cadence: 90, text: '谷底稳态回血与补水' });
-        }
+        blocks.push({ type: 'SteadyState', duration: recEach, power: 0.58, cadence: 90, text: '谷底补碳回血' });
+        blocks.push({
+          type: 'SteadyState',
+          duration: workEach,
+          power: workPow,
+          cadence: isClimbing ? 74 : 86,
+          text: `后程抗衰减攻坚 #2 (${Math.round(workPow * 100)}%FTP)`,
+        });
+        blocks.push({ type: 'SteadyState', duration: z2Tail, power: 0.65, cadence: 90, text: '冲顶后稳态排酸' });
+        name = `${prefix} W${wk}｜${durLabel} 疲劳前置 + 后程 2×${Math.round(workEach / 60)}m 抗衰减`;
+        category = isClimbing ? 'threshold' : 'sweetspot';
+      } else {
+        // Stage 4 (Simulation Negative-Split Finish): Z2 approach -> Mid climb tempo -> Summit threshold + kick!
+        const midClimbSec = Math.min(1440, Math.round((mainSec * 0.24) / 30) * 30);
+        const valleySec = 420;
+        const summitSteadySec = Math.min(1080, Math.round((mainSec * 0.18) / 30) * 30);
+        const summitKickSec = Math.min(480, Math.round((mainSec * 0.08) / 30) * 30);
+        const usedWork = midClimbSec + valleySec + summitSteadySec + summitKickSec;
+        const z2Rem = Math.max(600, mainSec - usedWork);
+        const z2Approach = Math.round((z2Rem * 0.72) / 30) * 30;
+        const z2Finish = Math.max(180, z2Rem - z2Approach);
+
+        blocks.push({ type: 'SteadyState', duration: z2Approach, power: 0.69, cadence: 89, text: '赛前模拟前半程克制控瓦 + 60–90g/h 补碳' });
+        blocks.push({
+          type: 'SteadyState',
+          duration: midClimbSec,
+          power: isClimbing ? 0.85 : 0.8,
+          cadence: isClimbing ? 78 : 88,
+          text: '中段推进段（稳住呼吸不早冲）',
+        });
+        blocks.push({ type: 'SteadyState', duration: valleySec, power: 0.6, cadence: 90, text: '决胜段前补水回血' });
+        blocks.push({
+          type: 'SteadyState',
+          duration: summitSteadySec,
+          power: isClimbing ? 0.93 : 0.88,
+          cadence: isClimbing ? 74 : 88,
+          text: '后程决胜段阈值推进',
+        });
+        blocks.push({
+          type: 'SteadyState',
+          duration: summitKickSec,
+          power: isClimbing ? 0.98 : 0.93,
+          cadence: isClimbing ? 70 : 90,
+          text: '终点冲顶负分段提速',
+        });
+        blocks.push({ type: 'SteadyState', duration: z2Finish, power: 0.64, cadence: 90, text: '冲线后稳态缓和' });
+        name = `${prefix} W${wk}｜${durLabel} 赛前负分段与决胜坡模拟`;
+        category = isClimbing ? 'threshold' : 'tempo';
       }
-      blocks.push({ type: 'SteadyState', duration: z2Back, power: basePow, cadence: 88, text: '后程有氧抗衰减巡航' });
     } else {
-      // Shorter 45-105m climbing sustained blocks
-      const reps = mainSec >= 3000 ? 3 : 2;
+      // Shorter 45-120m progressive climbing blocks across weeks
+      const reps = wk % 2 === 1 ? 3 : 2;
       const recEach = 240;
       const workEach = Math.max(300, Math.floor((mainSec - (reps - 1) * recEach) / reps / 30) * 30);
       const leftover = mainSec - (reps * workEach + (reps - 1) * recEach);
+      const workPow = Math.min(0.95, (isClimbing ? 0.86 : 0.72) + Math.min(3, wk - 1) * 0.02);
       for (let i = 0; i < reps; i++) {
         blocks.push({
           type: 'SteadyState',
           duration: workEach,
-          power: isClimbing ? 0.88 : 0.72,
-          cadence: isClimbing ? 70 : 88,
-          text: isClimbing ? `爬坡扭矩输出 #${i + 1} (68–74rpm)` : `稳态有氧巡航 #${i + 1}`,
+          power: Math.round(workPow * 100) / 100,
+          cadence: isClimbing ? 70 + (wk % 2) * 4 : 88,
+          text: isClimbing ? `爬坡专项输出 #${i + 1}` : `稳态有氧巡航 #${i + 1}`,
         });
-        if (i < reps - 1) {
-          blocks.push({ type: 'SteadyState', duration: recEach, power: 0.58, cadence: 90 });
-        }
+        if (i < reps - 1) blocks.push({ type: 'SteadyState', duration: recEach, power: 0.58, cadence: 90 });
       }
       if (leftover >= 60) blocks.push({ type: 'SteadyState', duration: leftover, power: 0.64, cadence: 88 });
+      name = `${prefix} W${wk}｜${durLabel} (${reps}×${Math.round(workEach / 60)}m)`;
+      category = isClimbing ? 'sweetspot' : 'endurance';
     }
-    name = name || (isClimbing ? `定制长坡耐力｜${durLabel}` : `定制长距离有氧耐力｜${durLabel}`);
-    desc = isClimbing
-      ? `按你要求定制的 ${targetMin} 分钟长坡耐力课：Z2 稳态底座结合持续 ${Math.round(climbPow * 100)}% FTP 爬坡输出，${
-          targetMin >= 150 ? '同步演练每小时 60–90g 碳水补给与后程抗衰减。' : '强化持续爬坡扭矩耐受。'
-        }`
-      : `按你要求定制的 ${targetMin} 分钟长距离有氧耐力课，稳步夯实有氧底座并穿插节奏巡航抗衰减。`;
-    category = isClimbing ? 'sweetspot' : 'endurance';
     tags = isClimbing ? ['sweetspot', 'endurance', 'climbing'] : ['endurance', 'tempo'];
+    desc = `${name}：按周期第 ${wk} 周阶段目标递进编排。`;
   } else if (focus === 'endurance') {
-    blocks.push({ type: 'SteadyState', duration: mainSec, power: 0.68, cadence: 88, text: '稳态 Z2 有氧巡航' });
-    name = name || `定制有氧耐力｜${durLabel}`;
-    desc = `按你指定时长编排的 ${targetMin} 分钟稳态 Z2 有氧耐力课。`;
+    // Sub-135m endurance progression: alternate steady Z2 vs progressive Z2 ramp-steps across weeks
+    if (wk % 2 === 1) {
+      blocks.push({ type: 'SteadyState', duration: mainSec, power: 0.68, cadence: 89, text: '稳态 Z2 有氧巡航' });
+      name = `${baseLabel || '定制有氧耐力'} W${wk}｜${durLabel} 稳态 Z2`;
+    } else {
+      const firstHalf = Math.round((mainSec * 0.55) / 30) * 30;
+      const secondHalf = Math.max(180, mainSec - firstHalf);
+      blocks.push({ type: 'SteadyState', duration: firstHalf, power: 0.66, cadence: 88, text: '前半程轻有氧热机' });
+      blocks.push({ type: 'SteadyState', duration: secondHalf, power: 0.73, cadence: 90, text: '后半程高有氧负分段巡航' });
+      name = `${baseLabel || '定制有氧耐力'} W${wk}｜${durLabel} 负分段 Z2`;
+    }
+    desc = `${name}：巩固基础有氧容量与踩踏经济性。`;
     category = 'endurance';
     tags = ['endurance'];
   } else if (focus === 'threshold' || focus === 'sweetspot' || focus === 'tempo') {
-    const targetPow = focus === 'threshold' ? 0.96 : focus === 'sweetspot' ? 0.88 : 0.81;
-    const reps = mainSec >= 3600 ? 4 : mainSec >= 2100 ? 3 : 2;
+    const basePow = focus === 'threshold' ? 0.95 : focus === 'sweetspot' ? 0.88 : 0.8;
+    const progOffset = phase === 'Capacity' ? (wk === 1 ? -0.02 : 0) : phase === 'Specificity' ? 0.02 : 0.03;
+    const targetPow = Math.round(Math.min(1.02, Math.max(0.76, basePow + progOffset)) * 100) / 100;
+    // Vary interval geometry across weeks (e.g. 4x shorter -> 3x medium -> 2x longer sustained)
+    const desiredReps = mainSec >= 2400 ? ([4, 3, 2][(wk - 1) % 3] || 3) : mainSec >= 1500 ? ([3, 2][(wk - 1) % 2] || 2) : 2;
     const recEach = focus === 'threshold' ? 300 : 240;
-    const workEach = Math.max(360, Math.floor((mainSec - (reps - 1) * recEach) / reps / 30) * 30);
-    const leftover = mainSec - (reps * workEach + (reps - 1) * recEach);
-    for (let i = 0; i < reps; i++) {
+    const workEach = Math.max(300, Math.floor((mainSec - (desiredReps - 1) * recEach) / desiredReps / 30) * 30);
+    const leftover = mainSec - (desiredReps * workEach + (desiredReps - 1) * recEach);
+    const zh = focus === 'threshold' ? '阈值' : focus === 'sweetspot' ? '甜区' : '节奏巡航';
+
+    for (let i = 0; i < desiredReps; i++) {
       blocks.push({
         type: 'SteadyState',
         duration: workEach,
         power: targetPow,
-        cadence: 86,
-        text: `${focus === 'threshold' ? '阈值' : focus === 'sweetspot' ? '甜区' : '节奏'}主段 #${i + 1}`,
+        cadence: 86 + (wk % 2) * 2,
+        text: `${zh}主段 #${i + 1} (${Math.round(targetPow * 100)}%FTP)`,
       });
-      if (i < reps - 1) blocks.push({ type: 'SteadyState', duration: recEach, power: 0.56, cadence: 90 });
+      if (i < desiredReps - 1) blocks.push({ type: 'SteadyState', duration: recEach, power: 0.56, cadence: 90 });
     }
     if (leftover >= 60) blocks.push({ type: 'SteadyState', duration: leftover, power: 0.65, cadence: 88 });
-    const zh = focus === 'threshold' ? '阈值' : focus === 'sweetspot' ? '甜区' : '节奏巡航';
-    name = name || `定制${zh}｜${durLabel} (${reps}×${Math.round(workEach / 60)}m)`;
-    desc = `按你需求定制的 ${targetMin} 分钟${zh}课表（${reps} 组 × ${Math.round(workEach / 60)}m @ ${Math.round(targetPow * 100)}% FTP）。`;
+    name = `${baseLabel || `定制${zh}`} W${wk}｜${durLabel} (${desiredReps}×${Math.round(workEach / 60)}m @${Math.round(targetPow * 100)}%)`;
+    desc = `${name}：随第 ${wk} 周周期递进延长单组持续抗压能力。`;
     category = focus;
     tags = [focus];
   } else {
-    // vo2max
-    const reps = Math.max(3, Math.min(6, Math.floor(mainSec / 420)));
-    const onSec = 240;
-    const offSec = Math.max(180, Math.min(240, Math.floor((mainSec - reps * onSec) / reps / 30) * 30));
+    // vo2max progressive rotation: W1 3m@110% -> W2 4m@112% -> W3 4.5m@113% -> W4 2m@117%
+    const durChoices = [180, 240, 270, 150];
+    const powChoices = [1.1, 1.12, 1.14, 1.17];
+    const pickIdx = (wk - 1) % durChoices.length;
+    const onSec = durChoices[pickIdx];
+    const onPow = powChoices[pickIdx];
+    const offSec = onSec >= 240 ? 210 : 150;
+    const reps = Math.max(3, Math.min(7, Math.floor(mainSec / (onSec + offSec))));
     const used = reps * (onSec + offSec);
     const leftover = mainSec - used;
     const gid = `vo2_grp_${Math.random().toString(36).slice(2, 6)}`;
     blocks.push({
       type: 'SteadyState',
       duration: onSec,
-      power: 1.12,
-      cadence: 92,
+      power: onPow,
+      cadence: 93,
       repeat: reps,
       groupId: gid,
+      text: `VO2max 高摄氧间歇 (${Math.round(onPow * 100)}%FTP)`,
     });
     blocks.push({
       type: 'SteadyState',
@@ -708,13 +936,45 @@ export function buildTailoredDurationWorkout(params: {
       groupId: gid,
     });
     if (leftover >= 60) blocks.push({ type: 'SteadyState', duration: leftover, power: 0.65, cadence: 88 });
-    name = name || `定制 VO2max｜${durLabel} (${reps}×4m)`;
-    desc = `按你需求定制的 ${targetMin} 分钟高摄氧间歇课（${reps}×4m @ 112% FTP）。`;
+    const onLabel = onSec % 60 === 0 ? `${onSec / 60}m` : `${(onSec / 60).toFixed(1)}m`;
+    name = `${baseLabel || '定制 VO2max'} W${wk}｜${durLabel} (${reps}×${onLabel})`;
+    desc = `${name}：第 ${wk} 周摄氧上限递进刺激。`;
     category = 'vo2max';
     tags = ['vo2max'];
   }
 
   blocks.push({ type: 'Cooldown', duration: coolSec, powerLow: 0.6, powerHigh: 0.45 });
+
+  // Guarantee mathematical exactness: sum of expanded canonical blocks === targetSec to the exact second
+  const preSumSec = expandBlocks(blocks).reduce((acc, b) => acc + (b.duration || 0), 0);
+  const preDiff = targetSec - preSumSec;
+  if (preDiff !== 0) {
+    let adjustIdx = -1;
+    let longestSteady = -1;
+    for (let i = 1; i < blocks.length - 1; i++) {
+      if (
+        blocks[i].type === 'SteadyState' &&
+        !blocks[i].groupId &&
+        (!blocks[i].repeat || blocks[i].repeat === 1) &&
+        (blocks[i].duration || 0) > longestSteady
+      ) {
+        longestSteady = blocks[i].duration || 0;
+        adjustIdx = i;
+      }
+    }
+    if (adjustIdx >= 0 && (blocks[adjustIdx].duration || 0) + preDiff >= 60) {
+      blocks[adjustIdx].duration = (blocks[adjustIdx].duration || 0) + preDiff;
+    } else if (preDiff > 0) {
+      blocks.splice(blocks.length - 1, 0, {
+        type: 'SteadyState',
+        duration: preDiff,
+        power: 0.65,
+        cadence: 88,
+      });
+    } else if ((blocks[0].duration || 0) + preDiff >= 180) {
+      blocks[0].duration = (blocks[0].duration || 0) + preDiff;
+    }
+  }
 
   const expandedTailored = expandBlocks(blocks);
   let actualSec = 0;
@@ -728,7 +988,7 @@ export function buildTailoredDurationWorkout(params: {
   const npPct = Math.round(Math.pow(weightedPow4 / Math.max(1, actualSec), 0.25) * 100) / 100;
 
   return {
-    id: `ai_tailored_${focus}_${targetMin}m_w${params.weekIndex || 1}_${Math.random().toString(36).slice(2, 5)}`,
+    id: `ai_tailored_${focus}_${targetMin}m_w${wk}_${Math.random().toString(36).slice(2, 5)}`,
     name,
     description: desc,
     category,
@@ -896,86 +1156,334 @@ export function healWorkoutObject(workout: Workout): { workout: Workout; healed:
 }
 
 /**
- * Synthesizes a 1:1 GPX Route Terrain Simulation Workout using native %FTP blocks.
- * Mirrors the route's top detected climbs (relative duration, target %FTP, low-cadence steep torque)
- * or aero tempo cruising for flat/rolling routes so riders can rehearse the exact course demands indoors.
+ * Synthesizes a true 1:1 Full-Course GPX Route Terrain Simulation Workout using native %FTP blocks.
+ * Walks chronologically from km 0 to gpx.distanceKm across every detected climb, approach flat,
+ * false-flat, and descent (via profilePoints + climbs), normalizing total duration 1:1 to
+ * gpx.estimatedFinishMin so a 100km GPX generates a realistic multi-hour full-course simulation.
  */
 export function buildGpxRouteSimulationWorkout(gpx: GpxRouteProfile): Workout {
-  const blocks: WorkoutBlock[] = [{ type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.72 }];
-  const climbs = [...(gpx.climbs || [])];
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+  const fmtKm = (km: number) => (Math.round(km * 10) / 10).toString();
+  const totalKm = Math.max(1, Number(gpx.distanceKm) || 20);
+  const minPlausibleMin = Math.max(15, Math.round((totalKm / 44) * 60));
+  const estMin = Math.max(
+    minPlausibleMin,
+    Math.round(Number(gpx.estimatedFinishMin) || Math.round((totalKm / 28) * 60))
+  );
+  const targetTotalSec = Math.max(900, Math.round((estMin * 60) / 30) * 30);
   const shortRoute = (gpx.routeName || '目标赛道').trim().slice(0, 18);
+  const isItt = /(?:^|[^a-z])i?tt(?:[^a-z]|$)|计时赛|个人计时|单飞计时/i.test(gpx.routeName || '');
 
-  if (climbs.length > 0) {
-    // Select up to 3 most significant climbs by elevation gain, then arrange in chronological route order
-    const picked = climbs
-      .sort((a, b) => b.gainM - a.gainM)
-      .slice(0, 3)
-      .sort((a, b) => a.startKm - b.startKm);
-    const rawClimbMinSum = picked.reduce((s, c) => s + Math.max(3, c.estMinutes), 0);
-    const maxWorkMin = 48;
-    const compress = rawClimbMinSum > maxWorkMin ? maxWorkMin / rawClimbMinSum : 1;
+  // Distance & duration-aware physiological pacing so multi-hour epics (e.g. 100km / 3–6h) stay sustainable
+  const flatCruisePct = isItt
+    ? estMin <= 55
+      ? 0.93
+      : estMin <= 110
+        ? 0.86
+        : 0.78
+    : estMin <= 75
+      ? 0.78
+      : estMin <= 140
+        ? 0.74
+        : estMin <= 220
+          ? 0.7
+          : 0.67;
 
-    picked.forEach((c, idx) => {
-      const targetMin = Math.max(3, Math.round(c.estMinutes * compress));
-      const totalSec = Math.max(180, Math.min(1800, Math.round((targetMin * 60) / 30) * 30));
-      const basePct = Math.max(0.84, Math.min(1.06, Math.round((c.targetPctFtp || 0.92) * 100) / 100));
-      const isSteep = c.maxGradePct >= 9 || c.avgGradePct >= 7.2;
+  const climbPacingScale =
+    estMin <= 90
+      ? 1.0
+      : estMin <= 180
+        ? 1.0 - ((estMin - 90) / 90) * 0.05
+        : Math.max(0.88, 0.95 - ((estMin - 180) / 180) * 0.07);
 
-      if (isSteep && totalSec >= 480) {
-        const steadySec = Math.round((totalSec * 0.72) / 30) * 30;
-        const kickSec = Math.max(90, totalSec - steadySec);
-        blocks.push({
-          type: 'SteadyState',
-          duration: steadySec,
-          power: basePct,
-          cadence: 72,
-          text: `${c.category} km${c.startKm} (${c.avgGradePct}%) 低踏频稳态爬坡`,
-        });
-        blocks.push({
-          type: 'SteadyState',
-          duration: kickSec,
-          power: Math.min(1.12, Math.round((basePct + 0.08) * 100) / 100),
-          cadence: 68,
-          text: `陡坡段最大 ${c.maxGradePct}% 扭矩推进`,
-        });
+  const pts =
+    gpx.hasElevation && Array.isArray(gpx.profilePoints) && gpx.profilePoints.length >= 2
+      ? gpx.profilePoints
+      : null;
+
+  const eleAtKm = (km: number): number => {
+    if (!pts) return 0;
+    if (km <= pts[0][0]) return pts[0][1];
+    const last = pts[pts.length - 1];
+    if (km >= last[0]) return last[1];
+    let lo = 0;
+    let hi = pts.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid][0] <= km) lo = mid;
+      else hi = mid;
+    }
+    const [k0, e0] = pts[lo];
+    const [k1, e1] = pts[hi];
+    const span = k1 - k0;
+    return span > 0.001 ? e0 + ((km - k0) / span) * (e1 - e0) : e0;
+  };
+
+  interface RawRouteSeg {
+    kind: 'non_climb' | 'climb';
+    rawSec: number;
+    power: number;
+    cadence: number;
+    text: string;
+  }
+
+  const rawSegs: RawRouteSeg[] = [];
+  const sortedClimbs = [...(gpx.climbs || [])]
+    .filter((c) => Number.isFinite(c.startKm) && Number.isFinite(c.endKm) && c.endKm > c.startKm)
+    .sort((a, b) => a.startKm - b.startKm);
+
+  const targetChunkKm = Math.max(2.5, Math.min(15, totalKm / 14));
+  let flatWaveIdx = 0;
+
+  const pushGapSegments = (gapStartKm: number, gapEndKm: number) => {
+    const gapLen = gapEndKm - gapStartKm;
+    if (gapLen < 0.35) return;
+
+    const subCount = Math.max(1, Math.round(gapLen / targetChunkKm));
+    interface GapWindow {
+      terrain: 'fast_descent' | 'mild_descent' | 'false_flat' | 'flat';
+      startKm: number;
+      endKm: number;
+      gradePct: number;
+      rawSec: number;
+      basePower: number;
+      cadence: number;
+      label: string;
+    }
+
+    const windows: GapWindow[] = [];
+    for (let s = 0; s < subCount; s++) {
+      const k0 = gapStartKm + (gapLen * s) / subCount;
+      const k1 = gapStartKm + (gapLen * (s + 1)) / subCount;
+      const subLenKm = Math.max(0.1, k1 - k0);
+      const gradePct = pts ? ((eleAtKm(k1) - eleAtKm(k0)) / (subLenKm * 1000)) * 100 : 0;
+
+      let terrain: GapWindow['terrain'] = 'flat';
+      let speedKmh = isItt ? 35 : 30.5;
+      let basePower = flatCruisePct;
+      let cadence = 90;
+      let label = isItt ? 'TT 气动巡航' : '平路巡航';
+
+      if (gradePct <= -3.2) {
+        terrain = 'fast_descent';
+        speedKmh = 47;
+        basePower = 0.5;
+        cadence = 92;
+        label = '下坡恢复排酸';
+      } else if (gradePct <= -1.4) {
+        terrain = 'mild_descent';
+        speedKmh = 39;
+        basePower = 0.56;
+        cadence = 92;
+        label = '缓下坡休整';
+      } else if (gradePct >= 1.3) {
+        terrain = 'false_flat';
+        speedKmh = 23.5;
+        basePower = Math.min(0.9, round2(flatCruisePct + 0.06));
+        cadence = 85;
+        label = '缓上坡顶瓦推进';
+      }
+
+      const rawSec = Math.max(45, (subLenKm / speedKmh) * 3600);
+      const prev = windows[windows.length - 1];
+      if (prev && prev.terrain === terrain && prev.rawSec + rawSec <= 1380) {
+        const mergedLen = Math.max(0.1, k1 - prev.startKm);
+        prev.endKm = k1;
+        prev.rawSec += rawSec;
+        prev.gradePct = pts ? ((eleAtKm(k1) - eleAtKm(prev.startKm)) / (mergedLen * 1000)) * 100 : 0;
       } else {
-        blocks.push({
-          type: 'SteadyState',
-          duration: totalSec,
-          power: basePct,
-          cadence: isSteep ? 70 : 84,
-          text: `${c.category} km${c.startKm}–${c.endKm} (${c.lengthKm}km @ ${c.avgGradePct}%)`,
+        windows.push({
+          terrain,
+          startKm: k0,
+          endKm: k1,
+          gradePct,
+          rawSec,
+          basePower,
+          cadence,
+          label,
         });
       }
+    }
 
-      if (idx < picked.length - 1) {
-        blocks.push({
-          type: 'SteadyState',
-          duration: 300,
-          power: 0.6,
-          cadence: 90,
-          text: '坡间谷底回血与补水补碳',
-        });
+    for (const w of windows) {
+      let power = w.basePower;
+      let cadence = w.cadence;
+      if (w.terrain === 'flat') {
+        const wave = flatWaveIdx % 2 === 1 ? 0.03 : 0;
+        power = round2(Math.min(0.96, w.basePower + wave));
+        cadence = flatWaveIdx % 2 === 1 ? 88 : 91;
+        flatWaveIdx++;
       }
-    });
-  } else {
-    // Flat / rolling TT endurance route simulation
-    const reps = gpx.distanceKm >= 80 ? 3 : 2;
-    for (let i = 0; i < reps; i++) {
-      blocks.push({
-        type: 'SteadyState',
-        duration: 900,
-        power: gpx.distanceKm >= 100 ? 0.84 : 0.9,
-        cadence: 90,
-        text: `平路巡航模拟 #${i + 1}`,
+      const gradeSuffix =
+        Math.abs(w.gradePct) >= 1.3 ? ` (${w.gradePct > 0 ? '+' : ''}${w.gradePct.toFixed(1)}%)` : '';
+      rawSegs.push({
+        kind: 'non_climb',
+        rawSec: w.rawSec,
+        power,
+        cadence,
+        text: `km${fmtKm(w.startKm)}–${fmtKm(w.endKm)} ${w.label}${gradeSuffix}`,
       });
-      if (i < reps - 1) {
-        blocks.push({ type: 'SteadyState', duration: 240, power: 0.62, cadence: 90 });
-      }
+    }
+  };
+
+  let cursorKm = 0;
+  for (const c of sortedClimbs) {
+    const cStart = Math.max(cursorKm, Math.min(totalKm, c.startKm));
+    const cEnd = Math.max(cStart, Math.min(totalKm, c.endKm));
+    if (cEnd - cStart < 0.15) continue;
+
+    if (cStart > cursorKm) {
+      pushGapSegments(cursorKm, cStart);
+    }
+
+    const climbRawSec = Math.max(
+      120,
+      Math.round((Number(c.estMinutes) || Math.max(3, (c.lengthKm / 14) * 60)) * 60)
+    );
+    const basePct = Math.max(
+      0.74,
+      Math.min(1.08, round2((c.targetPctFtp || 0.9) * climbPacingScale))
+    );
+    const isSteep = c.maxGradePct >= 9 || c.avgGradePct >= 7.2;
+    const spanKm = cEnd - cStart;
+
+    if (climbRawSec >= 1800) {
+      const m1 = cStart + spanKm * 0.4;
+      const m2 = cStart + spanKm * 0.78;
+      rawSegs.push({
+        kind: 'climb',
+        rawSec: climbRawSec * 0.4,
+        power: round2(Math.max(0.72, basePct - 0.03)),
+        cadence: isSteep ? 76 : 82,
+        text: `${c.category} km${fmtKm(cStart)}–${fmtKm(m1)} 入坡稳节奏 (${c.avgGradePct}%)`,
+      });
+      rawSegs.push({
+        kind: 'climb',
+        rawSec: climbRawSec * 0.38,
+        power: basePct,
+        cadence: isSteep ? 72 : 78,
+        text: `${c.category} km${fmtKm(m1)}–${fmtKm(m2)} 持续爬升 (${c.avgGradePct}%)`,
+      });
+      rawSegs.push({
+        kind: 'climb',
+        rawSec: climbRawSec * 0.22,
+        power: round2(Math.min(1.1, basePct + (isSteep ? 0.06 : 0.03))),
+        cadence: isSteep ? 68 : 75,
+        text: isSteep
+          ? `${c.category} km${fmtKm(m2)}–${fmtKm(cEnd)} 陡段冲顶 (最大${c.maxGradePct}%)`
+          : `${c.category} km${fmtKm(m2)}–${fmtKm(cEnd)} 坡顶推进`,
+      });
+    } else if (climbRawSec >= 540 && isSteep) {
+      const m1 = cStart + spanKm * 0.7;
+      rawSegs.push({
+        kind: 'climb',
+        rawSec: climbRawSec * 0.7,
+        power: basePct,
+        cadence: 74,
+        text: `${c.category} km${fmtKm(cStart)}–${fmtKm(m1)} (${c.avgGradePct}%) 稳态爬坡`,
+      });
+      rawSegs.push({
+        kind: 'climb',
+        rawSec: climbRawSec * 0.3,
+        power: round2(Math.min(1.12, basePct + 0.06)),
+        cadence: 68,
+        text: `${c.category} km${fmtKm(m1)}–${fmtKm(cEnd)} 最大${c.maxGradePct}% 低踏频扭矩`,
+      });
+    } else {
+      rawSegs.push({
+        kind: 'climb',
+        rawSec: climbRawSec,
+        power: basePct,
+        cadence: isSteep ? 70 : 82,
+        text: `${c.category} km${fmtKm(cStart)}–${fmtKm(cEnd)} (${c.lengthKm}km @ ${c.avgGradePct}%)`,
+      });
+    }
+
+    cursorKm = Math.max(cursorKm, cEnd);
+  }
+
+  if (cursorKm < totalKm) {
+    pushGapSegments(cursorKm, totalKm);
+  }
+
+  if (rawSegs.length === 0) {
+    rawSegs.push({
+      kind: 'non_climb',
+      rawSec: targetTotalSec,
+      power: flatCruisePct,
+      cadence: 90,
+      text: `km0–${fmtKm(totalKm)} 全程巡航`,
+    });
+  }
+
+  // Carve smooth opening Warmup & closing Cooldown from total route time so total duration matches 1:1
+  const warmupSec = Math.min(600, Math.max(240, Math.round((targetTotalSec * 0.055) / 30) * 30));
+  const cooldownSec = Math.min(480, Math.max(180, Math.round((targetTotalSec * 0.04) / 30) * 30));
+  const rawTotalInitial = rawSegs.reduce((s, r) => s + r.rawSec, 0);
+  const approxScale = targetTotalSec / Math.max(60, rawTotalInitial);
+
+  if (rawSegs[0]?.kind === 'non_climb') {
+    const afterCarve = rawSegs[0].rawSec - warmupSec / approxScale;
+    if (afterCarve * approxScale < 120 && rawSegs.length > 1) {
+      rawSegs.shift();
+    } else {
+      rawSegs[0].rawSec = Math.max(90, afterCarve);
+    }
+  }
+  const lastIdx = rawSegs.length - 1;
+  if (lastIdx >= 0 && rawSegs[lastIdx]?.kind === 'non_climb') {
+    const afterCarve = rawSegs[lastIdx].rawSec - cooldownSec / approxScale;
+    if (afterCarve * approxScale < 120 && rawSegs.length > 1) {
+      rawSegs.pop();
+    } else {
+      rawSegs[lastIdx].rawSec = Math.max(90, afterCarve);
     }
   }
 
-  blocks.push({ type: 'Cooldown', duration: 480, powerLow: 0.62, powerHigh: 0.45 });
+  const bodyTargetSec = Math.max(300, targetTotalSec - warmupSec - cooldownSec);
+  const rawBodySum = Math.max(60, rawSegs.reduce((s, r) => s + r.rawSec, 0));
+
+  const bodyBlocks: WorkoutBlock[] = rawSegs.map((seg) => ({
+    type: 'SteadyState',
+    duration: Math.max(90, Math.round(((seg.rawSec / rawBodySum) * bodyTargetSec) / 30) * 30),
+    power: seg.power,
+    cadence: seg.cadence,
+    text: seg.text,
+  }));
+
+  // Absorb any 30s rounding remainder into the longest steady block so duration matches targetTotalSec 1:1
+  const currentBodySec = bodyBlocks.reduce((s, b) => s + b.duration, 0);
+  const driftSec = bodyTargetSec - currentBodySec;
+  if (driftSec !== 0 && bodyBlocks.length > 0) {
+    let longestIdx = 0;
+    for (let i = 1; i < bodyBlocks.length; i++) {
+      if (bodyBlocks[i].duration > bodyBlocks[longestIdx].duration) longestIdx = i;
+    }
+    bodyBlocks[longestIdx].duration = Math.max(90, bodyBlocks[longestIdx].duration + driftSec);
+  }
+
+  const firstTargetPower = round2(Math.min(0.84, Math.max(0.66, bodyBlocks[0]?.power ?? flatCruisePct)));
+  const lastBodyPower = round2(
+    Math.min(0.72, Math.max(0.55, bodyBlocks[bodyBlocks.length - 1]?.power ?? 0.62))
+  );
+
+  const blocks: WorkoutBlock[] = [
+    {
+      type: 'Warmup',
+      duration: warmupSec,
+      powerLow: 0.5,
+      powerHigh: firstTargetPower,
+      text: 'km0 起点发车渐进热身',
+    },
+    ...bodyBlocks,
+    {
+      type: 'Cooldown',
+      duration: cooldownSec,
+      powerLow: lastBodyPower,
+      powerHigh: 0.45,
+      text: `km${fmtKm(totalKm)} 终点冲线缓和冷身`,
+    },
+  ];
 
   let totalSec = 0;
   let weightedPow4 = 0;
@@ -988,20 +1496,23 @@ export function buildGpxRouteSimulationWorkout(gpx: GpxRouteProfile): Workout {
     totalSec += d;
     weightedPow4 += d * Math.pow(p, 4);
   }
-  const npPct = totalSec > 0 ? Math.round(Math.pow(weightedPow4 / totalSec, 0.25) * 100) / 100 : 0.82;
+  const npPct = totalSec > 0 ? round2(Math.pow(weightedPow4 / totalSec, 0.25)) : 0.78;
   const climbDesc =
-    climbs.length > 0
-      ? `按路书 ${climbs.length} 段核心爬坡（累计 +${gpx.elevationGainM}m，最大坡度 ${gpx.maxGradePct}%）浓缩建模的原生 %FTP 赛道模拟课`
-      : `按 ${gpx.distanceKm}km 平路/缓起伏路线建模的巡航配速模拟课`;
+    sortedClimbs.length > 0
+      ? `按 ${gpx.distanceKm}km 完整路书（累计 +${gpx.elevationGainM}m，含 ${sortedClimbs.length} 段爬坡与平路/下坡衔接）1:1 全程还原的原生 %FTP 赛道模拟课`
+      : `按 ${gpx.distanceKm}km 完整路书地形起伏 1:1 全程还原的巡航配速模拟课`;
 
   return {
     id: `ai_gpx_sim_${Math.round(gpx.distanceKm)}_${gpx.elevationGainM}`,
     name: `GPX 赛道模拟｜${shortRoute}`,
     description: `${climbDesc}，支持直接导出 .ZWO / .FIT 或推送至 Intervals.icu 室内骑行台实景预演。`,
-    category: climbs.length > 0 ? 'threshold' : 'tempo',
+    category: estMin >= 135 ? 'endurance' : sortedClimbs.length > 0 ? 'threshold' : 'tempo',
     source: 'CyclingHub AI',
     sportType: 'bike',
-    tags: climbs.length > 0 ? ['threshold', 'sweetspot', 'climbing'] : ['tempo', 'endurance'],
+    tags:
+      sortedClimbs.length > 0
+        ? ['endurance', 'sweetspot', 'threshold', 'climbing']
+        : ['endurance', 'tempo'],
     author: 'CyclingHub AI',
     duration_seconds: totalSec,
     normalized_power_pct: npPct,
@@ -1018,29 +1529,37 @@ export function recommendGpxSpecialtyWorkouts(params: {
   gpx: GpxRouteProfile;
   catalog: Workout[];
   audit?: TrainingAudit30d;
+  ftp?: number;
 }): GpxSpecialtyRecommendation[] {
-  const { gpx, catalog, audit } = params;
+  const { gpx, catalog, audit, ftp = 200 } = params;
   const recs: GpxSpecialtyRecommendation[] = [];
   const usedIds = new Set<string>();
   const climbs = gpx.climbs || [];
   const keyClimb = climbs.length > 0 ? [...climbs].sort((a, b) => b.gainM - a.gainM)[0] : null;
   const punchyClimbs = climbs.filter((c) => c.estMinutes >= 2 && c.estMinutes <= 9);
 
-  // 1. Always lead with the 1:1 GPX Terrain Simulation Workout
+  // 1. Always lead with the true 1:1 Full-Course GPX Terrain Simulation Workout
   const simWorkout = buildGpxRouteSimulationWorkout(gpx);
+  const simTotalMin = Math.round(simWorkout.duration_seconds / 60);
+  const simHmLabel =
+    simTotalMin >= 60
+      ? `${Math.floor(simTotalMin / 60)}h${simTotalMin % 60 > 0 ? ` ${simTotalMin % 60}m` : ''}`
+      : `${simTotalMin}m`;
   usedIds.add(simWorkout.id);
   recs.push({
     id: `rec_gpx_sim`,
     badge: '1:1 路书模拟',
     isGpxSimulation: true,
-    targetClimbLabel: keyClimb
-      ? `核心坡 ${keyClimb.category} · ${keyClimb.lengthKm}km @ ${keyClimb.avgGradePct}%`
-      : `${gpx.distanceKm}km · 预计 ${Math.floor(gpx.estimatedFinishMin / 60)}h${gpx.estimatedFinishMin % 60}m`,
-    reason: keyClimb
-      ? `按路书核心爬坡（km ${keyClimb.startKm}，约 ${keyClimb.estMinutes}m @ ${Math.round(keyClimb.targetPctFtp * 100)}%FTP${
-          gpx.lowCadenceTorqueNeeded ? `，含 ${gpx.maxGradePct}% 陡段 68–72rpm 低踏频` : ''
-        }）1:1 浓缩建模，骑行台直接预演决胜坡。`
-      : `按路书 ${gpx.distanceKm}km 巡航配速建模，打磨稳定输出节奏与补给习惯。`,
+    targetClimbLabel:
+      climbs.length > 0
+        ? `全程 ${gpx.distanceKm}km · ↗${gpx.elevationGainM}m（${climbs.length} 段坡）`
+        : `全程 ${gpx.distanceKm}km · 预计 ${simHmLabel}`,
+    reason:
+      climbs.length > 0
+        ? `按 ${gpx.distanceKm}km 完整路书（平路推进、${climbs.length} 段爬坡与下坡休整）1:1 还原全程约 ${simHmLabel} 真实耗时与配速${
+            gpx.lowCadenceTorqueNeeded ? `，陡段含 ${gpx.maxGradePct}% 低踏频扭矩` : ''
+          }。`
+        : `按 ${gpx.distanceKm}km 完整路书地形起伏 1:1 还原全程约 ${simHmLabel} 巡航配速与补给节奏。`,
     workout: simWorkout,
   });
 
@@ -1173,7 +1692,7 @@ export function recommendGpxSpecialtyWorkouts(params: {
     });
   }
 
-  return recs;
+  return enrichGpxRecsWithCoachNotes(recs, { gpx, ftp });
 }
 
 export function generateRacePlan(params: {
@@ -1184,10 +1703,12 @@ export function generateRacePlan(params: {
   audit?: TrainingAudit30d;
 }): TrainingPlan {
   const { input, catalog, recentActivities = [], gender = 'F', audit } = params;
+  const isWeeklyFree = input.goalMode === 'weekly_free';
   const isImprovement = input.goalMode === 'improvement';
+  const weeklyFocus: WeeklyFreeFocus = input.weeklyFocus || 'balanced';
   const resolvedLimiter: HexagonDimensionKey =
     input.targetLimiter || audit?.abilityProfile?.limiter.key || 'threshold';
-  const gpx = !isImprovement && input.gpxProfile ? input.gpxProfile : null;
+  const gpx = !isImprovement && !isWeeklyFree && input.gpxProfile ? input.gpxProfile : null;
   const keyGpxClimb: GpxClimbSegment | null =
     gpx && gpx.climbs.length > 0
       ? [...gpx.climbs].sort((a, b) => b.gainM - a.gainM)[0]
@@ -1195,29 +1716,46 @@ export function generateRacePlan(params: {
   const punchyGpxClimbs = gpx ? gpx.climbs.filter((c) => c.estMinutes >= 2 && c.estMinutes <= 9) : [];
 
   const startDate = input.startDate || toYmd(new Date());
-  const effectiveTargetDate =
-    isImprovement && input.durationWeeks && input.durationWeeks >= 2
+  const effectiveTargetDate = isWeeklyFree
+    ? addDays(startDate, 6)
+    : isImprovement && input.durationWeeks && input.durationWeeks >= 2
       ? addDays(startDate, Math.max(2, Math.min(16, Math.round(input.durationWeeks))) * 7 - 1)
       : input.raceDate;
   const normalizedInput: RacePlanInput = {
     ...input,
-    goalMode: isImprovement ? 'improvement' : 'race',
+    goalMode: isWeeklyFree ? 'weekly_free' : isImprovement ? 'improvement' : 'race',
+    weeklyFocus: isWeeklyFree ? weeklyFocus : input.weeklyFocus,
+    durationWeeks: isWeeklyFree ? 1 : input.durationWeeks,
     targetLimiter: isImprovement ? resolvedLimiter : input.targetLimiter,
     raceDate: effectiveTargetDate,
   };
 
-  const rawDays = Math.max(7, Math.min(112, daysBetween(startDate, effectiveTargetDate)));
-  const totalWeeks = Math.max(2, Math.min(16, Math.ceil(rawDays / 7)));
+  const rawDays = isWeeklyFree ? 6 : Math.max(7, Math.min(112, daysBetween(startDate, effectiveTargetDate)));
+  const totalWeeks = isWeeklyFree ? 1 : Math.max(2, Math.min(16, Math.ceil(rawDays / 7)));
 
-  // Split weeks across Capacity -> Specificity -> Simulation -> Taper
-  const taperW = 1;
+  // Split weeks across Capacity -> Specificity -> Simulation -> Taper (or single flexible week for weekly_free)
+  const taperW = isWeeklyFree ? 0 : 1;
   const remaining = Math.max(1, totalWeeks - taperW);
-  const simW = remaining >= 4 ? Math.max(1, Math.round(remaining * 0.22)) : remaining >= 2 ? 1 : 0;
-  const specW = remaining >= 2 ? Math.max(1, Math.round((remaining - simW) * 0.52)) : 0;
-  const capW = Math.max(0, remaining - simW - specW);
+  const simW = isWeeklyFree ? 0 : remaining >= 4 ? Math.max(1, Math.round(remaining * 0.22)) : remaining >= 2 ? 1 : 0;
+  const specW = isWeeklyFree ? 1 : remaining >= 2 ? Math.max(1, Math.round((remaining - simW) * 0.52)) : 0;
+  const capW = isWeeklyFree ? 0 : Math.max(0, remaining - simW - specW);
 
   const phases: TrainingPlan['phases'] = [];
-  if (isImprovement) {
+  if (isWeeklyFree) {
+    const freeFocusMap: Record<WeeklyFreeFocus, string> = {
+      balanced: '结合近期负荷安排 1–2 次适度专项刺激 + 有氧长骑，灵活保持竞技状态',
+      endurance: '聚焦稳态 Z2 有氧容量与脂肪供能效率，控制神经疲劳不透支',
+      climbing: '针对长坡耐受与坐姿低踏频扭矩安排专项刺激，兼顾周内恢复',
+      threshold: '围绕甜区与乳酸阈值持续做功，高效推进巡航功率上限',
+      recovery: '全周低心率轻齿比主动排酸与轻松有氧，消化近期累积疲劳',
+    };
+    phases.push({
+      phase: weeklyFocus === 'recovery' ? 'Taper' : weeklyFocus === 'endurance' ? 'Capacity' : 'Specificity',
+      label: '本周自由排课',
+      weeks: 1,
+      focus: freeFocusMap[weeklyFocus],
+    });
+  } else if (isImprovement) {
     const limName = LIMITER_LABELS[resolvedLimiter];
     if (capW > 0) phases.push({ phase: 'Capacity', label: '有氧底座期', weeks: capW, focus: '结合近 90 天骑量稳步建量，夯实有氧代谢与恢复底盘' });
     if (specW > 0) phases.push({ phase: 'Specificity', label: '短板攻坚期', weeks: specW, focus: `定向突破「${limName}」，每周 2 次精准刺激不叠加疲劳` });
@@ -1259,10 +1797,15 @@ export function generateRacePlan(params: {
     const weekday = getIsoWeekday(date);
     const weekIndex = Math.min(totalWeeks - 1, Math.floor(dIdx / 7));
     const phase = weekPhaseMap[weekIndex] || 'Taper';
-    const isRaceDay = date === effectiveTargetDate;
+    const isRaceDay = !isWeeklyFree && date === effectiveTargetDate;
     const isDeloadWeek = totalWeeks >= 6 && weekIndex > 0 && weekIndex % 4 === 3 && phase !== 'Taper';
-    const weekScale =
-      phase === 'Taper'
+    const weekScale = isWeeklyFree
+      ? weeklyFocus === 'recovery'
+        ? 0.72
+        : needsWeek1RampGuard
+          ? 0.9
+          : 1.0
+      : phase === 'Taper'
         ? 0.58
         : isDeloadWeek
           ? 0.78
@@ -1358,114 +1901,253 @@ export function generateRacePlan(params: {
       continue;
     }
 
-    // Assign roles among available days this week:
-    // - Honor any explicit per-weekday user override FIRST (e.g. "每周周三固定 3 小时有氧/爬坡")
-    // - Pick weekend long ride (latest avail day, e.g. Sat/Sun)
-    // - Pick up to 2 quality sessions (if weekendHardRide, only 1 weekday quality + weekend hard ride = 2 total!)
-    const dayOverride = normalizedInput.weekdayOverrides?.[weekday];
-    const longDay = avail[avail.length - 1];
-    const weekdayCandidates = avail.filter((wd) => wd !== longDay && !normalizedInput.weekdayOverrides?.[wd]);
-    const qualitySlotsNeeded = phase === 'Taper' ? 1 : input.weekendHardRide ? 1 : Math.min(2, weekdayCandidates.length);
-    const qualityDays: number[] = [];
-    if (weekdayCandidates.length > 0 && qualitySlotsNeeded >= 1) {
-      qualityDays.push(weekdayCandidates[0]);
+    // Holistic Weekly Microcycle Solver:
+    // Every workout in the week interacts physiologically — long/hard overrides (e.g. "每周三 3h 长坡")
+    // become primary anchors around which neighboring recovery days, >=48h-spaced quality sessions,
+    // and remaining weekly hours are holistically balanced.
+    const resolveOverrideMinForPhase = (ov: WeekdayTrainingRule): number => {
+      if (phase === 'Taper') return Math.max(45, Math.round((ov.durationMin * 0.65) / 5) * 5);
+      if (!ov.progressiveDuration) return ov.durationMin;
+      const mult = isDeloadWeek
+        ? 0.78
+        : phase === 'Capacity'
+          ? weekIndex === 0
+            ? 0.86
+            : 0.94
+          : phase === 'Simulation'
+            ? 1.08
+            : 1.0;
+      return Math.max(45, Math.round((ov.durationMin * mult) / 15) * 15);
+    };
+
+    const overrideWeekdaysList = avail.filter((wd) => {
+      const ov = normalizedInput.weekdayOverrides?.[wd];
+      return Boolean(ov && ov.durationMin >= 25);
+    });
+    const longOverrideWeekdays = overrideWeekdaysList.filter(
+      (wd) => resolveOverrideMinForPhase(normalizedInput.weekdayOverrides![wd]) >= 135
+    );
+    const nonOverrideAvail = avail.filter((wd) => !overrideWeekdaysList.includes(wd));
+
+    // Check if Simulation week requires a >95m GPX 1:1 full-route simulation on the weekend
+    const simWeekendAnchorWd = (() => {
+      if (!gpx || gpx.estimatedFinishMin <= 95 || phase !== 'Simulation') return null;
+      const cand = nonOverrideAvail[nonOverrideAvail.length - 1];
+      if (!cand) return null;
+      const candDate = addDays(date, cand - weekday);
+      return daysBetween(candDate, effectiveTargetDate) >= 7 ? cand : null;
+    })();
+
+    // Only assign an automatic weekend mega-long ride when the rider hasn't ALREADY anchored a >=2h15m long ride mid-week
+    // (except when Simulation week embeds the full 1:1 GPX simulation on the weekend)
+    const longDay: number | null =
+      simWeekendAnchorWd !== null
+        ? simWeekendAnchorWd
+        : longOverrideWeekdays.length > 0
+          ? null
+          : nonOverrideAvail.length > 0
+            ? nonOverrideAvail[nonOverrideAvail.length - 1]
+            : null;
+
+    // Track all hard / long anchor weekdays in this week so we protect adjacent days and space quality >= 48h apart
+    const hardOrLongWeekdays = new Set<number>();
+    const longAnchorWeekdays = new Set<number>(longOverrideWeekdays);
+    let anchorQualityCount = 0;
+
+    for (const wd of overrideWeekdaysList) {
+      const ov = normalizedInput.weekdayOverrides![wd];
+      const effMin = resolveOverrideMinForPhase(ov);
+      const isHardFocus =
+        ov.focus === 'climbing' ||
+        ov.focus === 'threshold' ||
+        ov.focus === 'vo2max' ||
+        ov.focus === 'sweetspot' ||
+        ov.focus === 'tempo';
+      if (effMin >= 135 || isHardFocus) {
+        hardOrLongWeekdays.add(wd);
+      }
+      if (isHardFocus || effMin >= 150) {
+        anchorQualityCount++;
+      }
     }
-    if (weekdayCandidates.length >= 2 && qualitySlotsNeeded >= 2) {
-      // Spread out by at least 1 day where possible
-      const second = weekdayCandidates.find((wd) => wd - qualityDays[0] >= 2) ?? weekdayCandidates[weekdayCandidates.length - 1];
-      if (!qualityDays.includes(second)) qualityDays.push(second);
+    if (longDay !== null) {
+      longAnchorWeekdays.add(longDay);
+      if (simWeekendAnchorWd === longDay || (normalizedInput.weekendHardRide && phase !== 'Taper')) {
+        hardOrLongWeekdays.add(longDay);
+        anchorQualityCount++;
+      }
     }
 
+    const weekdayCandidates = nonOverrideAvail.filter((wd) => wd !== longDay);
+    const maxWeeklyQuality = isWeeklyFree
+      ? weeklyFocus === 'recovery'
+        ? 0
+        : weeklyFocus === 'endurance'
+          ? 1
+          : 2
+      : phase === 'Taper' || isDeloadWeek
+        ? 1
+        : 2;
+    const qualitySlotsNeeded = Math.max(
+      0,
+      Math.min(weekdayCandidates.length, maxWeeklyQuality - anchorQualityCount)
+    );
+
+    const qualityDays: number[] = [];
+    const remainingCands = [...weekdayCandidates];
+    while (qualityDays.length < qualitySlotsNeeded && remainingCands.length > 0) {
+      let bestWd = remainingCands[0];
+      let bestScore = -Infinity;
+      let bestMinGap = 7;
+      for (const cand of remainingCands) {
+        let minHardGap = 7;
+        for (const h of hardOrLongWeekdays) {
+          minHardGap = Math.min(minHardGap, Math.abs(cand - h));
+        }
+        const longGap = longDay !== null ? Math.abs(cand - longDay) : 7;
+        // Strongly penalize back-to-back (gap === 1) placement next to a 3h long climb or another quality day
+        const gapScore = minHardGap <= 1 ? -140 : minHardGap >= 3 ? 60 : 35;
+        const longScore = longGap <= 1 ? -10 : 8;
+        const weekendBonus = longOverrideWeekdays.length > 0 && cand >= 6 ? 12 : 0;
+        const score = gapScore + longScore + weekendBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestWd = cand;
+          bestMinGap = minHardGap;
+        }
+      }
+      // If we already have >=1 hard/long stimulus in the week, never force a back-to-back hard collision
+      if (bestMinGap <= 1 && (hardOrLongWeekdays.size > 0 || qualityDays.length > 0)) {
+        break;
+      }
+      qualityDays.push(bestWd);
+      hardOrLongWeekdays.add(bestWd);
+      remainingCands.splice(remainingCands.indexOf(bestWd), 1);
+    }
+    qualityDays.sort((a, b) => a - b);
+
+    // Compute remaining weekly volume budget after subtracting anchored overrides so total weekly load stays balanced
+    const anchoredOverrideSec = overrideWeekdaysList.reduce(
+      (sum, wd) => sum + resolveOverrideMinForPhase(normalizedInput.weekdayOverrides![wd]) * 60,
+      0
+    );
+    const unanchoredCount = Math.max(1, nonOverrideAvail.length);
+    const remainingWeekSec = Math.max(
+      unanchoredCount * 2700,
+      targetWeekSec - anchoredOverrideSec
+    );
+
+    const dayOverride = normalizedInput.weekdayOverrides?.[weekday];
     let workout: Workout;
     let dayType: DayType;
     let purpose: string;
     let stimulusTag: string;
 
     if (dayOverride && dayOverride.durationMin >= 25) {
-      const scaledMin =
-        phase === 'Taper' ? Math.max(45, Math.round((dayOverride.durationMin * 0.65) / 5) * 5) : dayOverride.durationMin;
+      const scaledMin = resolveOverrideMinForPhase(dayOverride);
       workout = buildTailoredDurationWorkout({
         durationMin: scaledMin,
         focus: dayOverride.focus,
         label: dayOverride.label,
         phase,
         weekIndex: weekIndex + 1,
+        isDeloadWeek,
         customWorkout: phase === 'Taper' ? undefined : dayOverride.customWorkout,
+        allowStaticCustom: false,
       });
       dayType =
         workout.duration_seconds >= 10800
           ? 'long'
-          : dayOverride.focus === 'recovery' || dayOverride.focus === 'endurance'
+          : dayOverride.focus === 'recovery' || (dayOverride.focus === 'endurance' && scaledMin < 135)
             ? 'easy'
             : 'quality';
       purpose =
         phase === 'Taper'
-          ? `减量保锋周：按你的固定习惯温和减量至 ${Math.round(workout.duration_seconds / 60)}m，保持腿感不累`
-          : dayOverride.label
-            ? `已按你的固定需求编排「${dayOverride.label}」（${Math.round(workout.duration_seconds / 60)}m）`
-            : `已按你的固定时长需求编排（${Math.round(workout.duration_seconds / 60)}m）`;
+          ? `减量保锋周：保留固定骑行习惯并减量至 ${Math.round(workout.duration_seconds / 60)}m`
+          : isDeloadWeek
+            ? `第 ${weekIndex + 1} 周减载吸收：按固定时长下调强度消化前期负荷`
+            : dayOverride.label
+              ? `周期递进定制「${dayOverride.label}」（第 ${weekIndex + 1} 周阶段进阶 · ${Math.round(workout.duration_seconds / 60)}m）`
+              : `按固定时长进行第 ${weekIndex + 1} 周周期递进训练（${Math.round(workout.duration_seconds / 60)}m）`;
       stimulusTag = `weekday_override_${dayOverride.focus || 'custom'}`;
-    } else if (weekday === longDay) {
-      // Long ride ~38-43% of weekly volume (progressing toward GPX estimated finish duration when GPX is uploaded)
-      let rawLongSec = targetWeekSec * 0.38;
-      if (gpx && phase !== 'Taper') {
-        const gpxTargetSec = gpx.estimatedFinishMin * 60 * (phase === 'Simulation' ? 0.88 : 0.74);
-        rawLongSec = Math.min(targetWeekSec * 0.45, Math.max(rawLongSec, gpxTargetSec));
-      }
-      const longSec = Math.max(5400, Math.min(18000, Math.round(rawLongSec / 600) * 600));
-      if (normalizedInput.weekendHardRide && phase !== 'Taper') {
-        workout = matchWorkoutFromCatalog(
-          catalog,
-          longSec,
-          { searchTags: ['tempo', 'sweetspot', 'endurance'], minNp: 0.72, maxNp: 0.85 },
-          usedIds,
-          {
-            minDurationSec: Math.max(5400, Math.round(longSec * 0.72)),
-            maxDurationSec: Math.round(longSec * 1.35),
-            fallback: () => {
-              const fb = buildLongEnduranceWorkout(longSec, 'Simulation');
-              fb.name = `周末团练 / 外骑质量拉练｜${(longSec / 3600).toFixed(1)}h`;
-              return fb;
-            },
-          }
-        );
-        purpose = '周末高强度团练 / 长距离质量拉练（已从课表库匹配结构化替代方案，并计入本周第 2 次质量刺激不叠加）';
-        stimulusTag = 'weekend_hard';
+    } else if (longDay !== null && weekday === longDay) {
+      const daysToRaceLong = daysBetween(date, effectiveTargetDate);
+      if (gpx && gpx.estimatedFinishMin > 95 && phase === 'Simulation' && daysToRaceLong >= 7) {
+        workout = buildGpxRouteSimulationWorkout(gpx);
+        purpose = `GPX 1:1 全程赛道模拟：按 ${gpx.distanceKm}km 完整路书地形与预计完赛耗时实景预演目标配速、踏频与每小时补碳节奏`;
+        stimulusTag = 'gpx_route_sim';
         dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
       } else {
-        workout = matchWorkoutFromCatalog(
-          catalog,
-          longSec,
-          {
-            searchTags: ['endurance', 'tempo'],
-            minNp: phase === 'Taper' ? 0.56 : 0.62,
-            maxNp: phase === 'Taper' ? 0.68 : 0.75,
-          },
-          usedIds,
-          {
-            minDurationSec: Math.max(5400, Math.round(longSec * 0.72)),
-            maxDurationSec: Math.round(longSec * 1.35),
-            fallback: () => buildLongEnduranceWorkout(longSec, phase),
-          }
-        );
-        purpose =
-          phase === 'Taper'
-            ? '减量周轻量耐力巡航，严控强度不透支'
-            : gpx
-              ? `对标 GPX 路书预计完赛 ${(gpx.estimatedFinishMin / 60).toFixed(1)}h 稳步拉长有氧耐力与补碳胃肠适应`
-              : '有氧长骑打底与抗衰减能力建设';
-        stimulusTag = 'long_endurance';
-        dayType = workout.duration_seconds >= 10800 ? 'long' : 'easy';
+        const shareRatio = overrideWeekdaysList.length > 0 ? 0.44 : 0.38;
+        let rawLongSec = remainingWeekSec * shareRatio;
+        if (gpx && phase !== 'Taper' && longOverrideWeekdays.length === 0) {
+          const gpxTargetSec = gpx.estimatedFinishMin * 60 * (phase === 'Simulation' ? 0.88 : 0.74);
+          rawLongSec = Math.min(targetWeekSec * 0.45, Math.max(rawLongSec, gpxTargetSec));
+        }
+        const longSec = Math.max(5400, Math.min(18000, Math.round(rawLongSec / 600) * 600));
+        if (normalizedInput.weekendHardRide && phase !== 'Taper') {
+          workout = matchWorkoutFromCatalog(
+            catalog,
+            longSec,
+            { searchTags: ['tempo', 'sweetspot', 'endurance'], minNp: 0.72, maxNp: 0.85 },
+            usedIds,
+            {
+              minDurationSec: Math.max(5400, Math.round(longSec * 0.72)),
+              maxDurationSec: Math.round(longSec * 1.35),
+              fallback: () => {
+                const fb = buildLongEnduranceWorkout(longSec, 'Simulation');
+                fb.name = `周末团练 / 外骑质量拉练｜${(longSec / 3600).toFixed(1)}h`;
+                return fb;
+              },
+            }
+          );
+          purpose = '周末高强度团练 / 长距离质量拉练（已从课表库匹配结构化替代方案，并计入本周第 2 次质量刺激不叠加）';
+          stimulusTag = 'weekend_hard';
+          dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
+        } else {
+          workout = matchWorkoutFromCatalog(
+            catalog,
+            longSec,
+            {
+              searchTags: ['endurance', 'tempo'],
+              minNp: phase === 'Taper' ? 0.56 : 0.62,
+              maxNp: phase === 'Taper' ? 0.68 : 0.75,
+            },
+            usedIds,
+            {
+              minDurationSec: Math.max(5400, Math.round(longSec * 0.72)),
+              maxDurationSec: Math.round(longSec * 1.35),
+              fallback: () => buildLongEnduranceWorkout(longSec, phase),
+            }
+          );
+          purpose =
+            phase === 'Taper'
+              ? '减量周轻量耐力巡航，严控强度不透支'
+              : gpx
+                ? `对标 GPX 路书预计完赛 ${(gpx.estimatedFinishMin / 60).toFixed(1)}h 稳步拉长有氧耐力与补碳胃肠适应`
+                : '有氧长骑打底与抗衰减能力建设';
+          stimulusTag = 'long_endurance';
+          dayType = workout.duration_seconds >= 10800 ? 'long' : 'easy';
+        }
       }
     } else if (qualityDays.includes(weekday)) {
       const notes = normalizedInput.coachNotes || '';
-      const capWeekday60 = /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
+      const capWeekday60 =
+        weekday <= 5 && /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
       const gentleStart =
         weekIndex === 0 &&
         (/恢复|刚复骑|膝盖|伤|温和|别太狠|减脂/i.test(notes) || audit?.statusTag === '近期负荷偏高');
-      const baseRotation = isImprovement
-        ? LIMITER_ROTATION[resolvedLimiter]
-        : STIMULUS_ROTATION[normalizedInput.raceType];
+      const baseRotation = isWeeklyFree
+        ? weeklyFocus === 'climbing'
+          ? LIMITER_ROTATION.climbing
+          : weeklyFocus === 'threshold'
+            ? LIMITER_ROTATION.threshold
+            : weeklyFocus === 'endurance'
+              ? STIMULUS_ROTATION.lake_endurance
+              : LIMITER_ROTATION[resolvedLimiter]
+        : isImprovement
+          ? LIMITER_ROTATION[resolvedLimiter]
+          : STIMULUS_ROTATION[normalizedInput.raceType];
       const slotList = baseRotation[phase];
       const qIdx = qualityDays.indexOf(weekday);
       let slot = slotList[(weekIndex + qIdx) % slotList.length];
@@ -1496,10 +2178,9 @@ export function generateRacePlan(params: {
       } else if (
         !isImprovement &&
         phase === 'Capacity' &&
-        qIdx === 1 &&
+        (qIdx === 1 || (qualityDays.length === 1 && anchorQualityCount > 0)) &&
         audit?.abilityProfile?.limiter
       ) {
-        // In race prep Capacity phase, blend 1 limiter-reinforcement session from the athlete's 90-day 6D assessment
         const limKey = audit.abilityProfile.limiter.key;
         const limSlot = LIMITER_ROTATION[limKey].Capacity[0];
         slot = {
@@ -1512,11 +2193,11 @@ export function generateRacePlan(params: {
         keyGpxClimb && slot.tag === 'gpx_key_climb' && !capWeekday60
           ? Math.min(5400, Math.max(3300, Math.round(keyGpxClimb.estMinutes * 60 * 1.4)))
           : 3000;
+      const budgetShareSec = Math.round((remainingWeekSec / Math.max(2, unanchoredCount)) * 1.15);
       const rawQDur = Math.max(
         gpxMinClimbDur,
-        Math.min(capWeekday60 ? 3600 : 6300, Math.round((targetWeekSec * 0.22) / 300) * 300)
+        Math.min(capWeekday60 ? 3600 : 6300, Math.round(Math.min(targetWeekSec * 0.24, budgetShareSec) / 300) * 300)
       );
-      // Do not schedule full race sim within 10 days of target date
       const daysToRace = daysBetween(date, effectiveTargetDate);
       let safeSlot =
         daysToRace <= 10 && slot.tag.includes('sim')
@@ -1532,9 +2213,10 @@ export function generateRacePlan(params: {
           maxNp: 0.84,
         };
       }
-      if (gpx && phase === 'Simulation' && qIdx === 0 && daysToRace > 10 && !gentleStart) {
+      const longDayHandlesGpxSim = simWeekendAnchorWd !== null;
+      if (gpx && phase === 'Simulation' && qIdx === 0 && !longDayHandlesGpxSim && daysToRace >= 7 && !gentleStart) {
         workout = buildGpxRouteSimulationWorkout(gpx);
-        purpose = `GPX 1:1 赛道模拟：按路书核心爬坡段浓缩预演目标配速与踏频节奏，检验赛前状态`;
+        purpose = `GPX 1:1 全程赛道模拟：按 ${gpx.distanceKm}km 完整路书地形与预计完赛耗时预演目标配速与踏频节奏，检验赛前状态`;
         stimulusTag = 'gpx_route_sim';
       } else {
         workout = matchWorkoutFromCatalog(catalog, rawQDur, safeSlot, usedIds, {
@@ -1544,25 +2226,92 @@ export function generateRacePlan(params: {
         purpose = `${safeSlot.label}：${safeSlot.purpose}`;
         stimulusTag = safeSlot.tag;
       }
-      dayType = 'quality';
+      dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
     } else {
       const notes = input.coachNotes || '';
-      const capWeekday60 = /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
-      const easySec = Math.max(2400, Math.min(capWeekday60 ? 3600 : 4800, Math.round((targetWeekSec * 0.16) / 300) * 300));
-      workout = matchWorkoutFromCatalog(
-        catalog,
-        easySec,
-        { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: 0.68 },
-        usedIds,
-        {
-          minDurationSec: 2100,
-          maxDurationSec: capWeekday60 ? 3900 : 5400,
-          fallback: () => buildEasyRecoveryWorkout(easySec),
-        }
-      );
-      purpose = '轻松 Z1–Z2 填充有氧容量，服务两次质量课之间的恢复';
-      stimulusTag = 'easy_aerobic';
-      dayType = 'easy';
+      const capWeekday60 =
+        weekday <= 5 && /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
+      const isDayAfterLongOrHard = hardOrLongWeekdays.has(weekday - 1) || longAnchorWeekdays.has(weekday - 1);
+      const isDayBeforeLong = longAnchorWeekdays.has(weekday + 1);
+      const isWeekendAerobicSlot = weekday >= 6 && longOverrideWeekdays.length > 0 && !isDayAfterLongOrHard && !isDayBeforeLong;
+
+      if (isDayAfterLongOrHard) {
+        // Day immediately after a 3h long climb or hard quality session -> protected short active recovery
+        const recSec = 2700; // 45m light flush
+        workout = matchWorkoutFromCatalog(
+          catalog,
+          recSec,
+          { searchTags: ['recovery'], minNp: 0.45, maxNp: 0.62 },
+          usedIds,
+          {
+            minDurationSec: 2100,
+            maxDurationSec: 3300,
+            fallback: () => buildEasyRecoveryWorkout(recSec),
+          }
+        );
+        purpose = '承接前一日高负荷/长骑，安排高踏频低功率主动恢复排酸，不叠加疲劳';
+        stimulusTag = 'post_hard_recovery';
+        dayType = 'easy';
+      } else if (isDayBeforeLong) {
+        // Day immediately before a >=2h15m long anchor (e.g. Tue before 3h Wed) -> light aerobic primer, save glycogen
+        const primerSec = 2700; // 45m
+        workout = matchWorkoutFromCatalog(
+          catalog,
+          primerSec,
+          { searchTags: ['recovery', 'endurance'], minNp: 0.48, maxNp: 0.64 },
+          usedIds,
+          {
+            minDurationSec: 2100,
+            maxDurationSec: 3300,
+            fallback: () => buildEasyRecoveryWorkout(primerSec),
+          }
+        );
+        purpose = '次日有长距离主课，今日轻快踩踏激活腿感、保留糖原储备不透支';
+        stimulusTag = 'pre_long_primer';
+        dayType = 'easy';
+      } else if (isWeekendAerobicSlot) {
+        // Weekend balanced Z2 endurance ride when primary long ride was moved mid-week (e.g. Wed 3h -> Sun 85-105m Z2)
+        const wkndAeroSec = Math.max(
+          4200,
+          Math.min(6600, Math.round((remainingWeekSec / Math.max(2, unanchoredCount)) / 300) * 300)
+        );
+        workout = matchWorkoutFromCatalog(
+          catalog,
+          wkndAeroSec,
+          { searchTags: ['endurance', 'tempo'], minNp: 0.6, maxNp: 0.73 },
+          usedIds,
+          {
+            minDurationSec: 3600,
+            maxDurationSec: 7200,
+            fallback: () => buildLongEnduranceWorkout(Math.max(5400, wkndAeroSec), phase),
+          }
+        );
+        purpose = '配合周中长骑平衡全周有氧容量，稳态 Z2 巡航巩固耐力底座而不重复透支';
+        stimulusTag = 'easy_aerobic';
+        dayType = 'easy';
+      } else {
+        const easySec = Math.max(
+          2400,
+          Math.min(
+            capWeekday60 ? 3600 : 4500,
+            Math.round((remainingWeekSec / Math.max(3, unanchoredCount + 1)) / 300) * 300
+          )
+        );
+        workout = matchWorkoutFromCatalog(
+          catalog,
+          easySec,
+          { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: 0.68 },
+          usedIds,
+          {
+            minDurationSec: 2100,
+            maxDurationSec: capWeekday60 ? 3900 : 5400,
+            fallback: () => buildEasyRecoveryWorkout(easySec),
+          }
+        );
+        purpose = '轻松 Z1–Z2 填充有氧容量，服务两次质量课之间的恢复';
+        stimulusTag = 'easy_aerobic';
+        dayType = 'easy';
+      }
     }
 
     const estAvgWatts = Math.round(input.ftp * Math.max(0.52, workout.normalized_power_pct * 0.94));
@@ -1617,15 +2366,18 @@ export function generateRacePlan(params: {
     }
   }
 
-  return {
-    id: `plan_${Date.now()}`,
-    createdAt: new Date().toISOString(),
-    input: normalizedInput,
-    totalWeeks,
-    phases,
-    days,
-    dynamicAdjustmentAlert,
-  };
+  return enrichPlanWithCoachNotes(
+    {
+      id: `plan_${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      input: normalizedInput,
+      totalWeeks,
+      phases,
+      days,
+      dynamicAdjustmentAlert,
+    },
+    { ftp: normalizedInput.ftp, audit }
+  );
 }
 
 const REVISION_CATEGORY_SPEC: Record<
@@ -1741,6 +2493,8 @@ export function applyPlanRevisionOps(params: {
     days: params.plan.days.map((d) => ({ ...d })),
   };
   const appliedChanges: string[] = [];
+  const pinnedDates = new Set<string>();
+  const affectedSingleWeeks = new Set<number>();
 
   const getWeekUsedIds = (weekIndex: number, excludeDate?: string) => {
     const s = new Set<string>();
@@ -1763,7 +2517,9 @@ export function applyPlanRevisionOps(params: {
       target.workout = undefined;
       target.workoutId = undefined;
       target.nutrition = recalcDayNutrition(target, nextPlan.input, gender);
-      appliedChanges.push(`${target.date} 改为${op.isStrength ? '力量恢复日' : '休息日'}`);
+      pinnedDates.add(target.date);
+      affectedSingleWeeks.add(target.weekIndex);
+      appliedChanges.push(`${target.date} 改为${op.isStrength ? '力量恢复日' : '休息日'}（同周课表已联动平衡）`);
     } else if (op.op === 'swap_day') {
       const a = nextPlan.days.find((d) => d.date === op.dateA);
       const b = nextPlan.days.find((d) => d.date === op.dateB);
@@ -1776,6 +2532,10 @@ export function applyPlanRevisionOps(params: {
       }
       a.nutrition = recalcDayNutrition(a, nextPlan.input, gender);
       b.nutrition = recalcDayNutrition(b, nextPlan.input, gender);
+      pinnedDates.add(a.date);
+      pinnedDates.add(b.date);
+      affectedSingleWeeks.add(a.weekIndex);
+      affectedSingleWeeks.add(b.weekIndex);
       appliedChanges.push(`互换 ${a.date} 与 ${b.date} 的训练安排`);
     } else if (op.op === 'replace_workout') {
       const target = nextPlan.days.find((d) => d.date === op.date);
@@ -1789,8 +2549,8 @@ export function applyPlanRevisionOps(params: {
 
       if (op.targetCategory === 'gpx_sim' && nextPlan.input.gpxProfile) {
         picked = buildGpxRouteSimulationWorkout(nextPlan.input.gpxProfile);
-        nextDayType = 'quality';
-        label = 'GPX 1:1 赛道模拟';
+        nextDayType = picked.duration_seconds >= 10800 ? 'long' : 'quality';
+        label = 'GPX 1:1 全程赛道模拟';
       } else {
         const cat = op.targetCategory === 'gpx_sim' ? 'threshold' : op.targetCategory;
         const spec = REVISION_CATEGORY_SPEC[cat] || REVISION_CATEGORY_SPEC.sweetspot;
@@ -1828,6 +2588,8 @@ export function applyPlanRevisionOps(params: {
             picked.normalized_power_pct * 100
           )}% FTP）`;
       target.nutrition = recalcDayNutrition(target, nextPlan.input, gender);
+      pinnedDates.add(target.date);
+      affectedSingleWeeks.add(target.weekIndex);
       appliedChanges.push(`${target.date} 换为「${picked.name}」(${Math.round(picked.duration_seconds / 60)}m)`);
     } else if (op.op === 'set_custom_workout') {
       const target = nextPlan.days.find((d) => d.date === op.date);
@@ -1855,6 +2617,8 @@ export function applyPlanRevisionOps(params: {
           customW.normalized_power_pct * 100
         )}% FTP）`;
       target.nutrition = recalcDayNutrition(target, nextPlan.input, gender);
+      pinnedDates.add(target.date);
+      affectedSingleWeeks.add(target.weekIndex);
       appliedChanges.push(`${target.date} 原创定制「${customW.name}」(${Math.round(customW.duration_seconds / 60)}m)`);
     } else if (op.op === 'set_weekday_rule') {
       const wd = Math.round(Number(op.weekday));
@@ -1863,59 +2627,96 @@ export function applyPlanRevisionOps(params: {
       const weekFilter = Array.isArray(op.applyWeeks) && op.applyWeeks.length > 0 ? new Set(op.applyWeeks) : null;
       const wdZh = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'][wd];
 
-      // Persist rule on plan.input so future regenerations keep it too
-      nextPlan.input = {
-        ...nextPlan.input,
-        availableDays: Array.from(new Set([...(nextPlan.input.availableDays || []), wd])).sort((a, b) => a - b),
-        weekdayOverrides: {
+      if (!weekFilter) {
+        // Recurring multi-week rule (e.g. "每周三长骑 / 每周三固定 3h 长坡"):
+        // 1) Persist rule WITHOUT locking a single static customWorkout so every week progresses distinctly
+        // 2) Re-orchestrate the ENTIRE multi-week schedule holistically via generateRacePlan so every
+        //    adjacent day (Tue/Thu recovery, >=48h spaced weekend quality, total weekly hours) re-aligns!
+        const nextAvail = Array.from(new Set([...(nextPlan.input.availableDays || []), wd])).sort((a, b) => a - b);
+        const nextOverrides: Record<number, WeekdayTrainingRule> = {
           ...(nextPlan.input.weekdayOverrides || {}),
           [wd]: {
             durationMin: durMin,
             focus: op.focus,
             label: op.label,
-            customWorkout: op.customWorkout,
           },
-        },
-      };
+        };
+        const totalOverrideHours = Object.values(nextOverrides).reduce((s, r) => s + (r?.durationMin || 0) / 60, 0);
+        const nonOverrideDayCount = Math.max(0, nextAvail.length - Object.keys(nextOverrides).length);
+        const minHealthyWeeklyHours = Math.round((totalOverrideHours + nonOverrideDayCount * 0.85) * 2) / 2;
 
-      let updatedCount = 0;
-      for (const d of nextPlan.days) {
-        if (d.weekday !== wd) continue;
-        if (d.stimulusTag === 'race_day' || d.stimulusTag === 'milestone_retest') continue;
-        if (weekFilter && !weekFilter.has(d.weekIndex)) continue;
+        nextPlan.input = {
+          ...nextPlan.input,
+          availableDays: nextAvail,
+          weeklyHours: Math.max(nextPlan.input.weeklyHours, Math.min(24, minHealthyWeeklyHours)),
+          weekdayOverrides: nextOverrides,
+        };
 
-        const isTaper = d.phase === 'Taper';
-        const effectiveMin = isTaper && !weekFilter ? Math.max(45, Math.round((durMin * 0.65) / 5) * 5) : durMin;
-        const customW = buildTailoredDurationWorkout({
-          durationMin: effectiveMin,
-          focus: op.focus,
-          label: op.label,
-          phase: d.phase,
-          weekIndex: d.weekIndex,
-          customWorkout: isTaper ? undefined : op.customWorkout,
+        // Snapshot any already-pinned dates from earlier ops in this same batch so they survive regeneration
+        const pinnedSnapshots = new Map<string, PlanDayItem>();
+        for (const pd of pinnedDates) {
+          const found = nextPlan.days.find((d) => d.date === pd);
+          if (found) pinnedSnapshots.set(pd, { ...found });
+        }
+
+        const reorchestrated = generateRacePlan({
+          input: nextPlan.input,
+          catalog,
+          gender,
         });
-        d.workout = customW;
-        d.workoutId = customW.id;
-        d.title = customW.name;
-        d.dayType =
-          customW.duration_seconds >= 10800
-            ? 'long'
-            : op.focus === 'recovery' || op.focus === 'endurance'
-              ? 'easy'
-              : 'quality';
-        d.stimulusTag = `weekday_rule_${op.focus || 'custom'}`;
-        d.purpose = isTaper
-          ? `减量周：保留每${wdZh}习惯并减量至 ${Math.round(customW.duration_seconds / 60)}m`
-          : op.label
-            ? `已按你的意见将每${wdZh}固定为「${op.label}」（${Math.round(customW.duration_seconds / 60)}m）`
-            : `已按你的意见将每${wdZh}固定为 ${Math.round(customW.duration_seconds / 60)} 分钟专项骑行`;
-        d.nutrition = recalcDayNutrition(d, nextPlan.input, gender);
-        updatedCount++;
-      }
+        nextPlan.phases = reorchestrated.phases;
+        nextPlan.totalWeeks = reorchestrated.totalWeeks;
+        nextPlan.days = reorchestrated.days.map((d) => pinnedSnapshots.get(d.date) || d);
 
-      if (updatedCount > 0) {
-        const durZh = durMin >= 120 && durMin % 60 === 0 ? `${durMin / 60}h (${durMin}m)` : `${durMin}m`;
-        appliedChanges.push(`每${wdZh}固定为 ${durZh} ${op.label || '定制骑行'}（共 ${updatedCount} 周已生效）`);
+        const updatedCount = nextPlan.days.filter(
+          (d) => d.weekday === wd && d.stimulusTag !== 'race_day' && d.stimulusTag !== 'milestone_retest'
+        ).length;
+        if (updatedCount > 0) {
+          const durZh = durMin >= 120 && durMin % 60 === 0 ? `${durMin / 60}h (${durMin}m)` : `${durMin}m`;
+          appliedChanges.push(
+            `每${wdZh}排入 ${durZh} ${op.label || '周期递进骑行'}（共 ${updatedCount} 周随阶段递进不重样，已全局联动重排全周课表）`
+          );
+        }
+      } else {
+        // Single-week / subset-week rule
+        let updatedCount = 0;
+        for (const d of nextPlan.days) {
+          if (d.weekday !== wd) continue;
+          if (d.stimulusTag === 'race_day' || d.stimulusTag === 'milestone_retest') continue;
+          if (!weekFilter.has(d.weekIndex)) continue;
+
+          const customW = buildTailoredDurationWorkout({
+            durationMin: durMin,
+            focus: op.focus,
+            label: op.label,
+            phase: d.phase,
+            weekIndex: d.weekIndex,
+            customWorkout: op.customWorkout,
+            allowStaticCustom: weekFilter.size === 1,
+          });
+          d.workout = customW;
+          d.workoutId = customW.id;
+          d.title = customW.name;
+          d.dayType =
+            customW.duration_seconds >= 10800
+              ? 'long'
+              : op.focus === 'recovery' || (op.focus === 'endurance' && durMin < 135)
+                ? 'easy'
+                : 'quality';
+          d.stimulusTag = `weekday_rule_${op.focus || 'custom'}`;
+          d.purpose = op.label
+            ? `已按你的意见将第 ${d.weekIndex} 周${wdZh}调整为「${op.label}」（${Math.round(customW.duration_seconds / 60)}m）`
+            : `已按你的意见将第 ${d.weekIndex} 周${wdZh}调整为 ${Math.round(customW.duration_seconds / 60)} 分钟专项骑行`;
+          d.nutrition = recalcDayNutrition(d, nextPlan.input, gender);
+          pinnedDates.add(d.date);
+          affectedSingleWeeks.add(d.weekIndex);
+          updatedCount++;
+        }
+
+        if (updatedCount > 0) {
+          const durZh = durMin >= 120 && durMin % 60 === 0 ? `${durMin / 60}h (${durMin}m)` : `${durMin}m`;
+          appliedChanges.push(`第 ${Array.from(weekFilter).join(',')} 周${wdZh}调整为 ${durZh}（同周相邻训练日已联动平衡）`);
+        }
       }
     } else if (op.op === 'scale_week_intensity') {
       const wDays = nextPlan.days.filter(
@@ -2008,7 +2809,161 @@ export function applyPlanRevisionOps(params: {
     }
   }
 
-  return { plan: nextPlan, appliedChanges };
+  // Holistic Intra-Week Rebalancing for single-date / single-week modifications:
+  // Because sessions within a week affect each other, re-align unpinned days in every affected week:
+  // 1) Never leave an unpinned hard/long day immediately adjacent (±1 day) to a newly pinned hard/long day
+  //    (shift its quality stimulus to a >=48h-spaced unpinned easy day, and downgrade the adjacent day to recovery);
+  // 2) If a quality day was removed/rested and the week has a >=48h-spaced unpinned easy day, promote it so
+  //    weekly stimulus progression isn't lost;
+  // 3) Trim redundant unpinned long rides if adding a big pinned ride pushed weekly duration >28% over budget.
+  for (const wNum of affectedSingleWeeks) {
+    const wDays = nextPlan.days.filter((d) => d.weekIndex === wNum);
+    if (wDays.length === 0) continue;
+    const phase = wDays[0].phase;
+    const used = getWeekUsedIds(wNum);
+
+    const isHardOrLongDay = (d: PlanDayItem) =>
+      d.dayType === 'quality' ||
+      d.dayType === 'long' ||
+      (d.workout?.duration_seconds || 0) >= 8100 ||
+      (d.workout?.normalized_power_pct || 0) >= 0.78;
+
+    const isProtectedAnchor = (d: PlanDayItem) =>
+      pinnedDates.has(d.date) ||
+      d.stimulusTag === 'race_day' ||
+      d.stimulusTag === 'milestone_retest' ||
+      d.stimulusTag.startsWith('weekday_override_');
+
+    // Step 1: Resolve back-to-back collisions next to pinned hard/long days
+    const pinnedHardDays = wDays.filter((d) => pinnedDates.has(d.date) && isHardOrLongDay(d));
+    for (const anchor of pinnedHardDays) {
+      for (const neighbor of wDays) {
+        if (isProtectedAnchor(neighbor) || !neighbor.workout || neighbor.dayType === 'rest') continue;
+        if (Math.abs(neighbor.weekday - anchor.weekday) !== 1) continue;
+        if (!isHardOrLongDay(neighbor)) continue;
+
+        const displacedWasQuality = neighbor.dayType === 'quality';
+        const displacedWorkout = neighbor.workout;
+        const displacedPurpose = neighbor.purpose;
+        const displacedTag = neighbor.stimulusTag;
+
+        // Downgrade colliding adjacent neighbor to 45m active recovery / primer
+        const recW = matchWorkoutFromCatalog(
+          catalog,
+          2700,
+          { searchTags: ['recovery'], minNp: 0.45, maxNp: 0.62 },
+          used,
+          { minDurationSec: 2100, maxDurationSec: 3300, fallback: () => buildEasyRecoveryWorkout(2700) }
+        );
+        neighbor.workout = recW;
+        neighbor.workoutId = recW.id;
+        neighbor.title = recW.name;
+        neighbor.dayType = 'easy';
+        neighbor.stimulusTag = neighbor.weekday > anchor.weekday ? 'post_hard_recovery' : 'pre_long_primer';
+        neighbor.purpose =
+          neighbor.weekday > anchor.weekday
+            ? '承接前一日高负荷主课联动调整为主动恢复排酸，避免连续高强度堆叠'
+            : '配合次日核心主课联动调整为轻松激活，保留体能储备';
+        neighbor.nutrition = recalcDayNutrition(neighbor, nextPlan.input, gender);
+
+        // Relocate the displaced quality stimulus to a >=48h-spaced unpinned easy day in the same week if available
+        if (displacedWasQuality && displacedWorkout) {
+          const currentHardWds = wDays.filter(isHardOrLongDay).map((x) => x.weekday);
+          const spacedEasy = wDays.find(
+            (cand) =>
+              !isProtectedAnchor(cand) &&
+              cand.date !== neighbor.date &&
+              cand.dayType === 'easy' &&
+              cand.workout &&
+              currentHardWds.every((hw) => Math.abs(cand.weekday - hw) >= 2)
+          );
+          if (spacedEasy) {
+            spacedEasy.workout = displacedWorkout;
+            spacedEasy.workoutId = displacedWorkout.id;
+            spacedEasy.title = displacedWorkout.name;
+            spacedEasy.dayType = 'quality';
+            spacedEasy.stimulusTag = displacedTag;
+            spacedEasy.purpose = displacedPurpose;
+            spacedEasy.nutrition = recalcDayNutrition(spacedEasy, nextPlan.input, gender);
+          }
+        }
+      }
+    }
+
+    // Step 2: If setting a day to rest/recovery left a non-Taper week short on quality stimuli,
+    // promote a well-spaced (>=48h from all hard/long days) unpinned easy day
+    if (phase !== 'Taper') {
+      const hardCountNow = wDays.filter(isHardOrLongDay).length;
+      if (hardCountNow < 2) {
+        const currentHardWds = wDays.filter(isHardOrLongDay).map((x) => x.weekday);
+        const spacedEasy = wDays.find(
+          (cand) =>
+            !isProtectedAnchor(cand) &&
+            cand.dayType === 'easy' &&
+            cand.workout &&
+            currentHardWds.every((hw) => Math.abs(cand.weekday - hw) >= 2)
+        );
+        if (spacedEasy) {
+          const baseRotation =
+            nextPlan.input.goalMode === 'improvement'
+              ? LIMITER_ROTATION[nextPlan.input.targetLimiter || 'threshold']
+              : STIMULUS_ROTATION[nextPlan.input.raceType];
+          const slot = baseRotation[phase][0];
+          const promotedW = matchWorkoutFromCatalog(catalog, 3600, slot, used, {
+            minDurationSec: 2700,
+            maxDurationSec: 4800,
+          });
+          spacedEasy.workout = promotedW;
+          spacedEasy.workoutId = promotedW.id;
+          spacedEasy.title = promotedW.name;
+          spacedEasy.dayType = 'quality';
+          spacedEasy.stimulusTag = slot.tag;
+          spacedEasy.purpose = `${slot.label}：同周训练日变动后联动补齐核心专项刺激`;
+          spacedEasy.nutrition = recalcDayNutrition(spacedEasy, nextPlan.input, gender);
+        }
+      }
+    }
+
+    // Step 3: Rebalance excess weekly volume if a big pinned workout caused an unpinned duplicate long ride to overflow
+    const targetWeekSec = nextPlan.input.weeklyHours * 3600 * (phase === 'Taper' ? 0.58 : 1.0);
+    const totalWeekSec = wDays.reduce((s, d) => s + (d.workout?.duration_seconds || 0), 0);
+    if (totalWeekSec > targetWeekSec * 1.28) {
+      const unpinnedLong = wDays.find(
+        (d) => !isProtectedAnchor(d) && d.workout && d.workout.duration_seconds >= 7200
+      );
+      if (unpinnedLong && unpinnedLong.workout) {
+        const excessSec = totalWeekSec - Math.round(targetWeekSec * 1.05);
+        const trimmedSec = Math.max(
+          4200,
+          Math.round((unpinnedLong.workout.duration_seconds - excessSec) / 300) * 300
+        );
+        if (trimmedSec < unpinnedLong.workout.duration_seconds - 900) {
+          const trimmedW = matchWorkoutFromCatalog(
+            catalog,
+            trimmedSec,
+            { searchTags: ['endurance', 'tempo'], minNp: 0.6, maxNp: 0.74 },
+            used,
+            {
+              minDurationSec: Math.max(3600, trimmedSec - 600),
+              maxDurationSec: trimmedSec + 600,
+              fallback: () => buildLongEnduranceWorkout(Math.max(5400, trimmedSec), phase),
+            }
+          );
+          unpinnedLong.workout = trimmedW;
+          unpinnedLong.workoutId = trimmedW.id;
+          unpinnedLong.title = trimmedW.name;
+          unpinnedLong.dayType = trimmedW.duration_seconds >= 10800 ? 'long' : 'easy';
+          unpinnedLong.purpose = '配合本周新增大负荷课联动平衡周末有氧时长，稳住总周量不透支';
+          unpinnedLong.nutrition = recalcDayNutrition(unpinnedLong, nextPlan.input, gender);
+        }
+      }
+    }
+  }
+
+  return {
+    plan: enrichPlanWithCoachNotes(nextPlan, { ftp: nextPlan.input.ftp }),
+    appliedChanges,
+  };
 }
 
 /**

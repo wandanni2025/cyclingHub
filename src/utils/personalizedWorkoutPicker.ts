@@ -21,6 +21,7 @@ import type {
   Workout,
 } from '../types';
 import { formatDuration } from '../types';
+import { enrichPersonalizedCandidatesWithNotes } from './coachWorkoutNotes';
 
 const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -470,14 +471,20 @@ export function resolveDashboardWorkoutSlot(params: {
     } else {
       rationale = `近 3 天累计负荷达 ${prev3Tss} TSS，按 ${minHardHours}h 强度恢复间隔原则，今日优先轻松有氧排酸促超量恢复。`;
     }
+    const focusBadge = '主动恢复排酸';
     return {
       kind: 'personalized',
       date: targetDate,
       isTomorrow,
       weekdayLabel,
-      focusBadge: '主动恢复排酸',
+      focusBadge,
       rationale,
-      candidates,
+      candidates: enrichPersonalizedCandidatesWithNotes(candidates, {
+        ftp: profile.ftp,
+        focusBadge,
+        isTomorrow,
+        isStrengthDay,
+      }),
     };
   }
 
@@ -504,14 +511,20 @@ export function resolveDashboardWorkoutSlot(params: {
         : `结合你周末长有氧节奏与近 3 天 ${prev3Tss} TSS 负荷，${
             isTomorrow ? '明日' : '今日'
           }建议稳态耐力巡航提升脂肪氧化与抗衰减。`;
+    const focusBadge = '稳态有氧底座';
     return {
       kind: 'personalized',
       date: targetDate,
       isTomorrow,
       weekdayLabel,
-      focusBadge: '稳态有氧底座',
+      focusBadge,
       rationale,
-      candidates,
+      candidates: enrichPersonalizedCandidatesWithNotes(candidates, {
+        ftp: profile.ftp,
+        focusBadge,
+        isTomorrow,
+        isStrengthDay,
+      }),
     };
   }
 
@@ -537,13 +550,19 @@ export function resolveDashboardWorkoutSlot(params: {
         }适合安排一节定向突破课。`
       : `按你当前 FTP ${profile.ftp}W（${(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg）匹配的今日核心课表；同步骑行数据后将自动结合近 90 天短板动态排课。`;
 
+  const focusBadge = rides90.length > 0 ? `短板补强 · ${limMeta.shortLabel}` : '核心阈值建构';
   return {
     kind: 'personalized',
     date: targetDate,
     isTomorrow,
     weekdayLabel,
-    focusBadge: rides90.length > 0 ? `短板补强 · ${limMeta.shortLabel}` : '核心阈值建构',
+    focusBadge,
     rationale,
-    candidates,
+    candidates: enrichPersonalizedCandidatesWithNotes(candidates, {
+      ftp: profile.ftp,
+      focusBadge,
+      isTomorrow,
+      isStrengthDay,
+    }),
   };
 }

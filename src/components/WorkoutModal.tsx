@@ -301,9 +301,9 @@ export function WorkoutModal({
                 type="button"
                 disabled={loadingDetail}
                 onClick={() => onCopyAndEdit(hydrated)}
-                className="h-8.5 px-2.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors"
+                className="h-8.5 px-2.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors disabled:opacity-50"
               >
-                编辑
+                {hydrated.source === 'custom' ? '编辑' : '创建副本编辑'}
               </button>
             )}
           </div>

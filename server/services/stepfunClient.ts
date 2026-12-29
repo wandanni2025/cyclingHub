@@ -147,8 +147,31 @@ export async function generateRaceCoachBrief(
     .slice(0, 6)
     .map((d) => `${d.date}「${d.workout!.name}」(${Math.round(d.workout!.duration_seconds / 60)}m)`)
     .join('、');
+  const isWeeklyFree = plan.input.goalMode === 'weekly_free';
   const isImp = plan.input.goalMode === 'improvement';
   const gpxText = formatGpxProfileForPrompt(plan.input.gpxProfile);
+
+  if (isWeeklyFree) {
+    const resFree = await callStepFunChat({
+      system:
+        '你是 CyclingHub 骑行私教。车手选择了【本周自由排课】（只排 1 周 7 天灵活训练，无长期备赛负担）。请用 2–3 句清爽的中文（90–140 字）说明本周课表的强度节奏、长骑与休息日的搭配逻辑以及补水补碳提醒。',
+      user: [
+        `本周主题：${plan.input.raceName}（每周 ${plan.input.weeklyHours}h，侧重 ${plan.input.weeklyFocus || 'balanced'}）`,
+        `车手参数：FTP ${plan.input.ftp}W，体重 ${plan.input.weightKg}kg`,
+        audit30d ? formatAudit30dForPrompt(audit30d) : '',
+        plan.input.coachNotes ? `车手诉求：${plan.input.coachNotes}` : '',
+        matchedLibraryNames ? `本周核心课表：${matchedLibraryNames}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    });
+    if (resFree.live && resFree.text) return resFree;
+    return {
+      text: `本周按「自由训练」为你排定 ${plan.days.filter((d) => d.workout && d.dayType !== 'rest').length} 节骑行课（预计约 ${plan.input.weeklyHours}h）：高强度质量课之间已自动留足 ≥48h 恢复窗口，避免背靠背透支；若临时加班或体感疲惫，随时在下方点选单日「降阶恢复 / 改休息」或直接告诉我重排。`,
+      model: 'rule-coach-fallback',
+      live: false,
+    };
+  }
 
   const userPrompt = [
     isImp
@@ -622,6 +645,7 @@ export async function chatForRacePlanIntake(params: {
   suggestedReplies: string[];
   stage: 'diagnose_and_align' | 'blueprint_ready';
   readyToGenerate: boolean;
+  recommendGpxUpload?: boolean;
 }> {
   const todayChina = new Date(Date.now() + 8 * 3600_000);
   const todayYmd = todayChina.toISOString().slice(0, 10);
@@ -658,42 +682,39 @@ export async function chatForRacePlanIntake(params: {
     .join('\n');
 
   const systemPrompt = [
-    '你是 CyclingHub 资深功率训练学 AI 教练，擅长【GPX 赛道路书精准拆解与备赛策略制定】和【个人能力短板定向提升】。',
-    '核心工作流必须严格分两步，绝不能跳过路书分析与策略沟通直接敷衍“收到”：',
-    '【步骤 1：stage="diagnose_and_align", readyToGenerate=false】当车手刚上传 GPX 路书、首次让你解读路书或尚未明确参赛目标策略（如冲成绩/PB 还是稳健完赛、配速策略、比赛日期与每周可练安排）时：',
-    '  1) 路书地形拆解：点名路书名称与赛事性质（如名称含 ITT/TT/计时赛 必须点明是单飞无跟风个人计时赛，重点在气动稳态阈值 TTE 与负分段控瓦；有爬坡则必须报出关键坡段的里程、长度、均坡/最大坡度与按她当前 FTP/体重测算的爬升耗时）；',
-    '  2) 交叉评估 90 天短板：结合她的 90 天真实骑量、优势项与第一短板，**诚实判断该短板在这场路书上的真实权重**（例如 ITT/长坡赛里 15s 冲刺短板权重很低，真正决胜点是阈值持续耐受/爬坡稳态；多坡起伏拉扯赛里短板才致命）；',
-    '  3) 与车手沟通策略：提出 2 个精准问题确认她的参赛策略（① 冲成绩/刷 PB 还是稳健完赛？关键坡段/平路倾向均匀控瓦还是坡段拉瓦？② 比赛日期、每周可练几小时及工作日时长/TT 姿势适应需求？），并在 suggestedReplies 给 3 个可直接点选的中文策略回复！',
-    '【步骤 2：stage="blueprint_ready", readyToGenerate=true】当车手已经表达了策略意向、目标或时间约束（或主动要求看课程概括）时：',
-    '  1) 确认策略定调与目标配速；',
-    '  2) 输出清晰的【课程概括】：按阶段说明每周 2 次质量课 + 1 次长距离的核心训练内容，明确点名上面 GPX 专项候选课与 1:1 路书模拟课的安排逻辑；',
-    '  3) 提示车手若方向没问题可点下方按钮生成完整逐日课表，若想改重点可继续提意见，并在 suggestedReplies 给 2 个微调快捷选项。',
+    '你是 CyclingHub 资深功率训练学 AI 教练，支持三种清晰、无负担的训练规划流派：',
+    '1. 【goalMode="weekly_free" · 自由训练派（只排这一周 7 天）】：当车手只想安排这一周/本周的训练、不想绑长期周期时，保持轻松自由！直接提取本周可练星期、总时长和偏好（`weeklyFocus`: balanced|endurance|climbing|threshold|recovery），立即输出简明本周安排概括并将 `stage="blueprint_ready", readyToGenerate=true`（绝不追问比赛日期！）。',
+    '2. 【goalMode="improvement" · 长期主义短板提升（4–8 周）】：当车手想系统补强某项能力短板时，聚焦 `durationWeeks`（4/6/8 周）与 `targetLimiter`，结合 90 天六维评估给出简洁阶段规划，`readyToGenerate=true`。',
+    '3. 【goalMode="race" · 刷赛段 PR / 赛事备赛】：',
+    '   - 若车手尚未上传 GPX（hasGpx=false）：在给出针对性策略的同时，**必须温和推荐车手上传该赛段或比赛的 `.GPX` 路书文件**（说明上传后可自动拆解坡度、预计爬升耗时与低踏频需求，匹配更精准的专项课与 1:1 模拟），并将 `recommendGpxUpload=true`；若车手已说明基本距离/爬升或想直接排，也可将 `readyToGenerate=true` 不强行卡住。',
+    '   - 若车手刚上传 GPX（hasGpx=true）：先在步骤 1（`stage="diagnose_and_align", readyToGenerate=false`）拆解路书关键坡段/耗时 + 结合 90 天短板诊断 + 确认冲 PB 还是稳健完赛策略；车手确认策略后进入步骤 2（`stage="blueprint_ready", readyToGenerate=true`）给出阶段课程概括。',
     '硬性禁令：',
-    '- 只要当前已上传 GPX 路书（hasGpx=true），除非车手明确说“放弃比赛/不跑这场”，**绝对禁止**把 goalMode 改成 "improvement"！必须保持 goalMode="race" 并围绕该 GPX 路书备赛！',
-    '- coachNotes 只记录车手明确给出的策略或约束（如“冲站台激进控瓦、工作日≤60m、适应TT休息把”），**绝对禁止**把车手的提问原文（如“结合我上传的路书帮我分析...”）塞进 coachNotes！',
-    '- 严禁编造审计或路书里不存在的数据；严禁提及任何底层模型或厂商名。',
-    '严格只输出合法 JSON 对象（不要 markdown 代码块或额外解释）：',
+    '- 只要已上传 GPX（hasGpx=true），除非车手明确说“不跑这场/改自由排本周”，否则必须保持 `goalMode="race"`！',
+    '- `coachNotes` 只记录车手明确的策略或约束，绝不照抄提问句；严禁编造数据；回复精炼自然（120–240字），少废话降噪音。',
+    '严格只输出合法 JSON 对象（不要 markdown 代码块）：',
     '{',
     '  "stage": "diagnose_and_align | blueprint_ready",',
-    '  "reply": "结构清晰的中文教练回复（180-320字，分段清晰，用【】短标题提升可读性）",',
-    '  "suggestedReplies": ["给车手一键点选的2-3个中文策略回复短句（每条12-26字）"],',
+    '  "reply": "清晰、克制、无废话的中文教练回复",',
+    '  "suggestedReplies": ["2-3个简短可直接点击的中文快捷回复（10-22字）"],',
+    '  "recommendGpxUpload": true或false（仅在刷赛段/备赛且当前尚未上传GPX时设为true）,',
     '  "extractedPatch": {',
-    '    "goalMode": "race | improvement（仅在确实需要切换时填写，有GPX路书时必须保持race）",',
+    '    "goalMode": "weekly_free | improvement | race（可选）",',
+    '    "weeklyFocus": "balanced | endurance | climbing | threshold | recovery（weekly_free可选）",',
     '    "targetLimiter": "sprint | anaerobic | vo2max | threshold | durability | climbing（可选）",',
-    '    "durationWeeks": 4到16的整数（仅用户明确提到周期周数时填写）,',
-    '    "raceName": "仅用户明确给出新名称时填写，有GPX时保留路书名",',
-    '    "raceDate": "YYYY-MM-DD，仅当用户提到具体比赛日期或几个月/几周后时基于今天精确推算",',
+    '    "durationWeeks": 1或4到8的整数（weekly_free为1，improvement为4-8）,',
+    '    "raceName": "名称（可选）",',
+    '    "raceDate": "YYYY-MM-DD（可选）",',
     '    "raceType": "climb | gran_fondo | lake_endurance | criterium（可选）",',
     '    "distanceKm": 数字（可选）,',
     '    "elevationM": 数字（可选）,',
     '    "weeklyHours": 数字 3-25（可选）,',
-    '    "availableDays": [1到7的整数数组，仅用户明确可练星期时填写],',
+    '    "availableDays": [1到7整数数组，可选],',
     '    "strengthDays": [1到7整数数组，可选],',
     '    "weekendHardRide": true或false（可选）,',
-    '    "coachNotes": "仅记录车手确认的策略/时间/伤病约束，绝不抄提问句"',
+    '    "coachNotes": "仅记录策略/时间/伤病约束"',
     '  },',
-    '  "patchSummary": ["简短词条列出本轮实际更新的参数，没改参数时返回空数组 []"],',
-    '  "readyToGenerate": true或false（stage 为 diagnose_and_align 时必须为 false；stage 为 blueprint_ready 时为 true）',
+    '  "patchSummary": ["简短列出本轮更新的参数，无则 []"],',
+    '  "readyToGenerate": true或false',
     '}',
   ].join('\n');
 
@@ -751,16 +772,23 @@ export async function chatForRacePlanIntake(params: {
         const parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
         const rawPatch = parsed.extractedPatch && typeof parsed.extractedPatch === 'object' ? parsed.extractedPatch : {};
         const patch: Partial<RacePlanInput> = {};
-        if (rawPatch.goalMode === 'race' || rawPatch.goalMode === 'improvement') {
-          // Guardrail: never flip an uploaded GPX race into personal improvement mode unless explicitly requested
-          if (!(gpx && !explicitlyAbandonRace && rawPatch.goalMode === 'improvement')) {
+        if (
+          rawPatch.goalMode === 'race' ||
+          rawPatch.goalMode === 'improvement' ||
+          rawPatch.goalMode === 'weekly_free'
+        ) {
+          if (!(gpx && !explicitlyAbandonRace && rawPatch.goalMode !== 'race')) {
             patch.goalMode = rawPatch.goalMode;
           }
+        }
+        const validWeeklyFocuses = ['balanced', 'endurance', 'climbing', 'threshold', 'recovery'] as const;
+        if ((validWeeklyFocuses as readonly string[]).includes(rawPatch.weeklyFocus)) {
+          patch.weeklyFocus = rawPatch.weeklyFocus;
         }
         if ((validLimiters as readonly string[]).includes(rawPatch.targetLimiter)) {
           patch.targetLimiter = rawPatch.targetLimiter;
         }
-        if (typeof rawPatch.durationWeeks === 'number' && rawPatch.durationWeeks >= 3 && rawPatch.durationWeeks <= 16) {
+        if (typeof rawPatch.durationWeeks === 'number' && rawPatch.durationWeeks >= 1 && rawPatch.durationWeeks <= 16) {
           patch.durationWeeks = Math.round(rawPatch.durationWeeks);
         }
         if (typeof rawPatch.raceName === 'string' && rawPatch.raceName.trim()) {
@@ -825,6 +853,13 @@ export async function chatForRacePlanIntake(params: {
             ? parsed.reply.trim()
             : '已读取你的路书与近 90 天训练数据，请告诉我这场的目标定位和每周可用时长，我先为你整理课程概括。';
 
+        const effectiveGoalAfterPatch = patch.goalMode || params.currentInput.goalMode || 'weekly_free';
+        const wantsGpxPrompt =
+          !gpx &&
+          (Boolean(parsed.recommendGpxUpload) ||
+            effectiveGoalAfterPatch === 'race' ||
+            /刷赛段|刷段|刷坡|赛段|PR|比赛|备赛|格兰芬多|爬坡赛|计时赛|ITT/i.test(latestUser));
+
         return {
           reply,
           extractedPatch: patch,
@@ -832,6 +867,7 @@ export async function chatForRacePlanIntake(params: {
           suggestedReplies,
           stage,
           readyToGenerate,
+          recommendGpxUpload: wantsGpxPrompt,
         };
       }
     } catch {
@@ -914,6 +950,7 @@ export async function chatForRacePlanIntake(params: {
             ],
         stage: 'diagnose_and_align',
         readyToGenerate: false,
+        recommendGpxUpload: false,
       };
     }
 
@@ -936,7 +973,7 @@ export async function chatForRacePlanIntake(params: {
           ? '稳态阈值 2×20m / 3×15m + 气动姿势 Over-Under 控瓦'
           : '决胜坡阈值/低踏频扭矩 + 陡坡防拉爆间歇'
       }），严守两质量刺激不叠加；\n• 赛前模拟与减量：排入 ${
-        topRecNames || 'GPX 1:1 赛道核心坡段模拟课'
+        topRecNames || 'GPX 1:1 全程赛道模拟课'
       } 实战演练配速与补碳，赛前 7 天降量保锋。\n\n如果这份课程概括方向没问题，直接点击下方按钮生成完整逐日课表；还想调整每周时长或重点随时告诉我。`,
       extractedPatch: patch,
       patchSummary: summary,
@@ -946,22 +983,103 @@ export async function chatForRacePlanIntake(params: {
       ],
       stage: 'blueprint_ready',
       readyToGenerate: true,
+      recommendGpxUpload: false,
     };
   }
 
-  // Non-GPX Fallback (personal limiter improvement or manual race setup)
-  if (/个人提升|不比赛|纯短板|补强.*短板|提\s*FTP|涨功率/i.test(latestUser)) {
+  // Non-GPX Fallback: 1) Weekly Free (1 week), 2) Personal Limiter (4-8 weeks), 3) Segment PR / Race (proactively recommend GPX!)
+  const explicitRaceWords =
+    /刷赛段|刷段|刷坡|赛段|PR|破纪录|比赛|备赛|格兰芬多|fondo|爬坡赛|绕圈|计时赛|itt/i.test(latestUser);
+  const explicitImprovementWords =
+    /个人提升|不比赛|纯短板|短板|长期主义/i.test(latestUser) ||
+    (/[4-8]\s*周/.test(latestUser) && !explicitRaceWords);
+  const mentionsWeeklyFree =
+    (/这周|本周|这一周|只排一周|排一周|自由训练|随便排|先排7天/.test(latestUser) &&
+      !explicitRaceWords &&
+      !explicitImprovementWords) ||
+    (params.currentInput.goalMode === 'weekly_free' &&
+      !explicitRaceWords &&
+      !explicitImprovementWords);
+  const mentionsSegmentOrRace =
+    explicitRaceWords || (params.currentInput.goalMode === 'race' && !explicitImprovementWords);
+
+  const parsedDays = parseChineseWeekdayMentions(latestUser);
+  if (parsedDays.length >= 2) {
+    patch.availableDays = parsedDays.sort((a, b) => a - b);
+    summary.push(`可骑日 ${patch.availableDays.map((d) => WEEKDAY_ZH_LIST[d]).join('/')}`);
+  }
+
+  if (mentionsWeeklyFree) {
+    patch.goalMode = 'weekly_free';
+    patch.durationWeeks = 1;
+    if (/恢复|排酸|累|轻松/.test(latestUser)) {
+      patch.weeklyFocus = 'recovery';
+      patch.raceName = '本周主动恢复排酸';
+    } else if (/爬坡|长坡|低踏频/.test(latestUser)) {
+      patch.weeklyFocus = 'climbing';
+      patch.raceName = '本周爬坡专项训练';
+    } else if (/阈值|甜区|FTP/i.test(latestUser)) {
+      patch.weeklyFocus = 'threshold';
+      patch.raceName = '本周阈值推进训练';
+    } else if (/有氧|耐力|长骑/.test(latestUser)) {
+      patch.weeklyFocus = 'endurance';
+      patch.raceName = '本周稳态有氧训练';
+    } else {
+      patch.weeklyFocus = 'balanced';
+      patch.raceName = '本周自由训练安排';
+    }
+    summary.push('本周自由排课（1周）');
+
+    return {
+      reply: `没问题，我们就只排**这一周（7天）**，灵活无负担！已结合你近期状态（近 90 天周均 ${
+        w90?.avgWeeklyHours ?? audit90.avgWeeklyHours
+      }h）对齐好本周侧重点${summary.length ? `（${summary.join(' · ')}）` : ''}，质量课之间会自动留足 ≥48h 恢复。直接点击下方按钮就能生成本周课表。`,
+      extractedPatch: patch,
+      patchSummary: summary,
+      suggestedReplies: [
+        '周中单次控制在 60 分钟以内',
+        '这周偏累，改成轻松有氧恢复为主',
+      ],
+      stage: 'blueprint_ready',
+      readyToGenerate: true,
+      recommendGpxUpload: false,
+    };
+  }
+
+  if (!mentionsSegmentOrRace || (explicitImprovementWords && !explicitRaceWords)) {
     patch.goalMode = 'improvement';
+    const wkM = latestUser.match(/([4-8])\s*周/);
+    patch.durationWeeks = wkM ? parseInt(wkM[1], 10) : Math.min(8, Math.max(4, params.currentInput.durationWeeks || 6));
     if (/冲刺/.test(latestUser)) patch.targetLimiter = 'sprint';
     else if (/无氧/.test(latestUser)) patch.targetLimiter = 'anaerobic';
     else if (/vo2|摄氧/i.test(latestUser)) patch.targetLimiter = 'vo2max';
+    else if (/阈值|甜区|ftp/i.test(latestUser)) patch.targetLimiter = 'threshold';
     else if (/爬坡/.test(latestUser)) patch.targetLimiter = 'climbing';
     else if (/耐久|衰减|长距离/.test(latestUser)) patch.targetLimiter = 'durability';
-    else patch.targetLimiter = audit90.abilityProfile?.limiter.key || 'threshold';
-    summary.push('个人短板提升模式');
-  } else if (/爬坡|长坡|爬山|PR/i.test(latestUser)) {
+    else patch.targetLimiter = params.currentInput.targetLimiter || audit90.abilityProfile?.limiter.key || 'threshold';
+    summary.push(`${patch.durationWeeks} 周短板提升`);
+
+    return {
+      reply: `已按长期主义为你锁定 **${patch.durationWeeks} 周短板定向提升**（结合近 90 天周均 ${
+        w90?.avgWeeklyHours ?? audit90.avgWeeklyHours
+      }h 底盘${ab ? `，优先突破「${ab.limiter.shortLabel}」` : ''}）。每周安排 2 次不叠加的精准刺激 + 1 次耐力打底，最后一周减量复测验收。可直接生成课表，或告诉我想调整的可骑日。`,
+      extractedPatch: patch,
+      patchSummary: summary,
+      suggestedReplies: [
+        '改成 4 周紧凑突破，工作日 ≤60 分钟',
+        '每周练 8 小时，周末保留一次长骑',
+      ],
+      stage: 'blueprint_ready',
+      readyToGenerate: true,
+      recommendGpxUpload: false,
+    };
+  }
+
+  // Segment PR / Race mode without GPX -> align archetype AND proactively recommend uploading GPX!
+  patch.goalMode = 'race';
+  if (/爬坡|长坡|爬山|刷坡|刷段|赛段|PR/i.test(latestUser)) {
     patch.raceType = 'climb';
-    summary.push('爬坡赛模式');
+    summary.push('爬坡赛段 / PR 模式');
   } else if (/格兰芬多|fondo|百公里/i.test(latestUser)) {
     patch.raceType = 'gran_fondo';
     summary.push('格兰芬多模式');
@@ -970,21 +1088,20 @@ export async function chatForRacePlanIntake(params: {
     summary.push('巡航 / ITT 模式');
   } else if (/绕圈|平路冲刺|拉扯/i.test(latestUser)) {
     patch.raceType = 'criterium';
-    summary.push('城市绕圈模式');
+    summary.push('起伏绕圈模式');
   }
 
   return {
-    reply: `已结合你近 90 天训练底盘（周均 ${w90?.avgWeeklyHours ?? audit90.avgWeeklyHours}h${
-      ab ? `，第一短板「${ab.limiter.shortLabel}」` : ''
-    }）整理好方向${summary.length ? `（${summary.join('、')}）` : ''}。你可以直接点击下方按钮生成完整逐日课表，或者继续补充目标日期、每周可练天数与偏好，我先为你微调课程概括。`,
+    reply: `已切到**刷赛段 / 赛事备赛模式**${summary.length ? `（${summary.join('、')}）` : ''}。\n\n💡 **推荐上传该赛段或比赛的 \`.GPX\` 路书文件**：上传后我能直接拆解每段坡度、按你当前 ${params.ftp}W/${params.weightKg}kg 测算真实爬升耗时与低踏频需求，匹配更精准的专项课和 1:1 全程模拟。如果手头暂时没有 GPX，也可以直接告诉我大致距离爬升或点击下方生成。`,
     extractedPatch: patch,
     patchSummary: summary,
     suggestedReplies: [
-      '每周练 8 小时，周中单次不超过 60 分钟',
-      '以稳步提升阈值为主，周末保留一次长骑',
+      '赛段约 12km 爬升 750m，想在 4 周内刷 PB',
+      '工作日单次 ≤60 分钟，周末可以长距离拉练',
     ],
     stage: 'blueprint_ready',
     readyToGenerate: true,
+    recommendGpxUpload: true,
   };
 }
 
@@ -1047,7 +1164,7 @@ export async function generateTodayCoachDecision(params: {
     '  "customWorkouts": [',
     '    {',
     '      "name": "中文直白课名（如：定制低踏频爬坡甜区｜3×10m @ 88%）",',
-    '      "description": "一句说明编排逻辑与踏频/补碳提示",',
+    '      "description": "清晰易懂的2-3句中文教练笔记：①今日训练定位（如是否力量同日）；②主课具体组数×时长 @%FTP (换算具体瓦数W) + 目标区间累计分钟数与训练作用；③实操建议（起步节奏/踏频、若力量同日建议先骑车隔4h以上再练力量且下肢留1-2次余力、骑后立刻补碳水与蛋白）",',
     '      "category": "recovery | endurance | tempo | sweetspot | threshold | vo2max | anaerobic | sprint",',
     '      "blocks": [',
     '        {"type": "Warmup", "durationMin": 10, "powerLowPct": 50, "powerHighPct": 70},',
@@ -1242,25 +1359,37 @@ function inferFocusFromChinese(text: string, durationMin: number): WeekdayTraini
  * (e.g. "每周周三固定为 3 小时骑行日" or "周三安排 3h 有氧长坡" -> { weekday: 3, durationMin: 180, focus: 'climbing' }).
  */
 function extractExplicitWeekdayDurationRule(
-  text: string
-): { weekday: number; durationMin: number; focus: WeekdayTrainingRule['focus']; isRecurring: boolean } | null {
+  text: string,
+  defaultLongMin = 165
+): {
+  weekday: number;
+  durationMin: number;
+  focus: WeekdayTrainingRule['focus'];
+  isRecurring: boolean;
+  progressiveDuration: boolean;
+} | null {
   const weekdays = parseChineseWeekdayMentions(text);
   if (weekdays.length !== 1) return null;
   const hMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:个?小时|h\b|hr)/i);
   const mMatch = text.match(/(\d{2,3})\s*(?:分钟|分\b|m\b|min)/i);
   let durationMin = 0;
+  let progressiveDuration = false;
   if (hMatch) {
     durationMin = Math.round(parseFloat(hMatch[1]) * 60);
   } else if (mMatch) {
     durationMin = parseInt(mMatch[1], 10);
+  } else if (/长骑|长距离|长有氧|长坡耐力|拉练/.test(text) && !/休息|不骑|取消/.test(text)) {
+    durationMin = Math.max(120, Math.min(210, Math.round(defaultLongMin / 15) * 15));
+    progressiveDuration = true;
   }
   if (durationMin < 25 || durationMin > 360) return null;
-  const isRecurring = /每周|固定|以后|每个|一直|长期|常规/.test(text);
+  const isRecurring = /每周|固定|以后|每个|一直|长期|常规|都/.test(text) || progressiveDuration;
   return {
     weekday: weekdays[0],
     durationMin,
     focus: inferFocusFromChinese(text, durationMin),
     isRecurring,
+    progressiveDuration,
   };
 }
 
@@ -1285,7 +1414,8 @@ export async function reviseTrainingPlanWithAi(params: {
 }> {
   const { plan, feedback, ftp, weightKg } = params;
   const focusWeek = Math.max(1, Math.min(plan.totalWeeks, params.selectedWeek || 1));
-  const explicitRule = extractExplicitWeekdayDurationRule(feedback);
+  const defaultLongMin = Math.max(120, Math.min(210, Math.round((plan.input.weeklyHours * 0.38 * 60) / 15) * 15));
+  const explicitRule = extractExplicitWeekdayDurationRule(feedback, defaultLongMin);
 
   // Include focused week + next week so AI sees exact dates and weekday mappings
   const visibleDays = plan.days.filter(
@@ -1309,22 +1439,21 @@ export async function reviseTrainingPlanWithAi(params: {
   const memoryPrompt = formatCoachMemoryForPrompt(params.coachMemory);
 
   const systemPrompt = [
-    '你是 CyclingHub 的 AI 骑行教练，正在根据车手对【已生成训练计划】的修改意见，精准修改课表。',
+    '你是 CyclingHub 的 AI 骑行教练，正在根据车手对【已生成训练计划】的修改意见，进行**全局联动重排**。',
     '核心原则（必须严格执行）：',
-    '1. 【用户需求第一，课表库只是编排参考】绝不强行套用不匹配时长或结构的课表库老课表！',
-    '   - 当车手提出【固定星期几 + 具体时长/内容】（例如“每周周三固定 3 小时有氧/长坡”、“每周二四压缩到 50 分钟”）时，**必须使用 `op: "set_weekday_rule"`**（带精确 `weekday` 和 `durationMin`，如 3 小时 = `180`，并可附原创 `customWorkout` 分段 blocks），绝不要只改总周时长而不改对应星期！',
-    '   - 当车手对某一天提出具体的时长、间歇结构、踏频、功率或风格要求（例如“周四改成 4×8m 90% 68rpm 低踏频爬坡”、“周六改成 2h 有氧+最后 20m 甜区”）时，**必须使用 `op: "set_custom_workout"`** 原创编排完整 `%FTP` 分段 `blocks`（总时长精确贴合车手要求）！',
-    '   - 只有车手只提了泛泛大类（如“随便换一节轻松有氧”）时，才用 `replace_workout`。',
-    '2. 绝大多数修改必须选 `mode: "patch_days"`，精准改对应日期或固定星期，不打乱用户满意的其他日期；仅当修改全局比赛日期/总周期周数时才用 `mode: "regenerate_with_patch"`（且若含固定星期时长规则，必须在 `inputPatch.weekdayOverrides` 中同步写明！）。',
-    '3. 回复必须实事求是，严格与实际输出的 `dayOps` 一致，绝不口头承诺未执行的修改！所有日期必须严格使用给定排期里的 YYYY-MM-DD（默认针对当前第 ' +
+    '1. 【课与课互相影响 · 调整即整体联动编排】周内与跨周每节课的疲劳和刺激都会互相影响！',
+    '   - 当车手提出【固定星期几长骑 / 固定星期几具体时长或专项】（如“每周三长骑”、“每周周三固定 3 小时长坡”）、修改工作日时长上限、调整周训练量或改变整体专项倾向时，优先使用 `op: "set_weekday_rule"`（或 `mode: "regenerate_with_patch"` 写入 `inputPatch.weekdayOverrides`）。',
+    '   - **严禁在 `set_weekday_rule` 中塞入单一静态 `customWorkout` 让每周复制同一节课**！只传 `weekday`、`durationMin`、`focus`、`label`，由周期引擎为第 1..N 周自动生成随阶段递进（建量→甜区延展→扭矩攻坚→减载吸收→赛前模拟→减量唤醒）的不同课表，并自动联动重排该周前后相邻训练日（长骑前后自动改为轻松激活/主动排酸、高强度质量课自动拉开≥48h间距、周末时长自动平衡）！',
+    '2. 【单日定制也要兼顾同周平衡】当车手只针对某一个具体日期提出特定间歇结构（如“把这周六改成 4×8m 90% 68rpm 低踏频爬坡”）时，使用 `op: "set_custom_workout"` 原创编排 `%FTP` 分段 `blocks`，系统会自动联动平衡同周相邻日期避免连续高强度堆叠。',
+    '3. 回复必须实事求是，清晰说明：① 核心修改已如何按跨周递进生效；② 同周前后相邻训练日如何自动联动调整（如前后天改恢复排酸、质量课移至周末拉开恢复窗口、总周量平衡）。所有日期严格使用给定排期里的 YYYY-MM-DD（默认针对当前第 ' +
       focusWeek +
       ' 周）。',
     '严格只输出合法 JSON 对象（不要 markdown 代码块或额外解释）：',
     '{',
     '  "mode": "patch_days | regenerate_with_patch",',
-    '  "reply": "给车手的简明修改说明（65-140字，直接说改了哪天/精确时长/结构，无废话）",',
+    '  "reply": "给车手的简明修改说明（70-150字，点明跨周递进安排与全周前后训练日的联动重排逻辑）",',
     '  "dayOps": [',
-    '    {"op": "set_weekday_rule", "weekday": 3, "durationMin": 180, "focus": "climbing", "label": "周三 3h 长坡有氧耐力", "customWorkout": {"name": "周三长坡耐力｜3h Z2+长坡甜区", "category": "sweetspot", "blocks": [{"type":"Warmup","durationMin":15,"powerLowPct":48,"powerHighPct":68},{"type":"SteadyState","durationMin":55,"powerPct":68,"cadence":88},{"type":"IntervalsT","repeat":3,"onMin":20,"offMin":10,"onPowerPct":84,"offPowerPct":62,"cadence":72},{"type":"SteadyState","durationMin":10,"powerPct":66},{"type":"Cooldown","durationMin":10,"powerLowPct":60,"powerHighPct":45}]}},',
+    '    {"op": "set_weekday_rule", "weekday": 3, "durationMin": 180, "focus": "climbing", "label": "周三长坡耐力"},',
     '    {"op": "set_custom_workout", "date": "YYYY-MM-DD", "focusNote": "按要求定制", "workout": {"name": "低踏频爬坡｜4×8m @ 90%", "category": "threshold", "blocks": [{"type":"Warmup","durationMin":10,"powerLowPct":50,"powerHighPct":72},{"type":"IntervalsT","repeat":4,"onMin":8,"offMin":4,"onPowerPct":90,"offPowerPct":56,"cadence":68},{"type":"Cooldown","durationMin":8,"powerLowPct":60,"powerHighPct":45}]}},',
     '    {"op": "set_rest", "date": "YYYY-MM-DD", "isStrength": false, "reason": "..."},',
     '    {"op": "swap_day", "dateA": "YYYY-MM-DD", "dateB": "YYYY-MM-DD"},',
@@ -1633,6 +1762,9 @@ export async function reviseTrainingPlanWithAi(params: {
   } else if (/模拟|路书|gpx/i.test(txt) && plan.input.gpxProfile) {
     const qTarget =
       (mentionedWeekdays[0] && weekDays.find((d) => d.weekday === mentionedWeekdays[0])) ||
+      (plan.input.gpxProfile.estimatedFinishMin > 95
+        ? weekDays.find((d) => d.dayType === 'long')
+        : undefined) ||
       weekDays.find((d) => d.dayType === 'quality') ||
       weekDays.find((d) => d.dayType !== 'rest');
     if (qTarget) {
@@ -1640,7 +1772,7 @@ export async function reviseTrainingPlanWithAi(params: {
         op: 'replace_workout',
         date: qTarget.date,
         targetCategory: 'gpx_sim',
-        focusNote: '按你的要求排入 GPX 1:1 赛道核心坡段模拟课',
+        focusNote: '按你的要求排入 GPX 1:1 全程赛道模拟课',
       });
     }
   } else if (/低踏频|爬坡|甜区|阈值|vo2|无氧|冲刺|恢复|轻松/i.test(txt)) {
@@ -1689,12 +1821,16 @@ export async function reviseTrainingPlanWithAi(params: {
   return {
     mode: 'patch_days',
     reply: explicitRule
-      ? `已将${explicitRule.isRecurring ? '每周' : `第 ${focusWeek} 周`}${WEEKDAY_ZH_LIST[explicitRule.weekday]}固定调整为 ${
-          explicitRule.durationMin >= 120 && explicitRule.durationMin % 60 === 0
-            ? `${explicitRule.durationMin / 60} 小时`
-            : `${explicitRule.durationMin} 分钟`
-        }定制课表，并同步更新了当日热量与碳水预算。`
-      : `收到你的意见，已直接为你调整第 ${focusWeek} 周对应课表，并同步更新了当日训练热量与碳水预算。`,
+      ? `已将${explicitRule.isRecurring ? '每周' : `第 ${focusWeek} 周`}${WEEKDAY_ZH_LIST[explicitRule.weekday]}排为${
+          explicitRule.progressiveDuration
+            ? '随周期递进的长距离主课'
+            : ` ${
+                explicitRule.durationMin >= 120 && explicitRule.durationMin % 60 === 0
+                  ? `${explicitRule.durationMin / 60} 小时`
+                  : `${explicitRule.durationMin} 分钟`
+              }周期递进课表（每周结构随阶段进阶不重复）`
+        }，并已全局联动重排全周前后相邻训练日（相邻日自动转为恢复/轻激活、高强度质量课拉开 ≥48h 间距、同步重算每日营养预算）。`
+      : `收到你的意见，已联动重排第 ${focusWeek} 周课表与前后相邻训练日的强度恢复节奏，并同步更新了每日热量与碳水预算。`,
     dayOps,
     live: false,
   };
@@ -1710,7 +1846,10 @@ export async function composeCustomWorkoutsForPlan(
   audit90d?: TrainingAudit30d
 ): Promise<PlanRevisionOp[]> {
   const hasCustomIntent = Boolean(
-    plan.input.coachNotes?.trim() || plan.input.gpxProfile || plan.input.goalMode === 'improvement'
+    plan.input.coachNotes?.trim() ||
+      plan.input.gpxProfile ||
+      plan.input.goalMode === 'improvement' ||
+      plan.input.goalMode === 'weekly_free'
   );
   if (!hasCustomIntent) return [];
 
@@ -1750,10 +1889,17 @@ export async function composeCustomWorkoutsForPlan(
       '要求：',
       '1. 每节课使用清晰的中文名称（含组数/强度/踏频亮点，如「高山低踏频爬坡甜区｜3×14m @ 88% (70rpm)」或「ITT 气动稳态阈值｜2×20m @ 96%」）；',
       '2. 每节课 blocks 必须包含 Warmup、主段（SteadyState 或 IntervalsT，标注合理的 cadence 踏频）、Cooldown，总时长严格贴合对应 slot 的目标时长（±10 分钟内）；',
-      '3. 严格只输出合法 JSON：{"customDays":[{"date":"YYYY-MM-DD","focusNote":"一句说明为何按车手需求这样编排","workout":{"name":"...","description":"...","category":"sweetspot|threshold|vo2max|endurance|tempo|anaerobic|sprint","blocks":[...]}}]}',
+      '3. 每节课的 workout.description 必须是车手一眼能看懂的 2–3 句中文教练笔记（严禁英文或空洞套话），格式如：「周期第X天（第W周·阶段名）｜本周质量课 #1（若力量同日需点明 + 力量同日）。主课执行 3×15m @98% (206 W) 持续阈值，共 45 分钟 Z4 推高 FTP 上限。建议第 1 组微控瓦数（若力量同日则提示先骑车、隔 4 小时以上再练力量且下肢留 1–2 次余力不力竭），骑后立刻补碳水与蛋白。」；',
+      '4. 严格只输出合法 JSON：{"customDays":[{"date":"YYYY-MM-DD","focusNote":"一句说明为何按车手需求这样编排","workout":{"name":"...","description":"...","category":"sweetspot|threshold|vo2max|endurance|tempo|anaerobic|sprint","blocks":[...]}}]}',
     ].join('\n'),
     user: [
-      `计划名称：${plan.input.raceName}（${plan.input.goalMode === 'improvement' ? '个人短板提升' : '赛事备赛'}）`,
+      `计划名称：${plan.input.raceName}（${
+        plan.input.goalMode === 'weekly_free'
+          ? '本周自由排课'
+          : plan.input.goalMode === 'improvement'
+            ? '个人短板提升'
+            : '赛事/赛段备赛'
+      }）`,
       `车手参数：FTP ${plan.input.ftp}W，体重 ${plan.input.weightKg}kg`,
       limiterText,
       plan.input.coachNotes ? `车手明确需求与约束（第一优先）：${plan.input.coachNotes}` : '',

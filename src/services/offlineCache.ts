@@ -240,7 +240,7 @@ export const offlineCache = {
     userId: string,
     cohort: { gender: string; weightBand: string; ageGroup: string; province: string }
   ): string {
-    return `${LS_PREFIX}radar_${userId}_${cohort.gender}_${cohort.weightBand}_${cohort.ageGroup}_${cohort.province}`;
+    return `${LS_PREFIX}radar_v2_${userId}_${cohort.gender}_${cohort.weightBand}_${cohort.ageGroup}_${cohort.province}`;
   },
 
   readRadarSync(

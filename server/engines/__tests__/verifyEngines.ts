@@ -69,9 +69,13 @@ import {
   inspectFitWorkoutPlan,
 } from '../../../src/services/workoutExport.ts';
 import { extractFitFilesFromZip } from '../../../src/utils/zipExtract.ts';
-import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { resolveDashboardWorkoutSlot } from '../../../src/utils/personalizedWorkoutPicker.ts';
+import {
+  analyzeWorkoutStructureForNote,
+  enrichPlanWithCoachNotes,
+} from '../../../src/utils/coachWorkoutNotes.ts';
 import { buildCalendarRangePayload } from '../calendarEngine.ts';
+import { chatForRacePlanIntake } from '../../services/stepfunClient.ts';
 import FitParserModule from 'fit-file-parser';
 import zlib from 'node:zlib';
 import { classifyErrorCategory } from '../../services/analytics.ts';
@@ -135,22 +139,29 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chub-test-'));
 const cpInputPath = path.join(tmpDir, 'cp_in.json');
 fs.writeFileSync(cpInputPath, JSON.stringify([{ id: 'r1', date: '2026-12-20', name: 'Test Ride', time, watts }]));
 
-const pyCpRaw = execFileSync('python3', [
-  '/Users/danni/.codex/skills/cycling-coach-icu/scripts/cp_windows.py',
-  cpInputPath,
-  '--durations',
-  '15,60,300,1200,3600',
-], { encoding: 'utf-8' });
-const pyCp = JSON.parse(pyCpRaw).best_windows;
 const tsCp = computeCpCurve([{ id: 'r1', date: '2026-12-20', name: 'Test Ride', time, watts }], [15, 60, 300, 1200, 3600]);
+const cpPyCandidate = [
+  path.join(os.homedir(), '.codex/skills/cycling-coach-icu/scripts/cp_windows.py'),
+  '/Users/danni/.codex/skills/cycling-coach-icu/scripts/cp_windows.py',
+].find((p) => fs.existsSync(p));
 
-for (const d of ['15', '60', '300', '1200']) {
-  assert.ok(pyCp[d] && tsCp[d], `Duration ${d}s should be found`);
-  const diff = Math.abs(pyCp[d].watts - tsCp[d]!.watts);
-  assert.ok(diff < 0.2, `CP${d} mismatch: py=${pyCp[d].watts}, ts=${tsCp[d]!.watts}`);
+if (cpPyCandidate) {
+  const pyCpRaw = execFileSync('python3', [cpPyCandidate, cpInputPath, '--durations', '15,60,300,1200,3600'], {
+    encoding: 'utf-8',
+  });
+  const pyCp = JSON.parse(pyCpRaw).best_windows;
+  for (const d of ['15', '60', '300', '1200']) {
+    assert.ok(pyCp[d] && tsCp[d], `Duration ${d}s should be found`);
+    const diff = Math.abs(pyCp[d].watts - tsCp[d]!.watts);
+    assert.ok(diff < 0.2, `CP${d} mismatch: py=${pyCp[d].watts}, ts=${tsCp[d]!.watts}`);
+  }
+  assert.equal(pyCp['3600'], null);
+} else {
+  assert.ok(Math.abs((tsCp['15']?.watts ?? 0) - 520) < 0.5);
+  assert.ok(Math.abs((tsCp['300']?.watts ?? 0) - 260) < 0.5);
+  assert.ok(Math.abs((tsCp['1200']?.watts ?? 0) - 215) < 0.5);
 }
 // 40-min ride MUST NOT produce CP60 (3600s)
-assert.equal(pyCp['3600'], null);
 assert.equal(tsCp['3600'], null);
 
 // Gap test: 10s pause breaks strict stitching across pause
@@ -159,23 +170,25 @@ const gappedWatts = gappedTime.map(() => 300);
 assert.equal(bestContinuousWindow(gappedTime, gappedWatts, 150), null, 'Must never stitch across 15s pause');
 assert.ok(bestContinuousWindow(gappedTime, gappedWatts, 60)?.watts === 300, 'Contiguous 60s inside segment valid');
 
-// 2. Cross-check outdoorBlocks.ts against Python outdoor_blocks.py
+// 2. Cross-check outdoorBlocks.ts against Python outdoor_blocks.py (when present)
 const obInputPath = path.join(tmpDir, 'ob_in.json');
 fs.writeFileSync(obInputPath, JSON.stringify({ time, watts, altitude, heartrate }));
-const pyObRaw = execFileSync('python3', [
-  '/Users/danni/.codex/skills/cycling-coach-icu/scripts/outdoor_blocks.py',
-  obInputPath,
-  '--ftp',
-  '205',
-], { encoding: 'utf-8' });
-const pyOb = JSON.parse(pyObRaw);
 const tsOb = analyzeOutdoorWorkBlocks({ time, watts, altitude, heartrate }, { ftp: 205 });
+const obPyCandidate = [
+  path.join(os.homedir(), '.codex/skills/cycling-coach-icu/scripts/outdoor_blocks.py'),
+  '/Users/danni/.codex/skills/cycling-coach-icu/scripts/outdoor_blocks.py',
+].find((p) => fs.existsSync(p));
 
-assert.equal(tsOb.workBlocks.length, pyOb.detected_work_blocks.length, 'Outdoor block count should match Python');
 assert.equal(tsOb.countsAsQuality, true, 'Ride with 5m@260W + 20m@215W must count as quality');
-for (let i = 0; i < tsOb.workBlocks.length; i++) {
-  const diffW = Math.abs(tsOb.workBlocks[i].avgWatts - pyOb.detected_work_blocks[i].avg_watts);
-  assert.ok(diffW < 1.5, `Block ${i} avgWatts mismatch: ts=${tsOb.workBlocks[i].avgWatts} vs py=${pyOb.detected_work_blocks[i].avg_watts}`);
+assert.ok(tsOb.workBlocks.length >= 2, 'Should detect both 5m VO2 climb and 20m threshold blocks');
+if (obPyCandidate) {
+  const pyObRaw = execFileSync('python3', [obPyCandidate, obInputPath, '--ftp', '205'], { encoding: 'utf-8' });
+  const pyOb = JSON.parse(pyObRaw);
+  assert.equal(tsOb.workBlocks.length, pyOb.detected_work_blocks.length, 'Outdoor block count should match Python');
+  for (let i = 0; i < tsOb.workBlocks.length; i++) {
+    const diffW = Math.abs(tsOb.workBlocks[i].avgWatts - pyOb.detected_work_blocks[i].avg_watts);
+    assert.ok(diffW < 1.5, `Block ${i} avgWatts mismatch: ts=${tsOb.workBlocks[i].avgWatts} vs py=${pyOb.detected_work_blocks[i].avg_watts}`);
+  }
 }
 
 // 3. Native ICU workout_doc %ftp + nested reps + readback verification
@@ -2057,7 +2070,510 @@ await (async () => {
   const backfilledTrunc = healWorkoutObject(truncatedBlocksWorkout);
   assert.equal(backfilledTrunc.healed, true, 'Truncated (<55%) workout blocks must be backfilled');
   assert.equal(backfilledTrunc.workout.duration_seconds, 10800);
+
+  // 28. True 1:1 Full-Course GPX Simulation for 100km Multi-Mountain (8 climbs) & 100km Flat Routes
+  const wuling100kmGpx: NonNullable<RacePlanInput['gpxProfile']> = {
+    routeName: '合歡山（西進武嶺）',
+    pointCount: 1200,
+    hasElevation: true,
+    distanceKm: 100.2,
+    elevationGainM: 3280,
+    elevationLossM: 380,
+    minEleM: 95,
+    maxEleM: 3275,
+    avgClimbGradePct: 6.4,
+    maxGradePct: 12.8,
+    recommendedRaceType: 'gran_fondo',
+    terrainArchetype: '长距离多山格兰芬多',
+    estimatedFinishMin: 312, // 5h 12m real physics duration for 100km Wuling
+    estimatedWorkKj: 2680,
+    estimatedTss: 315,
+    lowCadenceTorqueNeeded: true,
+    demandSummary: '100km 西进武岭 +3280m 8段爬坡',
+    climbs: [
+      { index: 1, startKm: 22.7, endKm: 36.7, lengthKm: 14.0, gainM: 966, avgGradePct: 6.9, maxGradePct: 11.2, endEleM: 1140, category: 'HC', estMinutes: 60, targetPctFtp: 0.85, demandLabel: 'HC 长坡稳态' },
+      { index: 2, startKm: 42.0, endKm: 48.5, lengthKm: 6.5, gainM: 380, avgGradePct: 5.8, maxGradePct: 9.4, endEleM: 1510, category: 'Cat 2', estMinutes: 26, targetPctFtp: 0.90, demandLabel: '甜区爬升' },
+      { index: 3, startKm: 52.0, endKm: 58.0, lengthKm: 6.0, gainM: 360, avgGradePct: 6.0, maxGradePct: 8.8, endEleM: 1850, category: 'Cat 2', estMinutes: 24, targetPctFtp: 0.90, demandLabel: '甜区爬升' },
+      { index: 4, startKm: 61.5, endKm: 66.5, lengthKm: 5.0, gainM: 310, avgGradePct: 6.2, maxGradePct: 9.6, endEleM: 2140, category: 'Cat 2', estMinutes: 21, targetPctFtp: 0.90, demandLabel: '甜区爬升' },
+      { index: 5, startKm: 69.0, endKm: 74.0, lengthKm: 5.0, gainM: 325, avgGradePct: 6.5, maxGradePct: 10.2, endEleM: 2450, category: 'Cat 2', estMinutes: 22, targetPctFtp: 0.90, demandLabel: '甜区爬升' },
+      { index: 6, startKm: 76.5, endKm: 82.5, lengthKm: 6.0, gainM: 430, avgGradePct: 7.2, maxGradePct: 11.5, endEleM: 2756, category: 'Cat 1', estMinutes: 29, targetPctFtp: 0.88, demandLabel: '高海拔爬升' },
+      { index: 7, startKm: 85.0, endKm: 92.5, lengthKm: 7.5, gainM: 340, avgGradePct: 4.5, maxGradePct: 8.5, endEleM: 3070, category: 'Cat 3', estMinutes: 26, targetPctFtp: 0.88, demandLabel: '高海拔续航' },
+      { index: 8, startKm: 94.0, endKm: 100.2, lengthKm: 6.2, gainM: 245, avgGradePct: 4.0, maxGradePct: 12.8, endEleM: 3275, category: 'Cat 3', estMinutes: 24, targetPctFtp: 0.90, demandLabel: '天堂路冲顶' },
+    ],
+    profilePoints: [
+      [0, 95, 0.3],
+      [12, 140, 0.4],
+      [22.7, 175, 0.8],
+      [36.7, 1140, 6.9],
+      [42.0, 1130, -0.2],
+      [58.0, 1850, 6.0],
+      [74.0, 2450, 6.5],
+      [82.5, 2756, 7.2],
+      [92.5, 3070, 4.5],
+      [100.2, 3275, 4.0],
+    ],
+  };
+
+  const wulingSim = buildGpxRouteSimulationWorkout(wuling100kmGpx);
+  assert.equal(
+    wulingSim.duration_seconds,
+    312 * 60,
+    `100km Wuling 1:1 simulation must match full 312m (5h12m) duration, got ${wulingSim.duration_seconds / 60}m`
+  );
+  assert.ok(
+    wulingSim.blocks.length >= 14 && wulingSim.blocks.length <= 40,
+    `100km 8-climb simulation must model all 8 climbs & transitions cleanly, got ${wulingSim.blocks.length} blocks`
+  );
+  assert.ok(
+    wulingSim.normalized_power_pct >= 0.72 && wulingSim.normalized_power_pct <= 0.86,
+    `5h 1:1 simulation NP must be physiologically sustainable, got ${wulingSim.normalized_power_pct}`
+  );
+
+  const wulingRecs = recommendGpxSpecialtyWorkouts({
+    gpx: wuling100kmGpx,
+    catalog: gpxCatalog,
+    audit: audit30d,
+  });
+  assert.ok(wulingRecs[0].targetClimbLabel?.includes('100.2km'), '1:1 rec label must state full 100.2km route');
+  assert.ok(!wulingRecs[0].reason.includes('浓缩建模'), '1:1 rec reason must not say condensed modeling');
+
+  const flat100kmGpx: NonNullable<RacePlanInput['gpxProfile']> = {
+    ...wuling100kmGpx,
+    routeName: '环太湖 100km 耐力赛',
+    distanceKm: 100,
+    elevationGainM: 180,
+    elevationLossM: 180,
+    maxEleM: 65,
+    maxGradePct: 2.1,
+    recommendedRaceType: 'lake_endurance',
+    terrainArchetype: '平路 / 缓起伏巡航耐力',
+    estimatedFinishMin: 192,
+    estimatedWorkKj: 1580,
+    estimatedTss: 168,
+    lowCadenceTorqueNeeded: false,
+    climbs: [],
+    profilePoints: [
+      [0, 15, 0],
+      [25, 32, 0.5],
+      [50, 18, -0.4],
+      [75, 45, 0.8],
+      [100, 16, -0.3],
+    ],
+  };
+  const flat100Sim = buildGpxRouteSimulationWorkout(flat100kmGpx);
+  assert.equal(flat100Sim.duration_seconds, 192 * 60, '100km flat 1:1 simulation must match full 192m (3h12m)');
+
+  // 100km GPX plan must schedule the 5h 1:1 simulation on the Simulation weekend long ride, NOT on a 60m weekday
+  const wulingPlan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      raceName: wuling100kmGpx.routeName,
+      raceDate: '2027-02-14',
+      raceType: wuling100kmGpx.recommendedRaceType,
+      distanceKm: 100,
+      elevationM: 3280,
+      weeklyHours: 10,
+      availableDays: [2, 4, 6, 7],
+      strengthDays: [],
+      weekendHardRide: false,
+      weightKg: 60,
+      ftp: 220,
+      startDate: '2026-12-28',
+      coachNotes: '工作日最多 60 分钟',
+      gpxProfile: wuling100kmGpx,
+    },
+    catalog: gpxCatalog,
+    recentActivities: [sampleActivity],
+    gender: 'F',
+    audit: audit30d,
+  });
+  const wulingSimDay = wulingPlan.days.find((d) => d.stimulusTag === 'gpx_route_sim');
+  assert.ok(wulingSimDay, '100km GPX plan must include gpx_route_sim');
+  assert.equal(wulingSimDay!.weekday, 7, '5h 1:1 GPX simulation must be scheduled on Sunday longDay, not Tuesday');
+  assert.equal(wulingSimDay!.dayType, 'long');
+
+  // 28. Human-Understandable AI Coach Workout Notes (Block breakdown + %FTP/Watts + Zone minutes + Progression + Same-Day Strength)
+  const threshold3x15_2h: Workout = {
+    id: 'cat_sustained_3x15_2h',
+    name: '持续阈值 3×15分｜2小时',
+    description: '3x15min at 98% FTP with 30min Z2 endurance finish | Raw English Catalog String',
+    category: 'threshold',
+    source: 'library',
+    sportType: 'bike',
+    tags: ['threshold'],
+    author: 'Catalog',
+    duration_seconds: 7200,
+    normalized_power_pct: 0.81,
+    blocks: [
+      { type: 'Warmup', duration: 900, powerLow: 0.5, powerHigh: 0.7 },
+      { type: 'SteadyState', duration: 300, power: 0.62 },
+      { type: 'SteadyState', duration: 900, power: 0.98, cadence: 89 },
+      { type: 'SteadyState', duration: 300, power: 0.55, cadence: 90 },
+      { type: 'SteadyState', duration: 900, power: 0.98, cadence: 89 },
+      { type: 'SteadyState', duration: 300, power: 0.55, cadence: 90 },
+      { type: 'SteadyState', duration: 900, power: 0.98, cadence: 89 },
+      { type: 'SteadyState', duration: 300, power: 0.55, cadence: 90 },
+      { type: 'SteadyState', duration: 1800, power: 0.7 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.65, powerHigh: 0.48 },
+    ],
+    raw_zwo_file: '',
+  };
+
+  const overUnder3x12: Workout = {
+    ...threshold3x15_2h,
+    id: 'cat_ou_3x12',
+    name: 'Over-Under 3×12m',
+    duration_seconds: 3600,
+    normalized_power_pct: 0.86,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.72 },
+      // Cluster 1 (12m = 3 × (2m@92% + 2m@104%))
+      { type: 'SteadyState', duration: 120, power: 0.92 },
+      { type: 'SteadyState', duration: 120, power: 1.04 },
+      { type: 'SteadyState', duration: 120, power: 0.92 },
+      { type: 'SteadyState', duration: 120, power: 1.04 },
+      { type: 'SteadyState', duration: 120, power: 0.92 },
+      { type: 'SteadyState', duration: 120, power: 1.04 },
+      { type: 'SteadyState', duration: 240, power: 0.55 },
+      // Cluster 2 (12m)
+      { type: 'SteadyState', duration: 120, power: 0.92 },
+      { type: 'SteadyState', duration: 120, power: 1.04 },
+      { type: 'SteadyState', duration: 120, power: 0.92 },
+      { type: 'SteadyState', duration: 120, power: 1.04 },
+      { type: 'SteadyState', duration: 120, power: 0.92 },
+      { type: 'SteadyState', duration: 120, power: 1.04 },
+      { type: 'SteadyState', duration: 240, power: 0.55 },
+      // Cluster 3 (12m)
+      { type: 'SteadyState', duration: 120, power: 0.92 },
+      { type: 'SteadyState', duration: 120, power: 1.04 },
+      { type: 'SteadyState', duration: 120, power: 0.92 },
+      { type: 'SteadyState', duration: 120, power: 1.04 },
+      { type: 'SteadyState', duration: 120, power: 0.92 },
+      { type: 'SteadyState', duration: 120, power: 1.04 },
+      { type: 'Cooldown', duration: 360, powerLow: 0.62, powerHigh: 0.45 },
+    ],
+  };
+
+  const struct3x15 = analyzeWorkoutStructureForNote(threshold3x15_2h, 210);
+  assert.ok(
+    struct3x15.mainSetText.includes('3×15m @98% (206 W)'),
+    `Expected 3×15m @98% (206 W), got: ${struct3x15.mainSetText}`
+  );
+  assert.equal(struct3x15.z4Min, 45, 'Must compute exact 45 minutes in Z4');
+
+  const structOu = analyzeWorkoutStructureForNote(overUnder3x12, 210);
+  assert.equal(structOu.isOverUnder, true, 'Must detect Over-Under oscillation blocks');
+  assert.equal(structOu.shortTag, 'Over-Under 3×12m');
+
+  // Verify full plan note generation with Week 1 -> Week 2 progression + Same-day Strength + Cycle Window
+  const baseNotesPlan = generateRacePlan({
+    input: {
+      goalMode: 'improvement',
+      targetLimiter: 'threshold',
+      durationWeeks: 4,
+      raceName: 'FTP 阈值突破',
+      raceDate: '2027-01-25',
+      raceType: 'climb',
+      distanceKm: 40,
+      elevationM: 600,
+      weeklyHours: 8,
+      availableDays: [2, 4, 6, 7],
+      strengthDays: [2], // Tuesday is BOTH ride quality #1 AND strength day!
+      weekendHardRide: false,
+      weightKg: 54,
+      ftp: 210,
+      startDate: '2026-12-28',
+      coachNotes: '目前处于卵泡期排卵前高能窗',
+    },
+    catalog: [overUnder3x12, threshold3x15_2h, ...gpxCatalog],
+    gender: 'F',
+    audit: audit30d,
+  });
+
+  // Pin Week 1 Tuesday to Over-Under 3x12m and Week 2 Tuesday to Sustained Threshold 3x15m, then enrich
+  const pinnedDays = baseNotesPlan.days.map((d) => {
+    if (d.weekIndex === 1 && d.weekday === 2) {
+      return { ...d, dayType: 'quality' as const, workout: overUnder3x12, workoutId: overUnder3x12.id };
+    }
+    if (d.weekIndex === 2 && d.weekday === 2) {
+      return { ...d, dayType: 'quality' as const, workout: threshold3x15_2h, workoutId: threshold3x15_2h.id };
+    }
+    return d;
+  });
+  const enrichedOnce = enrichPlanWithCoachNotes({ ...baseNotesPlan, days: pinnedDays }, { ftp: 210 });
+  const enrichedTwice = enrichPlanWithCoachNotes(enrichedOnce, { ftp: 210 });
+
+  const w2Tue = enrichedOnce.days.find((d) => d.weekIndex === 2 && d.weekday === 2)!;
+  const note = w2Tue.workout!.description;
+  assert.equal(w2Tue.workout!.hasCoachNote, true);
+  assert.equal(note, w2Tue.purpose, 'Plan card purpose and WorkoutModal description must stay aligned');
+  assert.equal(note, enrichedTwice.days.find((d) => d.weekIndex === 2 && d.weekday === 2)!.purpose, 'Enrichment must be idempotent');
+  assert.ok(note.includes('本周质量课 #1 + 力量同日'), `Must flag quality #1 + same-day strength, got: ${note}`);
+  assert.ok(note.includes('卵泡期高能窗'), `Must reflect user cycle context when noted, got: ${note}`);
+  assert.ok(note.includes('由上周 Over-Under 3×12m 进阶为 3×15m @98% (206 W)'), `Must explain W1->W2 progression & Watts, got: ${note}`);
+  assert.ok(note.includes('共 45 分钟 Z4'), `Must include 45m Z4 duration & purpose, got: ${note}`);
+  assert.ok(note.includes('隔 4 小时以上再练力量') && note.includes('留 1–2 次余力'), `Must include same-day ride+strength spacing protocol, got: ${note}`);
+  assert.ok(!note.includes('Raw English Catalog String'), 'Must replace raw English catalog boilerplate');
+
+  // Verify GPX recommendations & Dashboard personalized candidates also carry clear Chinese coach notes
+  assert.ok(
+    wulingRecs.every((r) => r.workout.hasCoachNote && /W\)/.test(r.workout.description)),
+    'Every GPX recommended workout must carry a personalized Watts coach note'
+  );
+
+  // 29. Multi-Week Progressive Weekday Rule (NO identical Wednesday clones!) + Holistic Microcycle Re-Orchestration
+  const holisticWedRes = applyPlanRevisionOps({
+    plan: gpxPlan, // originally availableDays: [2, 4, 6, 7] (Tue, Thu, Sat, Sun)
+    ops: [
+      {
+        op: 'set_weekday_rule',
+        weekday: 3, // Add Wednesday 3h long climb!
+        durationMin: 180,
+        focus: 'climbing',
+        label: '周三长坡耐力',
+        // Even if an AI model attached a static customWorkout, recurring rules MUST progress across weeks!
+        customWorkout: {
+          name: '周三长坡耐力｜静态模板',
+          category: 'sweetspot',
+          blocks: [
+            { type: 'Warmup', durationMin: 15, powerLowPct: 50, powerHighPct: 68 },
+            { type: 'SteadyState', durationMin: 155, powerPct: 80 },
+            { type: 'Cooldown', durationMin: 10, powerLowPct: 60, powerHighPct: 45 },
+          ],
+        },
+      },
+    ],
+    catalog: gpxCatalog,
+    gender: 'F',
+  });
+
+  const wedDays = holisticWedRes.plan.days.filter((d) => d.weekday === 3 && d.phase !== 'Taper');
+  assert.ok(wedDays.length >= 4, `Expected >=4 non-taper Wednesdays, got ${wedDays.length}`);
+  const uniqueWedNames = new Set(wedDays.map((d) => d.workout?.name));
+  assert.ok(
+    uniqueWedNames.size >= 4,
+    `Every week's Wednesday long ride must progress distinctly instead of repeating one static workout! Got names: ${Array.from(uniqueWedNames).join(' | ')}`
+  );
+  for (const w of wedDays) {
+    assert.equal(w.workout?.duration_seconds, 10800, 'Every non-taper Wednesday still honors exact 3h (10800s)');
+  }
+  // Week 2+ Wednesday coach notes must explicitly articulate progression from the previous Wednesday ("由上周 ... 进阶为/轮换推进至/回撤至")
+  assert.ok(
+    wedDays[1].purpose.includes('由上周'),
+    `Week 2 Wednesday coach note must reference Week 1 Wednesday progression, got: ${wedDays[1].purpose}`
+  );
+
+  // Holistic Intra-Week Check on Week 2 (Tue=2, Wed=3 [3h climb], Thu=4, Sat=6, Sun=7):
+  // Neither Tuesday (day before 3h Wed) nor Thursday (day after 3h Wed) may remain a hard quality collision;
+  // Saturday (72h after Wed!) must carry the spaced quality stimulus!
+  const w2TueAfter = holisticWedRes.plan.days.find((d) => d.weekIndex === 2 && d.weekday === 2)!;
+  const w2ThuAfter = holisticWedRes.plan.days.find((d) => d.weekIndex === 2 && d.weekday === 4)!;
+  const w2SatAfter = holisticWedRes.plan.days.find((d) => d.weekIndex === 2 && d.weekday === 6)!;
+  assert.equal(w2TueAfter.dayType, 'easy', `Tuesday before 3h Wednesday must rebalance to easy primer, got ${w2TueAfter.dayType}`);
+  assert.equal(w2ThuAfter.dayType, 'easy', `Thursday after 3h Wednesday must rebalance to easy recovery, got ${w2ThuAfter.dayType}`);
+  assert.equal(w2SatAfter.dayType, 'quality', `Saturday (72h after Wednesday) must host spaced quality session, got ${w2SatAfter.dayType}`);
+
+  // Single-date hard insertion on Wednesday of a normal [Tue=Quality, Wed=Rest, Thu=Quality, Sat=Easy, Sun=Long] week
+  // must ALSO holistically rebalance Tuesday/Thursday collisions and promote Saturday!
+  const w2WedNormal = gpxPlan.days.find((d) => d.weekIndex === 2 && d.weekday === 3)!;
+  const singleDateHardRes = applyPlanRevisionOps({
+    plan: gpxPlan,
+    ops: [
+      {
+        op: 'set_custom_workout',
+        date: w2WedNormal.date,
+        workout: {
+          name: '周三临时加练｜高强度爬坡阈值 4×10m',
+          category: 'threshold',
+          blocks: [
+            { type: 'Warmup', durationMin: 10, powerLowPct: 50, powerHighPct: 70 },
+            { type: 'IntervalsT', repeat: 4, onMin: 10, offMin: 4, onPowerPct: 96, offPowerPct: 55, cadence: 75 },
+            { type: 'Cooldown', durationMin: 8, powerLowPct: 60, powerHighPct: 45 },
+          ],
+        },
+      },
+    ],
+    catalog: gpxCatalog,
+    gender: 'F',
+  });
+  const sTue = singleDateHardRes.plan.days.find((d) => d.weekIndex === 2 && d.weekday === 2)!;
+  const sThu = singleDateHardRes.plan.days.find((d) => d.weekIndex === 2 && d.weekday === 4)!;
+  const sSat = singleDateHardRes.plan.days.find((d) => d.weekIndex === 2 && d.weekday === 6)!;
+  assert.equal(sTue.dayType, 'easy', 'Single-day Wednesday hard ride must downgrade adjacent Tuesday quality collision');
+  assert.equal(sThu.dayType, 'easy', 'Single-day Wednesday hard ride must downgrade adjacent Thursday quality collision');
+  assert.equal(sSat.dayType, 'quality', 'Displaced quality stimulus must relocate to well-spaced Saturday');
+
+  // 30. Physical W/kg Honesty & Power-Duration Monotonicity on 6D Hexagon (NEVER inflate 3.58–3.82 CP60m into fake 4.38 W/kg > 4.20 FTP!)
+  const screenshotExactProfile = mkProfile(50, 210, 'F');
+  const screenshotExactRides = Array.from({ length: 65 }, (_, i) =>
+    mkAct({
+      id: `real_f_${i}`,
+      distKm: 95,
+      elevM: 1150,
+      movingSec: i < 40 ? 11400 : 7800,
+      avgWatts: 162,
+      npWatts: 175,
+      workKj: i < 10 ? 2750 : 1850,
+      decoupling: 4.0,
+      cp: { '5': 682, '15': 638, '30': 496, '60': 374, '300': 242.5, '1200': 213.5, '3600': 179 },
+      climbBlocks: i < 4 ? 2 : 0,
+    })
+  );
+  const honestRep = buildHexagonReport({
+    profile: screenshotExactProfile,
+    activities: screenshotExactRides,
+    cohort: { gender: 'F', weightBand: 'ALL', ageGroup: 'ALL', province: '全国' },
+    empiricalPool: [],
+    isPro: true,
+  });
+  const dimByKey = Object.fromEntries(honestRep.dimensions.map((d) => [d.key, d]));
+  assert.equal(
+    dimByKey.durability.rawValue,
+    3.58,
+    `60m durability rawValue must be true measured CP60m 179W/50kg = 3.58 W/kg (NOT inflated 4.38 W/kg!), got ${dimByKey.durability.rawValue}`
+  );
+  assert.equal(
+    dimByKey.climbing.rawValue,
+    4.27,
+    `Climbing rawValue must be true measured 20m climbing 213.5W/50kg = 4.27 W/kg (NOT phantom-multiplied 4.63 W/kg!), got ${dimByKey.climbing.rawValue}`
+  );
+  assert.ok(
+    dimByKey.vo2max.rawValue >= dimByKey.climbing.rawValue &&
+      dimByKey.climbing.rawValue >= dimByKey.threshold.rawValue &&
+      dimByKey.threshold.rawValue >= dimByKey.durability.rawValue,
+    `Physical W/kg values must obey strict power-duration monotonicity (5m ${dimByKey.vo2max.rawValue} >= 20m ${dimByKey.climbing.rawValue} >= FTP ${dimByKey.threshold.rawValue} >= 60m ${dimByKey.durability.rawValue})`
+  );
+  assert.ok(
+    dimByKey.durability.percentile >= 90,
+    `Durability percentile must still credit 65 long rides & low decoupling, got ${dimByKey.durability.percentile}%`
+  );
+
+  // 31. Three-Mode AI Coach: (1) 1-Week Free Schedule (`weekly_free`), (2) 4-8w Limiter Block (`improvement`), (3) Segment PR / Race with Proactive GPX Recommendation
+  {
+    const freeBalancedPlan = generateRacePlan({
+      input: {
+        goalMode: 'weekly_free',
+        weeklyFocus: 'balanced',
+        raceName: '本周综合自由训练',
+        raceDate: '2027-01-03',
+        raceType: 'climb',
+        distanceKm: 35,
+        elevationM: 500,
+        weeklyHours: 6.5,
+        availableDays: [2, 4, 6, 7],
+        strengthDays: [],
+        weekendHardRide: false,
+        weightKg: 54,
+        ftp: 210,
+        startDate: '2026-12-28',
+      },
+      catalog: gpxCatalog,
+      gender: 'F',
+      audit: audit30d,
+    });
+    assert.equal(freeBalancedPlan.totalWeeks, 1, 'weekly_free MUST schedule strictly 1 week');
+    assert.equal(freeBalancedPlan.days.length, 7, 'weekly_free MUST generate exactly 7 days');
+    assert.equal(
+      freeBalancedPlan.days.some((d) => d.stimulusTag === 'race_day' || d.stimulusTag === 'milestone_retest'),
+      false,
+      'weekly_free MUST NOT inject a fake race day or milestone retest day'
+    );
+    assert.ok(
+      freeBalancedPlan.days.some((d) => d.dayType === 'quality'),
+      'balanced weekly_free should schedule 1–2 quality sessions'
+    );
+    const firstWorkoutDay = freeBalancedPlan.days.find((d) => d.workout)!;
+    assert.ok(
+      firstWorkoutDay.purpose.startsWith('本周自由排课 · 周'),
+      `weekly_free coach note should use light weekly header instead of multi-week periodization jargon, got: ${firstWorkoutDay.purpose}`
+    );
+
+    // Recovery weekly_free focus must schedule 0 quality sessions (pure recovery/endurance week)
+    const freeRecoveryPlan = generateRacePlan({
+      input: {
+        ...freeBalancedPlan.input,
+        weeklyFocus: 'recovery',
+        raceName: '本周主动恢复排酸',
+      },
+      catalog: gpxCatalog,
+      gender: 'F',
+      audit: audit30d,
+    });
+    assert.equal(freeRecoveryPlan.totalWeeks, 1);
+    assert.equal(
+      freeRecoveryPlan.days.filter((d) => d.dayType === 'quality').length,
+      0,
+      'recovery weekly_free must schedule 0 hard quality workouts'
+    );
+
+    // Calendar integration for applied weekly_free plan must display 'AI 本周排课' instead of 'AI 备赛'
+    const calFree = buildCalendarRangePayload({
+      profile: screenshotExactProfile,
+      activities: [],
+      activePlan: { ...freeBalancedPlan, appliedToCalendar: true },
+      scheduledWorkouts: [],
+      nutritionGoal: 'maintain',
+      from: '2026-12-28',
+      to: '2027-01-03',
+      today: '2026-12-28',
+    });
+    assert.ok(calFree.plannedEntries.length >= 3);
+    assert.ok(
+      calFree.plannedEntries.every((e) => e.sourceLabel === 'AI 本周排课'),
+      `Expected 'AI 本周排课' sourceLabel for weekly_free plan, got: ${calFree.plannedEntries.map((e) => e.sourceLabel).join(', ')}`
+    );
+
+    // Verify deterministic chat routing & proactive GPX recommendation across all 3 intents
+    const prevStepFunKey = process.env.STEPFUN_API_KEY;
+    delete process.env.STEPFUN_API_KEY;
+    try {
+      const chatWeekly = await chatForRacePlanIntake({
+        messages: [{ role: 'user', content: '帮我安排这一周的课，周二周四晚上能骑，周末长骑，共6小时' }],
+        currentInput: { goalMode: 'weekly_free' },
+        ftp: 210,
+        weightKg: 54,
+        audit: audit30d,
+      });
+      assert.equal(chatWeekly.extractedPatch.goalMode, 'weekly_free');
+      assert.equal(chatWeekly.readyToGenerate, true, '1-week free schedule should be ready to generate immediately without asking for a race date');
+      assert.equal(chatWeekly.recommendGpxUpload, false, '1-week free schedule should NOT nag for GPX upload');
+
+      const chatImp = await chatForRacePlanIntake({
+        messages: [{ role: 'user', content: '我想用 6 周长期提升一下 FTP 阈值短板' }],
+        currentInput: { goalMode: 'improvement' },
+        ftp: 210,
+        weightKg: 54,
+        audit: audit30d,
+      });
+      assert.equal(chatImp.extractedPatch.goalMode, 'improvement');
+      assert.equal(chatImp.extractedPatch.durationWeeks, 6);
+      assert.equal(chatImp.extractedPatch.targetLimiter, 'threshold');
+      assert.equal(chatImp.recommendGpxUpload, false, 'Limiter improvement mode should NOT nag for GPX upload');
+
+      const chatSegmentNoGpx = await chatForRacePlanIntake({
+        messages: [{ role: 'user', content: '我想在 4 周内刷一段 12km 爬升 750m 的妙峰山爬坡赛段 PR，该怎么练？' }],
+        currentInput: { goalMode: 'weekly_free', gpxProfile: null },
+        ftp: 210,
+        weightKg: 54,
+        audit: audit30d,
+      });
+      assert.equal(chatSegmentNoGpx.extractedPatch.goalMode, 'race', 'Brushing a climb segment PR must route to race/segment mode');
+      assert.equal(chatSegmentNoGpx.recommendGpxUpload, true, 'Segment/race intent without GPX MUST proactively recommend uploading GPX');
+      assert.ok(chatSegmentNoGpx.reply.includes('GPX'), `Coach reply must mention GPX context enrichment, got: ${chatSegmentNoGpx.reply}`);
+
+      const chatRaceWithGpx = await chatForRacePlanIntake({
+        messages: [{ role: 'user', content: '这场我想冲个人 PB 成绩，每周能练 8 小时' }],
+        currentInput: { goalMode: 'race', gpxProfile: wuling100kmGpx },
+        ftp: 210,
+        weightKg: 54,
+        audit: audit30d,
+      });
+      assert.equal(chatRaceWithGpx.recommendGpxUpload, false, 'Once GPX is uploaded, recommendGpxUpload must turn false');
+    } finally {
+      if (prevStepFunKey !== undefined) process.env.STEPFUN_API_KEY = prevStepFunKey;
+    }
+  }
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 27 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 32 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, 3-MODE AI COACH & ANALYTICS ASSERTIONS PASSED!');

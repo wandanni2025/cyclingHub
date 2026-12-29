@@ -85,7 +85,9 @@ export async function hydrateWorkoutDetail(workout: Workout): Promise<Workout> {
 
   return {
     ...workout,
-    description: detail.description || workout.description,
+    description: workout.hasCoachNote
+      ? workout.description
+      : detail.description || workout.description,
     blocks: detail.blocks,
   };
 }

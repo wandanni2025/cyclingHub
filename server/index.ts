@@ -76,6 +76,11 @@ import {
   healWorkoutObject,
   recommendGpxSpecialtyWorkouts,
 } from './engines/racePlanEngine.ts';
+import {
+  enrichGpxRecsWithCoachNotes,
+  enrichPlanWithCoachNotes,
+  enrichTodayCoachWithNotes,
+} from '../src/utils/coachWorkoutNotes.ts';
 import { buildLast30DaysAudit } from './engines/trainingAudit.ts';
 import { estimateCurrentFtp } from './engines/ftpEstimator.ts';
 import { buildProgressCompareReport } from './engines/progressCompare.ts';
@@ -159,7 +164,13 @@ function hydrateWorkoutServerSide(workout: Workout): Workout {
       const chunkMap = JSON.parse(fs.readFileSync(chunkPath, 'utf-8'));
       const entry = chunkMap[hydrated.id];
       if (entry?.blocks) {
-        hydrated = { ...hydrated, description: entry.description || hydrated.description, blocks: entry.blocks };
+        hydrated = {
+          ...hydrated,
+          description: hydrated.hasCoachNote
+            ? hydrated.description
+            : entry.description || hydrated.description,
+          blocks: entry.blocks,
+        };
       }
     }
   }
@@ -1911,7 +1922,7 @@ const server = http.createServer(async (req, res) => {
         .map((w) => hydrateWorkoutServerSide(w));
 
       const startedAt = Date.now();
-      const recommendation = await generateTodayCoachDecision({
+      const rawRecommendation = await generateTodayCoachDecision({
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
         recentActivities: st.activities,
@@ -1923,6 +1934,21 @@ const server = http.createServer(async (req, res) => {
         availableMin: body.availableMin || null,
         candidates: uniqueCandidates,
       });
+      const todayChina = new Date(Date.now() + 8 * 3600_000);
+      const todayIsoWeekday = todayChina.getUTCDay() === 0 ? 7 : todayChina.getUTCDay();
+      const recommendation = enrichTodayCoachWithNotes(
+        {
+          ...rawRecommendation,
+          recommendedWorkouts: rawRecommendation.recommendedWorkouts.map((w) =>
+            hydrateWorkoutServerSide(w)
+          ),
+        },
+        {
+          ftp: st.profile.ftp,
+          weekday: todayIsoWeekday,
+          coachMemory: st.coachMemory,
+        }
+      );
 
       trackServerEvent('server_ai_today_coach', {
         userId: uid,
@@ -1983,11 +2009,19 @@ const server = http.createServer(async (req, res) => {
         gpx: body.gpxProfile,
         catalog,
         audit,
+        ftp: st.profile.ftp,
       });
-      const recommendations = rawRecs.map((rec) => ({
-        ...rec,
-        workout: hydrateWorkoutServerSide(rec.workout),
-      }));
+      const recommendations = enrichGpxRecsWithCoachNotes(
+        rawRecs.map((rec) => ({
+          ...rec,
+          workout: hydrateWorkoutServerSide(rec.workout),
+        })),
+        {
+          gpx: body.gpxProfile,
+          ftp: st.profile.ftp,
+          coachMemory: st.coachMemory,
+        }
+      );
       trackServerEvent('server_gpx_specialty_recs', {
         userId: uid,
         path: pathname,
@@ -2102,6 +2136,11 @@ const server = http.createServer(async (req, res) => {
         regenerated.days = regenerated.days.map((d) =>
           d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
         );
+        regenerated = enrichPlanWithCoachNotes(regenerated, {
+          ftp: st.profile.ftp,
+          audit: audit90d,
+          coachMemory: st.coachMemory,
+        });
         regenerated.aiCoachBrief = st.activePlan.aiCoachBrief;
         regenerated.appliedToCalendar = st.activePlan.appliedToCalendar;
         regenerated.appliedAt = st.activePlan.appliedAt;
@@ -2133,7 +2172,10 @@ const server = http.createServer(async (req, res) => {
         applied.plan.days = applied.plan.days.map((d) =>
           d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
         );
-        updatedPlan = applied.plan;
+        updatedPlan = enrichPlanWithCoachNotes(applied.plan, {
+          ftp: st.profile.ftp,
+          coachMemory: st.coachMemory,
+        });
         changesSummary = applied.appliedChanges;
       }
 
@@ -2185,6 +2227,10 @@ const server = http.createServer(async (req, res) => {
       result.plan.days = result.plan.days.map((d) =>
         d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
       );
+      result.plan = enrichPlanWithCoachNotes(result.plan, {
+        ftp: st.profile.ftp,
+        coachMemory: st.coachMemory,
+      });
       st.activePlan = result.plan;
       saveUserState(uid, st);
       trackServerEvent('server_plan_day_action', {
@@ -2238,6 +2284,11 @@ const server = http.createServer(async (req, res) => {
       plan.days = plan.days.map((d) =>
         d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
       );
+      plan = enrichPlanWithCoachNotes(plan, {
+        ftp: st.profile.ftp,
+        audit: audit90d,
+        coachMemory: st.coachMemory,
+      });
 
       // Newly generated plans start in Studio Preview mode; user explicitly applies onto Training Calendar
       plan.appliedToCalendar = false;
@@ -2362,6 +2413,11 @@ const server = http.createServer(async (req, res) => {
               ],
               raw_zwo_file: '',
             };
+        target.stimulusTag = 'revised_dynamic_recovery';
+        st.activePlan = enrichPlanWithCoachNotes(st.activePlan, {
+          ftp: st.profile.ftp,
+          coachMemory: st.coachMemory,
+        });
       }
       st.activePlan.dynamicAdjustmentAlert = null;
       saveUserState(uid, st);

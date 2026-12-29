@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Workout, WorkoutBlock, formatDuration, getZone, ZONE_COLORS, expandBlocks, previewBarsToBlocks } from '../types';
+import { hydrateWorkoutDetail } from '../services/workoutCatalog';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import {
   DndContext,
@@ -39,14 +40,27 @@ const EMPTY_BLOCK: BlockInput = {
 };
 
 interface CustomWorkoutFormProps {
-  onSave: (workout: Workout) => void;
+  onSave: (workout: Workout, mode: 'create' | 'update') => void;
   onCancel: () => void;
   initialWorkout?: Workout | null;
 }
 
+function formatCopyWorkoutName(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) return '自定义课程（副本）';
+  if (/(?:（副本）|\(副本\))$/.test(trimmed)) return trimmed;
+  return `${trimmed}（副本）`;
+}
+
 export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWorkoutFormProps) {
+  const isEditingExistingCustom = Boolean(initialWorkout && initialWorkout.source === 'custom');
+  const isCopyingTemplate = Boolean(initialWorkout && initialWorkout.source !== 'custom');
+
   // Convert WorkoutBlock[] to BlockInput[] for pre-filling
-  const workoutToBlockInputs = (workout: Workout): { name: string; description: string; blocks: BlockInput[] } => {
+  const workoutToBlockInputs = (
+    workout: Workout,
+    asCopy: boolean
+  ): { name: string; description: string; blocks: BlockInput[] } => {
     const rawBlocks =
       Array.isArray(workout.blocks) && workout.blocks.length > 0
         ? workout.blocks
@@ -78,17 +92,37 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
       };
     });
     return {
-      name: workout.name,
+      name: asCopy ? formatCopyWorkoutName(workout.name) : workout.name,
       description: workout.description || '',
       blocks: inputs.length > 0 ? inputs : [{ ...EMPTY_BLOCK }],
     };
   };
 
-  const initialData = initialWorkout ? workoutToBlockInputs(initialWorkout) : null;
+  const initialData = initialWorkout ? workoutToBlockInputs(initialWorkout, isCopyingTemplate) : null;
   const [name, setName] = useState(initialData?.name || '');
   const [description, setDescription] = useState(initialData?.description || '');
   const [blocks, setBlocks] = useState<BlockInput[]>(initialData?.blocks || [{ ...EMPTY_BLOCK }]);
   const [groupingState, setGroupingState] = useState<{ active: boolean; selectedIndices: number[] }>({ active: false, selectedIndices: [] });
+
+  // Ensure lazy-loaded catalog workouts hydrate full blocks even if opened directly before modal hydration
+  useEffect(() => {
+    if (!initialWorkout || (initialWorkout.blocks && initialWorkout.blocks.length > 0) || !initialWorkout.chunk) {
+      return;
+    }
+    let active = true;
+    hydrateWorkoutDetail(initialWorkout)
+      .then((full) => {
+        if (!active || !full.blocks || full.blocks.length === 0) return;
+        const hydratedInputs = workoutToBlockInputs(full, isCopyingTemplate);
+        setBlocks(hydratedInputs.blocks);
+        setDescription((prev) => prev || hydratedInputs.description);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialWorkout?.id]);
 
   // Convert input blocks to WorkoutBlock[], keeping groupId for proper expansion
   const workoutBlocks: WorkoutBlock[] = useMemo(() => {
@@ -256,26 +290,46 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
     });
   };
 
-  const handleSave = () => {
-    if (!name.trim()) return;
-    const id = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const workout: Workout = {
+  const buildSavedWorkout = (saveAsCopy: boolean): Workout => {
+    const updatingInPlace = isEditingExistingCustom && !saveAsCopy && Boolean(initialWorkout?.id);
+    const id = updatingInPlace
+      ? initialWorkout!.id
+      : `custom_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const resolvedName =
+      saveAsCopy && isEditingExistingCustom && name.trim() === initialWorkout?.name.trim()
+        ? formatCopyWorkoutName(name)
+        : name.trim();
+    const inheritedCategory =
+      initialWorkout?.category && initialWorkout.category !== 'custom'
+        ? initialWorkout.category
+        : 'custom';
+    const inheritedTags = Array.from(
+      new Set(['custom', ...(Array.isArray(initialWorkout?.tags) ? initialWorkout!.tags : [])])
+    );
+
+    return {
       id,
-      name: name.trim(),
+      name: resolvedName,
       description: description.trim(),
-      category: 'custom',
+      category: inheritedCategory,
       source: 'custom',
       sportType: 'bike',
-      tags: ['custom'],
+      tags: inheritedTags,
       author: 'me',
       duration_seconds: totalDuration,
       normalized_power_pct: normalizedPowerPct,
       // 保留 repeat / groupId 结构，便于同步至 Intervals.icu 原生 workout_doc 嵌套 reps
       blocks: workoutBlocks,
       raw_zwo_file: '',
-      favoriteAt: new Date().toISOString(), // auto-favorite
+      favoriteAt: initialWorkout?.favoriteAt || new Date().toISOString(),
     };
-    onSave(workout);
+  };
+
+  const handleSave = (forceCopy = false) => {
+    if (!name.trim()) return;
+    const mode: 'create' | 'update' =
+      isEditingExistingCustom && !forceCopy ? 'update' : 'create';
+    onSave(buildSavedWorkout(forceCopy), mode);
   };
 
   const isValid = name.trim().length > 0 && blocks.length > 0 && totalDuration > 0;
@@ -288,8 +342,21 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 pt-5 pb-4 border-b border-[#F2F2EE] flex items-center justify-between">
-          <h2 className="text-lg font-bold text-[#18181B] tracking-tight">自定义结构化课程</h2>
+        <div className="px-6 pt-5 pb-4 border-b border-[#F2F2EE] flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-[#18181B] tracking-tight">
+              {isCopyingTemplate
+                ? '创建副本并编辑'
+                : isEditingExistingCustom
+                  ? '编辑自定义课程'
+                  : '新建自定义课程'}
+            </h2>
+            {isCopyingTemplate && initialWorkout && (
+              <p className="text-xs text-[#71717A] mt-0.5 truncate">
+                基于「{initialWorkout.name}」创建你的个人副本，原课程库课表不会被修改
+              </p>
+            )}
+          </div>
           <button
             onClick={onCancel}
             className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[#F5F5F2] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
@@ -415,23 +482,37 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-[#F2F2EE] bg-[#F7F7F5] flex items-center justify-between">
+        <div className="px-6 py-4 border-t border-[#F2F2EE] bg-[#F7F7F5] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="text-xs text-[#A1A1AA]">
-            保存后自动收藏，并保留重复组结构
+            {isCopyingTemplate
+              ? '将以新副本保存到你的课程库并自动收藏，不影响原课表'
+              : '保存后自动收藏，并保留重复组结构'}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-end gap-2">
             <button
+              type="button"
               onClick={onCancel}
-              className="px-4 py-2 text-sm text-[#71717A] hover:text-[#18181B] transition-colors"
+              className="px-3.5 py-2 text-xs sm:text-sm text-[#71717A] hover:text-[#18181B] transition-colors"
             >
               取消
             </button>
+            {isEditingExistingCustom && (
+              <button
+                type="button"
+                onClick={() => handleSave(true)}
+                disabled={!isValid}
+                className="btn-surface px-3.5 py-2 text-xs sm:text-sm font-medium rounded-[10px] disabled:opacity-40"
+              >
+                另存为副本
+              </button>
+            )}
             <button
-              onClick={handleSave}
+              type="button"
+              onClick={() => handleSave(false)}
               disabled={!isValid}
-              className="btn-primary px-4 py-2 text-sm font-medium rounded-[10px] disabled:opacity-40"
+              className="btn-primary px-4 py-2 text-xs sm:text-sm font-medium rounded-[10px] disabled:opacity-40"
             >
-              保存课程
+              {isCopyingTemplate ? '保存副本' : isEditingExistingCustom ? '保存修改' : '保存课程'}
             </button>
           </div>
         </div>

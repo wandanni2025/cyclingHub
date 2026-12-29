@@ -99,13 +99,18 @@ function BlockRow({
       <div className="w-1.5 h-5 rounded-full shrink-0" style={{ backgroundColor: color }} />
       <div className="w-8 text-[#8C9099] num-tabular">{subIndex || index}</div>
       <div className="w-16 text-[#111214] font-medium num-tabular">{duration}</div>
-      <div className="flex-1 num-tabular">
-        <span className="text-[#111214] font-semibold">{pctFtp}% FTP</span>
-        <span className="text-[#5E626B] ml-2">{watts}W</span>
-        {isRamp && (
-          <span className="text-[#8C9099] ml-2">
-            ({Math.round(powerLow * 100)}% → {Math.round(powerHigh * 100)}%)
-          </span>
+      <div className="flex-1 min-w-0 num-tabular">
+        <div>
+          <span className="text-[#111214] font-semibold">{pctFtp}% FTP</span>
+          <span className="text-[#5E626B] ml-2">{watts}W</span>
+          {isRamp && (
+            <span className="text-[#8C9099] ml-2">
+              ({Math.round(powerLow * 100)}% → {Math.round(powerHigh * 100)}%)
+            </span>
+          )}
+        </div>
+        {block.text && (
+          <div className="text-[11px] text-[#71717A] truncate mt-0.5">{block.text}</div>
         )}
       </div>
       {(block.cadence || block.cadenceLow) && (

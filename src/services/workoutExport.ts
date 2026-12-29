@@ -83,7 +83,15 @@ export function buildZwoXml(workout: Workout): string {
     if (block.cadence && block.cadence > 0) {
       attrs.push(`Cadence="${Math.round(block.cadence)}"`);
     }
-    lines.push(`    <${tag} ${attrs.join(' ')} />`);
+    if (block.text && block.text.trim()) {
+      lines.push(
+        `    <${tag} ${attrs.join(' ')}>\n      <textevent timeoffset="0" message="${escapeXml(
+          block.text.trim()
+        )}" />\n    </${tag}>`
+      );
+    } else {
+      lines.push(`    <${tag} ${attrs.join(' ')} />`);
+    }
   }
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

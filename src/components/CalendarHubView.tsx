@@ -817,9 +817,11 @@ export function CalendarHubView({
                   {activePlan.input.raceName}
                 </strong>
                 <span className="text-[#A1A1AA] num-tabular">
-                  · 共 {activePlan.totalWeeks} 周 ·{' '}
-                  {activePlan.input.goalMode === 'improvement' ? '复测日' : '目标日'}{' '}
-                  {activePlan.input.raceDate}
+                  {activePlan.totalWeeks === 1 || activePlan.input.goalMode === 'weekly_free'
+                    ? `· 本周自由排课（至 ${activePlan.input.raceDate}）`
+                    : `· 共 ${activePlan.totalWeeks} 周 · ${
+                        activePlan.input.goalMode === 'improvement' ? '复测日' : '目标日'
+                      } ${activePlan.input.raceDate}`}
                 </span>
               </div>
               <div className="flex items-center gap-3 shrink-0">

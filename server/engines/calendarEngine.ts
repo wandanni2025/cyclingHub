@@ -198,11 +198,18 @@ export function buildCalendarRangePayload(params: {
         }
       }
 
+      const planSourceLabel =
+        appliedPlan.input.goalMode === 'weekly_free' || appliedPlan.totalWeeks === 1
+          ? 'AI 本周排课'
+          : appliedPlan.input.goalMode === 'improvement'
+            ? `AI 短板提升 · 第 ${day.weekIndex} 周`
+            : `AI 备赛 · 第 ${day.weekIndex} 周`;
+
       plannedEntries.push({
         id: `plan_${appliedPlan.id}_${day.date}`,
         date: day.date,
         origin: 'race_plan',
-        sourceLabel: `AI 备赛 · 第 ${day.weekIndex} 周`,
+        sourceLabel: planSourceLabel,
         title: day.title,
         purpose: day.purpose,
         dayType: day.dayType,

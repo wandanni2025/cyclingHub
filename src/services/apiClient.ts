@@ -409,6 +409,7 @@ export const apiClient = {
       suggestedReplies?: string[];
       stage?: 'diagnose_and_align' | 'blueprint_ready';
       readyToGenerate: boolean;
+      recommendGpxUpload?: boolean;
     }>('/api/plan/chat', {
       method: 'POST',
       body: JSON.stringify(payload),

@@ -111,23 +111,23 @@ const DIMENSION_PRIORS: Record<HexagonDimensionKey, PriorSpec> = {
     recommendedTags: ['threshold', 'sweetspot'],
   },
   durability: {
-    // Fatigue-resistant endurance power equivalent (W/kg): sustained CP60 & >=2h NP/kg × fatigue resistance × kJ/kg base
+    // Percentile index incorporates >=2h fatigue resistance & kJ/kg base; displayed rawValue is true physical CP60m W/kg
     // (OpenData P50=3.18, IQR sigma=0.291)
     medianM: 3.18,
     medianF: 2.72,
     sigma: 0.285,
     unit: 'W/kg',
-    label: '有氧耐久 (抗衰减)',
+    label: '有氧耐久 (60m 持续)',
     shortLabel: '耐久',
     recommendedTags: ['endurance', 'tempo'],
   },
   climbing: {
-    // Terrain-calibrated climbing W/kg index (OpenData P50=3.67, IQR sigma=0.213)
+    // Percentile index incorporates terrain elevation density; displayed rawValue is true physical 20m climbing W/kg
     medianM: 3.67,
     medianF: 3.14,
     sigma: 0.215,
     unit: 'W/kg',
-    label: '爬坡能力',
+    label: '爬坡能力 (20m 功重比)',
     shortLabel: '爬坡',
     recommendedTags: ['threshold', 'vo2max', 'sweetspot'],
   },
@@ -223,7 +223,10 @@ export function extractRawHexMetrics(
   ftp: number,
   gender: 'M' | 'F' = 'M'
 ): {
+  /** Composite indices calibrated against GoldenCheetah OpenData priors (used for percentile & archetype ranking) */
   values: Record<HexagonDimensionKey, number>;
+  /** Authentic, un-inflated physical W/kg values displayed in UI & passed to AI Coach (strictly monotonic CP5s >= ... >= FTP >= CP60m) */
+  displayValues: Record<HexagonDimensionKey, number>;
   confidence: Record<HexagonDimensionKey, 'high' | 'medium' | 'low'>;
   notes: Partial<Record<HexagonDimensionKey, string>>;
   terrainContext: {
@@ -244,6 +247,7 @@ export function extractRawHexMetrics(
   const p60 = bestCp(annual, '60');
   const p180 = bestCp(annual, '180');
   const p300 = bestCp(annual, '300');
+  const p720 = bestCp(annual, '720');
   const p1200 = bestCp(annual, '1200');
   const p2700 = bestCp(annual, '2700');
   const p3600 = bestCp(annual, '3600');
@@ -281,9 +285,7 @@ export function extractRawHexMetrics(
       ? (p180 * 0.91) / w
       : (safeFtp * 1.23) / w;
 
-  const thresholdVal = p1200
-    ? Math.max(safeFtp, p1200 * 0.95) / w
-    : safeFtp / w;
+  const thresholdVal = Math.max(safeFtp, p1200 ? p1200 * 0.95 : 0, p3600 ?? 0) / w;
 
   // ── V2 Aerobic Durability & Fatigue Resistance (W/kg equivalent, ZERO manual FTP bias) ──
   // Pillar A: Sustained long-duration output (CP60/kg blended with Top-3 >=2h ride NP/kg)
@@ -417,6 +419,41 @@ export function extractRawHexMetrics(
   const baseClimbWkg = 0.50 * thresholdVal + 0.30 * vo2Val + 0.20 * cpLongWkgForClimb;
   const climbingVal = baseClimbWkg * terrainMul * gravityMul;
 
+  // Authentic physical W/kg values for UI display (ZERO multiplier inflation; strictly obeys CP5m >= CP20m >= FTP >= CP60m):
+  // - Durability rawValue shows true measured 60-minute sustained W/kg (never multiplied by volume/decoupling bonuses or NP/0.90)
+  // - Climbing rawValue shows true measured 20-minute sustained climbing W/kg (never multiplied by terrainMul * gravityMul)
+  const streamFtpCeilingWkg = p1200
+    ? Math.max(p1200 * 0.95, p3600 ?? 0) / w
+    : thresholdVal;
+
+  let displayDurabilityWkg: number;
+  if (p3600 || p2700) {
+    const measured60Watts = Math.max(p3600 ?? 0, p2700 ? p2700 * 0.95 : 0);
+    displayDurabilityWkg = Math.min(streamFtpCeilingWkg, measured60Watts / w);
+  } else if (refLongPower.length > 0) {
+    // VI-damped steady long-ride power (geometric mean of avgWatts & npWatts prevents coasting/surge NP inflation)
+    const steadyLongTop3 = refLongPower
+      .map((a) => {
+        const steadyW =
+          a.avgWatts > 20 ? Math.min(a.npWatts, Math.sqrt(a.avgWatts * a.npWatts)) : a.npWatts * 0.88;
+        return steadyW / w;
+      })
+      .sort((a, b) => b - a)
+      .slice(0, 3);
+    const meanSteadyWkg = steadyLongTop3.reduce((s, v) => s + v, 0) / steadyLongTop3.length;
+    displayDurabilityWkg = Math.min(streamFtpCeilingWkg * 0.94, meanSteadyWkg);
+  } else {
+    displayDurabilityWkg = streamFtpCeilingWkg * 0.84;
+  }
+  displayDurabilityWkg = Math.min(thresholdVal, displayDurabilityWkg);
+
+  const rawClimbPhysicalWkg = p1200
+    ? p1200 / w
+    : p720
+      ? (p720 * 0.96) / w
+      : thresholdVal;
+  const displayClimbingWkg = Math.min(vo2Val, Math.max(displayDurabilityWkg, rawClimbPhysicalWkg));
+
   const notes: Partial<Record<HexagonDimensionKey, string>> = {};
   if (!p5) notes.sprint = '近 1 年缺少全力 5–15s 冲刺流，当前按 FTP 中性基准估算';
   if (!p60) notes.anaerobic = '近 1 年缺少 30s–1m 全力无氧流，当前按 FTP 中性基准估算';
@@ -434,6 +471,14 @@ export function extractRawHexMetrics(
       threshold: Math.round(thresholdVal * 100) / 100,
       durability: Math.round(Math.max(1.0, Math.min(7.5, durabilityVal)) * 100) / 100,
       climbing: Math.round(climbingVal * 100) / 100,
+    },
+    displayValues: {
+      sprint: Math.round(sprintVal * 100) / 100,
+      anaerobic: Math.round(anaerobicVal * 100) / 100,
+      vo2max: Math.round(vo2Val * 100) / 100,
+      threshold: Math.round(thresholdVal * 100) / 100,
+      durability: Math.round(Math.max(0.8, Math.min(6.8, displayDurabilityWkg)) * 100) / 100,
+      climbing: Math.round(Math.max(0.9, Math.min(7.2, displayClimbingWkg)) * 100) / 100,
     },
     confidence: {
       sprint: p5 && p15 ? 'high' : p5 || p15 ? 'medium' : 'low',
@@ -595,7 +640,7 @@ export function buildHexagonReport(params: {
   const nonStravaActivities = annualActivities.filter((a) => !a.isStravaDerived);
   const stravaExcludedCount = annualActivities.length - nonStravaActivities.length;
 
-  const { values, confidence, notes, terrainContext } = extractRawHexMetrics(
+  const { values, displayValues, confidence, notes, terrainContext } = extractRawHexMetrics(
     annualActivities,
     profile.weightKg,
     profile.ftp,
@@ -621,11 +666,12 @@ export function buildHexagonReport(params: {
 
   const dimensions: HexagonDimensionScore[] = orderedKeys.map((key) => {
     const spec = DIMENSION_PRIORS[key];
-    const rawVal = values[key];
-    const pPrior = priorPercentile(key, rawVal, cohort, profile.gender);
+    const scoreIndexVal = values[key];
+    const physicalDisplayVal = displayValues[key];
+    const pPrior = priorPercentile(key, scoreIndexVal, cohort, profile.gender);
     let fusedPct = pPrior;
     if (n > 0) {
-      const below = cleanEmpirical.filter((s) => s.metrics[key] <= rawVal).length;
+      const below = cleanEmpirical.filter((s) => s.metrics[key] <= scoreIndexVal).length;
       const pEmp = Math.max(1, Math.min(99.5, ((below + 0.5) / (n + 1)) * 100));
       fusedPct = priorWeight * pPrior + empiricalWeight * pEmp;
     }
@@ -636,7 +682,7 @@ export function buildHexagonReport(params: {
       label: spec.label,
       shortLabel: spec.shortLabel,
       score,
-      rawValue: rawVal,
+      rawValue: physicalDisplayVal,
       rawUnit: spec.unit,
       percentile: roundedPct,
       confidence: confidence[key],
