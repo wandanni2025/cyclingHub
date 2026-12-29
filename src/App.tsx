@@ -1,5 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, useRef, useDeferredValue, Suspense } from 'react';
-import { flushSync } from 'react-dom';
+import { useState, useMemo, useEffect, useLayoutEffect, useCallback, useRef, useDeferredValue, Suspense } from 'react';
 import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, TrainingPlan, Workout } from './types';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -21,28 +20,27 @@ import { AuthModal } from './components/AuthModal';
 import { PrivacyView } from './components/PrivacyView';
 import { PoweredByStravaBadge } from './components/StravaBrand';
 
-const loadCustomWorkoutForm = () =>
-  import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }));
-const loadHexagonRadarView = () =>
-  import('./components/HexagonRadarView').then((m) => ({ default: m.HexagonRadarView }));
-const loadCalendarHubView = () =>
-  import('./components/CalendarHubView').then((m) => ({ default: m.CalendarHubView }));
-const loadConnectionsView = () =>
-  import('./components/ConnectionsView').then((m) => ({ default: m.ConnectionsView }));
-const loadNutritionView = () =>
-  import('./components/NutritionView').then((m) => ({ default: m.NutritionView }));
-const loadActivityDetailModal = () =>
-  import('./components/ActivityDetailModal').then((m) => ({ default: m.ActivityDetailModal }));
-const loadFtpEstimatorModal = () =>
-  import('./components/FtpEstimatorModal').then((m) => ({ default: m.FtpEstimatorModal }));
-
-const CustomWorkoutForm = lazyWithRetry(loadCustomWorkoutForm);
-const HexagonRadarView = lazyWithRetry(loadHexagonRadarView);
-const CalendarHubView = lazyWithRetry(loadCalendarHubView);
-const ConnectionsView = lazyWithRetry(loadConnectionsView);
-const NutritionView = lazyWithRetry(loadNutritionView);
-const ActivityDetailModal = lazyWithRetry(loadActivityDetailModal);
-const FtpEstimatorModal = lazyWithRetry(loadFtpEstimatorModal);
+const CustomWorkoutForm = lazyWithRetry(() =>
+  import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }))
+);
+const HexagonRadarView = lazyWithRetry(() =>
+  import('./components/HexagonRadarView').then((m) => ({ default: m.HexagonRadarView }))
+);
+const CalendarHubView = lazyWithRetry(() =>
+  import('./components/CalendarHubView').then((m) => ({ default: m.CalendarHubView }))
+);
+const ConnectionsView = lazyWithRetry(() =>
+  import('./components/ConnectionsView').then((m) => ({ default: m.ConnectionsView }))
+);
+const NutritionView = lazyWithRetry(() =>
+  import('./components/NutritionView').then((m) => ({ default: m.NutritionView }))
+);
+const ActivityDetailModal = lazyWithRetry(() =>
+  import('./components/ActivityDetailModal').then((m) => ({ default: m.ActivityDetailModal }))
+);
+const FtpEstimatorModal = lazyWithRetry(() =>
+  import('./components/FtpEstimatorModal').then((m) => ({ default: m.FtpEstimatorModal }))
+);
 
 const LIBRARY_INITIAL_BATCH = 28;
 const LIBRARY_BATCH_STEP = 28;
@@ -267,6 +265,15 @@ function App() {
   const mainStageRef = useRef<HTMLElement>(null);
   const libraryLoadMoreRef = useRef<HTMLDivElement>(null);
   const catalogLoadedRef = useRef(false);
+  const isInitialRouteMountRef = useRef(true);
+  const navBtnRefs = useRef<Partial<Record<AppRoute, HTMLButtonElement | null>>>({});
+  const [navIndicator, setNavIndicator] = useState<{ x: number; w: number; ready: boolean }>({
+    x: 0,
+    w: 0,
+    ready: false,
+  });
+  const activeTab: AppRoute = route === 'plan' ? 'calendar' : route;
+  const [visitedTabs, setVisitedTabs] = useState<Set<AppRoute>>(() => new Set([activeTab]));
 
   const ensureCatalogLoaded = useCallback(() => {
     if (catalogLoadedRef.current) return;
@@ -282,14 +289,14 @@ function App() {
       if (target === 'library' || target === 'dashboard') {
         ensureCatalogLoaded();
       } else if (target === 'radar') {
-        void loadHexagonRadarView();
+        void HexagonRadarView.preload();
       } else if (target === 'calendar' || target === 'plan') {
         ensureCatalogLoaded();
-        void loadCalendarHubView();
+        void CalendarHubView.preload();
       } else if (target === 'nutrition') {
-        void loadNutritionView();
+        void NutritionView.preload();
       } else if (target === 'connections') {
-        void loadConnectionsView();
+        void ConnectionsView.preload();
       }
     },
     [ensureCatalogLoaded]
@@ -346,45 +353,69 @@ function App() {
       setShowMetricsEditor(false);
       if (next === route) return;
 
+      const nextTab: AppRoute = next === 'plan' ? 'calendar' : next;
+      setVisitedTabs((prev) => {
+        if (prev.has(nextTab)) return prev;
+        const copy = new Set(prev);
+        copy.add(nextTab);
+        return copy;
+      });
+      setRoute(next);
       const targetPath = ROUTE_TO_PATH[next];
-      const commitRoute = () => {
-        setRoute(next);
-        if (window.location.pathname !== targetPath) {
-          window.history.pushState({}, '', targetPath);
-        }
-      };
-
-      const focusStageIfOrphaned = () => {
-        if (!document.activeElement || document.activeElement === document.body) {
-          mainStageRef.current?.focus({ preventScroll: true });
-        }
-      };
-
-      const docWithVt = document as Document & {
-        startViewTransition?: (cb: () => void) => { finished: Promise<void> };
-      };
-      const prefersReducedMotion =
-        typeof window !== 'undefined' &&
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
-      if (docWithVt.startViewTransition && !prefersReducedMotion) {
-        const vt = docWithVt.startViewTransition(() => {
-          try {
-            flushSync(commitRoute);
-          } catch {
-            commitRoute();
-          }
-          window.scrollTo(0, 0);
-        });
-        vt.finished.finally(focusStageIfOrphaned);
-      } else {
-        commitRoute();
-        window.scrollTo(0, 0);
-        requestAnimationFrame(focusStageIfOrphaned);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
       }
     },
     [route, preloadRouteResources]
   );
+
+  // Sync scroll-to-top, visitedTabs (including browser back/forward), and accessible focus BEFORE paint
+  useLayoutEffect(() => {
+    setVisitedTabs((prev) => {
+      if (prev.has(activeTab)) return prev;
+      const copy = new Set(prev);
+      copy.add(activeTab);
+      return copy;
+    });
+    if (isInitialRouteMountRef.current) {
+      isInitialRouteMountRef.current = false;
+      return;
+    }
+    window.scrollTo(0, 0);
+    if (!document.activeElement || document.activeElement === document.body) {
+      mainStageRef.current?.focus({ preventScroll: true });
+    }
+  }, [route, activeTab]);
+
+  // Reset cached inactive tab trees cleanly whenever auth account identity changes
+  const activeUserKey = authUser?.id || 'guest';
+  const prevUserKeyRef = useRef(activeUserKey);
+  useEffect(() => {
+    if (prevUserKeyRef.current !== activeUserKey) {
+      prevUserKeyRef.current = activeUserKey;
+      setVisitedTabs(new Set([activeTab]));
+    }
+  }, [activeUserKey, activeTab]);
+
+  // Measure active desktop nav button for 120fps compositor underline glide without ViewTransition flashes
+  useLayoutEffect(() => {
+    const updateIndicator = (enableTransition: boolean) => {
+      const btn = navBtnRefs.current[activeTab];
+      if (!btn || btn.offsetWidth === 0) {
+        setNavIndicator((prev) => (prev.w === 0 ? prev : { x: 0, w: 0, ready: false }));
+        return;
+      }
+      setNavIndicator((prev) => ({
+        x: btn.offsetLeft,
+        w: btn.offsetWidth,
+        ready: enableTransition && prev.w > 0,
+      }));
+    };
+    updateIndicator(true);
+    const onResize = () => updateIndicator(false);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [activeTab]);
 
   useEffect(() => {
     analytics.init();
@@ -466,10 +497,10 @@ function App() {
     if (isOAuthCallback) return;
     const warmAll = () => {
       ensureCatalogLoaded();
-      void loadHexagonRadarView();
-      void loadCalendarHubView();
-      void loadNutritionView();
-      void loadConnectionsView();
+      void HexagonRadarView.preload();
+      void CalendarHubView.preload();
+      void NutritionView.preload();
+      void ConnectionsView.preload();
     };
     const ric = (window as any).requestIdleCallback as
       | ((cb: () => void, opts?: { timeout: number }) => number)
@@ -768,12 +799,15 @@ function App() {
             CyclingHub
           </button>
 
-          <nav className="hidden md:flex items-center gap-5 lg:gap-6 h-full" aria-label="主导航">
+          <nav className="relative hidden md:flex items-center gap-5 lg:gap-6 h-full" aria-label="主导航">
             {NAV_ITEMS.map((item) => {
-              const active = route === item.route || (item.route === 'calendar' && route === 'plan');
+              const active = activeTab === item.route;
               return (
                 <button
                   key={item.route}
+                  ref={(el) => {
+                    navBtnRefs.current[item.route] = el;
+                  }}
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   onPointerEnter={() => preloadRouteResources(item.route)}
@@ -784,12 +818,22 @@ function App() {
                   }`}
                 >
                   {item.label}
-                  {active && (
-                    <span className="nav-active-indicator absolute bottom-0 left-0 right-0 h-[2px] bg-[#D94E1F] rounded-full" />
-                  )}
                 </button>
               );
             })}
+            <span
+              aria-hidden="true"
+              style={{
+                width: `${navIndicator.w}px`,
+                transform: `translateX(${navIndicator.x}px)`,
+                opacity: navIndicator.w > 0 ? 1 : 0,
+              }}
+              className={`pointer-events-none absolute bottom-0 left-0 h-[2px] bg-[#D94E1F] rounded-full ${
+                navIndicator.ready
+                  ? 'transition-[transform,width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
+                  : ''
+              }`}
+            />
           </nav>
 
           {/* Right: Strictly Guest Login CTA OR Logged-in User Profile Pill + Account Menu */}
@@ -1030,273 +1074,320 @@ function App() {
         </div>
       )}
 
-      {/* Main Canvas */}
+      {/* Main Canvas (Modern Web Guidance faster-spa-view-transitions: keep visited tabs cached via content-visibility: hidden + inert) */}
       <main
         id="main-stage"
         ref={mainStageRef}
         tabIndex={-1}
         className="main-stage max-w-7xl mx-auto px-3 sm:px-5 py-4 sm:py-6"
       >
-        <div key={route === 'plan' ? 'calendar' : route} className="view-enter">
-        {route === 'dashboard' && (
-          <DashboardView
-            authenticated={isAuthenticated}
-            authLoading={authLoading}
-            profile={profile}
-            coachMemory={appState?.coachMemory}
-            activities={appState?.activities || []}
-            localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
-            icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
-            icuSkippedStravaStubs={appState?.connections.icu.skippedStravaStubs ?? 0}
-            stravaConnected={Boolean(appState?.connections.strava.connected)}
-            onNavigate={(r) => navigate(r, 'dashboard_cta')}
-            onOpenAuth={() => openAuthModal('dashboard_hero')}
-            onOpenPro={() => openProDialog('dashboard_cta')}
-            onOpenFtpEstimator={() => openFtpEstimator('dashboard_card')}
-            onMemoryUpdated={handleMemoryUpdated}
-            onSelectWorkout={(w) => openWorkout(w, 'dashboard')}
-            onSelectActivity={openActivity}
-            featuredWorkout={featuredWorkout}
-            totalCatalogCount={catalogWorkouts.length}
-            onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}
-            onQuickSyncLocalDev={handleQuickSyncLocalDev}
-            onCalendarChanged={refreshBackendState}
-            syncingReal={syncingReal || isBackgroundSyncing}
-          />
-        )}
-
-        {route === 'library' && (
-          <div className="space-y-3.5">
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 max-w-lg">
-                <svg
-                  viewBox="0 0 20 20"
-                  className="w-4 h-4 text-[#8C9099] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.7"
-                  aria-hidden="true"
-                >
-                  <circle cx="9" cy="9" r="5.5" />
-                  <path d="M13.2 13.2L16.5 16.5" strokeLinecap="round" />
-                </svg>
-                <input
-                  type="search"
-                  placeholder="搜索课表、甜区、阈值、VO2max…"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="w-full pl-9 pr-3.5 py-2 bg-white rounded-xl text-xs sm:text-sm text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                />
-              </div>
-              <button
-                type="button"
-                onPointerEnter={() => void loadCustomWorkoutForm()}
-                onClick={() => {
-                  analytics.track('custom_workout_open', { mode: 'new' });
-                  setShowCustomForm(true);
-                  setCopiedWorkout(null);
-                }}
-                className="btn-surface px-3.5 py-2 text-xs font-semibold rounded-xl shrink-0"
-              >
-                + 自建
-              </button>
+        <div key={activeUserKey}>
+          {visitedTabs.has('dashboard') && (
+            <div
+              className={activeTab === 'dashboard' ? 'spa-view-active' : 'spa-view-inactive'}
+              aria-hidden={activeTab !== 'dashboard' || undefined}
+              inert={activeTab !== 'dashboard'}
+            >
+              <DashboardView
+                authenticated={isAuthenticated}
+                authLoading={authLoading}
+                profile={profile}
+                coachMemory={appState?.coachMemory}
+                activities={appState?.activities || []}
+                localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
+                icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
+                icuSkippedStravaStubs={appState?.connections.icu.skippedStravaStubs ?? 0}
+                stravaConnected={Boolean(appState?.connections.strava.connected)}
+                onNavigate={(r) => navigate(r, 'dashboard_cta')}
+                onOpenAuth={() => openAuthModal('dashboard_hero')}
+                onOpenPro={() => openProDialog('dashboard_cta')}
+                onOpenFtpEstimator={() => openFtpEstimator('dashboard_card')}
+                onMemoryUpdated={handleMemoryUpdated}
+                onSelectWorkout={(w) => openWorkout(w, 'dashboard')}
+                onSelectActivity={openActivity}
+                featuredWorkout={featuredWorkout}
+                totalCatalogCount={catalogWorkouts.length}
+                onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}
+                onQuickSyncLocalDev={handleQuickSyncLocalDev}
+                onCalendarChanged={refreshBackendState}
+                syncingReal={syncingReal || isBackgroundSyncing}
+              />
             </div>
+          )}
 
-            <FilterBar
-              selectedDurations={selectedDurations}
-              selectedIntensities={selectedIntensities}
-              selectedTags={selectedTags}
-              intensityRange={intensityRange}
-              sortMode={sortMode}
-              showFavoritesOnly={showFavoritesOnly}
-              allTagKeys={allTagKeys}
-              tagDisplayLabels={TAG_DISPLAY_LABELS}
-              counts={counts}
-              totalFiltered={filtered.length}
-              totalAll={searchedWorkouts.length}
-              onToggleDuration={(d) => {
-                analytics.track('library_filter', { filterType: 'duration', value: d });
-                toggleDuration(d);
-              }}
-              onToggleIntensity={(i) => {
-                analytics.track('library_filter', { filterType: 'intensity', value: i });
-                toggleIntensity(i);
-              }}
-              onToggleTag={(t) => {
-                analytics.track('library_filter', { filterType: 'tag', value: t });
-                toggleTag(t);
-              }}
-              onSetIntensityMin={(v) => {
-                if (v !== null) analytics.track('library_filter', { filterType: 'range', value: `min:${Math.round(v * 100)}` });
-                setIntensityMin(v);
-              }}
-              onSetIntensityMax={(v) => {
-                if (v !== null) analytics.track('library_filter', { filterType: 'range', value: `max:${Math.round(v * 100)}` });
-                setIntensityMax(v);
-              }}
-              onSetSortMode={(m) => {
-                analytics.track('library_filter', { filterType: 'sort', value: m });
-                setSortMode(m);
-              }}
-              onSetShowFavoritesOnly={(v) => {
-                analytics.track('library_filter', { filterType: 'favorites', value: String(v) });
-                setShowFavoritesOnly(v);
-              }}
-            />
-
-            <p role="status" className="sr-only-live">
-              {libraryStatusText}
-            </p>
-
-            {catalogLoading && workouts.length === 0 ? (
-              <WorkoutLibrarySkeleton />
-            ) : deferredFiltered.length === 0 ? (
-              <div className="bg-white rounded-[20px] text-center py-16 text-[#8C9099] text-sm view-enter">
-                没有匹配的训练课程，请调整筛选条件
-              </div>
-            ) : (
-              <>
-                <div
-                  className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 transition-opacity duration-150 ${
-                    isLibraryFiltering ? 'opacity-70' : 'opacity-100'
-                  }`}
-                >
-                  {visibleLibraryItems.map((w, idx) => (
-                    <div key={w.id} className={idx >= 12 ? 'workout-card-deferred' : undefined}>
-                      <WorkoutCard
-                        workout={w}
-                        ftp={activeFtp}
-                        onSelect={(sel) => openWorkout(sel, 'library')}
-                        isFavorite={isFavorite(w.id)}
-                        onToggleFavorite={toggleFavorite}
-                        isCustom={w.source === 'custom'}
-                        onDeleteCustom={deleteCustomWorkout}
-                      />
-                    </div>
-                  ))}
+          {visitedTabs.has('library') && (
+            <div
+              className={activeTab === 'library' ? 'spa-view-active' : 'spa-view-inactive'}
+              aria-hidden={activeTab !== 'library' || undefined}
+              inert={activeTab !== 'library'}
+            >
+              <div className="space-y-3.5">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 max-w-lg">
+                    <svg
+                      viewBox="0 0 20 20"
+                      className="w-4 h-4 text-[#8C9099] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      aria-hidden="true"
+                    >
+                      <circle cx="9" cy="9" r="5.5" />
+                      <path d="M13.2 13.2L16.5 16.5" strokeLinecap="round" />
+                    </svg>
+                    <input
+                      type="search"
+                      placeholder="搜索课表、甜区、阈值、VO2max…"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      className="w-full pl-9 pr-3.5 py-2 bg-white rounded-xl text-xs sm:text-sm text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onPointerEnter={() => void CustomWorkoutForm.preload()}
+                    onClick={() => {
+                      analytics.track('custom_workout_open', { mode: 'new' });
+                      setShowCustomForm(true);
+                      setCopiedWorkout(null);
+                    }}
+                    className="btn-surface px-3.5 py-2 text-xs font-semibold rounded-xl shrink-0"
+                  >
+                    + 自建
+                  </button>
                 </div>
 
-                {hasMoreLibraryItems && (
-                  <div ref={libraryLoadMoreRef} className="py-4 flex justify-center">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setVisibleLibraryCount((prev) =>
-                          Math.min(deferredFiltered.length, prev + LIBRARY_BATCH_STEP * 2)
-                        )
-                      }
-                      className="btn-surface px-4 py-2 rounded-xl text-xs font-medium text-[#71717A] num-tabular"
-                    >
-                      已展示 {visibleLibraryItems.length} / {deferredFiltered.length} 节 · 继续加载
-                    </button>
+                <FilterBar
+                  selectedDurations={selectedDurations}
+                  selectedIntensities={selectedIntensities}
+                  selectedTags={selectedTags}
+                  intensityRange={intensityRange}
+                  sortMode={sortMode}
+                  showFavoritesOnly={showFavoritesOnly}
+                  allTagKeys={allTagKeys}
+                  tagDisplayLabels={TAG_DISPLAY_LABELS}
+                  counts={counts}
+                  totalFiltered={filtered.length}
+                  totalAll={searchedWorkouts.length}
+                  onToggleDuration={(d) => {
+                    analytics.track('library_filter', { filterType: 'duration', value: d });
+                    toggleDuration(d);
+                  }}
+                  onToggleIntensity={(i) => {
+                    analytics.track('library_filter', { filterType: 'intensity', value: i });
+                    toggleIntensity(i);
+                  }}
+                  onToggleTag={(t) => {
+                    analytics.track('library_filter', { filterType: 'tag', value: t });
+                    toggleTag(t);
+                  }}
+                  onSetIntensityMin={(v) => {
+                    if (v !== null) analytics.track('library_filter', { filterType: 'range', value: `min:${Math.round(v * 100)}` });
+                    setIntensityMin(v);
+                  }}
+                  onSetIntensityMax={(v) => {
+                    if (v !== null) analytics.track('library_filter', { filterType: 'range', value: `max:${Math.round(v * 100)}` });
+                    setIntensityMax(v);
+                  }}
+                  onSetSortMode={(m) => {
+                    analytics.track('library_filter', { filterType: 'sort', value: m });
+                    setSortMode(m);
+                  }}
+                  onSetShowFavoritesOnly={(v) => {
+                    analytics.track('library_filter', { filterType: 'favorites', value: String(v) });
+                    setShowFavoritesOnly(v);
+                  }}
+                />
+
+                <p role="status" className="sr-only-live">
+                  {libraryStatusText}
+                </p>
+
+                {catalogLoading && workouts.length === 0 ? (
+                  <WorkoutLibrarySkeleton />
+                ) : deferredFiltered.length === 0 ? (
+                  <div className="bg-white rounded-[20px] text-center py-16 text-[#8C9099] text-sm">
+                    没有匹配的训练课程，请调整筛选条件
                   </div>
+                ) : (
+                  <>
+                    <div
+                      className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 transition-opacity duration-150 ${
+                        isLibraryFiltering ? 'opacity-70' : 'opacity-100'
+                      }`}
+                    >
+                      {visibleLibraryItems.map((w, idx) => (
+                        <div key={w.id} className={idx >= 12 ? 'workout-card-deferred' : undefined}>
+                          <WorkoutCard
+                            workout={w}
+                            ftp={activeFtp}
+                            onSelect={(sel) => openWorkout(sel, 'library')}
+                            isFavorite={isFavorite(w.id)}
+                            onToggleFavorite={toggleFavorite}
+                            isCustom={w.source === 'custom'}
+                            onDeleteCustom={deleteCustomWorkout}
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    {hasMoreLibraryItems && (
+                      <div ref={libraryLoadMoreRef} className="py-4 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibleLibraryCount((prev) =>
+                              Math.min(deferredFiltered.length, prev + LIBRARY_BATCH_STEP * 2)
+                            )
+                          }
+                          className="btn-surface px-4 py-2 rounded-xl text-xs font-medium text-[#71717A] num-tabular"
+                        >
+                          已展示 {visibleLibraryItems.length} / {deferredFiltered.length} 节 · 继续加载
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
-              </>
-            )}
-          </div>
-        )}
+              </div>
+            </div>
+          )}
 
-        <Suspense fallback={<PageRouteSkeleton />}>
-          {route === 'nutrition' &&
-            (authLoading ? (
-              <PageRouteSkeleton />
-            ) : isAuthenticated && profile ? (
-              <NutritionView
-                profile={profile}
-                activities={appState?.activities || []}
-                initialDate={nutritionDate}
-                onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
-              />
-            ) : (
-              <AuthGateCard
-                title="每日营养与热量"
-                description="按体重与当日骑行千焦计算热量余额，一句话快速记餐。"
-                onLogin={() => openAuthModal('auth_gate_nutrition')}
-                onBrowseLibrary={() => navigate('library', 'auth_gate')}
-              />
-            ))}
+          {visitedTabs.has('nutrition') && (
+            <div
+              className={activeTab === 'nutrition' ? 'spa-view-active' : 'spa-view-inactive'}
+              aria-hidden={activeTab !== 'nutrition' || undefined}
+              inert={activeTab !== 'nutrition'}
+            >
+              <Suspense fallback={<PageRouteSkeleton />}>
+                {authLoading ? (
+                  <PageRouteSkeleton />
+                ) : isAuthenticated && profile ? (
+                  <NutritionView
+                    profile={profile}
+                    activities={appState?.activities || []}
+                    initialDate={nutritionDate}
+                    onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
+                  />
+                ) : (
+                  <AuthGateCard
+                    title="每日营养与热量"
+                    description="按体重与当日骑行千焦计算热量余额，一句话快速记餐。"
+                    onLogin={() => openAuthModal('auth_gate_nutrition')}
+                    onBrowseLibrary={() => navigate('library', 'auth_gate')}
+                  />
+                )}
+              </Suspense>
+            </div>
+          )}
 
-          {route === 'radar' &&
-            (authLoading ? (
-              <PageRouteSkeleton />
-            ) : isAuthenticated && profile ? (
-              <HexagonRadarView
-                profile={profile}
-                activityCount={radarDataVersion}
-                hasConnectedSource={
-                  oauth.connected ||
-                  Boolean(appState?.connections.icu.connected || appState?.connections.strava.connected)
-                }
-                syncingReal={syncingReal || isBackgroundSyncing}
-                onSyncYearData={() => handleQuickSyncConnected('radar')}
-                onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
-                onOpenPro={(trigger = 'radar') => openProDialog(trigger)}
-              />
-            ) : (
-              <AuthGateCard
-                title="六边形战力与成就卡"
-                description="同步骑行功率后自动生成 6 维车手画像与免费可分享战力卡。"
-                onLogin={() => openAuthModal('auth_gate_radar')}
-                onBrowseLibrary={() => navigate('library', 'auth_gate')}
-              />
-            ))}
+          {visitedTabs.has('radar') && (
+            <div
+              className={activeTab === 'radar' ? 'spa-view-active' : 'spa-view-inactive'}
+              aria-hidden={activeTab !== 'radar' || undefined}
+              inert={activeTab !== 'radar'}
+            >
+              <Suspense fallback={<PageRouteSkeleton />}>
+                {authLoading ? (
+                  <PageRouteSkeleton />
+                ) : isAuthenticated && profile ? (
+                  <HexagonRadarView
+                    profile={profile}
+                    activityCount={radarDataVersion}
+                    hasConnectedSource={
+                      oauth.connected ||
+                      Boolean(appState?.connections.icu.connected || appState?.connections.strava.connected)
+                    }
+                    syncingReal={syncingReal || isBackgroundSyncing}
+                    onSyncYearData={() => handleQuickSyncConnected('radar')}
+                    onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
+                    onOpenPro={(trigger = 'radar') => openProDialog(trigger)}
+                  />
+                ) : (
+                  <AuthGateCard
+                    title="六边形战力与成就卡"
+                    description="同步骑行功率后自动生成 6 维车手画像与免费可分享战力卡。"
+                    onLogin={() => openAuthModal('auth_gate_radar')}
+                    onBrowseLibrary={() => navigate('library', 'auth_gate')}
+                  />
+                )}
+              </Suspense>
+            </div>
+          )}
 
-          {(route === 'calendar' || route === 'plan') &&
-            (authLoading ? (
-              <PageRouteSkeleton />
-            ) : isAuthenticated && profile ? (
-              <CalendarHubView
-                profile={profile}
-                activePlan={appState?.activePlan || null}
-                activitiesVersion={radarDataVersion}
-                icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
-                workouts={workouts}
-                isFavorite={isFavorite}
-                initialSubtab={route === 'plan' ? 'studio' : 'calendar'}
-                onPlanUpdated={handlePlanUpdated}
-                onEditWorkoutInCustomForm={handleCopyAndEdit}
-                onSelectActivity={openActivity}
-                onSelectWorkout={(w, date) => openWorkout(w, 'calendar', date)}
-                onOpenNutritionDate={(dateYmd) => {
-                  setNutritionDate(dateYmd);
-                  navigate('nutrition', 'calendar_nutrition');
-                }}
-                onOpenPro={(trigger = 'calendar') => openProDialog(trigger)}
-                onGoConnect={() => navigate('connections', 'calendar_cta')}
-                onStateRefresh={refreshBackendState}
-              />
-            ) : (
-              <AuthGateCard
-                title="训练日历与 AI 备赛"
-                description="统一查看真实骑行、课表排期与周期备赛计划，支持无 ICU 一键导出码表 .FIT 与速记卡。"
-                onLogin={() => openAuthModal('auth_gate_calendar')}
-                onBrowseLibrary={() => navigate('library', 'auth_gate')}
-              />
-            ))}
+          {visitedTabs.has('calendar') && (
+            <div
+              className={activeTab === 'calendar' ? 'spa-view-active' : 'spa-view-inactive'}
+              aria-hidden={activeTab !== 'calendar' || undefined}
+              inert={activeTab !== 'calendar'}
+            >
+              <Suspense fallback={<PageRouteSkeleton />}>
+                {authLoading ? (
+                  <PageRouteSkeleton />
+                ) : isAuthenticated && profile ? (
+                  <CalendarHubView
+                    profile={profile}
+                    activePlan={appState?.activePlan || null}
+                    activitiesVersion={radarDataVersion}
+                    icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
+                    workouts={workouts}
+                    isFavorite={isFavorite}
+                    initialSubtab={route === 'plan' ? 'studio' : 'calendar'}
+                    onPlanUpdated={handlePlanUpdated}
+                    onEditWorkoutInCustomForm={handleCopyAndEdit}
+                    onSelectActivity={openActivity}
+                    onSelectWorkout={(w, date) => openWorkout(w, 'calendar', date)}
+                    onOpenNutritionDate={(dateYmd) => {
+                      setNutritionDate(dateYmd);
+                      navigate('nutrition', 'calendar_nutrition');
+                    }}
+                    onOpenPro={(trigger = 'calendar') => openProDialog(trigger)}
+                    onGoConnect={() => navigate('connections', 'calendar_cta')}
+                    onStateRefresh={refreshBackendState}
+                  />
+                ) : (
+                  <AuthGateCard
+                    title="训练日历与 AI 备赛"
+                    description="统一查看真实骑行、课表排期与周期备赛计划，支持无 ICU 一键导出码表 .FIT 与速记卡。"
+                    onLogin={() => openAuthModal('auth_gate_calendar')}
+                    onBrowseLibrary={() => navigate('library', 'auth_gate')}
+                  />
+                )}
+              </Suspense>
+            </div>
+          )}
 
-          {route === 'connections' &&
-            (authLoading ? (
-              <PageRouteSkeleton />
-            ) : isAuthenticated && appState ? (
-              <ConnectionsView
-                appState={appState}
-                localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
-                stravaClientId={health?.oauth.stravaClientId}
-                icuOauth={oauth}
-                onStateRefresh={refreshBackendState}
-                onOpenPro={(trigger = 'connections') => openProDialog(trigger)}
-                onGoLibrary={() => navigate('library', 'connections_cta')}
-              />
-            ) : (
-              <AuthGateCard
-                title="平台连接与 .FIT 导入"
-                description="连接 Intervals.icu / Strava 或直接上传码表 .FIT 文件。"
-                onLogin={() => openAuthModal('auth_gate_connections')}
-                onBrowseLibrary={() => navigate('library', 'auth_gate')}
-              />
-            ))}
-        </Suspense>
-        {route === 'privacy' && <PrivacyView onBack={() => navigate('dashboard', 'privacy_back')} />}
+          {visitedTabs.has('connections') && (
+            <div
+              className={activeTab === 'connections' ? 'spa-view-active' : 'spa-view-inactive'}
+              aria-hidden={activeTab !== 'connections' || undefined}
+              inert={activeTab !== 'connections'}
+            >
+              <Suspense fallback={<PageRouteSkeleton />}>
+                {authLoading ? (
+                  <PageRouteSkeleton />
+                ) : isAuthenticated && appState ? (
+                  <ConnectionsView
+                    appState={appState}
+                    localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
+                    stravaClientId={health?.oauth.stravaClientId}
+                    icuOauth={oauth}
+                    onStateRefresh={refreshBackendState}
+                    onOpenPro={(trigger = 'connections') => openProDialog(trigger)}
+                    onGoLibrary={() => navigate('library', 'connections_cta')}
+                  />
+                ) : (
+                  <AuthGateCard
+                    title="平台连接与 .FIT 导入"
+                    description="连接 Intervals.icu / Strava 或直接上传码表 .FIT 文件。"
+                    onLogin={() => openAuthModal('auth_gate_connections')}
+                    onBrowseLibrary={() => navigate('library', 'auth_gate')}
+                  />
+                )}
+              </Suspense>
+            </div>
+          )}
+
+          {route === 'privacy' && <PrivacyView onBack={() => navigate('dashboard', 'privacy_back')} />}
         </div>
       </main>
 
