@@ -16,6 +16,7 @@ import { DashboardView } from './components/DashboardView';
 import { ProUpgradeDialog } from './components/ProUpgradeDialog';
 import { AuthModal } from './components/AuthModal';
 import { PrivacyView } from './components/PrivacyView';
+import { PoweredByStravaBadge } from './components/StravaBrand';
 
 const CustomWorkoutForm = lazyWithRetry(() =>
   import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }))
@@ -889,7 +890,7 @@ function App() {
           </button>
         </div>
         <div className="flex items-center gap-3 flex-wrap">
-          <span>Powered by Strava</span>
+          <PoweredByStravaBadge compact />
           <span>·</span>
           <span>Compatible with Intervals.icu</span>
         </div>

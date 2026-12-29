@@ -5,6 +5,7 @@ import {
   type ClientAppState,
   type ServerHealth,
 } from '../services/apiClient';
+import { ConnectWithStravaButton } from './StravaBrand';
 
 interface AuthModalProps {
   open: boolean;
@@ -207,15 +208,11 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             <span className="text-[10px] opacity-75">自动同步邮箱 · Garmin/高驰/Wahoo</span>
           </button>
 
-          <button
-            type="button"
+          <ConnectWithStravaButton
+            fullWidth
             disabled={busy}
             onClick={handleStravaOAuthLogin}
-            className="w-full px-4 py-2.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium flex items-center justify-between transition-colors disabled:opacity-50"
-          >
-            <span>使用 Strava 一键登录</span>
-            <span className="text-[10px] opacity-85">同步骑行 · Riduck 简介</span>
-          </button>
+          />
 
           <div className="flex items-center justify-between pt-0.5 text-[11px]">
             <button

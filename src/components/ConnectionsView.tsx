@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { apiClient, type ClientAppState } from '../services/apiClient';
 import type { StravaWritebackSettings } from '../types';
 import { EcosystemPlatformsGrid } from './EcosystemPlatformsGrid';
+import { ConnectWithStravaButton, PoweredByStravaBadge } from './StravaBrand';
 
 interface ConnectionsViewProps {
   appState: ClientAppState;
@@ -394,24 +395,21 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={handleStravaConnect}
-                className="px-4 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium shrink-0"
-              >
-                OAuth 连接
-              </button>
+              <ConnectWithStravaButton onClick={handleStravaConnect} />
             )}
           </div>
-          <div className="text-xs text-[#8C9099] pt-2 border-t border-[#F1F0EB]">
-            状态：
-            {appState.connections.strava.connected ? (
-              <span className="text-[#111214] font-medium">
-                已连接 {appState.connections.strava.athleteName || 'Strava 骑友'}
-              </span>
-            ) : (
-              <span>未连接</span>
-            )}
+          <div className="text-xs text-[#8C9099] pt-2 border-t border-[#F1F0EB] flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              状态：
+              {appState.connections.strava.connected ? (
+                <span className="text-[#111214] font-medium">
+                  已连接 {appState.connections.strava.athleteName || 'Strava 骑友'}
+                </span>
+              ) : (
+                <span>未连接</span>
+              )}
+            </div>
+            <PoweredByStravaBadge compact />
           </div>
         </div>
       </section>

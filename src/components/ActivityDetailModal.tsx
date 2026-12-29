@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../services/apiClient';
+import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
 import type { ActivityRecord, AthleteProfile, StreamPreviewPoint, Zone } from '../types';
 import { ZONE_COLORS, ZONE_LABELS, formatDuration, getZone } from '../types';
 
@@ -485,14 +486,10 @@ export function ActivityDetailModal({
                 {STIMULUS_ZH[act.stimulusClass]}
               </span>
               {act.stravaActivityId && (
-                <a
-                  href={`https://www.strava.com/activities/${act.stravaActivityId}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-[11px] font-medium text-[#FC4C02] hover:underline"
-                >
-                  View on Strava ↗
-                </a>
+                <>
+                  <ViewOnStravaLink activityId={act.stravaActivityId} />
+                  <PoweredByStravaBadge compact />
+                </>
               )}
             </div>
             <h2 className="font-editorial text-xl sm:text-2xl font-bold text-[#111214] truncate">{act.name}</h2>

@@ -3,6 +3,7 @@ import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, Work
 import { formatDuration } from '../types';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
+import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
 
 interface DashboardViewProps {
   authenticated: boolean;
@@ -313,7 +314,12 @@ export function DashboardView({
         <div className="lg:col-span-8 bg-white border border-[#E5E4DF] rounded-2xl p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#F1F0EB]">
-              <h2 className="font-editorial text-lg font-semibold text-[#111214]">最近活动</h2>
+              <div className="flex items-center gap-3 flex-wrap">
+                <h2 className="font-editorial text-lg font-semibold text-[#111214]">最近活动</h2>
+                {(stravaConnected || activities.some((a) => a.isStravaDerived || a.stravaActivityId)) && (
+                  <PoweredByStravaBadge compact />
+                )}
+              </div>
               <div className="flex items-center gap-2 shrink-0">
                 {(icuConnected || stravaConnected) && onQuickSyncConnected && (
                   <button
@@ -410,15 +416,7 @@ export function DashboardView({
 
                         <div className="flex items-center gap-2 shrink-0 pt-0.5">
                           {act.stravaActivityId && (
-                            <a
-                              href={`https://www.strava.com/activities/${act.stravaActivityId}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="text-[11px] text-[#FC4C02] hover:underline hidden sm:inline"
-                            >
-                              Strava ↗
-                            </a>
+                            <ViewOnStravaLink activityId={act.stravaActivityId} stopPropagation />
                           )}
                           <span className="px-2.5 py-1 rounded-lg bg-white border border-[#E5E4DF] group-hover:border-[#111214] text-[11px] text-[#5E626B] group-hover:text-[#111214] font-medium transition-colors">
                             分析 →
