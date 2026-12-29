@@ -766,14 +766,14 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   value={icuApiKeyInput}
                   onChange={(e) => setIcuApiKeyInput(e.target.value)}
                   placeholder="API Key"
-                  className="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-white text-[#18181B] focus:outline-none"
+                  className="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                 />
                 <input
                   type="text"
                   value={icuAthleteIdInput}
                   onChange={(e) => setIcuAthleteIdInput(e.target.value)}
                   placeholder="Athlete ID（选填）"
-                  className="w-32 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] focus:outline-none"
+                  className="w-32 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                 />
                 <button
                   type="button"

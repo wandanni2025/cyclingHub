@@ -542,7 +542,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                     step={50}
                     value={extraKj}
                     onChange={(e) => setExtraKj(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-20 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none"
+                    className="w-20 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                   />
                   kJ
                 </label>
@@ -555,7 +555,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                     step={15}
                     value={extraMin}
                     onChange={(e) => setExtraMin(Math.max(15, Number(e.target.value) || 60))}
-                    className="w-16 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none"
+                    className="w-16 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                   />
                   m
                 </label>
@@ -677,14 +677,14 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                       value={foodName}
                       onChange={(e) => setFoodName(e.target.value)}
                       placeholder="名称（如迈胜胶）"
-                      className="col-span-2 px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none"
+                      className="col-span-2 px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                     />
                     <input
                       type="text"
                       value={foodUnit}
                       onChange={(e) => setFoodUnit(e.target.value)}
                       placeholder="单位(条/碗)"
-                      className="px-2.5 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none"
+                      className="px-2.5 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                     />
                     <input
                       type="number"
@@ -694,7 +694,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                       value={foodKcal}
                       onChange={(e) => setFoodKcal(e.target.value)}
                       placeholder="kcal *"
-                      className="px-2.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none"
+                      className="px-2.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                     />
                     <input
                       type="number"
@@ -704,7 +704,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                       value={foodCarb}
                       onChange={(e) => setFoodCarb(e.target.value)}
                       placeholder="碳水 g"
-                      className="px-2.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none"
+                      className="px-2.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                     />
                     <div className="flex gap-1">
                       <input
@@ -715,7 +715,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                         value={foodProtein}
                         onChange={(e) => setFoodProtein(e.target.value)}
                         placeholder="蛋g"
-                        className="w-1/2 px-1.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none"
+                        className="w-1/2 px-1.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                       />
                       <input
                         type="number"
@@ -725,7 +725,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                         value={foodFat}
                         onChange={(e) => setFoodFat(e.target.value)}
                         placeholder="脂g"
-                        className="w-1/2 px-1.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none"
+                        className="w-1/2 px-1.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                       />
                     </div>
                     <div className="flex gap-1">

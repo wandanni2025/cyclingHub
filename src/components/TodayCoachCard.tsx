@@ -335,7 +335,7 @@ export function TodayCoachCard({
               value={memDraft.customNotes}
               onChange={(e) => setMemDraft((p) => ({ ...p, customNotes: e.target.value }))}
               placeholder="补充你的专属习惯（如：热身保留 15m、通常晚上训练）"
-              className="flex-1 px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none"
+              className="flex-1 px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
             />
             <button
               type="button"
@@ -375,7 +375,7 @@ export function TodayCoachCard({
           value={note}
           onChange={(e) => setNote(e.target.value)}
           placeholder="今日体感或时间安排（选填）…"
-          className="min-w-0 flex-1 h-9 px-3.5 rounded-[10px] bg-[#F7F7F5] text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]"
+          className="field min-w-0 flex-1 h-9 px-3.5 rounded-[10px]"
         />
         <div className="relative shrink-0">
           <input
@@ -386,7 +386,7 @@ export function TodayCoachCard({
             onChange={(e) => setAvailableMin(e.target.value)}
             placeholder="60"
             aria-label="可骑时长（分钟）"
-            className="w-16 h-9 px-2.5 pr-6 rounded-[10px] bg-[#F7F7F5] text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]"
+            className="field w-16 h-9 px-2.5 pr-6 rounded-[10px] num-tabular"
           />
           <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#A1A1AA]">分</span>
         </div>

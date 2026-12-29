@@ -29,10 +29,12 @@ body {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
-/* Tactile focus ring with WCAG >= 3:1 contrast on light canvas */
-:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+/* Tactile default focus ring inside @layer base so component focus:ring / focus:border / .field overrides cleanly without double-ring overlap */
+@layer base {
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 /* Brand-consistent form fallback when accent-color is unavailable */
