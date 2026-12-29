@@ -364,7 +364,8 @@ export function ProUpgradeDialog({
           )}
 
           <p className="text-[11px] text-[#71717A] leading-relaxed">
-            付款成功后页面会立即弹出专属一次性兑换码（格式如 <span className="font-display text-[#18181B]">CHY-XXXX-XXXX</span>），复制后粘贴至第 2 步即可秒开；一码一用，不自动续费。
+            付款后在面包多页面右上角「消息通知 / 私信」（或「面包多」公众号微信推送）复制自动发放的专属兑换码（如{' '}
+            <span className="font-display text-[#18181B]">CHY-XXXX-XXXX</span>），粘贴至下方第 2 步即可秒开；一码一用，不自动续费。
           </p>
         </div>
 
