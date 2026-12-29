@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useIntervalsOAuth } from '../hooks/useIntervalsOAuth';
+import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 
 const processedOAuthCodes = new Set<string>();
 const OAUTH_RETURN_KEY = 'chub_oauth_return_to';
+const ICU_OAUTH_STATE_KEY = 'intervals_icu_oauth_state';
 
 function getReturnPath(fallback: string): string {
   return (
@@ -16,6 +18,8 @@ function getReturnPath(fallback: string): string {
 function clearReturnPath() {
   sessionStorage.removeItem(OAUTH_RETURN_KEY);
   localStorage.removeItem(OAUTH_RETURN_KEY);
+  sessionStorage.removeItem(ICU_OAUTH_STATE_KEY);
+  localStorage.removeItem(ICU_OAUTH_STATE_KEY);
 }
 
 /**
@@ -78,6 +82,12 @@ export function OAuthCallback() {
         .then(async (resp) => {
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok) {
+            const existingEnv = await apiClient.getState().catch(() => null);
+            if (existingEnv?.authenticated && existingEnv.state?.connections?.strava?.connected) {
+              analytics.trackImmediate('oauth_callback_success', { provider: 'strava', recovered: true }, Date.now() - startedAt);
+              setStatus('success');
+              return;
+            }
             throw new Error(
               data.error ||
                 (resp.status === 502 || resp.status === 504
@@ -143,7 +153,7 @@ export function OAuthCallback() {
   const providerLabel = isStrava ? 'Strava' : 'Intervals.icu';
 
   return (
-    <div className="min-h-screen bg-[#F6F6F3] text-[#111214] flex items-center justify-center p-4">
+    <div translate="no" className="notranslate min-h-screen bg-[#F6F6F3] text-[#111214] flex items-center justify-center p-4">
       <div className="w-full max-w-sm rounded-2xl bg-white border border-[#E5E4DF] p-8 text-center space-y-3 shadow-sm">
         {status === 'success' ? (
           <>

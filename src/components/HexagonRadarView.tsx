@@ -377,6 +377,15 @@ export function HexagonRadarView({
   const [posterDataUrl, setPosterDataUrl] = useState<string | null>(null);
   const [renderingImg, setRenderingImg] = useState(false);
   const posterRef = useRef<HTMLDivElement>(null);
+  const posterSectionRef = useRef<HTMLElement>(null);
+
+  const scrollToPosterStudio = (surface: string) => {
+    analytics.track('poster_jump_click', {
+      surface,
+      lockedForFree: Boolean(report?.lockedForFree),
+    });
+    posterSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   const isTouchDevice = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -656,6 +665,13 @@ export function HexagonRadarView({
           {refreshingBg && !syncingReal && (
             <span className="text-[11px] text-[#8C9099]">校验中…</span>
           )}
+          <button
+            type="button"
+            onClick={() => scrollToPosterStudio('radar_top_bar')}
+            className="px-3 py-1.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+          >
+            战力海报 ↓
+          </button>
           {hasConnectedSource && onSyncYearData && (
             <button
               type="button"
@@ -670,9 +686,9 @@ export function HexagonRadarView({
             <button
               type="button"
               onClick={() => onOpenPro('radar_banner')}
-              className="px-3.5 py-1.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
+              className="px-3 py-1.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
             >
-              Pro 解锁 6 维分位
+              Pro 6 维分位
             </button>
           )}
         </div>
@@ -696,9 +712,30 @@ export function HexagonRadarView({
 
           <EditorialRadarSvg report={report} lockedForFree={isLocked} />
 
-          <p className="text-xs text-[#5E626B] leading-relaxed pt-3 border-t border-[#F1F0EB]">
-            {report.riderSummary}
-          </p>
+          <div className="space-y-3 pt-3 border-t border-[#F1F0EB]">
+            <p className="text-xs text-[#5E626B] leading-relaxed">
+              {report.riderSummary}
+            </p>
+
+            {/* Screen-1 Viral Combat Card Callout */}
+            <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="px-1.5 py-0.5 text-[10px] font-bold tracking-wider uppercase rounded-xs bg-[#111214] text-white num-tabular shrink-0">
+                  RANK {overallGrade}
+                </span>
+                <span className="text-xs font-semibold text-[#111214] truncate num-tabular">
+                  {Math.round(report.overallScore)} 分专属战力成就卡
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => scrollToPosterStudio('radar_hero_card')}
+                className="px-3 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-semibold shrink-0 transition-colors"
+              >
+                免费晒图 ↓
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* Right: Clean 6-Row Swiss Metric Table + Limiter CTA + On-Demand AI Diagnosis */}
@@ -803,7 +840,11 @@ export function HexagonRadarView({
       </div>
 
       {/* Shareable Card Studio — Clean 2-Row Mobile Studio Toolbar */}
-      <section className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-4">
+      <section
+        ref={posterSectionRef}
+        id="radar-poster-studio"
+        className="scroll-mt-16 bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-4"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center justify-between sm:justify-start gap-2">
             <h3 className="font-editorial text-base sm:text-lg font-semibold text-[#111214]">
@@ -1203,6 +1244,27 @@ export function HexagonRadarView({
                 style={{ WebkitTouchCallout: 'default', WebkitUserSelect: 'none' }}
                 className="absolute inset-0 w-full h-full object-contain rounded-xl z-20"
               />
+            )}
+          </div>
+
+          <div className="w-full max-w-[380px] flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={handleExportPoster}
+              className="flex-1 py-2.5 px-4 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+            >
+              {exporting ? '正在导出高清 PNG…' : '保存高清战力卡 PNG'}
+            </button>
+            {!isTouchDevice && (
+              <button
+                type="button"
+                disabled={copyState === 'copying'}
+                onClick={handleCopyPoster}
+                className="py-2.5 px-4 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50 transition-colors shrink-0"
+              >
+                {copyState === 'copied' ? '已复制 ✓' : '复制图片'}
+              </button>
             )}
           </div>
 

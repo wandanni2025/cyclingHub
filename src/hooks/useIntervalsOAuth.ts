@@ -98,7 +98,22 @@ export function useIntervalsOAuth(options?: { passive?: boolean }) {
   const handleCallback = useCallback(async (code: string, state: string): Promise<boolean> => {
     const savedState = sessionStorage.getItem(OAUTH_STATE_KEY) || localStorage.getItem(OAUTH_STATE_KEY);
     if (!savedState || savedState !== state) {
-      setError('OAuth CSRF 状态校验失败，请重新发起连接');
+      // Mobile WebView refresh recovery: if user already finished OAuth moments ago and refreshed the callback URL,
+      // recognize the active authenticated ICU connection instead of throwing a false CSRF error.
+      if (!savedState) {
+        const existingEnv = await apiClient.getState().catch(() => null);
+        if (existingEnv?.authenticated && existingEnv.state?.connections?.icu?.connected) {
+          const icu = existingEnv.state.connections.icu;
+          setAthleteState({
+            id: String(icu.athleteId || '0'),
+            name: icu.athleteName || 'Intervals 骑友',
+            ftp: existingEnv.state.profile.ftp,
+          });
+          setConnected(true);
+          return true;
+        }
+      }
+      setError('OAuth 状态已过期或页面被重复刷新，请返回重新连接');
       return false;
     }
 
@@ -117,6 +132,13 @@ export function useIntervalsOAuth(options?: { passive?: boolean }) {
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
+        // Check if a duplicate preload/refresh already completed the ICU connection on this session
+        const existingEnv = await apiClient.getState().catch(() => null);
+        if (existingEnv?.authenticated && existingEnv.state?.connections?.icu?.connected) {
+          setConnected(true);
+          setConnecting(false);
+          return true;
+        }
         throw new Error(
           data.error ||
             (resp.status === 502 || resp.status === 504
@@ -125,8 +147,6 @@ export function useIntervalsOAuth(options?: { passive?: boolean }) {
         );
       }
 
-      sessionStorage.removeItem(OAUTH_STATE_KEY);
-      localStorage.removeItem(OAUTH_STATE_KEY);
       setAthleteState({
         id: String(data.athleteId || '0'),
         name: data.athleteName || 'Intervals 骑友',

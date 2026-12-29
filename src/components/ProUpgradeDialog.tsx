@@ -69,6 +69,7 @@ export function ProUpgradeDialog({
   const [redeemInput, setRedeemInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [copiedWechat, setCopiedWechat] = useState(false);
+  const [copiedNote, setCopiedNote] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -96,6 +97,7 @@ export function ProUpgradeDialog({
     analytics.track('pro_earlybird_contact_copy', {
       channel: 'wechat',
       sku: selectedSku,
+      price: activePlan.price,
     });
     try {
       await navigator.clipboard.writeText('18573242037');
@@ -103,6 +105,22 @@ export function ProUpgradeDialog({
       window.setTimeout(() => setCopiedWechat(false), 2500);
     } catch {
       setMsg({ type: 'ok', text: '微信号：18573242037（请长按手动复制）' });
+    }
+  };
+
+  const handleCopyApplyNote = async () => {
+    const note = `你好，想领 CyclingHub「${activePlan.name}」(¥${activePlan.price}) 早鸟兑换码`;
+    analytics.track('pro_earlybird_contact_copy', {
+      channel: 'wechat_note',
+      sku: selectedSku,
+      price: activePlan.price,
+    });
+    try {
+      await navigator.clipboard.writeText(note);
+      setCopiedNote(true);
+      window.setTimeout(() => setCopiedNote(false), 2500);
+    } catch {
+      setMsg({ type: 'ok', text: note });
     }
   };
 
@@ -215,7 +233,20 @@ export function ProUpgradeDialog({
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        {/* Mobile 1-Line Feature Summary Pills + Desktop 3-Card Detail */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:hidden text-[11px]">
+          <span className="px-2.5 py-1 rounded-full bg-white border border-[#E5E4DF] text-[#111214] font-medium shrink-0">
+            ✓ 六维细分分位 + 无水印海报
+          </span>
+          <span className="px-2.5 py-1 rounded-full bg-white border border-[#E5E4DF] text-[#111214] font-medium shrink-0">
+            ✓ AI 全周期备赛
+          </span>
+          <span className="px-2.5 py-1 rounded-full bg-white border border-[#E5E4DF] text-[#111214] font-medium shrink-0">
+            ✓ AI 灵活营养师
+          </span>
+        </div>
+
+        <div className="hidden sm:grid sm:grid-cols-3 gap-3 text-xs">
           <div className="p-4 rounded-xl bg-white border border-[#E5E4DF]">
             <div className="font-semibold text-[#111214] mb-1">01 · 六边形能力图</div>
             <p className="text-[#5E626B] leading-relaxed">
@@ -303,23 +334,32 @@ export function ProUpgradeDialog({
               <span aria-hidden="true">↗</span>
             </a>
           ) : (
-            <div className="rounded-xl border border-[#E5E4DF] bg-[#F6F6F3] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="rounded-xl border border-[#E5E4DF] bg-[#F6F6F3] px-3.5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
               <div className="text-xs text-[#5E626B] leading-relaxed">
                 <div className="font-semibold text-[#111214]">
-                  自动发卡通道审核中，急用可加微信{' '}
-                  <span className="num-tabular font-display text-[#D94E1F] select-all">18573242037</span> 领早鸟兑换码
+                  自动发卡通道审核中 · 加微信{' '}
+                  <span className="num-tabular font-display text-[#D94E1F] select-all">18573242037</span> 领早鸟码
                 </div>
-                <div className="mt-1">
-                  拿到「{activePlan.name}」（<span className="num-tabular">¥{activePlan.price}</span>）兑换码后，粘贴到下方第 2 步即可秒开 Pro。
+                <div className="mt-0.5 text-[11px]">
+                  当前所选：「{activePlan.name}」<span className="num-tabular font-medium text-[#111214]">¥{activePlan.price}</span>，领码后在下方第 2 步秒开 Pro
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleCopyWechat}
-                className="inline-flex items-center justify-center px-3.5 py-2 rounded-lg bg-white hover:bg-[#111214] hover:text-white border border-[#D0CEC7] text-xs font-medium text-[#111214] shrink-0 transition-colors"
-              >
-                {copiedWechat ? '已复制微信号 ✓' : '复制微信号'}
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyWechat}
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center px-3 py-2 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-xs font-semibold text-white transition-colors"
+                >
+                  {copiedWechat ? '微信号已复制 ✓' : '复制微信号'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyApplyNote}
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center px-2.5 py-2 rounded-lg bg-white hover:bg-[#111214] hover:text-white border border-[#D0CEC7] text-xs font-medium text-[#111214] transition-colors"
+                >
+                  {copiedNote ? '备注已复制 ✓' : '复制套餐备注'}
+                </button>
+              </div>
             </div>
           )}
 

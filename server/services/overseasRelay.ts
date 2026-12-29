@@ -52,6 +52,7 @@ const STRAVA_BASE = 'https://www.strava.com/api/v3';
 
 const stravaRefreshLocks = new Map<string, Promise<string>>();
 const stravaWebhookInFlight = new Set<string>();
+const recentExchangedIcuCodes = new Map<string, { userId: string; result: any; expiresAt: number }>();
 
 export interface UserSyncStatus {
   running: boolean;
@@ -162,6 +163,11 @@ export async function exchangeIcuOAuthCode(
   code: string,
   redirectUri?: string
 ) {
+  const cached = recentExchangedIcuCodes.get(code);
+  if (cached && cached.expiresAt > Date.now() && existingUserId && existingUserId === cached.userId) {
+    return cached.result;
+  }
+
   const cfg = getServerConfig();
   if (!cfg.icuClientId || !cfg.icuClientSecret) {
     throw new Error('服务端未配置 INTERVALS_ICU_CLIENT_ID / INTERVALS_ICU_CLIENT_SECRET');
@@ -259,7 +265,9 @@ export async function exchangeIcuOAuthCode(
   // Return immediately (<2s login!) and run 365-day + concurrent 1Hz stream sync in background
   triggerBackgroundSync(userId, 'icu', 365);
 
-  return { userId, isNewUser, athleteId, athleteName, ftp: fetchedFtp, sync: { background: true } };
+  const result = { userId, isNewUser, athleteId, athleteName, ftp: fetchedFtp, sync: { background: true } };
+  recentExchangedIcuCodes.set(code, { userId, result, expiresAt: Date.now() + 90_000 });
+  return result;
 }
 
 /**
@@ -717,15 +725,21 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
 
     const toStream = yearRides.filter((a) => priorityStreamIds.has(`icu_${a.id}`));
     const enrichedRecords: ActivityRecord[] = [];
+    const streamDeadline = syncStartedAt + 22_000;
+    let deferredStreamCount = 0;
     if (toStream.length > 0) {
       markSyncState(userId, 'icu', true, `已拉取 ${yearRides.length} 场活动，正在并发解析 ${toStream.length} 场 1Hz 峰值功率流…`);
       await runWithConcurrency(toStream, 6, async (a) => {
+        if (Date.now() > streamDeadline) {
+          deferredStreamCount++;
+          return;
+        }
         const actId = `icu_${a.id}`;
         const dateYmd = String(a.start_date_local || '').slice(0, 10) || newest;
         const sResp = await relayFetch(
           `${ICU_BASE}/activity/${a.id}/streams.json?types=time,watts,heartrate,cadence,altitude,grade_smooth`,
           { headers },
-          10000
+          8500
         );
         if (!sResp.ok) return;
         const sRaw: any = await sResp.json();
@@ -809,6 +823,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       provider: 'icu' as const,
       fetched: yearRides.length,
       streamFetched: enrichedRecords.length,
+      deferredStreams: deferredStreamCount,
       skippedStravaStubs,
       ...mergeStats,
     };
@@ -826,15 +841,24 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     throw err;
   } finally {
     markSyncState(userId, 'icu', false, '同步完成');
+    // If synchronous deadline deferred any uncached streams, continue quietly in background
+    const stAfter = getUserState(userId);
+    const uncachedPower = stAfter.activities.some(
+      (x) => x.id.startsWith('icu_') && x.avgWatts > 20 && (!x.streamPreview || x.streamPreview.length === 0)
+    );
+    if (uncachedPower && Date.now() - syncStartedAt >= 21_500) {
+      setTimeout(() => triggerBackgroundSync(userId, 'icu', days), 300);
+    }
   }
 }
 
 export async function syncRealStravaActivities(userId: string, days = 365) {
   const syncStartedAt = Date.now();
+  let stage = 'auth';
   if (isStravaRateThrottled(userId)) {
     trackServerEvent('server_sync_strava_error', {
       userId,
-      props: { days, errorCategory: 'rate_or_athlete_limit' },
+      props: { days, stage: 'rate_limit', errorCategory: 'rate_or_athlete_limit' },
     });
     throw new Error('Strava API 15 分钟或日配额已达 80% 安全线，请稍后再试');
   }
@@ -845,9 +869,10 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
     const cutoffYmd = new Date(Date.now() + 8 * 3600_000 - days * 86400000).toISOString().slice(0, 10);
 
     // Run athlete profile + page 1 activities IN PARALLEL (saves 1 overseas RTT!)
+    stage = 'fetch_activities';
     const [pResp, page1Resp] = await Promise.all([
       relayFetch(`${STRAVA_BASE}/athlete`, { headers: { Authorization: `Bearer ${token}` } }, 8000).catch(() => null),
-      relayFetch(`${STRAVA_BASE}/athlete/activities?per_page=100&page=1`, { headers: { Authorization: `Bearer ${token}` } }, 12000),
+      relayFetch(`${STRAVA_BASE}/athlete/activities?per_page=100&page=1`, { headers: { Authorization: `Bearer ${token}` } }, 18000),
     ]);
 
     if (pResp) {
@@ -1039,16 +1064,18 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
 
     const toStream = yearRides.filter((a) => priorityStreamIds.has(`strava_${a.id}`));
     const enrichedRecords: ActivityRecord[] = [];
+    const streamDeadline = syncStartedAt + 22_000;
+    stage = 'fetch_streams';
     if (toStream.length > 0 && !isStravaRateThrottled(userId)) {
       markSyncState(userId, 'strava', true, `已拉取 ${yearRides.length} 场活动，正在并发解析 ${toStream.length} 场 1Hz 峰值功率流…`);
       await runWithConcurrency(toStream, 5, async (a) => {
-        if (isStravaRateThrottled(userId)) return;
+        if (isStravaRateThrottled(userId) || Date.now() > streamDeadline) return;
         const actId = `strava_${a.id}`;
         const dateYmd = String(a.start_date_local || '').slice(0, 10);
         const sResp = await relayFetch(
           `${STRAVA_BASE}/activities/${a.id}/streams?keys=time,watts,heartrate,cadence,altitude,grade_smooth&key_by_type=true`,
           { headers: { Authorization: `Bearer ${token}` } },
-          10000
+          8500
         );
         updateStravaRateHeaders(userId, sResp);
         if (!sResp.ok) return;
@@ -1119,11 +1146,18 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
     trackServerEvent('server_sync_strava_error', {
       userId,
       durationMs: Date.now() - syncStartedAt,
-      props: { days, errorCategory: classifyErrorCategory(err) },
+      props: { days, stage, errorCategory: classifyErrorCategory(err) },
     });
     throw err;
   } finally {
     markSyncState(userId, 'strava', false, '同步完成');
+    const stAfter = getUserState(userId);
+    const uncachedPower = stAfter.activities.some(
+      (x) => x.id.startsWith('strava_') && x.avgWatts > 20 && (!x.streamPreview || x.streamPreview.length === 0)
+    );
+    if (uncachedPower && !isStravaRateThrottled(userId) && Date.now() - syncStartedAt >= 21_500) {
+      setTimeout(() => triggerBackgroundSync(userId, 'strava', days), 300);
+    }
   }
 }
 
@@ -1322,11 +1356,15 @@ export async function syncNativeWorkoutToIcu(
     ? `${ICU_BASE}/athlete/${athleteId}/events/${params.existingEventId}`
     : `${ICU_BASE}/athlete/${athleteId}/events`;
 
-  const resp = await relayFetch(url, {
-    method: params.existingEventId ? 'PUT' : 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  const resp = await relayFetch(
+    url,
+    {
+      method: params.existingEventId ? 'PUT' : 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    20000
+  );
 
   if (!resp.ok) {
     const errText = await resp.text();
@@ -1344,17 +1382,22 @@ export async function syncNativeWorkoutToIcu(
     warnings: [],
   };
 
-  try {
-    const readResp = await relayFetch(
-      `${ICU_BASE}/athlete/${athleteId}/events?oldest=${params.dateYmd}&newest=${params.dateYmd}`,
-      { headers }
-    );
-    if (readResp.ok) {
-      const eventsOnDate = await readResp.json();
-      verification = verifyIcuWorkoutReadback(eventsOnDate, payload.name, payload.moving_time);
+  if (created && created.workout_doc && Array.isArray(created.workout_doc.steps)) {
+    verification = verifyIcuWorkoutReadback([created], payload.name, payload.moving_time);
+  } else {
+    try {
+      const readResp = await relayFetch(
+        `${ICU_BASE}/athlete/${athleteId}/events?oldest=${params.dateYmd}&newest=${params.dateYmd}`,
+        { headers },
+        6000
+      );
+      if (readResp.ok) {
+        const eventsOnDate = await readResp.json();
+        verification = verifyIcuWorkoutReadback(eventsOnDate, payload.name, payload.moving_time);
+      }
+    } catch {
+      verification.warnings.push('回读校验网络波动，请稍后在 Intervals.icu 刷新确认');
     }
-  } catch {
-    verification.warnings.push('回读校验网络波动，请稍后在 Intervals.icu 刷新确认');
   }
 
   return { event: created, verification };

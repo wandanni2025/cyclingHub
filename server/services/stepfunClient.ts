@@ -312,10 +312,22 @@ export async function generateSingleRideAiReview(params: {
   recent7dTss?: number;
 }): Promise<{ text: string; model: string; live: boolean }> {
   const { activity: a, ftp, weightKg, recent7dTss } = params;
-  const safeFtp = Math.max(80, ftp || 200);
-  const safeW = Math.max(40, weightKg || 60);
-  const vi = a.avgWatts > 0 && a.npWatts > 0 ? (a.npWatts / a.avgWatts).toFixed(2) : null;
-  const ef = a.avgHr && a.avgHr > 60 && a.npWatts > 0 ? (a.npWatts / a.avgHr).toFixed(2) : null;
+  const safeFtp = Math.max(80, Number(ftp) || 200);
+  const safeW = Math.max(40, Number(weightKg) || 60);
+  const avgWatts = Number(a.avgWatts || 0);
+  const npWatts = Number(a.npWatts || 0);
+  const movingSec = Math.max(0, Number(a.movingSec || 0));
+  const distanceKm = Number(a.distanceKm || 0);
+  const elevationM = Number(a.elevationM || 0);
+  const workKj = Number(a.workKj || 0);
+  const intensityFactor = Number(a.intensityFactor || (npWatts > 0 ? npWatts / safeFtp : 0));
+  const tss = Number(a.tss || 0);
+  const avgHr = a.avgHr ? Number(a.avgHr) : null;
+  const workBlocks = Array.isArray(a.workBlocks) ? a.workBlocks : [];
+  const cpWindows = a.cpWindows && typeof a.cpWindows === 'object' ? a.cpWindows : {};
+
+  const vi = avgWatts > 0 && npWatts > 0 ? (npWatts / avgWatts).toFixed(2) : null;
+  const ef = avgHr && avgHr > 60 && npWatts > 0 ? (npWatts / avgHr).toFixed(2) : null;
 
   const cpKeys: Array<[string, string]> = [
     ['15', '15s'],
@@ -326,37 +338,40 @@ export async function generateSingleRideAiReview(params: {
   ];
   const cpLines = cpKeys
     .map(([k, label]) => {
-      const hit = a.cpWindows?.[k];
-      return hit ? `${label} ${Math.round(hit.watts)}W (${(hit.watts / safeW).toFixed(2)}W/kg)` : null;
+      const hit = cpWindows[k];
+      return hit && Number(hit.watts) > 0
+        ? `${label} ${Math.round(Number(hit.watts))}W (${(Number(hit.watts) / safeW).toFixed(2)}W/kg)`
+        : null;
     })
     .filter(Boolean)
     .join(' / ');
 
   const blockLines =
-    a.workBlocks.length > 0
-      ? a.workBlocks
+    workBlocks.length > 0
+      ? workBlocks
           .slice(0, 6)
           .map(
             (b, i) =>
-              `${i + 1}. [${b.placement === 'fresh' ? '前程' : b.placement === 'mid' ? '中程' : '后程'}] ${b.kind} ${Math.round(b.durationSec / 60)}m @ ${Math.round(b.avgWatts)}W (${Math.round(b.pctFtp ?? 0)}%FTP${b.avgHr ? `, HR ${Math.round(b.avgHr)}` : ''}${b.elevationGainM && b.elevationGainM >= 15 ? `, +${Math.round(b.elevationGainM)}m` : ''})`
+              `${i + 1}. [${b?.placement === 'fresh' ? '前程' : b?.placement === 'mid' ? '中程' : '后程'}] ${b?.kind || 'interval'} ${Math.round(Number(b?.durationSec || 0) / 60)}m @ ${Math.round(Number(b?.avgWatts || 0))}W (${Math.round(Number(b?.pctFtp || 0))}%FTP${b?.avgHr ? `, HR ${Math.round(Number(b.avgHr))}` : ''}${b?.elevationGainM && Number(b.elevationGainM) >= 15 ? `, +${Math.round(Number(b.elevationGainM))}m` : ''})`
           )
           .join('\n')
       : '未检测到显著高强度做功块（以稳态有氧或无功率记录为主）';
 
-  const zoneSummary = a.zoneSeconds
-    ? Object.entries(a.zoneSeconds)
-        .filter(([, sec]) => sec >= 60)
-        .map(([z, sec]) => `${z} ${Math.round(sec / 60)}m`)
-        .join(' · ')
-    : '';
+  const zoneSummary =
+    a.zoneSeconds && typeof a.zoneSeconds === 'object'
+      ? Object.entries(a.zoneSeconds)
+          .filter(([, sec]) => Number(sec) >= 60)
+          .map(([z, sec]) => `${z} ${Math.round(Number(sec) / 60)}m`)
+          .join(' · ')
+      : '';
 
   const userPrompt = [
-    `骑行名称：${a.name}（${a.date}，${a.sportType === 'VirtualRide' ? '室内骑行台' : '室外骑行'}）`,
+    `骑行名称：${a.name || '骑行记录'}（${a.date || ''}，${a.sportType === 'VirtualRide' ? '室内骑行台' : '室外骑行'}）`,
     `车手参数：FTP ${safeFtp}W，体重 ${safeW}kg（${(safeFtp / safeW).toFixed(2)} W/kg）${recent7dTss ? `，近7天累计 TSS 约 ${recent7dTss}` : ''}`,
-    `核心指标：时长 ${Math.round(a.movingSec / 60)} 分钟，距离 ${a.distanceKm} km，爬升 ${a.elevationM} m，真实做功 ${a.workKj} kJ`,
-    a.npWatts > 0
-      ? `功率与负荷：均功 ${Math.round(a.avgWatts)}W / NP ${Math.round(a.npWatts)}W${vi ? ` (VI ${vi})` : ''}，IF ${a.intensityFactor.toFixed(2)}，TSS ${Math.round(a.tss)}${a.avgHr ? `，均心率 ${a.avgHr}bpm` : ''}${ef ? `，效率因子 EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `，后半程功率心率解耦 ${a.decouplingPct}%` : ''}`
-      : `心率与负荷：无功率计数据${a.avgHr ? `，均心率 ${a.avgHr}bpm` : ''}`,
+    `核心指标：时长 ${Math.round(movingSec / 60)} 分钟，距离 ${distanceKm} km，爬升 ${elevationM} m，真实做功 ${workKj} kJ`,
+    npWatts > 0
+      ? `功率与负荷：均功 ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}，IF ${intensityFactor.toFixed(2)}，TSS ${Math.round(tss)}${avgHr ? `，均心率 ${avgHr}bpm` : ''}${ef ? `，效率因子 EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `，后半程功率心率解耦 ${a.decouplingPct}%` : ''}`
+      : `心率与负荷：无功率计数据${avgHr ? `，均心率 ${avgHr}bpm` : ''}`,
     cpLines ? `本场连续时间窗峰值：${cpLines}` : '',
     zoneSummary ? `功率区间分布：${zoneSummary}` : '',
     `识别到的有效做功块：\n${blockLines}`,
@@ -381,19 +396,19 @@ export async function generateSingleRideAiReview(params: {
 
   // Clean deterministic coaching fallback
   const qualityVerdict = a.countsAsQuality
-    ? `本场属于有效质量刺激（TSS ${Math.round(a.tss)}，IF ${a.intensityFactor.toFixed(2)}），识别到 ${a.workBlocks.length} 个核心做功块，建议替换本周同类型质量课而非额外叠加。`
-    : `本场以有氧耐力/恢复刺激为主（时长 ${Math.round(a.movingSec / 60)} 分钟，做功 ${a.workKj} kJ），整体负荷可控，有助于稳固基础代谢与恢复循环。`;
+    ? `本场属于有效质量刺激（TSS ${Math.round(tss)}，IF ${intensityFactor.toFixed(2)}），识别到 ${workBlocks.length} 个核心做功块，建议替换本周同类型质量课而非额外叠加。`
+    : `本场以有氧耐力/恢复刺激为主（时长 ${Math.round(movingSec / 60)} 分钟，做功 ${workKj} kJ），整体负荷可控，有助于稳固基础代谢与恢复循环。`;
   const pacingNote =
     a.decouplingPct !== null && a.decouplingPct !== undefined
-      ? Math.abs(a.decouplingPct) <= 5
+      ? Math.abs(Number(a.decouplingPct)) <= 5
         ? `后半程功率心率解耦仅 ${a.decouplingPct}%，说明当前强度下有氧底座扎实、补水与配速控制到位。`
         : `后半程功率心率解耦达 ${a.decouplingPct}%，提示中后程疲劳累积或碳水/电解质补给略滞后，下次长骑注意前 2 小时就按 60–75g/h 提前补碳。`
       : vi && Number(vi) > 1.12
         ? `本场变异指数 VI 达到 ${vi}，功率波动较明显，偏向团练/变速拉扯节奏，实际肌糖原消耗高于平均功率表象。`
         : `本场输出节奏相对平稳，能较好地完成目标有氧积累。`;
   const nextStep =
-    a.tss >= 120 || a.countsAsQuality
-      ? `未来 24–36 小时建议以轻松恢复骑（Z1–Z2 45–60 分钟）或休息为主，今日结合 ${a.workKj} kJ 做功补足优质碳水与 1.8g/kg 蛋白质。`
+    tss >= 120 || a.countsAsQuality
+      ? `未来 24–36 小时建议以轻松恢复骑（Z1–Z2 45–60 分钟）或休息为主，今日结合 ${workKj} kJ 做功补足优质碳水与 1.8g/kg 蛋白质。`
       : `恢复代价较低，明天可正常衔接一节甜区（Sweet Spot）或阈值质量课。`;
 
   return {
