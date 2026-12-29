@@ -634,9 +634,9 @@ try {
   const quarterCodes = generateOneTimeCodes({ sku: 'pro_quarter', count: 2, batch: 'test_b1' });
   const yearCodes = generateOneTimeCodes({ sku: 'pro_year', count: 2, batch: 'test_b1' });
   const raceCodes = generateOneTimeCodes({ sku: 'pro_race', count: 2, batch: 'test_b1' });
-  assert.ok(monthCodes.every((r) => /^CHM-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 30 && r.priceYuan === 9.9));
-  assert.ok(quarterCodes.every((r) => /^CHQ-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 90 && r.priceYuan === 25));
-  assert.ok(yearCodes.every((r) => /^CHY-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 365 && r.priceYuan === 68));
+  assert.ok(monthCodes.every((r) => /^CHM-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 30 && r.priceYuan === 19.9));
+  assert.ok(quarterCodes.every((r) => /^CHQ-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 90 && r.priceYuan === 49.9));
+  assert.ok(yearCodes.every((r) => /^CHY-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 365 && r.priceYuan === 99));
   assert.ok(raceCodes.every((r) => /^CHR-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 7 && r.priceYuan === 9.9 && r.tier === 'pro_race'));
   assert.equal(MEMBERSHIP_SKUS.pro_race.days, 7);
 
@@ -655,7 +655,7 @@ try {
     assert.equal(r1.channel, 'mbd_redeem');
     assert.equal(r1.sku, 'pro_month');
     assert.equal(r1.days, 30);
-    assert.equal(r1.priceYuan, 9.9);
+    assert.equal(r1.priceYuan, 19.9);
   }
 
   // Second redemption by same OR another user MUST fail with exact message

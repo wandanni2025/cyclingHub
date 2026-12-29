@@ -33,12 +33,12 @@ export const MEMBERSHIP_SKUS: Record<RedeemSku, MembershipSkuSpec> = {
     priceYuan: 9.9,
     days: 7,
     tier: 'pro_race',
-    label: '赛前冲刺 / 7天体验',
+    label: '单次备赛包（7天）',
   },
   pro_month: {
     sku: 'pro_month',
     prefix: 'CHM',
-    priceYuan: 9.9,
+    priceYuan: 19.9,
     days: 30,
     tier: 'pro',
     label: 'Pro 月卡（30天）',
@@ -46,7 +46,7 @@ export const MEMBERSHIP_SKUS: Record<RedeemSku, MembershipSkuSpec> = {
   pro_quarter: {
     sku: 'pro_quarter',
     prefix: 'CHQ',
-    priceYuan: 25,
+    priceYuan: 49.9,
     days: 90,
     tier: 'pro',
     label: 'Pro 季卡（90天）',
@@ -54,7 +54,7 @@ export const MEMBERSHIP_SKUS: Record<RedeemSku, MembershipSkuSpec> = {
   pro_year: {
     sku: 'pro_year',
     prefix: 'CHY',
-    priceYuan: 68,
+    priceYuan: 99,
     days: 365,
     tier: 'pro',
     label: 'Pro 年卡（365天）',

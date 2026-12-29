@@ -23,16 +23,16 @@ const PLANS: Array<{
 }> = [
   {
     sku: 'pro_race',
-    name: '赛前冲刺包',
+    name: '单次备赛包',
     price: 9.9,
     unit: '/7天',
-    badge: '7天体验',
-    desc: '适合比赛周冲刺或短期深度体验全部 Pro',
+    badge: '赛前冲刺',
+    desc: '7 天完整 Pro · 适合单场赛前冲刺',
   },
   {
     sku: 'pro_month',
     name: 'Pro 月卡',
-    price: 9.9,
+    price: 19.9,
     unit: '/月',
     badge: '随用随开',
     desc: '30 天完整 Pro · 不自动续费',
@@ -40,18 +40,18 @@ const PLANS: Array<{
   {
     sku: 'pro_quarter',
     name: 'Pro 季卡',
-    price: 25,
+    price: 49.9,
     unit: '/季',
     badge: '省 16%',
-    desc: '折合 ¥8.3/月 · 覆盖完整备赛期',
+    desc: '折合 ¥16.6/月 · 覆盖完整备赛期',
   },
   {
     sku: 'pro_year',
     name: 'Pro 年卡',
-    price: 68,
+    price: 99,
     unit: '/年',
-    badge: '最划算',
-    desc: '折合 ¥5.7/月 · 全年 AI 私教陪伴',
+    badge: '省 59%',
+    desc: '折合 ¥8.25/月 · 全年 AI 私教陪伴',
   },
 ];
 
@@ -171,7 +171,7 @@ export function ProUpgradeDialog({
         {isPro && (
           <div className="p-3.5 rounded-xl bg-white border border-[#E5E4DF] flex items-center justify-between gap-3 flex-wrap text-xs">
             <div className="text-[#111214] leading-relaxed">
-              当前身份：<strong>{profile.membership === 'pro' ? 'Pro 会员' : '赛前冲刺 / 7天体验'}</strong>
+              当前身份：<strong>{profile.membership === 'pro' ? 'Pro 会员' : '单次备赛包'}</strong>
               {profile.proExpiresAt ? (
                 <>
                   {' · 有效期至 '}
