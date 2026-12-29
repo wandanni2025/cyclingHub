@@ -310,6 +310,8 @@ export function CalendarHubView({
 
   const [scheduleDate, setScheduleDate] = useState<string | null>(null);
   const [mutating, setMutating] = useState(false);
+  const [importingIcu, setImportingIcu] = useState(false);
+  const [unapplyingPlan, setUnapplyingPlan] = useState(false);
 
   useEffect(() => {
     setSubtab(initialSubtab);
@@ -348,7 +350,15 @@ export function CalendarHubView({
     if (subtab === 'calendar') {
       void loadCalendar();
     }
-  }, [subtab, loadCalendar, activitiesVersion, activePlan?.id, profile.ftp, profile.weightKg]);
+  }, [
+    subtab,
+    loadCalendar,
+    activitiesVersion,
+    activePlan?.id,
+    activePlan?.appliedToCalendar,
+    profile.ftp,
+    profile.weightKg,
+  ]);
 
   const weekDates = useMemo(() => {
     const mon = getMonday(anchorDate);
@@ -497,6 +507,69 @@ export function CalendarHubView({
     }
   };
 
+  const handleImportIcuCalendar = async () => {
+    if (!icuConnected) {
+      analytics.track('calendar_import_icu_connect_cta');
+      onGoConnect();
+      return;
+    }
+    setImportingIcu(true);
+    setToast(null);
+    try {
+      const res = await apiClient.importIcuCalendar(rangeInfo.from, rangeInfo.to);
+      analytics.track('calendar_import_icu', {
+        importedCount: res.sync.importedCount,
+        added: res.sync.added,
+        updated: res.sync.updated,
+        removed: res.sync.removed,
+      });
+      await loadCalendar();
+      onStateRefresh();
+      const { importedCount, added, updated, linked, removed } = res.sync;
+      if (importedCount === 0 && removed === 0) {
+        setToast({
+          tone: 'ok',
+          text: '已连接 Intervals.icu 校验，当前至未来 6 周暂无待练计划课表',
+        });
+      } else {
+        const parts: string[] = [];
+        if (added > 0) parts.push(`新增 ${added} 节`);
+        if (updated > 0) parts.push(`更新 ${updated} 节`);
+        if (linked > 0) parts.push(`关联 ${linked} 节`);
+        if (removed > 0) parts.push(`清理已删 ${removed} 节`);
+        setToast({
+          tone: 'ok',
+          text: `已导入 Intervals.icu 日历（共 ${importedCount} 节计划课表${
+            parts.length ? ` · ${parts.join(' / ')}` : ''
+          }）`,
+        });
+      }
+    } catch (err: any) {
+      setToast({ tone: 'err', text: err?.message || '导入 Intervals.icu 日历失败，请重试' });
+    } finally {
+      setImportingIcu(false);
+    }
+  };
+
+  const handleUnapplyPlanFromCalendar = async () => {
+    setUnapplyingPlan(true);
+    try {
+      const res = await apiClient.unapplyPlanFromCalendar();
+      analytics.track('plan_unapply_calendar', { surface: 'calendar_banner' });
+      onPlanUpdated(res.plan);
+      setToast({
+        tone: 'ok',
+        text: `已从训练日历撤回「${res.plan.input.raceName}」（方案仍保留在 AI 备赛工坊）`,
+      });
+      await loadCalendar();
+      onStateRefresh();
+    } catch (err: any) {
+      setToast({ tone: 'err', text: err?.message || '撤回失败' });
+    } finally {
+      setUnapplyingPlan(false);
+    }
+  };
+
   const monthRows = useMemo(() => {
     if (calMode !== 'month') return [];
     const allDates = listDates(rangeInfo.from, rangeInfo.to);
@@ -539,13 +612,20 @@ export function CalendarHubView({
               role="tab"
               aria-selected={subtab === 'studio'}
               onClick={() => setSubtab('studio')}
-              className={`text-[13px] pb-1 transition-colors ${
+              className={`text-[13px] pb-1 transition-colors inline-flex items-center gap-1.5 ${
                 subtab === 'studio'
                   ? 'text-[#18181B] font-semibold border-b-[1.5px] border-[#18181B]'
                   : 'text-[#8A8A93] hover:text-[#18181B]'
               }`}
             >
-              AI 备赛工坊
+              <span>AI 备赛工坊</span>
+              {activePlan && !activePlan.appliedToCalendar && (
+                <span
+                  aria-label="有待应用的备赛方案"
+                  title="有待应用到训练日历的备赛方案"
+                  className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]"
+                />
+              )}
             </button>
           </div>
         </div>
@@ -606,6 +686,20 @@ export function CalendarHubView({
 
             <button
               type="button"
+              disabled={importingIcu}
+              onClick={handleImportIcuCalendar}
+              title={
+                icuConnected
+                  ? '从 Intervals.icu 拉取计划课表与目标赛事到训练日历'
+                  : '连接 Intervals.icu 后可一键导入日历计划'
+              }
+              className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
+            >
+              {importingIcu ? '同步 ICU 中…' : icuConnected ? '导入 ICU 日历' : '连接并导入 ICU'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setScheduleDate(mobileDay || today)}
               className="btn-primary h-8.5 px-4 rounded-[9px] text-xs font-medium"
             >
@@ -633,7 +727,15 @@ export function CalendarHubView({
           icuConnected={icuConnected}
           onPlanUpdated={(plan) => {
             onPlanUpdated(plan);
+            onStateRefresh();
+          }}
+          onGoCalendar={(appliedToastText) => {
             setSubtab('calendar');
+            if (appliedToastText) {
+              setToast({ tone: 'ok', text: appliedToastText });
+            }
+            void loadCalendar();
+            onStateRefresh();
           }}
           onEditWorkoutInCustomForm={onEditWorkoutInCustomForm}
           onSelectWorkout={onSelectWorkout}
@@ -662,8 +764,59 @@ export function CalendarHubView({
             </div>
           )}
 
-          {/* Whisper-quiet borderless white alert strip */}
-          {activePlan?.dynamicAdjustmentAlert && (
+          {/* Active or Draft AI Race Plan Status Strip */}
+          {activePlan?.appliedToCalendar === true ? (
+            <div className="bg-white rounded-[14px] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] shrink-0" />
+                <span className="text-[#71717A]">当前执行备赛：</span>
+                <strong className="text-[#18181B] font-semibold truncate">
+                  {activePlan.input.raceName}
+                </strong>
+                <span className="text-[#A1A1AA] num-tabular">
+                  · 共 {activePlan.totalWeeks} 周 · 比赛日 {activePlan.input.raceDate}
+                </span>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSubtab('studio')}
+                  className="font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
+                >
+                  调整方案
+                </button>
+                <button
+                  type="button"
+                  disabled={unapplyingPlan}
+                  onClick={handleUnapplyPlanFromCalendar}
+                  className="text-[#A1A1AA] hover:text-[#B42318] disabled:opacity-50 transition-colors"
+                >
+                  {unapplyingPlan ? '撤回中…' : '从日历撤回'}
+                </button>
+              </div>
+            </div>
+          ) : activePlan ? (
+            <div className="bg-white rounded-[14px] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                <span className="text-[#52525B]">
+                  AI 备赛工坊有一份待应用方案「
+                  <strong className="text-[#18181B] font-semibold">{activePlan.input.raceName}</strong>
+                  」，审阅确认后才会排入你的训练日历
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubtab('studio')}
+                className="font-semibold text-[#D94E1F] hover:underline shrink-0"
+              >
+                去预览并应用 →
+              </button>
+            </div>
+          ) : null}
+
+          {/* Whisper-quiet borderless white alert strip (only when plan is actively applied to calendar) */}
+          {activePlan?.appliedToCalendar === true && activePlan?.dynamicAdjustmentAlert && (
             <div className="bg-white rounded-[14px] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
               <div className="flex items-start sm:items-center gap-2.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 sm:mt-0 shrink-0" />

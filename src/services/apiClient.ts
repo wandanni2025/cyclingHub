@@ -346,6 +346,26 @@ export const apiClient = {
       }
     ),
 
+  importIcuCalendar: (from?: string, to?: string) =>
+    apiFetch<{
+      ok: boolean;
+      sync: {
+        from: string;
+        to: string;
+        fetchedRaw: number;
+        importedCount: number;
+        added: number;
+        updated: number;
+        linked: number;
+        removed: number;
+        skippedExisting: number;
+      };
+      scheduledWorkouts: ScheduledWorkoutItem[];
+    }>('/api/calendar/import-icu', {
+      method: 'POST',
+      body: JSON.stringify({ from, to }),
+    }),
+
   getActivityDetail: (activityId: string, forceRefresh = false) =>
     apiFetch<{ ok: boolean; activity: ActivityRecord; fetchedFromProvider: boolean }>('/api/activities/detail', {
       method: 'POST',
@@ -397,6 +417,23 @@ export const apiClient = {
   applyPlanReplacement: () =>
     apiFetch<{ ok: boolean; plan: TrainingPlan }>('/api/plan/apply-replacement', {
       method: 'POST',
+    }),
+
+  applyPlanToCalendar: (pushFirstWeekToIcu = false) =>
+    apiFetch<{
+      ok: boolean;
+      plan: TrainingPlan;
+      icuPushedCount?: number;
+      icuPushWarning?: string;
+    }>('/api/plan/apply-to-calendar', {
+      method: 'POST',
+      body: JSON.stringify({ pushFirstWeekToIcu }),
+    }),
+
+  unapplyPlanFromCalendar: () =>
+    apiFetch<{ ok: boolean; plan: TrainingPlan }>('/api/plan/unapply-from-calendar', {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
 
   // ── In-App Nutrition Tracker & AI Coach ───────────────

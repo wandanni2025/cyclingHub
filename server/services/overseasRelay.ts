@@ -16,10 +16,12 @@ import {
   saveConnectionTokens,
   saveUserState,
   upsertEmpiricalSample,
+  upsertImportedIcuScheduledWorkouts,
   upsertRealActivities,
 } from './store.ts';
 import {
   buildIcuWorkoutPayload,
+  parseIcuCalendarEventToWorkout,
   verifyIcuWorkoutReadback,
   type IcuReadbackVerification,
 } from '../engines/icuWorkoutDoc.ts';
@@ -1473,6 +1475,50 @@ export async function syncNutritionNoteToIcu(
   );
 
   return { event, workoutsUnchanged: beforeWorkoutSig === afterWorkoutSig };
+}
+
+export async function importIcuCalendarEvents(
+  userId: string,
+  params: { from: string; to: string; overrideBearer?: string }
+): Promise<{
+  from: string;
+  to: string;
+  fetchedRaw: number;
+  importedCount: number;
+  added: number;
+  updated: number;
+  linked: number;
+  removed: number;
+  skippedExisting: number;
+}> {
+  const { headers, athleteId } = getIcuAuthContext(userId, params.overrideBearer);
+  const st = getUserState(userId);
+  const url = `${ICU_BASE}/athlete/${athleteId}/events?oldest=${encodeURIComponent(params.from)}&newest=${encodeURIComponent(params.to)}`;
+
+  const resp = await relayFetch(url, { headers }, 20000);
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`拉取 Intervals.icu 训练日历失败 (${resp.status})${errText ? `: ${errText.slice(0, 120)}` : ''}`);
+  }
+
+  const rawList: any[] = await resp.json();
+  const eventsArray = Array.isArray(rawList) ? rawList : [];
+  const parsed = eventsArray
+    .map((ev) => parseIcuCalendarEventToWorkout(ev, st.profile.ftp))
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  const counts = upsertImportedIcuScheduledWorkouts(userId, parsed, {
+    from: params.from,
+    to: params.to,
+  });
+
+  return {
+    from: params.from,
+    to: params.to,
+    fetchedRaw: eventsArray.length,
+    importedCount: parsed.length,
+    ...counts,
+  };
 }
 
 // ── Strava OAuth, Rate-Limit Telemetry & Riduck Writeback ──

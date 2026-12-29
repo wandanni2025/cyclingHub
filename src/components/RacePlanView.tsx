@@ -21,6 +21,7 @@ interface RacePlanViewProps {
   icuConnected: boolean;
   embedded?: boolean;
   onPlanUpdated: (plan: TrainingPlan) => void;
+  onGoCalendar?: (appliedToastText?: string) => void;
   onEditWorkoutInCustomForm: (workout: Workout) => void;
   onSelectWorkout?: (workout: Workout, defaultDate?: string) => void;
   onOpenPro: (trigger?: string) => void;
@@ -76,6 +77,7 @@ export function RacePlanView({
   icuConnected,
   embedded = false,
   onPlanUpdated,
+  onGoCalendar,
   onEditWorkoutInCustomForm,
   onSelectWorkout,
   onOpenPro,
@@ -124,7 +126,12 @@ export function RacePlanView({
   const [selectedWeek, setSelectedWeek] = useState(1);
   const [pendingPushDay, setPendingPushDay] = useState<{ day: PlanDayItem; kind: 'workout' | 'note' } | null>(null);
   const [pushing, setPushing] = useState(false);
+  const [showApplyDialog, setShowApplyDialog] = useState(false);
+  const [pushWeek1ToIcu, setPushWeek1ToIcu] = useState(false);
+  const [applyingPlan, setApplyingPlan] = useState(false);
+  const [unapplyingPlan, setUnapplyingPlan] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const planPreviewRef = useRef<HTMLDivElement>(null);
 
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
 
@@ -266,8 +273,11 @@ export function RacePlanView({
       setSelectedWeek(1);
       setToast({
         type: 'ok',
-        text: `已按你的需求生成 ${res.plan.totalWeeks} 周周期化备赛计划`,
+        text: `已生成 ${res.plan.totalWeeks} 周备赛方案预览 · 请在下方审阅课表后点击「应用到训练日历」`,
       });
+      window.setTimeout(() => {
+        planPreviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 90);
     } catch (e: any) {
       analytics.track('plan_generate', {
         raceType,
@@ -288,6 +298,56 @@ export function RacePlanView({
     } catch (e: any) {
       analytics.track('plan_apply_replacement', { ok: false });
       setToast({ type: 'err', text: e.message });
+    }
+  };
+
+  const handleConfirmApplyToCalendar = async () => {
+    setApplyingPlan(true);
+    setToast(null);
+    try {
+      const res = await apiClient.applyPlanToCalendar(Boolean(icuConnected && pushWeek1ToIcu));
+      analytics.track('plan_apply_calendar', {
+        totalWeeks: res.plan.totalWeeks,
+        pushWeek1ToIcu: Boolean(icuConnected && pushWeek1ToIcu),
+        icuPushedCount: res.icuPushedCount || 0,
+      });
+      onPlanUpdated(res.plan);
+      setShowApplyDialog(false);
+      const icuSuffix =
+        res.icuPushedCount && res.icuPushedCount > 0
+          ? `（并已同步第 1 周 ${res.icuPushedCount} 节课表至 Intervals.icu）`
+          : res.icuPushWarning
+            ? `（ICU 同步提示：${res.icuPushWarning}）`
+            : '';
+      const msg = `已将「${res.plan.input.raceName}」应用到训练日历${icuSuffix}`;
+      if (onGoCalendar) {
+        onGoCalendar(msg);
+      } else {
+        setToast({ type: 'ok', text: msg });
+      }
+    } catch (e: any) {
+      setToast({ type: 'err', text: e?.message || '应用到日历失败' });
+      setShowApplyDialog(false);
+    } finally {
+      setApplyingPlan(false);
+    }
+  };
+
+  const handleUnapplyFromCalendar = async () => {
+    setUnapplyingPlan(true);
+    setToast(null);
+    try {
+      const res = await apiClient.unapplyPlanFromCalendar();
+      analytics.track('plan_unapply_calendar', { surface: 'studio' });
+      onPlanUpdated(res.plan);
+      setToast({
+        type: 'ok',
+        text: '已从训练日历撤回该备赛方案，你可继续在此调整参数或重新应用',
+      });
+    } catch (e: any) {
+      setToast({ type: 'err', text: e?.message || '撤回失败' });
+    } finally {
+      setUnapplyingPlan(false);
     }
   };
 
@@ -345,6 +405,12 @@ export function RacePlanView({
 
   const currentWeekDays = weeks.find(([w]) => w === selectedWeek)?.[1] || [];
   const weekLocked = !isPro && selectedWeek > 1;
+  const planWorkoutDaysCount = useMemo(
+    () => (activePlan ? activePlan.days.filter((d) => d.workout && d.dayType !== 'rest').length : 0),
+    [activePlan]
+  );
+  const planFirstDate = activePlan?.days[0]?.date || '';
+  const isPlanApplied = Boolean(activePlan?.appliedToCalendar);
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -732,7 +798,7 @@ export function RacePlanView({
 
       {/* Active Plan Display */}
       {activePlan && (
-        <div className="space-y-6">
+        <div ref={planPreviewRef} className="space-y-6 scroll-mt-16">
           {activePlan.dynamicAdjustmentAlert && (
             <div className="px-5 py-3.5 rounded-[14px] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
               <div className="flex items-start sm:items-center gap-2.5">
@@ -752,15 +818,60 @@ export function RacePlanView({
             </div>
           )}
 
-          {/* Clean 4-Phase Horizontal Timeline */}
+          {/* Clean 4-Phase Horizontal Timeline + Explicit Apply-to-Calendar Control */}
           <div className="bg-white rounded-[20px] p-6 sm:p-7 space-y-5">
-            <div className="flex items-baseline justify-between flex-wrap gap-2">
-              <h2 className="font-editorial text-xl font-bold text-[#18181B]">
-                {activePlan.input.raceName} · {activePlan.input.distanceKm} km / ↗{activePlan.input.elevationM} m
-              </h2>
-              <span className="text-xs text-[#A1A1AA] num-tabular">
-                共 {activePlan.totalWeeks} 周 · 比赛日 {activePlan.input.raceDate}
-              </span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#F2F2EE]">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h2 className="font-editorial text-xl font-bold text-[#18181B]">
+                    {activePlan.input.raceName} · {activePlan.input.distanceKm} km / ↗{activePlan.input.elevationM} m
+                  </h2>
+                  {isPlanApplied ? (
+                    <span className="px-2 py-0.5 rounded-md bg-[#ECFDF3] text-[#15803D] text-[11px] font-medium">
+                      ✓ 已应用到训练日历
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] text-[11px] font-medium">
+                      待应用预览 · 尚未写入日历
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-[#A1A1AA] num-tabular">
+                  共 {activePlan.totalWeeks} 周（{planWorkoutDaysCount} 节结构化骑行课）· 比赛日 {activePlan.input.raceDate}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+                {isPlanApplied ? (
+                  <>
+                    {onGoCalendar && (
+                      <button
+                        type="button"
+                        onClick={() => onGoCalendar()}
+                        className="btn-surface h-9 px-3.5 rounded-[10px] text-xs font-medium"
+                      >
+                        查看训练日历 →
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={unapplyingPlan}
+                      onClick={handleUnapplyFromCalendar}
+                      className="h-9 px-3 rounded-[10px] text-xs text-[#71717A] hover:text-[#B42318] hover:bg-[#FEF2F0] disabled:opacity-50 transition-colors"
+                    >
+                      {unapplyingPlan ? '撤回中…' : '从日历撤回'}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowApplyDialog(true)}
+                    className="btn-primary h-9 px-4 rounded-[10px] text-xs font-semibold"
+                  >
+                    应用到训练日历
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-1">
@@ -916,6 +1027,43 @@ export function RacePlanView({
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={showApplyDialog && activePlan !== null}
+        title="应用备赛计划到训练日历"
+        confirmLabel="确认应用到日历"
+        busy={applyingPlan}
+        onCancel={() => setShowApplyDialog(false)}
+        onConfirm={handleConfirmApplyToCalendar}
+      >
+        {activePlan && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3.5 rounded-xl bg-[#F7F7F5] space-y-1 text-[#18181B]">
+              <div className="font-semibold">
+                {activePlan.input.raceName} · 共 {activePlan.totalWeeks} 周（{planWorkoutDaysCount} 节骑行课表）
+              </div>
+              <div className="text-[#71717A] num-tabular">
+                排期范围：{planFirstDate} 至 {activePlan.input.raceDate}
+                {!isPro && activePlan.totalWeeks > 1 ? ' · 免费开放第 1 周，Pro 解锁全周期' : ''}
+              </div>
+            </div>
+            <p className="text-[#71717A] leading-relaxed">
+              确认后会将本方案排入你的「训练日历」，并联动计算每日训练碳水预算；不会删除你已手动排入或从 Intervals.icu 导入的课表，后续也可随时一键从日历撤回。
+            </p>
+            {icuConnected && (
+              <label className="flex items-start gap-2 pt-1 text-[#18181B] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pushWeek1ToIcu}
+                  onChange={(e) => setPushWeek1ToIcu(e.target.checked)}
+                  className="mt-0.5 w-3.5 h-3.5 rounded accent-[#D94E1F]"
+                />
+                <span>同时将第 1 周结构化课表（原生 %FTP）同步至 Intervals.icu 日历</span>
+              </label>
+            )}
+          </div>
+        )}
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={pendingPushDay !== null}

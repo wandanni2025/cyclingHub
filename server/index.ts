@@ -62,6 +62,7 @@ import { parseFitActivityBuffer } from './services/fitParser.ts';
 import {
   addDaysYmd,
   buildCalendarRangePayload,
+  estimateWorkoutTssAndKj,
   getMondayOfWeekYmd,
 } from './engines/calendarEngine.ts';
 import {
@@ -97,6 +98,7 @@ import {
   executeRiduckWriteback,
   getIcuFtpSyncStatus,
   getUserSyncStatus,
+  importIcuCalendarEvents,
   loginWithIcuApiKey,
   loginWithLocalDevCredentials,
   processStravaWebhookActivity,
@@ -1081,7 +1083,24 @@ const server = http.createServer(async (req, res) => {
     ): DailyNutritionDashboard => {
       const st = getUserState(uid);
       const dayActivities = st.activities.filter((a) => a.date === dateYmd);
-      const plannedDay = st.activePlan?.days.find((d) => d.date === dateYmd) || null;
+      const appliedPlan = st.activePlan?.appliedToCalendar === true ? st.activePlan : null;
+      const plannedDay = appliedPlan?.days.find((d) => d.date === dateYmd) || null;
+      const scheduledToday = (st.scheduledWorkouts || []).filter(
+        (s) => s && s.date === dateYmd && s.status !== 'skipped'
+      );
+      const schedEst =
+        dayActivities.length === 0 && !plannedDay && extraKj === 0 && scheduledToday.length > 0
+          ? scheduledToday.reduce(
+              (acc, item) => {
+                const est = estimateWorkoutTssAndKj(item.workout, st.profile.ftp);
+                return {
+                  kj: acc.kj + est.kj,
+                  min: acc.min + Math.round(est.durationSec / 60),
+                };
+              },
+              { kj: 0, min: 0 }
+            )
+          : { kj: extraKj, min: extraMin };
       const budget = calculateGoalAwareDailyBudget({
         date: dateYmd,
         weightKg: st.profile.weightKg,
@@ -1090,8 +1109,8 @@ const server = http.createServer(async (req, res) => {
         customDeltaKcal: st.customDeficitKcal ?? null,
         dayActivities,
         plannedDay,
-        extraRideKj: extraKj,
-        extraRideMin: extraMin,
+        extraRideKj: schedEst.kj,
+        extraRideMin: schedEst.min,
       });
       const meals = st.nutritionLogs?.[dateYmd] || [];
       const consumed = {
@@ -1121,7 +1140,10 @@ const server = http.createServer(async (req, res) => {
           npWatts: a.npWatts,
           countsAsQuality: a.countsAsQuality,
         })),
-        plannedWorkoutTitle: plannedDay && plannedDay.dayType !== 'rest' ? plannedDay.title : undefined,
+        plannedWorkoutTitle:
+          plannedDay && plannedDay.dayType !== 'rest'
+            ? plannedDay.title
+            : scheduledToday[0]?.title || undefined,
       };
     };
 
@@ -1531,7 +1553,13 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: '缺少要排入的课表数据' }, allowOrigin);
       }
       const hydrated = hydrateWorkoutServerSide(resolvedWorkout);
-      const validSources: ScheduledWorkoutSource[] = ['library', 'custom', 'today_coach', 'plan_override'];
+      const validSources: ScheduledWorkoutSource[] = [
+        'library',
+        'custom',
+        'today_coach',
+        'plan_override',
+        'icu_import',
+      ];
       const source: ScheduledWorkoutSource = validSources.includes(body.source as ScheduledWorkoutSource)
         ? (body.source as ScheduledWorkoutSource)
         : 'library';
@@ -1596,6 +1624,41 @@ const server = http.createServer(async (req, res) => {
       }
       trackServerEvent('server_calendar_item_delete', { userId: uid, path: '/api/calendar/items/:id' });
       return sendJson(res, 200, { ok: true, scheduledWorkouts: getUserState(uid).scheduledWorkouts }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/calendar/import-icu') {
+      const startedAt = Date.now();
+      const body = await readJsonBody<{ from?: string; to?: string }>(req);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const validYmd = (s?: string) => Boolean(s && /^\d{4}-\d{2}-\d{2}$/.test(s));
+      const minDefaultFrom = addDaysYmd(todayYmd, -7);
+      const maxDefaultTo = addDaysYmd(todayYmd, 42);
+      const reqFrom = validYmd(body.from) ? String(body.from) : minDefaultFrom;
+      const reqTo = validYmd(body.to) ? String(body.to) : maxDefaultTo;
+      const queryFrom = reqFrom < minDefaultFrom ? reqFrom : minDefaultFrom;
+      const rawTo = reqTo > maxDefaultTo ? reqTo : maxDefaultTo;
+      const maxCapTo = addDaysYmd(queryFrom, 90);
+      const queryTo = rawTo <= maxCapTo && rawTo >= queryFrom ? rawTo : maxCapTo;
+
+      const sync = await importIcuCalendarEvents(uid, { from: queryFrom, to: queryTo });
+      trackServerEvent('server_calendar_import_icu', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: {
+          fetchedRaw: sync.fetchedRaw,
+          importedCount: sync.importedCount,
+          added: sync.added,
+          updated: sync.updated,
+          removed: sync.removed,
+        },
+      });
+      return sendJson(
+        res,
+        200,
+        { ok: true, sync, scheduledWorkouts: getUserState(uid).scheduledWorkouts },
+        allowOrigin
+      );
     }
 
     // ── Single-Ride Deep Detail (On-Demand Stream) & AI Review ──
@@ -1754,7 +1817,16 @@ const server = http.createServer(async (req, res) => {
       }>(req);
       const st = getUserState(uid);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-      const todayPlan = st.activePlan?.days.find((d) => d.date === todayYmd) || null;
+      const schedToday = (st.scheduledWorkouts || []).find(
+        (s) => s && s.date === todayYmd && s.status !== 'skipped'
+      );
+      const appliedPlanDay =
+        st.activePlan?.appliedToCalendar === true
+          ? st.activePlan.days.find((d) => d.date === todayYmd) || null
+          : null;
+      const todayPlanTitle = schedToday?.title || appliedPlanDay?.title || null;
+      const todayPlanPurpose =
+        schedToday?.notes || schedToday?.workout?.description?.slice(0, 100) || appliedPlanDay?.purpose || null;
       const quickTags = Array.isArray(body.quickTags) ? body.quickTags.map(String).slice(0, 8) : [];
       const note = String(body.note || '').trim().slice(0, 300);
 
@@ -1796,8 +1868,8 @@ const server = http.createServer(async (req, res) => {
         weightKg: st.profile.weightKg,
         recentActivities: st.activities,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
-        todayPlannedTitle: todayPlan?.title || null,
-        todayPlannedPurpose: todayPlan?.purpose || null,
+        todayPlannedTitle: todayPlanTitle,
+        todayPlannedPurpose: todayPlanPurpose,
         quickTags,
         userNote: note,
         availableMin: body.availableMin || null,
@@ -1902,6 +1974,9 @@ const server = http.createServer(async (req, res) => {
         plan.aiModelUsed = brief.model;
       }
 
+      // Newly generated plans start in Studio Preview mode; user explicitly applies onto Training Calendar
+      plan.appliedToCalendar = false;
+      plan.appliedAt = null;
       st.activePlan = plan;
       saveUserState(uid, st);
       trackServerEvent('server_ai_plan_generate', {
@@ -1917,6 +1992,68 @@ const server = http.createServer(async (req, res) => {
         },
       });
       return sendJson(res, 200, { plan }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/plan/apply-to-calendar') {
+      const body = await readJsonBody<{ pushFirstWeekToIcu?: boolean }>(req);
+      const st = getUserState(uid);
+      if (!st.activePlan) {
+        return sendJson(res, 400, { error: '请先在 AI 备赛工坊生成一份备赛计划' }, allowOrigin);
+      }
+      st.activePlan.appliedToCalendar = true;
+      st.activePlan.appliedAt = new Date().toISOString();
+
+      let icuPushedCount = 0;
+      let icuPushWarning: string | undefined;
+      if (body.pushFirstWeekToIcu && st.connections.icu.connected) {
+        const week1Days = st.activePlan.days.filter(
+          (d) => d.weekIndex === 1 && d.workout && d.dayType !== 'rest'
+        );
+        for (const day of week1Days) {
+          try {
+            const pushed = await syncNativeWorkoutToIcu(uid, {
+              workout: day.workout!,
+              dateYmd: day.date,
+              existingEventId: day.icuSyncedWorkoutId,
+            });
+            if (pushed.event?.id) {
+              day.icuSyncedWorkoutId = String(pushed.event.id);
+            }
+            icuPushedCount++;
+          } catch (err: any) {
+            icuPushWarning = err?.message || '部分第 1 周课表同步至 Intervals.icu 失败';
+          }
+        }
+      }
+
+      saveUserState(uid, st);
+      trackServerEvent('server_plan_apply_calendar', {
+        userId: uid,
+        path: pathname,
+        props: {
+          totalWeeks: st.activePlan.totalWeeks,
+          pushFirstWeekToIcu: Boolean(body.pushFirstWeekToIcu),
+          icuPushedCount,
+        },
+      });
+      return sendJson(
+        res,
+        200,
+        { ok: true, plan: st.activePlan, icuPushedCount, icuPushWarning },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/plan/unapply-from-calendar') {
+      const st = getUserState(uid);
+      if (!st.activePlan) {
+        return sendJson(res, 400, { error: '当前没有备赛计划' }, allowOrigin);
+      }
+      st.activePlan.appliedToCalendar = false;
+      st.activePlan.appliedAt = null;
+      saveUserState(uid, st);
+      trackServerEvent('server_plan_unapply_calendar', { userId: uid, path: pathname });
+      return sendJson(res, 200, { ok: true, plan: st.activePlan }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/plan/apply-replacement') {

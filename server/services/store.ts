@@ -1032,6 +1032,135 @@ export function deleteScheduledWorkout(userId: string, itemId: string): boolean 
   return true;
 }
 
+export function upsertImportedIcuScheduledWorkouts(
+  userId: string,
+  events: Array<{
+    icuEventId: string;
+    date: string;
+    title: string;
+    notes?: string;
+    workout: Workout;
+  }>,
+  window: { from: string; to: string }
+): {
+  added: number;
+  updated: number;
+  linked: number;
+  removed: number;
+  skippedExisting: number;
+  totalInWindow: number;
+} {
+  const state = getUserState(userId);
+  const nowIso = new Date().toISOString();
+  const normTitle = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+  const appliedPlanDays =
+    state.activePlan && state.activePlan.appliedToCalendar === true ? state.activePlan.days || [] : [];
+
+  const seenEventIds = new Set<string>();
+  let added = 0;
+  let updated = 0;
+  let linked = 0;
+  let skippedExisting = 0;
+
+  for (const ev of events) {
+    seenEventIds.add(ev.icuEventId);
+
+    // 1) Exact match by icuSyncedWorkoutId on existing scheduledWorkouts
+    const existingByIdIdx = state.scheduledWorkouts.findIndex(
+      (item) => item.icuSyncedWorkoutId && String(item.icuSyncedWorkoutId) === ev.icuEventId
+    );
+    if (existingByIdIdx >= 0) {
+      const prev = state.scheduledWorkouts[existingByIdIdx];
+      state.scheduledWorkouts[existingByIdIdx] = {
+        ...prev,
+        date: ev.date,
+        title: ev.title,
+        notes: ev.notes ?? prev.notes,
+        workout: ev.workout,
+        workoutId: ev.workout.id,
+        lastSyncedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      updated++;
+      continue;
+    }
+
+    // 2) Skip duplicating an applied AI Race Plan day that was previously pushed to ICU
+    const matchesAppliedPlan = appliedPlanDays.some(
+      (d) =>
+        (d.icuSyncedWorkoutId && String(d.icuSyncedWorkoutId) === ev.icuEventId) ||
+        (d.date === ev.date && d.workout && normTitle(d.workout.name) === normTitle(ev.title))
+    );
+    if (matchesAppliedPlan) {
+      skippedExisting++;
+      continue;
+    }
+
+    // 3) Same-date + same-title manually scheduled workout not yet linked to ICU event ID
+    const sameDayManualIdx = state.scheduledWorkouts.findIndex(
+      (item) =>
+        !item.icuSyncedWorkoutId &&
+        item.date === ev.date &&
+        normTitle(item.title || item.workout?.name || '') === normTitle(ev.title)
+    );
+    if (sameDayManualIdx >= 0) {
+      state.scheduledWorkouts[sameDayManualIdx] = {
+        ...state.scheduledWorkouts[sameDayManualIdx],
+        icuSyncedWorkoutId: ev.icuEventId,
+        lastSyncedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      linked++;
+      continue;
+    }
+
+    // 4) Insert fresh ICU-imported scheduled workout
+    state.scheduledWorkouts.push({
+      id: `sched_icu_${ev.icuEventId}`,
+      date: ev.date,
+      source: 'icu_import',
+      workoutId: ev.workout.id,
+      workout: ev.workout,
+      title: ev.title,
+      notes: ev.notes,
+      status: 'planned',
+      icuSyncedWorkoutId: ev.icuEventId,
+      lastSyncedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    added++;
+  }
+
+  // 5) Prune stale `icu_import` items inside the queried [from, to] window that were deleted on Intervals.icu
+  let removed = 0;
+  state.scheduledWorkouts = state.scheduledWorkouts.filter((item) => {
+    if (
+      item.source === 'icu_import' &&
+      item.date >= window.from &&
+      item.date <= window.to &&
+      item.icuSyncedWorkoutId &&
+      !seenEventIds.has(String(item.icuSyncedWorkoutId))
+    ) {
+      removed++;
+      return false;
+    }
+    return true;
+  });
+
+  state.scheduledWorkouts.sort((a, b) => a.date.localeCompare(b.date));
+  saveUserState(userId, state);
+
+  return {
+    added,
+    updated,
+    linked,
+    removed,
+    skippedExisting,
+    totalInWindow: events.length,
+  };
+}
+
 export function disconnectProvider(userId: string, provider: 'icu' | 'strava') {
   const db = loadMultiUserDb();
   const state = getUserState(userId);

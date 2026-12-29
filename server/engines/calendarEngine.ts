@@ -73,6 +73,7 @@ const SOURCE_LABELS: Record<ScheduledWorkoutSource, string> = {
   custom: '自建课表',
   today_coach: '今日私教调课',
   plan_override: '调课替换',
+  icu_import: 'ICU 日历',
 };
 
 function enumerateDates(from: string, to: string, maxDays = 90): string[] {
@@ -108,6 +109,10 @@ export function buildCalendarRangePayload(params: {
     today,
   } = params;
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
+  const appliedPlan =
+    activePlan && activePlan.appliedToCalendar === true && activePlan.days?.length ? activePlan : null;
+  const draftPlan =
+    activePlan && activePlan.appliedToCalendar !== true && activePlan.days?.length ? activePlan : null;
 
   // 1) Filter completed rides in range
   const rangeActivities = activities
@@ -169,8 +174,8 @@ export function buildCalendarRangePayload(params: {
     });
   }
 
-  if (activePlan?.days?.length) {
-    for (const day of activePlan.days) {
+  if (appliedPlan?.days?.length) {
+    for (const day of appliedPlan.days) {
       if (day.date < from || day.date > to) continue;
       if (day.dayType === 'rest' && !day.workout) continue;
       if (overriddenPlanDates.has(day.date)) continue;
@@ -194,7 +199,7 @@ export function buildCalendarRangePayload(params: {
       }
 
       plannedEntries.push({
-        id: `plan_${activePlan.id}_${day.date}`,
+        id: `plan_${appliedPlan.id}_${day.date}`,
         date: day.date,
         origin: 'race_plan',
         sourceLabel: `AI 备赛 · 第 ${day.weekIndex} 周`,
@@ -233,7 +238,7 @@ export function buildCalendarRangePayload(params: {
     const dayActs = actsByDate.get(ymd) || [];
     const dayPlans = (plannedByDate.get(ymd) || []).filter((p) => p.status !== 'skipped');
     const primaryPlan = dayPlans[0];
-    const planDayFromRace = activePlan?.days?.find((d) => d.date === ymd) || null;
+    const planDayFromRace = appliedPlan?.days?.find((d) => d.date === ymd) || null;
 
     // If no actual rides yet, use planned workout kJ/duration as projected training load
     const extraKj = dayActs.length === 0 ? dayPlans.reduce((s, p) => s + p.estimatedKj, 0) : 0;
@@ -392,8 +397,10 @@ export function buildCalendarRangePayload(params: {
     plannedEntries,
     nutritionByDate,
     weekSummaries,
-    hasActivePlan: Boolean(activePlan && activePlan.days.length > 0),
-    planName: activePlan?.input?.raceName,
-    raceDate: activePlan?.input?.raceDate,
+    hasActivePlan: Boolean(appliedPlan),
+    planName: appliedPlan?.input?.raceName,
+    raceDate: appliedPlan?.input?.raceDate,
+    hasDraftPlan: Boolean(draftPlan),
+    draftPlanName: draftPlan?.input?.raceName,
   };
 }

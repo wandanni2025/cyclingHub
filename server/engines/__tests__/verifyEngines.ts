@@ -9,7 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { bestContinuousWindow, computeCpCurve } from '../cpWindows.ts';
 import { analyzeOutdoorWorkBlocks } from '../outdoorBlocks.ts';
-import { buildIcuWorkoutPayload, verifyIcuWorkoutReadback } from '../icuWorkoutDoc.ts';
+import {
+  buildIcuWorkoutPayload,
+  parseIcuCalendarEventToWorkout,
+  verifyIcuWorkoutReadback,
+} from '../icuWorkoutDoc.ts';
 import {
   buildRaceCarbLoadPlan,
   calculateDailyNutrition,
@@ -76,6 +80,7 @@ import {
   saveConnectionTokens,
   saveUserState,
   updateScheduledWorkout,
+  upsertImportedIcuScheduledWorkouts,
   upsertRealActivities,
 } from '../../services/store.ts';
 import { sanitizeClientActivities, sanitizeClientAppState } from '../../../src/services/offlineCache.ts';
@@ -1275,16 +1280,37 @@ await (async () => {
     assert.equal(safeState.scheduledWorkouts.length, 1);
 
     const freeProfile: AthleteProfile = { ...profile, membership: 'free' };
-    const calPayload = buildCalendarRangePayload({
+
+    // Unapplied draft plan must NOT project onto Training Calendar until explicitly applied
+    const draftCalPayload = buildCalendarRangePayload({
       profile: freeProfile,
       activities: [{ ...sampleActivity, date: '2026-12-30', movingSec: 5200, tss: 120 }],
-      activePlan: plan,
+      activePlan: { ...plan, appliedToCalendar: false },
       scheduledWorkouts: safeState.scheduledWorkouts,
       nutritionGoal: 'maintain',
       from: '2026-12-28',
       to: '2027-01-10',
       today: '2026-12-30',
     });
+    assert.equal(draftCalPayload.hasActivePlan, false, 'Draft plan must not mark hasActivePlan');
+    assert.equal(draftCalPayload.hasDraftPlan, true, 'Draft plan must report hasDraftPlan');
+    assert.equal(
+      draftCalPayload.plannedEntries.some((e) => e.origin === 'race_plan'),
+      false,
+      'Unapplied draft plan days must NOT appear on calendar'
+    );
+
+    const calPayload = buildCalendarRangePayload({
+      profile: freeProfile,
+      activities: [{ ...sampleActivity, date: '2026-12-30', movingSec: 5200, tss: 120 }],
+      activePlan: { ...plan, appliedToCalendar: true },
+      scheduledWorkouts: safeState.scheduledWorkouts,
+      nutritionGoal: 'maintain',
+      from: '2026-12-28',
+      to: '2027-01-10',
+      today: '2026-12-30',
+    });
+    assert.equal(calPayload.hasActivePlan, true, 'Applied plan must activate on calendar');
     const matchedSched = calPayload.plannedEntries.find((e) => e.id === added.id);
     assert.ok(matchedSched, 'Independent scheduled workout must appear on calendar');
     assert.equal(matchedSched!.lockedForFree, false, 'Independent scheduled workouts MUST remain 100% free');
@@ -1301,8 +1327,79 @@ await (async () => {
     assert.equal(w1.strainSplit.lowPct + w1.strainSplit.thresholdPct + w1.strainSplit.highPct, 100);
     assert.ok(calPayload.nutritionByDate['2026-12-30'].kcal >= 1500);
 
+    // ICU planned event parser + idempotent calendar upsert & prune
+    const parsedDocEvent = parseIcuCalendarEventToWorkout(
+      {
+        id: 771001,
+        category: 'WORKOUT',
+        type: 'Ride',
+        start_date_local: '2027-01-02T00:00:00',
+        name: 'Sweet Spot 3x10',
+        description: 'Coach assigned sweet spot',
+        workout_doc: {
+          ftp: 220,
+          steps: [
+            { duration: 600, warmup: true, ramp: true, power: { start: 50, end: 75, units: '%ftp' } },
+            {
+              reps: 3,
+              steps: [
+                { duration: 600, power: { value: 90, units: '%ftp' }, cadence: { value: 88, units: 'cadence' } },
+                { duration: 180, power: { value: 55, units: '%ftp' } },
+              ],
+            },
+            { duration: 360, cooldown: true, ramp: true, power: { start: 65, end: 45, units: '%ftp' } },
+          ],
+        },
+      },
+      220
+    );
+    assert.ok(parsedDocEvent, 'Structured ICU workout_doc event must parse');
+    assert.equal(parsedDocEvent!.workout.duration_seconds, 600 + 3 * 780 + 360);
+    assert.ok(parsedDocEvent!.workout.normalized_power_pct > 0.78 && parsedDocEvent!.workout.normalized_power_pct < 0.92);
+
+    const parsedDslEvent = parseIcuCalendarEventToWorkout(
+      {
+        id: 771002,
+        category: 'WORKOUT',
+        type: 'VirtualRide',
+        start_date_local: '2027-01-04T08:00:00',
+        name: 'VO2 4x3m',
+        description: 'VO2 session\n\nWarmup\n- 10m 55% ftp\n\n4x\n- 3m 112% ftp 95rpm\n- 3m 50% ftp\n\nCooldown\n- 8m 50% ftp',
+      },
+      220
+    );
+    assert.ok(parsedDslEvent, 'DSL-only ICU event must parse');
+    assert.equal(parsedDslEvent!.workout.duration_seconds, 600 + 4 * 360 + 480);
+    assert.equal(parsedDslEvent!.workout.category, 'vo2max');
+
+    assert.equal(
+      parseIcuCalendarEventToWorkout(
+        { id: 771003, category: 'WORKOUT', type: 'Run', start_date_local: '2027-01-05T00:00:00', moving_time: 3600 },
+        220
+      ),
+      null,
+      'Non-cycling Run workouts must be skipped'
+    );
+
+    const sync1 = upsertImportedIcuScheduledWorkouts(
+      u.id,
+      [parsedDocEvent!, parsedDslEvent!],
+      { from: '2027-01-01', to: '2027-01-10' }
+    );
+    assert.equal(sync1.added, 2);
+    assert.equal(sync1.updated, 0);
+
+    const sync2 = upsertImportedIcuScheduledWorkouts(
+      u.id,
+      [parsedDocEvent!],
+      { from: '2027-01-01', to: '2027-01-10' }
+    );
+    assert.equal(sync2.added, 0);
+    assert.equal(sync2.updated, 1);
+    assert.equal(sync2.removed, 1, 'Deleted ICU event inside queried window must be pruned');
+
     assert.equal(deleteScheduledWorkout(u.id, added.id), true);
-    assert.equal(getSafeClientState(u.id).scheduledWorkouts.length, 0);
+    assert.equal(getSafeClientState(u.id).scheduledWorkouts.length, 1);
   } finally {
     if (prevDir === undefined) delete process.env.DATA_DIR;
     else process.env.DATA_DIR = prevDir;

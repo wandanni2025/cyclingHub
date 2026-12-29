@@ -410,6 +410,9 @@ export interface TrainingPlan {
   days: PlanDayItem[];
   aiCoachBrief?: string;
   aiModelUsed?: string;
+  /** True only after the rider explicitly applies this plan onto the Training Calendar */
+  appliedToCalendar?: boolean;
+  appliedAt?: string | null;
   dynamicAdjustmentAlert?: {
     activityId: string;
     activityName: string;
@@ -736,7 +739,7 @@ export interface RaceCarbLoadPlan {
 
 // ── CyclingHub Native Training Calendar Domain ────────────
 
-export type ScheduledWorkoutSource = 'library' | 'custom' | 'today_coach' | 'plan_override';
+export type ScheduledWorkoutSource = 'library' | 'custom' | 'today_coach' | 'plan_override' | 'icu_import';
 
 export interface ScheduledWorkoutItem {
   id: string;
@@ -819,4 +822,6 @@ export interface CalendarRangePayload {
   hasActivePlan: boolean;
   planName?: string;
   raceDate?: string;
+  hasDraftPlan?: boolean;
+  draftPlanName?: string;
 }
