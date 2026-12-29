@@ -4,7 +4,7 @@ import { analytics } from '../services/analytics';
 import type { StravaWritebackSettings } from '../types';
 import { EcosystemPlatformsGrid } from './EcosystemPlatformsGrid';
 import { ConnectWithStravaButton, PoweredByStravaBadge } from './StravaBrand';
-import { StravaStubNoticeCard } from './StravaStubNoticeCard';
+import { StravaStubNoticeCard, StravaStubPartialNoticeBar, shouldShowPartialStravaStubNotice } from './StravaStubNoticeCard';
 
 interface ConnectionsViewProps {
   appState: ClientAppState;
@@ -504,13 +504,28 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         </div>
       </section>
 
-      {icuConnected && appState.activities.length === 0 && icuSkippedStravaStubs > 0 && (
+      {icuConnected && appState.activities.length === 0 && icuSkippedStravaStubs > 0 ? (
         <StravaStubNoticeCard
           skippedStravaStubs={icuSkippedStravaStubs}
           surface="connections"
           onTriggerUpload={() => fitFileInputRef.current?.click()}
           onConnectStrava={!appState.connections.strava.connected ? handleStravaConnect : undefined}
         />
+      ) : (
+        shouldShowPartialStravaStubNotice({
+          icuConnected,
+          stravaConnected: appState.connections.strava.connected,
+          validRides: appState.activities.length,
+          skippedStravaStubs: icuSkippedStravaStubs,
+        }) && (
+          <StravaStubPartialNoticeBar
+            userId={appState.profile.id}
+            validRides={appState.activities.length}
+            skippedStravaStubs={icuSkippedStravaStubs}
+            surface="connections"
+            onUploadFit={() => fitFileInputRef.current?.click()}
+          />
+        )
       )}
 
       {/* Ecosystem Icon Grid (Strictly Independent Status) */}

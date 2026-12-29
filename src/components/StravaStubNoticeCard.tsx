@@ -1,5 +1,144 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { analytics } from '../services/analytics';
+
+export function shouldShowPartialStravaStubNotice(params: {
+  icuConnected: boolean;
+  stravaConnected: boolean;
+  validRides: number;
+  skippedStravaStubs: number;
+}): boolean {
+  const { icuConnected, stravaConnected, validRides, skippedStravaStubs } = params;
+  if (!icuConnected || stravaConnected || validRides <= 0 || skippedStravaStubs <= 0) {
+    return false;
+  }
+  const skipRatio = skippedStravaStubs / (validRides + skippedStravaStubs);
+  return skippedStravaStubs >= 5 || skipRatio >= 0.2;
+}
+
+interface StravaStubPartialNoticeBarProps {
+  userId: string;
+  validRides: number;
+  skippedStravaStubs: number;
+  surface: 'dashboard' | 'connections';
+  onUploadFit: () => void;
+}
+
+function getPartialDismissKey(userId: string): string {
+  return `chub_strava_stub_partial_dismissed_${userId}`;
+}
+
+export function StravaStubPartialNoticeBar({
+  userId,
+  validRides,
+  skippedStravaStubs,
+  surface,
+  onUploadFit,
+}: StravaStubPartialNoticeBarProps) {
+  const [dismissed, setDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(getPartialDismissKey(userId)) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const trackedRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      setDismissed(localStorage.getItem(getPartialDismissKey(userId)) === '1');
+    } catch {
+      setDismissed(false);
+    }
+  }, [userId]);
+
+  const skipRatioPct = Math.round((skippedStravaStubs / Math.max(1, validRides + skippedStravaStubs)) * 100);
+
+  useEffect(() => {
+    if (dismissed || trackedRef.current || validRides <= 0 || skippedStravaStubs <= 0) return;
+    trackedRef.current = true;
+    analytics.track('strava_stub_partial_notice_view', {
+      surface,
+      validRides,
+      skippedStravaStubs,
+      skipRatioPct,
+    });
+  }, [dismissed, validRides, skippedStravaStubs, skipRatioPct, surface]);
+
+  if (dismissed) return null;
+
+  const handleDismiss = () => {
+    try {
+      localStorage.setItem(getPartialDismissKey(userId), '1');
+    } catch {
+      // ignore storage errors in private mode
+    }
+    setDismissed(true);
+    analytics.track('strava_stub_partial_notice_click', {
+      surface,
+      action: 'dismiss',
+      validRides,
+      skippedStravaStubs,
+    });
+  };
+
+  return (
+    <div className="bg-[#FFF9F7] border border-[#F5C2B3] rounded-xl px-4 py-3 flex items-start gap-2.5 text-left">
+      <span className="mt-0.5 w-4 h-4 rounded-full bg-[#D94E1F]/12 text-[#D94E1F] text-[10px] font-bold flex items-center justify-center shrink-0">
+        !
+      </span>
+      <div className="flex-1 min-w-0 space-y-2">
+        <div className="flex items-start justify-between gap-2">
+          <p className="text-xs text-[#5E626B] leading-relaxed">
+            已同步 <span className="font-semibold text-[#111214] num-tabular">{validRides}</span> 场有效骑行，另有{' '}
+            <span className="font-semibold text-[#111214] num-tabular">{skippedStravaStubs}</span> 条来自 Strava 的活动因 Strava API 协议限制仅返回空占位而被跳过。
+          </p>
+          <button
+            type="button"
+            onClick={handleDismiss}
+            aria-label="关闭提示"
+            title="不再提示"
+            className="text-[#8C9099] hover:text-[#111214] text-sm leading-none px-1 -mr-1 shrink-0 transition-colors"
+          >
+            ×
+          </button>
+        </div>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              analytics.track('strava_stub_partial_notice_click', {
+                surface,
+                action: 'upload_fit',
+                validRides,
+                skippedStravaStubs,
+              });
+              onUploadFit();
+            }}
+            className="px-2.5 py-1 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-[11px] font-medium transition-colors"
+          >
+            上传 .fit 补全
+          </button>
+          <a
+            href="https://intervals.icu/settings"
+            target="_blank"
+            rel="noreferrer"
+            onClick={() =>
+              analytics.track('strava_stub_partial_notice_click', {
+                surface,
+                action: 'bind_icu_settings',
+                validRides,
+                skippedStravaStubs,
+              })
+            }
+            className="text-[11px] text-[#D94E1F] hover:text-[#BF4117] font-medium underline underline-offset-2 transition-colors"
+          >
+            在 Intervals.icu 绑定 Garmin / 高驰 / Wahoo / Zwift 直连 →
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 interface StravaStubNoticeCardProps {
   skippedStravaStubs: number;

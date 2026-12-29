@@ -143,16 +143,36 @@ export function summarizeUserAgent(uaHeader: string | string[] | undefined): str
 }
 
 export function classifyErrorCategory(err: unknown): string {
+  const rawCode = String((err as any)?.code || '').trim().toLowerCase();
+  const rawName = String((err as any)?.name || '').trim().toLowerCase();
   const msg = String((err as any)?.message || err || '').toLowerCase();
-  if (!msg) return 'unknown';
-  if (/limit|max|exceed|capacity|403|number of athletes|too many/.test(msg)) return 'rate_or_athlete_limit';
-  if (/timeout|timed out|abort|504|502/.test(msg)) return 'timeout';
-  if (/401|unauthorized|invalid.*token|expired|密码|未注册|验证码/.test(msg)) return 'auth_invalid';
-  if (/csrf|state/.test(msg)) return 'oauth_state';
-  if (/network|fetch failed|econn|enotfound/.test(msg)) return 'network';
-  if (/fit|parse|解析/.test(msg)) return 'fit_parse';
-  if (/pro|会员/.test(msg)) return 'pro_required';
-  if (/api key|400/.test(msg)) return 'bad_request';
+  if (!msg && !rawCode && !rawName) return 'unknown';
+
+  if (rawCode === 'pro_required') return 'pro_required';
+  if (rawCode === 'mock_pay_disabled') return 'mock_pay_disabled';
+  if (rawCode === 'rate_limited') return 'rate_limited';
+  if (rawCode === 'auth_required') return 'http_401';
+
+  if (/mock_pay_disabled|关闭模拟支付/.test(msg)) return 'mock_pay_disabled';
+  if (/pro_required|升级\s*pro|解锁\s*pro|pro\s*会员|会员专属/.test(msg)) return 'pro_required';
+  if (/fit\s*解析|fit\s*文件|有效秒级记录不足|不包含有效功率数据|fit_parse/.test(msg)) return 'fit_parse';
+  if (/number of athletes|athlete.*limit|已达.*上限|名额已满|容量上限/.test(msg)) return 'rate_or_athlete_limit';
+  if (/csrf|oauth.*state|state.*invalid|state.*mismatch/.test(msg)) return 'oauth_state';
+  if (rawName === 'typeerror' || /\btypeerror\b|cannot read propert|is not a function|undefined is not/.test(msg)) return 'type_error';
+
+  const statusMatch = msg.match(
+    /(?:http[_\s-]*|status[=:\s]*|\()\s*(400|401|403|404|408|413|422|429|500|502|503|504)\b/
+  );
+  if (statusMatch) return `http_${statusMatch[1]}`;
+  const bareStatus = msg.match(/\b(401|403|429|502|503|504)\b/);
+  if (bareStatus) return `http_${bareStatus[1]}`;
+
+  if (/timeout|timed out|abort|超时/.test(msg)) return 'timeout';
+  if (/unauthorized|invalid.*token|expired|密码|未注册|验证码/.test(msg)) return 'auth_invalid';
+  if (/too many|rate.?limit|配额/.test(msg)) return 'rate_or_athlete_limit';
+  if (/network|fetch failed|econn|enotfound|socket hang up/.test(msg)) return 'network';
+  if (/api key|invalid.*param|bad request/.test(msg)) return 'bad_request';
+  if (/parse|解析/.test(msg)) return 'fit_parse';
   return 'other';
 }
 

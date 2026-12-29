@@ -542,6 +542,8 @@ function selectPriorityStreamIds<T>(
 
 export async function syncRealIcuActivities(userId: string, days = 365) {
   const syncStartedAt = Date.now();
+  let stage = 'auth';
+  let httpStatus: number | undefined;
   markSyncState(userId, 'icu', true, '正在拉取 Intervals.icu 近 1 年骑行清单…');
   try {
     const { headers, athleteId } = getIcuAuthContext(userId);
@@ -551,6 +553,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     const wellnessOldest = new Date(nowChinaMs - 30 * 86400000).toISOString().slice(0, 10);
 
     // Fetch wellness + 365-day activities list IN PARALLEL (saves 1 full overseas RTT!)
+    stage = 'fetch_activities';
     const [wResult, resp] = await Promise.all([
       relayFetch(`${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${wellnessOldest}&newest=${newest}`, { headers }, 8000).catch(() => null),
       relayFetch(`${ICU_BASE}/athlete/${athleteId}/activities?oldest=${oldest}&newest=${newest}`, { headers }, 18000),
@@ -571,8 +574,10 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     }
 
     if (!resp.ok) {
+      httpStatus = resp.status;
       throw new Error(`拉取 Intervals.icu 活动列表失败 (${resp.status})`);
     }
+    stage = 'parse_activities';
     const rawList: any[] = await resp.json();
     const safeFtp = getUserState(userId).profile.ftp || 200;
 
@@ -673,10 +678,12 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     };
 
     // Phase 1: Immediately save all 365d activity summaries so Dashboard populates in ~2s!
+    stage = 'save_summaries';
     const baseRecords = yearRides.map((a) => buildRecord(a));
     upsertRealActivities(userId, baseRecords);
 
     // Phase 2: Concurrently fetch 1Hz streams (concurrency = 6, ~4-5s instead of 53s!)
+    stage = 'fetch_streams';
     const priorityStreamIds = selectPriorityStreamIds(yearRides, {
       getId: (a) => `icu_${a.id}`,
       getDateYmd: (a) => String(a.start_date_local || '').slice(0, 10),
@@ -749,6 +756,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       });
     }
 
+    stage = 'save_state';
     const mergeStats =
       enrichedRecords.length > 0
         ? upsertRealActivities(userId, enrichedRecords)
@@ -792,7 +800,12 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     trackServerEvent('server_sync_icu_error', {
       userId,
       durationMs: Date.now() - syncStartedAt,
-      props: { days, errorCategory: classifyErrorCategory(err) },
+      props: {
+        days,
+        stage,
+        ...(httpStatus ? { httpStatus } : {}),
+        errorCategory: classifyErrorCategory(err),
+      },
     });
     throw err;
   } finally {
@@ -1058,6 +1071,7 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
       });
     }
 
+    stage = 'save_state';
     const mergeStats =
       enrichedRecords.length > 0
         ? upsertRealActivities(userId, enrichedRecords)

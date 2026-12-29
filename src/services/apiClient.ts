@@ -130,7 +130,10 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(data.error || `请求失败 (${resp.status})`);
+    const err = new Error(data.error || `请求失败 (${resp.status})`) as Error & { status?: number; code?: string };
+    err.status = resp.status;
+    if (typeof data.code === 'string') err.code = data.code;
+    throw err;
   }
   return data as T;
 }

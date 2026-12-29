@@ -39,6 +39,9 @@ import {
   resolveDomesticPayPolicy,
   saveRedeemCodesDb,
 } from '../../services/redeemStore.ts';
+import { parseFitActivityBuffer } from '../../services/fitParser.ts';
+import { classifyErrorCategory } from '../../services/analytics.ts';
+import { classifyClientError } from '../../../src/services/analytics.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -739,5 +742,55 @@ try {
   resetRedeemRateLimiter();
 }
 
+// 14. FIT Parser async signature + corrupted/missing-options safe rejection & error taxonomy regression
+await (async () => {
+  await assert.rejects(
+    () => parseFitActivityBuffer(Buffer.from('not-a-valid-fit-binary-at-all-0123456789'), { filename: 'bad.fit', ftp: 220 }),
+    (err: unknown) => {
+      const msg = String((err as any)?.message || err);
+      assert.ok(!/cannot read properties of undefined/i.test(msg), `Must not throw undefined deref: ${msg}`);
+      assert.equal(classifyErrorCategory(err), 'fit_parse');
+      assert.equal(classifyClientError(err), 'fit_parse');
+      return true;
+    }
+  );
+  await assert.rejects(
+    () => (parseFitActivityBuffer as any)(Buffer.from('corrupt-bytes-no-options-0123456789'), undefined),
+    (err: unknown) => {
+      const msg = String((err as any)?.message || err);
+      assert.ok(!/cannot read properties of undefined/i.test(msg), `Missing options must fall back safely: ${msg}`);
+      assert.equal(classifyErrorCategory(err), 'fit_parse');
+      return true;
+    }
+  );
+
+  // Error classifier false-positive regression: words containing "pro" must NEVER map to pro_required
+  for (const falsePositive of [
+    new TypeError("Cannot read properties of undefined (reading 'replace')"),
+    new Error('proxy connection reset'),
+    new Error('profile payload malformed'),
+    new Error('protocol mismatch during handshake'),
+  ]) {
+    assert.notEqual(classifyErrorCategory(falsePositive), 'pro_required', `Server misclassified: ${falsePositive.message}`);
+    assert.notEqual(classifyClientError(falsePositive), 'pro_required', `Client misclassified: ${falsePositive.message}`);
+  }
+  assert.equal(
+    classifyErrorCategory(new TypeError("Cannot read properties of undefined (reading 'replace')")),
+    'type_error'
+  );
+  assert.equal(classifyErrorCategory(new Error('拉取 Intervals.icu 活动列表失败 (401)')), 'http_401');
+  assert.equal(classifyErrorCategory(new Error('拉取 Intervals.icu 活动列表失败 (403)')), 'http_403');
+  assert.equal(classifyErrorCategory(new Error('拉取 Intervals.icu 活动列表失败 (429)')), 'http_429');
+  assert.equal(classifyErrorCategory(new Error('拉取 Intervals.icu 活动列表失败 (502)')), 'http_502');
+  assert.equal(classifyErrorCategory(new Error('拉取 Intervals.icu 活动列表失败 (504)')), 'http_504');
+  assert.equal(classifyErrorCategory({ code: 'MOCK_PAY_DISABLED', message: '线上已关闭模拟支付' }), 'mock_pay_disabled');
+  assert.equal(classifyErrorCategory({ code: 'PRO_REQUIRED', message: '请升级' }), 'pro_required');
+  assert.equal(classifyErrorCategory(new Error('AI 灵活营养师为 Pro 会员专属功能，请先升级 Pro 解锁')), 'pro_required');
+  assert.equal(classifyClientError(new Error('请求失败 (429)')), 'http_429');
+  assert.equal(classifyClientError({ code: 'MOCK_PAY_DISABLED', message: '线上已关闭模拟支付' }), 'mock_pay_disabled');
+  assert.equal(classifyClientError(new Error('请先解锁 Pro 功能')), 'pro_required');
+  assert.equal(classifyClientError(new Error('该兑换码已被使用')), 'redeem_used');
+})();
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 13 TRAINING SCIENCE & MEMBERSHIP ENGINE ASSERTIONS PASSED (including one-time redeem pool, stacking & prod mock-pay lock)!');
+console.log('✅ ALL 14 TRAINING SCIENCE, FIT PARSER, ANALYTICS & MEMBERSHIP ASSERTIONS PASSED!');

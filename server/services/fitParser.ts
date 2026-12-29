@@ -13,8 +13,11 @@ const FitParser = (FitParserModule as any).default || FitParserModule;
 
 export async function parseFitActivityBuffer(
   buffer: Buffer,
-  options: { filename: string; ftp: number }
+  options?: { filename?: string; ftp?: number }
 ): Promise<ActivityRecord> {
+  const safeFilename = String(options?.filename || 'upload.fit').trim() || 'upload.fit';
+  const safeFtp = Math.max(80, Number(options?.ftp) || 200);
+
   const parser = new FitParser({
     force: true,
     speedUnit: 'km/h',
@@ -24,10 +27,14 @@ export async function parseFitActivityBuffer(
   });
 
   const parsed: any = await new Promise((resolve, reject) => {
-    parser.parse(buffer, (error: any, data: any) => {
-      if (error) reject(new Error(`FIT 解析失败: ${error.message || error}`));
-      else resolve(data);
-    });
+    try {
+      parser.parse(buffer, (error: any, data: any) => {
+        if (error) reject(new Error(`FIT 解析失败: ${error?.message || error}`));
+        else resolve(data);
+      });
+    } catch (syncErr: any) {
+      reject(new Error(`FIT 解析失败: ${syncErr?.message || syncErr}`));
+    }
   });
 
   const records: any[] = parsed?.records || [];
@@ -71,27 +78,27 @@ export async function parseFitActivityBuffer(
     throw new Error('该 FIT 文件不包含有效功率数据（watts），无法进行功率与六边形分析');
   }
 
-  const startDateObj =
+  const rawStartDate =
     session.start_time instanceof Date
       ? session.start_time
       : records[0]?.timestamp instanceof Date
         ? records[0].timestamp
         : new Date();
+  const startDateObj = Number.isNaN(rawStartDate.getTime()) ? new Date() : rawStartDate;
   const dateYmd = startDateObj.toISOString().slice(0, 10);
   const actId = `fit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const cleanName = options.filename.replace(/\.fit$/i, '') || `FIT 骑行记录 (${dateYmd})`;
+  const cleanName = safeFilename.replace(/\.fit$/i, '') || `FIT 骑行记录 (${dateYmd})`;
 
   const cpWindows = computeCpCurve([{ id: actId, date: dateYmd, name: cleanName, time, watts }]);
   const outdoor = analyzeOutdoorWorkBlocks(
     { time, watts, heartrate, cadence, altitude, grade_smooth: gradeSmooth },
-    { ftp: options.ftp }
+    { ftp: safeFtp }
   );
   const { zoneSeconds, streamPreview } = buildStreamSummary(
     { time, watts, heartrate, cadence, altitude, grade_smooth: gradeSmooth },
-    options.ftp
+    safeFtp
   );
 
-  const safeFtp = Math.max(80, options.ftp || 200);
   const intensityFactor = Math.round((outdoor.npWatts / safeFtp) * 100) / 100;
   const tss = Math.round(((outdoor.rideDurationSec * outdoor.npWatts * intensityFactor) / (safeFtp * 3600)) * 100);
   const distanceKm =

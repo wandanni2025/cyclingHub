@@ -49,6 +49,7 @@ import {
   resolveDomesticPayPolicy,
   resolveSessionUser,
   saveUserState,
+  upsertRealActivities,
   verifySmsOtp,
   type RedeemSku,
   type StoredUserAccount,
@@ -203,6 +204,8 @@ const cfg = getServerConfig();
 // Lightweight in-memory memoization for /api/hexagon/report and /api/progress/compare (<0.5ms cache hit)
 const radarReportCache = new Map<string, ReturnType<typeof buildHexagonReport>>();
 const progressReportCache = new Map<string, ReturnType<typeof buildProgressCompareReport>>();
+// Prevent repeated backfill storms inside the same process if a legacy user's ICU token fails
+const legacyIcuBackfillAttempted = new Set<string>();
 
 function buildUserActivitySignature(st: ReturnType<typeof getUserState>): string {
   const n = st.activities.length;
@@ -726,6 +729,22 @@ const server = http.createServer(async (req, res) => {
       const user = getAuthUser(req);
       if (!user) {
         return sendJson(res, 200, { authenticated: false, user: null, state: null }, allowOrigin);
+      }
+      const st = getUserState(user.id);
+      const syncStatus = getUserSyncStatus(user.id);
+      if (
+        st.connections.icu.connected &&
+        st.activities.length === 0 &&
+        st.connections.icu.lastFetchedCount === undefined &&
+        !syncStatus.providers.includes('icu') &&
+        !legacyIcuBackfillAttempted.has(user.id)
+      ) {
+        legacyIcuBackfillAttempted.add(user.id);
+        trackServerEvent('server_legacy_icu_backfill_trigger', {
+          userId: user.id,
+          path: pathname,
+        });
+        triggerBackgroundSync(user.id, 'icu', 365);
       }
       return sendJson(
         res,
@@ -1372,20 +1391,56 @@ const server = http.createServer(async (req, res) => {
     // ── .FIT File Upload & Continuous-Window Analysis ─────
     if (req.method === 'POST' && pathname === '/api/activities/upload-fit') {
       const startedAt = Date.now();
-      const buf = await readBodyBuffer(req);
+      let buf: Buffer;
+      try {
+        buf = await readBodyBuffer(req);
+      } catch (err: any) {
+        trackServerEvent('server_fit_upload_error', {
+          userId: uid,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: 'file_too_large' },
+        });
+        return sendJson(res, 413, { error: err?.message || '文件体积超过 25MB 上限' }, allowOrigin);
+      }
       if (buf.length < 32) {
         trackServerEvent('server_fit_upload_error', {
           userId: uid,
           path: pathname,
+          durationMs: Date.now() - startedAt,
           props: { errorCategory: 'file_too_small', sizeBytes: buf.length },
         });
         return sendJson(res, 400, { error: '请上传有效的 .fit 骑行记录文件' }, allowOrigin);
       }
-      const filename = decodeURIComponent(String(req.headers['x-file-name'] || 'upload.fit'));
+      const rawFileName = String(req.headers['x-file-name'] || 'upload.fit');
+      let filename = 'upload.fit';
+      try {
+        filename = decodeURIComponent(rawFileName).trim() || 'upload.fit';
+      } catch {
+        filename = rawFileName.trim() || 'upload.fit';
+      }
       const st = getUserState(uid);
-      const activity = parseFitActivityBuffer(buf, filename, st.profile.ftp);
-      st.activities.unshift(activity);
-      saveUserState(uid, st);
+      let activity;
+      try {
+        activity = await parseFitActivityBuffer(buf, { filename, ftp: st.profile.ftp });
+      } catch (err: any) {
+        trackServerEvent('server_fit_upload_error', {
+          userId: uid,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: {
+            errorCategory: classifyErrorCategory(err),
+            sizeBytes: buf.length,
+          },
+        });
+        return sendJson(
+          res,
+          400,
+          { error: err?.message || 'FIT 文件解析失败，请确认上传的是包含功率数据的有效骑行 .fit 文件' },
+          allowOrigin
+        );
+      }
+      const mergeStats = upsertRealActivities(uid, [activity]);
       refreshEmpiricalBenchmarkForUser(uid);
       trackServerEvent('server_fit_upload_success', {
         userId: uid,
@@ -1396,9 +1451,11 @@ const server = http.createServer(async (req, res) => {
           workBlocks: activity.workBlocks.length,
           npWatts: Math.round(activity.npWatts),
           movingSec: activity.movingSec,
+          added: mergeStats.added,
+          updated: mergeStats.updated,
         },
       });
-      return sendJson(res, 200, { ok: true, activity }, allowOrigin);
+      return sendJson(res, 200, { ok: true, activity, ...mergeStats }, allowOrigin);
     }
 
     // ── Single-Ride Deep Detail (On-Demand Stream) & AI Review ──
@@ -1900,6 +1957,21 @@ const server = http.createServer(async (req, res) => {
     });
     return sendJson(res, 500, { error: err?.message || '服务端内部错误' }, allowOrigin);
   }
+});
+
+process.on('unhandledRejection', (reason) => {
+  const errName = String((reason as any)?.name || 'Unknown');
+  const rawMsg = String((reason as any)?.message || reason || '').slice(0, 200);
+  const safeMsg = rawMsg
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted_email]')
+    .replace(/bearer\s+\S+/gi, 'Bearer [redacted]');
+  console.error(`[CyclingHub BFF] Unhandled rejection (${errName}): ${safeMsg}`);
+  trackServerEvent('server_unhandled_rejection', {
+    props: {
+      errorName: errName,
+      errorCategory: classifyErrorCategory(reason),
+    },
+  });
 });
 
 server.listen(cfg.port, () => {

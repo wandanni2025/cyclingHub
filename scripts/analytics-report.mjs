@@ -136,6 +136,7 @@ for (const e of events) {
 
   if (
     /error|_fail$/.test(e.event) ||
+    e.event === 'server_unhandled_rejection' ||
     (e.props && e.props.ok === false)
   ) {
     const cat = String(e.props?.errorCategory || e.props?.reason || '');
@@ -275,6 +276,33 @@ if (asJson) {
 }
 
 const pct = (num, den) => (den > 0 ? `${((num / den) * 100).toFixed(1)}%` : '—');
+const displayWidth = (str) => {
+  let w = 0;
+  for (const ch of String(str)) {
+    const code = ch.codePointAt(0) || 0;
+    w +=
+      code >= 0x1100 &&
+      (code <= 0x115f ||
+        code === 0x2329 ||
+        code === 0x232a ||
+        (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) ||
+        (code >= 0xac00 && code <= 0xd7a3) ||
+        (code >= 0xf900 && code <= 0xfaff) ||
+        (code >= 0xfe10 && code <= 0xfe19) ||
+        (code >= 0xfe30 && code <= 0xfe6f) ||
+        (code >= 0xff00 && code <= 0xff60) ||
+        (code >= 0xffe0 && code <= 0xffe6) ||
+        (code >= 0x20000 && code <= 0x2fffd) ||
+        (code >= 0x30000 && code <= 0x3fffd))
+        ? 2
+        : 1;
+  }
+  return w;
+};
+const padDisplayEnd = (str, width) => {
+  const s = String(str);
+  return s + ' '.repeat(Math.max(0, width - displayWidth(s)));
+};
 
 console.log('══════════════════════════════════════════════════════════════');
 console.log('  CyclingHub 产品埋点分析报告');
@@ -300,11 +328,13 @@ for (const d of summary.daily) {
 console.log('');
 
 console.log('【3. 核心转化漏斗 (按去重用户/访客)】');
+console.log('  注：口径为各步骤独立去重参与人数（含已登录老会话直达回访），后续步骤可能高于上一步，「较上步」超过 100% 属正常现象。');
 const base = funnelSteps[0].count;
+const funnelLabelWidth = Math.max(32, ...funnelSteps.map((s) => displayWidth(s.label))) + 2;
 for (let i = 0; i < funnelSteps.length; i++) {
   const s = funnelSteps[i];
   const prev = i > 0 ? funnelSteps[i - 1].count : s.count;
-  const label = s.label.padEnd(28, ' ');
+  const label = padDisplayEnd(s.label, funnelLabelWidth);
   console.log(
     `  ${String(i + 1).padStart(2)}. ${label} ${String(s.count).padStart(5)}  (较上步 ${pct(s.count, prev).padStart(6)} | 较访问 ${pct(s.count, base).padStart(6)})`
   );

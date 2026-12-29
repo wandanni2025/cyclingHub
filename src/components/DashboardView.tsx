@@ -6,7 +6,7 @@ import { analytics } from '../services/analytics';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
-import { StravaStubNoticeCard } from './StravaStubNoticeCard';
+import { StravaStubNoticeCard, StravaStubPartialNoticeBar, shouldShowPartialStravaStubNotice } from './StravaStubNoticeCard';
 
 function getTodayYmdLocal(): string {
   const now = new Date();
@@ -471,6 +471,22 @@ export function DashboardView({
               )
             ) : (
               <>
+                {shouldShowPartialStravaStubNotice({
+                  icuConnected,
+                  stravaConnected,
+                  validRides: activities.length,
+                  skippedStravaStubs: icuSkippedStravaStubs,
+                }) && (
+                  <div className="pt-3.5 pb-1">
+                    <StravaStubPartialNoticeBar
+                      userId={profile.id}
+                      validRides={activities.length}
+                      skippedStravaStubs={icuSkippedStravaStubs}
+                      surface="dashboard"
+                      onUploadFit={() => onNavigate('connections')}
+                    />
+                  </div>
+                )}
                 <div className="divide-y divide-[#F1F0EB]">
                   {visibleActivities.map((act) => (
                     <div
