@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+/**
+ * CyclingHub Product Analytics Report CLI
+ * Zero-dependency reader for `$DATA_DIR/events.jsonl` (default: `server/data/events.jsonl`).
+ *
+ * Usage:
+ *   node scripts/analytics-report.mjs
+ *   node scripts/analytics-report.mjs --days 7
+ *   node scripts/analytics-report.mjs /var/lib/cycling-hub/events.jsonl --days 30
+ *   node scripts/analytics-report.mjs --all --json
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+let fileArg = '';
+let days = 14;
+let asJson = false;
+
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === '--json') asJson = true;
+  else if (a === '--all') days = 0;
+  else if (a === '--days' && args[i + 1]) {
+    days = Math.max(1, Number(args[++i]) || 14);
+  } else if (!a.startsWith('-')) {
+    fileArg = a;
+  }
+}
+
+const defaultDir = process.env.DATA_DIR || path.resolve(process.cwd(), 'server', 'data');
+const filePath = fileArg || process.env.EVENTS_FILE || path.join(defaultDir, 'events.jsonl');
+
+if (!fs.existsSync(filePath)) {
+  console.log(`未找到埋点日志文件：${filePath}`);
+  console.log('提示：启动服务并产生访问/上报事件后会自动生成 events.jsonl。');
+  process.exit(0);
+}
+
+const cutoffDate =
+  days > 0
+    ? new Date(Date.now() + 8 * 3600_000 - (days - 1) * 86_400_000).toISOString().slice(0, 10)
+    : '';
+const todayDate = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+
+const rawLines = fs.readFileSync(filePath, 'utf-8').split(/\r?\n/);
+const events = [];
+let parseErrors = 0;
+
+for (const line of rawLines) {
+  if (!line.trim()) continue;
+  try {
+    const ev = JSON.parse(line);
+    if (!ev?.event || !ev?.date) continue;
+    if (cutoffDate && ev.date < cutoffDate) continue;
+    events.push(ev);
+  } catch {
+    parseErrors++;
+  }
+}
+
+if (events.length === 0) {
+  console.log(`文件 ${filePath} 在筛选范围（${days > 0 ? `近 ${days} 天` : '全部'}）内暂无事件。`);
+  process.exit(0);
+}
+
+const actorKey = (e) => (e.userId ? `u:${e.userId}` : e.anonId ? `a:${e.anonId}` : '');
+const uniqueAnons = new Set();
+const uniqueUsers = new Set();
+const todayAnons = new Set();
+const todayUsers = new Set();
+const dailyMap = new Map();
+const eventCounts = new Map();
+const deviceCounts = { mobile: 0, desktop: 0, unknown: 0 };
+const deviceActors = { mobile: new Set(), desktop: new Set() };
+const authTriggers = new Map();
+const proTriggers = new Map();
+const errorCounts = new Map();
+const pageDurations = new Map();
+const stravaStubEvents = [];
+
+for (const e of events) {
+  const isClient = e.source === 'client';
+  if (e.anonId) uniqueAnons.add(e.anonId);
+  if (e.userId) uniqueUsers.add(e.userId);
+  if (e.date === todayDate) {
+    if (e.anonId) todayAnons.add(e.anonId);
+    if (e.userId) todayUsers.add(e.userId);
+  }
+
+  let dayStat = dailyMap.get(e.date);
+  if (!dayStat) {
+    dayStat = { events: 0, pv: 0, anons: new Set(), users: new Set() };
+    dailyMap.set(e.date, dayStat);
+  }
+  dayStat.events++;
+  if (e.event === 'page_view') dayStat.pv++;
+  if (e.anonId) dayStat.anons.add(e.anonId);
+  if (e.userId) dayStat.users.add(e.userId);
+
+  const countKey = `${e.source}:${e.event}`;
+  eventCounts.set(countKey, (eventCounts.get(countKey) || 0) + 1);
+
+  if (isClient) {
+    const dev = e.device === 'mobile' || e.device === 'desktop' ? e.device : 'unknown';
+    deviceCounts[dev]++;
+    const ak = actorKey(e);
+    if (ak && (dev === 'mobile' || dev === 'desktop')) deviceActors[dev].add(ak);
+  }
+
+  if (e.event === 'auth_modal_open') {
+    const trig = String(e.props?.trigger || 'unknown');
+    authTriggers.set(trig, (authTriggers.get(trig) || 0) + 1);
+  }
+  if (e.event === 'pro_dialog_open') {
+    const trig = String(e.props?.trigger || 'unknown');
+    proTriggers.set(trig, (proTriggers.get(trig) || 0) + 1);
+  }
+
+  if (
+    e.event === 'sync_zero_rides_strava_stubs' ||
+    e.event === 'server_sync_zero_rides_strava_stubs'
+  ) {
+    stravaStubEvents.push(e);
+  }
+
+  if (e.event === 'page_leave' && typeof e.durationMs === 'number' && e.durationMs >= 500) {
+    const route = String(e.props?.route || e.path || 'unknown');
+    let arr = pageDurations.get(route);
+    if (!arr) {
+      arr = [];
+      pageDurations.set(route, arr);
+    }
+    arr.push(Math.min(e.durationMs, 30 * 60_000));
+  }
+
+  if (
+    /error|_fail$/.test(e.event) ||
+    (e.props && e.props.ok === false)
+  ) {
+    const cat = String(e.props?.errorCategory || e.props?.reason || '');
+    const key = cat ? `${e.event} (${cat})` : e.event;
+    errorCounts.set(key, (errorCounts.get(key) || 0) + 1);
+  }
+}
+
+// Funnel (by unique actor: userId preferred else anonId)
+const actorsMatching = (pred) => {
+  const s = new Set();
+  for (const e of events) {
+    if (!pred(e)) continue;
+    const ak = actorKey(e);
+    if (ak) s.add(ak);
+  }
+  return s.size;
+};
+
+const funnelSteps = [
+  { label: '访问站点 (page_view)', count: actorsMatching((e) => e.event === 'page_view') },
+  { label: '打开登录弹窗 (auth_modal_open)', count: actorsMatching((e) => e.event === 'auth_modal_open') },
+  {
+    label: '点击登录/授权按钮',
+    count: actorsMatching((e) =>
+      ['auth_click_icu', 'auth_click_strava', 'auth_click_icu_key', 'auth_email_submit'].includes(e.event)
+    ),
+  },
+  {
+    label: '登录/注册成功',
+    count: actorsMatching((e) =>
+      [
+        'oauth_callback_success',
+        'server_oauth_icu_success',
+        'server_oauth_strava_success',
+        'server_auth_login_success',
+        'server_auth_register_success',
+        'server_auth_icu_key_success',
+      ].includes(e.event)
+    ),
+  },
+  {
+    label: '完成数据同步 / 上传 .FIT',
+    count: actorsMatching(
+      (e) =>
+        ['server_sync_icu_complete', 'server_sync_strava_complete', 'server_fit_upload_success', 'fit_upload_success'].includes(e.event) ||
+        (e.event === 'sync_complete' && e.props?.ok === true)
+    ),
+  },
+  {
+    label: '访问能力雷达 (/radar)',
+    count: actorsMatching(
+      (e) => e.event === 'page_view' && (e.props?.route === 'radar' || String(e.path || '').startsWith('/radar'))
+    ),
+  },
+  {
+    label: '成就卡复制 / 下载',
+    count: actorsMatching((e) => ['poster_copy_click', 'poster_download_click'].includes(e.event)),
+  },
+  {
+    label: '打卡营养板块 (记录/目标)',
+    count: actorsMatching((e) =>
+      ['nutrition_meal_log', 'nutrition_goal_change', 'server_nutrition_meal_log', 'dashboard_nutrition_card_click'].includes(e.event)
+    ),
+  },
+  { label: '打开 Pro 弹窗 (pro_dialog_open)', count: actorsMatching((e) => e.event === 'pro_dialog_open') },
+  {
+    label: '点击支付 / 提交兑换',
+    count: actorsMatching((e) => ['pro_pay_click', 'pro_redeem_submit'].includes(e.event)),
+  },
+  {
+    label: '付费订单 / 兑换成功',
+    count: actorsMatching(
+      (e) =>
+        e.event === 'server_pro_redeem_success' ||
+        e.event === 'pro_redeem_success' ||
+        (e.event === 'server_pro_order' && e.props?.status === 'paid')
+    ),
+  },
+];
+
+const totalDeviceActors = deviceActors.mobile.size + deviceActors.desktop.size;
+const mobilePct =
+  totalDeviceActors > 0 ? Math.round((deviceActors.mobile.size / totalDeviceActors) * 1000) / 10 : 0;
+const clientEventsTotal = events.filter((e) => e.source === 'client').length;
+const serverEventsTotal = events.length - clientEventsTotal;
+const totalErrors = Array.from(errorCounts.values()).reduce((s, n) => s + n, 0);
+const errorRatePct = events.length > 0 ? Math.round((totalErrors / events.length) * 1000) / 10 : 0;
+
+const summary = {
+  filePath,
+  range: days > 0 ? `${cutoffDate} ~ ${todayDate} (近 ${days} 天)` : '全量历史',
+  totalEvents: events.length,
+  clientEvents: clientEventsTotal,
+  serverEvents: serverEventsTotal,
+  parseErrors,
+  uniqueVisitorsAnon: uniqueAnons.size,
+  uniqueLoggedInUsers: uniqueUsers.size,
+  todayUV: todayAnons.size,
+  todayDAU: todayUsers.size,
+  mobileActorPct: mobilePct,
+  mobileActors: deviceActors.mobile.size,
+  desktopActors: deviceActors.desktop.size,
+  totalErrors,
+  errorRatePct,
+  stravaStubHits: stravaStubEvents.length,
+  stravaStubUsers: new Set(stravaStubEvents.map(actorKey).filter(Boolean)).size,
+  funnel: funnelSteps,
+  topEvents: Array.from(eventCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 25)
+    .map(([key, count]) => ({ event: key, count })),
+  authTriggers: Array.from(authTriggers.entries()).sort((a, b) => b[1] - a[1]),
+  proTriggers: Array.from(proTriggers.entries()).sort((a, b) => b[1] - a[1]),
+  errors: Array.from(errorCounts.entries()).sort((a, b) => b[1] - a[1]),
+  pageStaySec: Array.from(pageDurations.entries()).map(([route, arr]) => {
+    const sorted = [...arr].sort((a, b) => a - b);
+    const avgSec = Math.round((arr.reduce((s, n) => s + n, 0) / arr.length) / 100) / 10;
+    const medSec = Math.round(sorted[Math.floor(sorted.length / 2)] / 100) / 10;
+    return { route, views: arr.length, avgSec, medSec };
+  }),
+  daily: Array.from(dailyMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-14)
+    .map(([date, d]) => ({
+      date,
+      uv: d.anons.size,
+      dau: d.users.size,
+      pv: d.pv,
+      events: d.events,
+    })),
+};
+
+if (asJson) {
+  console.log(JSON.stringify(summary, null, 2));
+  process.exit(0);
+}
+
+const pct = (num, den) => (den > 0 ? `${((num / den) * 100).toFixed(1)}%` : '—');
+
+console.log('══════════════════════════════════════════════════════════════');
+console.log('  CyclingHub 产品埋点分析报告');
+console.log(`  数据源: ${summary.filePath}`);
+console.log(`  统计范围: ${summary.range}`);
+console.log('══════════════════════════════════════════════════════════════\n');
+
+console.log('【1. 核心总览】');
+console.log(`  总事件数: ${summary.totalEvents} (前端 ${summary.clientEvents} / 服务端 ${summary.serverEvents}${parseErrors ? ` / 坏行 ${parseErrors}` : ''})`);
+console.log(`  区间独立访客 UV (anonId): ${summary.uniqueVisitorsAnon} | 登录用户 (userId): ${summary.uniqueLoggedInUsers}`);
+console.log(`  今日 (${todayDate}) UV: ${summary.todayUV} | 今日 DAU: ${summary.todayDAU}`);
+console.log(`  终端分布 (去重): 移动端 ${summary.mobileActors} (${summary.mobileActorPct}%) | 桌面端 ${summary.desktopActors}`);
+console.log(`  总报错事件: ${summary.totalErrors} (占比 ${summary.errorRatePct}%)`);
+console.log(`  ICU-Strava 占位空数据命中: ${summary.stravaStubHits} 次 (${summary.stravaStubUsers} 人)\n`);
+
+console.log('【2. 每日趋势】');
+console.log('  日期        |   UV |  DAU |   PV |   事件');
+for (const d of summary.daily) {
+  console.log(
+    `  ${d.date}  | ${String(d.uv).padStart(4)} | ${String(d.dau).padStart(4)} | ${String(d.pv).padStart(4)} | ${String(d.events).padStart(6)}`
+  );
+}
+console.log('');
+
+console.log('【3. 核心转化漏斗 (按去重用户/访客)】');
+const base = funnelSteps[0].count;
+for (let i = 0; i < funnelSteps.length; i++) {
+  const s = funnelSteps[i];
+  const prev = i > 0 ? funnelSteps[i - 1].count : s.count;
+  const label = s.label.padEnd(28, ' ');
+  console.log(
+    `  ${String(i + 1).padStart(2)}. ${label} ${String(s.count).padStart(5)}  (较上步 ${pct(s.count, prev).padStart(6)} | 较访问 ${pct(s.count, base).padStart(6)})`
+  );
+}
+console.log('');
+
+console.log('【4. 高频事件排行 TOP 25】');
+for (const row of summary.topEvents) {
+  console.log(`  ${String(row.count).padStart(6)}  ${row.event}`);
+}
+console.log('');
+
+if (summary.pageStaySec.length > 0) {
+  console.log('【5. 页面停留时长 (秒)】');
+  for (const r of summary.pageStaySec.sort((a, b) => b.avgSec - a.avgSec)) {
+    console.log(`  ${r.route.padEnd(14)}  样本 ${String(r.views).padStart(4)} | 均值 ${r.avgSec}s | 中位 ${r.medSec}s`);
+  }
+  console.log('');
+}
+
+if (summary.authTriggers.length > 0) {
+  console.log('【6. 登录弹窗触发来源】');
+  for (const [k, v] of summary.authTriggers) {
+    console.log(`  ${String(v).padStart(5)}  ${k}`);
+  }
+  console.log('');
+}
+
+if (summary.proTriggers.length > 0) {
+  console.log('【7. Pro 弹窗触发来源】');
+  for (const [k, v] of summary.proTriggers) {
+    console.log(`  ${String(v).padStart(5)}  ${k}`);
+  }
+  console.log('');
+}
+
+if (summary.errors.length > 0) {
+  console.log('【8. 报错事件明细】');
+  for (const [k, v] of summary.errors) {
+    console.log(`  ${String(v).padStart(5)}  ${k}`);
+  }
+  console.log('');
+}

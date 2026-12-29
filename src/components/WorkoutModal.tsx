@@ -5,6 +5,7 @@ import { BlockList } from './BlockList';
 import { syncToIntervals } from '../services/intervalsSync';
 import { hydrateWorkoutDetail } from '../services/workoutCatalog';
 import { downloadWorkoutFit, downloadWorkoutZwo } from '../services/workoutExport';
+import { analytics } from '../services/analytics';
 import { ConfirmDialog } from './ConfirmDialog';
 
 function toLocalDateString(d: Date): string {
@@ -73,6 +74,13 @@ export function WorkoutModal({
     try {
       const res = await syncToIntervals(hydrated, ftp, confirmDate, true);
       const v = res.verification;
+      analytics.track('workout_icu_sync', {
+        workoutId: hydrated.id,
+        date: confirmDate,
+        ok: true,
+        allPctFtp: Boolean(v.allStepsUsePctFtp),
+        surface: 'workout_modal',
+      });
       setToast({
         message: `已按原生 %FTP 写入 Intervals.icu（${confirmDate}）`,
         type: 'success',
@@ -83,6 +91,12 @@ export function WorkoutModal({
       });
       setConfirmDate(null);
     } catch (err: any) {
+      analytics.track('workout_icu_sync', {
+        workoutId: hydrated.id,
+        date: confirmDate,
+        ok: false,
+        surface: 'workout_modal',
+      });
       setToast({ message: `同步失败: ${err.message}`, type: 'error' });
       setConfirmDate(null);
     } finally {
@@ -181,7 +195,14 @@ export function WorkoutModal({
             <button
               type="button"
               disabled={loadingDetail}
-              onClick={() => downloadWorkoutZwo(hydrated)}
+              onClick={() => {
+                analytics.track('workout_zwo_download', {
+                  workoutId: hydrated.id,
+                  category: hydrated.category,
+                  format: 'zwo',
+                });
+                downloadWorkoutZwo(hydrated);
+              }}
               className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs rounded-lg transition-colors"
               title="下载 Zwift 通用 .zwo 课表（%FTP）"
             >
@@ -190,7 +211,14 @@ export function WorkoutModal({
             <button
               type="button"
               disabled={loadingDetail}
-              onClick={() => downloadWorkoutFit(hydrated, ftp)}
+              onClick={() => {
+                analytics.track('workout_zwo_download', {
+                  workoutId: hydrated.id,
+                  category: hydrated.category,
+                  format: 'fit',
+                });
+                downloadWorkoutFit(hydrated, ftp);
+              }}
               className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs rounded-lg transition-colors"
               title="导出 Garmin 国行 / 高驰 / 迈金 / iGPSPORT 通用 .fit 课表"
             >

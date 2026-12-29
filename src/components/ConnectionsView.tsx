@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiClient, type ClientAppState } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import type { StravaWritebackSettings } from '../types';
 import { EcosystemPlatformsGrid } from './EcosystemPlatformsGrid';
 import { ConnectWithStravaButton, PoweredByStravaBadge } from './StravaBrand';
+import { StravaStubNoticeCard } from './StravaStubNoticeCard';
 
 interface ConnectionsViewProps {
   appState: ClientAppState;
@@ -16,7 +18,7 @@ interface ConnectionsViewProps {
     error: string | null;
   };
   onStateRefresh: () => void;
-  onOpenPro: () => void;
+  onOpenPro: (trigger?: string) => void;
   onGoLibrary?: () => void;
 }
 
@@ -40,8 +42,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const [bindPasswordInput, setBindPasswordInput] = useState('');
   const [savingAccount, setSavingAccount] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const fitFileInputRef = useRef<HTMLInputElement>(null);
 
   const isPro = appState.profile.membership === 'pro' || appState.profile.membership === 'pro_race';
+  const icuConnected = icuOauth.connected || appState.connections.icu.connected;
+  const icuSkippedStravaStubs = appState.connections.icu.skippedStravaStubs ?? 0;
 
   useEffect(() => {
     setSettings(appState.stravaWritebackSettings);
@@ -56,6 +61,18 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const saveWritebackSetting = async (patch: Partial<StravaWritebackSettings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
+    if (patch.template !== undefined) {
+      analytics.track('strava_writeback_template', { template: patch.template });
+    }
+    if (patch.enabled !== undefined) {
+      analytics.track('strava_writeback_toggle', { field: 'enabled', value: patch.enabled });
+    }
+    if (patch.position !== undefined) {
+      analytics.track('strava_writeback_toggle', { field: 'position', value: patch.position });
+    }
+    if (patch.includeSignature !== undefined) {
+      analytics.track('strava_writeback_toggle', { field: 'includeSignature', value: patch.includeSignature });
+    }
     try {
       await apiClient.updateWritebackSettings(patch);
       onStateRefresh();
@@ -102,6 +119,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     setWritebackToast(null);
     try {
       const res = await apiClient.executeStravaWriteback(selectedActivity.id, undefined, true);
+      analytics.track('strava_writeback_execute', {
+        activityId: selectedActivity.id,
+        template: settings.template,
+        changed: Boolean(res.changed),
+        ok: true,
+      });
       onStateRefresh();
       setWritebackToast({
         type: 'ok',
@@ -110,6 +133,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           : `该 Strava 活动简介已是当前版本，无需重复写入`,
       });
     } catch (e: any) {
+      analytics.track('strava_writeback_execute', {
+        activityId: selectedActivity.id,
+        template: settings.template,
+        ok: false,
+      });
       setWritebackToast({ type: 'err', text: e.message });
     } finally {
       setWritingStrava(false);
@@ -118,6 +146,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
 
   const handleStravaConnect = () => {
     const clientId = stravaClientId || (import.meta as any).env?.VITE_STRAVA_CLIENT_ID;
+    analytics.trackImmediate('auth_click_strava', { surface: 'connections', configured: Boolean(clientId) });
     if (!clientId) {
       setStatusMsg({
         type: 'err',
@@ -140,16 +169,31 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
 
   const handleFitUpload = async (file: File | undefined) => {
     if (!file) return;
+    const startedAt = Date.now();
+    analytics.track('fit_upload_start', { sizeBytes: file.size, surface: 'connections' });
     setUploadingFit(true);
     setStatusMsg(null);
     try {
       const res = await apiClient.uploadFitFile(file);
+      analytics.track(
+        'fit_upload_success',
+        {
+          workBlocks: res.activity.workBlocks.length,
+          hasPower: res.activity.npWatts > 0,
+        },
+        Date.now() - startedAt
+      );
       onStateRefresh();
       setStatusMsg({
         type: 'ok',
         text: `FIT 解析完成：「${res.activity.name}」· NP ${Math.round(res.activity.npWatts)}W · 识别 ${res.activity.workBlocks.length} 个做功块（非 Strava 合规源，已同步更新六边形与全国基准）`,
       });
     } catch (e: any) {
+      analytics.track(
+        'fit_upload_error',
+        { errorCategory: analytics.classifyError(e) },
+        Date.now() - startedAt
+      );
       setStatusMsg({ type: 'err', text: e.message });
     } finally {
       setUploadingFit(false);
@@ -158,6 +202,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
 
   const handleConnectIcuKey = async () => {
     if (!icuApiKeyInput.trim()) return;
+    analytics.track('auth_click_icu_key', { surface: 'connections', action: 'submit' });
     setSyncingIcu(true);
     setStatusMsg(null);
     try {
@@ -179,16 +224,32 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   };
 
   const handleSyncIcu = async () => {
+    const startedAt = Date.now();
+    analytics.track('sync_trigger', { provider: 'icu', surface: 'connections' });
     setSyncingIcu(true);
     setStatusMsg(null);
     try {
       const res = await apiClient.syncIcuActivities(365);
+      analytics.track(
+        'sync_complete',
+        {
+          provider: 'icu',
+          surface: 'connections',
+          fetched: res.sync.fetched,
+          streamFetched: res.sync.streamFetched,
+          skippedStravaStubs: res.sync.skippedStravaStubs ?? 0,
+          totalReal: res.sync.totalReal,
+          ok: true,
+        },
+        Date.now() - startedAt
+      );
       onStateRefresh();
       setStatusMsg({
         type: 'ok',
         text: `Intervals.icu 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
       });
     } catch (e: any) {
+      analytics.track('sync_complete', { provider: 'icu', surface: 'connections', ok: false }, Date.now() - startedAt);
       setStatusMsg({ type: 'err', text: e.message });
     } finally {
       setSyncingIcu(false);
@@ -196,16 +257,31 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   };
 
   const handleSyncStrava = async () => {
+    const startedAt = Date.now();
+    analytics.track('sync_trigger', { provider: 'strava', surface: 'connections' });
     setSyncingStrava(true);
     setStatusMsg(null);
     try {
       const res = await apiClient.syncStravaActivities(365);
+      analytics.track(
+        'sync_complete',
+        {
+          provider: 'strava',
+          surface: 'connections',
+          fetched: res.sync.fetched,
+          streamFetched: res.sync.streamFetched,
+          totalReal: res.sync.totalReal,
+          ok: true,
+        },
+        Date.now() - startedAt
+      );
       onStateRefresh();
       setStatusMsg({
         type: 'ok',
         text: `Strava 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
       });
     } catch (e: any) {
+      analytics.track('sync_complete', { provider: 'strava', surface: 'connections', ok: false }, Date.now() - startedAt);
       setStatusMsg({ type: 'err', text: e.message });
     } finally {
       setSyncingStrava(false);
@@ -293,6 +369,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 <button
                   type="button"
                   onClick={async () => {
+                    analytics.track('provider_disconnect', { provider: 'icu' });
                     await icuOauth.disconnect();
                     onStateRefresh();
                   }}
@@ -305,14 +382,20 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowApiKeyBox((v) => !v)}
+                  onClick={() => {
+                    if (!showApiKeyBox) analytics.track('auth_click_icu_key', { surface: 'connections', action: 'toggle' });
+                    setShowApiKeyBox((v) => !v);
+                  }}
                   className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#111214] font-medium"
                 >
                   API Key 连接
                 </button>
                 <button
                   type="button"
-                  onClick={icuOauth.connect}
+                  onClick={() => {
+                    analytics.trackImmediate('auth_click_icu', { surface: 'connections' });
+                    icuOauth.connect();
+                  }}
                   className="px-3.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
                 >
                   OAuth 连接
@@ -386,6 +469,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 <button
                   type="button"
                   onClick={async () => {
+                    analytics.track('provider_disconnect', { provider: 'strava' });
                     await apiClient.disconnectStrava();
                     onStateRefresh();
                   }}
@@ -398,6 +482,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               <ConnectWithStravaButton onClick={handleStravaConnect} />
             )}
           </div>
+          {!appState.connections.strava.connected && (
+            <p className="text-[11px] text-[#8C9099] leading-relaxed">
+              Strava 官方扩容审核排队中，如遇授权人数上限，建议优先使用左侧{' '}
+              <span className="text-[#5E626B] font-medium">Intervals.icu</span> 连接（无人数上限），或直接上传原始 .fit 文件。
+            </p>
+          )}
           <div className="text-xs text-[#8C9099] pt-2 border-t border-[#F1F0EB] flex items-center justify-between gap-2 flex-wrap">
             <div>
               状态：
@@ -413,6 +503,15 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           </div>
         </div>
       </section>
+
+      {icuConnected && appState.activities.length === 0 && icuSkippedStravaStubs > 0 && (
+        <StravaStubNoticeCard
+          skippedStravaStubs={icuSkippedStravaStubs}
+          surface="connections"
+          onTriggerUpload={() => fitFileInputRef.current?.click()}
+          onConnectStrava={!appState.connections.strava.connected ? handleStravaConnect : undefined}
+        />
+      )}
 
       {/* Ecosystem Icon Grid (Strictly Independent Status) */}
       <EcosystemPlatformsGrid
@@ -499,7 +598,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 checked={settings.includeSignature}
                 onChange={(e) => {
                   if (!e.target.checked && !isPro) {
-                    onOpenPro();
+                    onOpenPro('connections_signature_lock');
                     return;
                   }
                   saveWritebackSetting({ includeSignature: e.target.checked });
@@ -626,6 +725,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         <label className="px-4 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium cursor-pointer shrink-0 text-center">
           {uploadingFit ? '正在解析功率流…' : '选择 .FIT 文件上传'}
           <input
+            ref={fitFileInputRef}
             type="file"
             accept=".fit,.FIT"
             className="hidden"

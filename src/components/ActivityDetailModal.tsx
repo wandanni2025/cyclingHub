@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
 import type { ActivityRecord, AthleteProfile, StreamPreviewPoint, Zone } from '../types';
 import { ZONE_COLORS, ZONE_LABELS, formatDuration, getZone } from '../types';
@@ -396,6 +397,10 @@ export function ActivityDetailModal({
   }, [onClose]);
 
   const handleGenerateReview = async (force = false) => {
+    analytics.track('activity_ai_review_click', {
+      activityId: act.id,
+      isRefresh: force,
+    });
     setLoadingReview(true);
     setReviewError(null);
     try {
@@ -487,7 +492,16 @@ export function ActivityDetailModal({
               </span>
               {act.stravaActivityId && (
                 <>
-                  <ViewOnStravaLink activityId={act.stravaActivityId} />
+                  <span
+                    onClickCapture={() =>
+                      analytics.trackImmediate('view_on_strava_click', {
+                        activityId: act.id,
+                        surface: 'activity_modal',
+                      })
+                    }
+                  >
+                    <ViewOnStravaLink activityId={act.stravaActivityId} />
+                  </span>
                   <PoweredByStravaBadge compact />
                 </>
               )}

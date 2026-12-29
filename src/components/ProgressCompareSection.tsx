@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiClient } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import type { ProgressCompareReport } from '../types';
 
 export function ProgressCompareSection({
@@ -75,7 +76,10 @@ export function ProgressCompareSection({
             <button
               key={id}
               type="button"
-              onClick={() => setPreset(id)}
+              onClick={() => {
+                analytics.track('progress_preset_switch', { preset: id });
+                setPreset(id);
+              }}
               className={`px-1.5 sm:px-2.5 py-1.5 sm:py-1 rounded-md transition-colors text-center leading-tight ${
                 preset === id
                   ? 'bg-[#111214] text-white font-medium'

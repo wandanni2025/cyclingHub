@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { ConfirmDialog } from './ConfirmDialog';
 import type {
@@ -20,7 +21,7 @@ interface RacePlanViewProps {
   icuConnected: boolean;
   onPlanUpdated: (plan: TrainingPlan) => void;
   onEditWorkoutInCustomForm: (workout: Workout) => void;
-  onOpenPro: () => void;
+  onOpenPro: (trigger?: string) => void;
   onGoConnect: () => void;
 }
 
@@ -160,6 +161,11 @@ export function RacePlanView({
     const text = (presetText ?? chatInput).trim();
     if (!text || chatBusy) return;
     const nextHistory: PlanChatMessage[] = [...chatMessages, { role: 'user', content: text }];
+    analytics.track('plan_chat_send', {
+      isStarter: Boolean(presetText),
+      msgCount: nextHistory.length,
+      charLen: text.length,
+    });
     setChatMessages(nextHistory);
     if (!presetText) setChatInput('');
     setChatBusy(true);
@@ -234,6 +240,16 @@ export function RacePlanView({
         coachNotes: coachNotes.trim() || undefined,
       };
       const res = await apiClient.generatePlan(input, true);
+      analytics.track('plan_generate', {
+        raceType: input.raceType,
+        distanceKm: input.distanceKm,
+        elevationM: input.elevationM,
+        weeklyHours: input.weeklyHours,
+        dayCount: input.availableDays.length,
+        weekendHardRide: input.weekendHardRide,
+        totalWeeks: res.plan.totalWeeks,
+        ok: true,
+      });
       onPlanUpdated(res.plan);
       setSelectedWeek(1);
       setToast({
@@ -241,6 +257,10 @@ export function RacePlanView({
         text: `已按你的需求生成 ${res.plan.totalWeeks} 周周期化备赛计划`,
       });
     } catch (e: any) {
+      analytics.track('plan_generate', {
+        raceType,
+        ok: false,
+      });
       setToast({ type: 'err', text: e.message });
     } finally {
       setGenerating(false);
@@ -250,9 +270,11 @@ export function RacePlanView({
   const handleApplyReplacement = async () => {
     try {
       const res = await apiClient.applyPlanReplacement();
+      analytics.track('plan_apply_replacement', { ok: true });
       onPlanUpdated(res.plan);
       setToast({ type: 'ok', text: '已应用动态调课：周中质量课已替换为轻松有氧恢复（不叠加疲劳）' });
     } catch (e: any) {
+      analytics.track('plan_apply_replacement', { ok: false });
       setToast({ type: 'err', text: e.message });
     }
   };
@@ -264,12 +286,22 @@ export function RacePlanView({
     try {
       if (pendingPushDay.kind === 'workout' && pendingPushDay.day.workout) {
         const res = await apiClient.syncWorkoutToIcu(pendingPushDay.day.workout, pendingPushDay.day.date, true);
+        analytics.track('plan_workout_sync_icu', {
+          kind: 'workout',
+          date: pendingPushDay.day.date,
+          ok: true,
+        });
         setToast({
           type: 'ok',
           text: `已推送原生 %FTP 课表至 ICU (${pendingPushDay.day.date}) · ${res.verification?.allStepsUsePctFtp ? '%FTP 回读通过' : '已提交'}`,
         });
       } else if (pendingPushDay.kind === 'note') {
         const res = await apiClient.syncNoteToIcu(pendingPushDay.day.nutrition, true);
+        analytics.track('plan_workout_sync_icu', {
+          kind: 'note',
+          date: pendingPushDay.day.date,
+          ok: true,
+        });
         setToast({
           type: 'ok',
           text: `已写入独立营养 NOTE (${pendingPushDay.day.date}) · ${res.workoutsUnchanged ? '当日 WORKOUT 零修改' : '请核对日历'}`,
@@ -277,6 +309,11 @@ export function RacePlanView({
       }
       setPendingPushDay(null);
     } catch (e: any) {
+      analytics.track('plan_workout_sync_icu', {
+        kind: pendingPushDay.kind,
+        date: pendingPushDay.day.date,
+        ok: false,
+      });
       setToast({ type: 'err', text: e.message });
       setPendingPushDay(null);
     } finally {
@@ -310,7 +347,7 @@ export function RacePlanView({
         {!isPro && (
           <button
             type="button"
-            onClick={onOpenPro}
+            onClick={() => onOpenPro('plan_header')}
             className="px-3.5 py-1.5 rounded-lg bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#111214] font-medium"
           >
             免费试算第 1 周 · <span className="text-[#D94E1F]">Pro 解锁全周期</span>
@@ -804,7 +841,7 @@ export function RacePlanView({
               </p>
               <button
                 type="button"
-                onClick={onOpenPro}
+                onClick={() => onOpenPro('plan_week_lock')}
                 className="px-5 py-2.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white font-medium text-xs"
               >
                 立即解锁全周期备赛计划

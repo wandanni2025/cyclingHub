@@ -5,6 +5,7 @@ import {
   type ClientAppState,
   type ServerHealth,
 } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import { ConnectWithStravaButton } from './StravaBrand';
 
 interface AuthModalProps {
@@ -49,6 +50,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
 
   const handleIcuOAuthLogin = () => {
     setError(null);
+    analytics.trackImmediate('auth_click_icu', { surface: 'auth_modal', configured: Boolean(icuClientId) });
     if (!icuClientId) {
       setShowIcuKeyForm(true);
       setError('当前环境未配置 Intervals.icu OAuth Client ID，可直接用下方 API Key 一键登录');
@@ -73,6 +75,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
 
   const handleStravaOAuthLogin = () => {
     setError(null);
+    analytics.trackImmediate('auth_click_strava', { surface: 'auth_modal', configured: Boolean(stravaClientId) });
     if (!stravaClientId) {
       setError('当前环境未配置 STRAVA_CLIENT_ID，请使用 Intervals.icu 或邮箱登录');
       return;
@@ -94,6 +97,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
     e.preventDefault();
     if (!icuApiKey.trim()) return;
     setError(null);
+    analytics.track('auth_click_icu_key', { surface: 'auth_modal', action: 'submit' });
     setBusy(true);
     setBusyLabel('正在验证 Intervals.icu 身份…');
     try {
@@ -128,6 +132,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    analytics.track('auth_email_submit', { mode: emailMode });
     setBusy(true);
     setBusyLabel(emailMode === 'register' ? '正在创建账号…' : '正在登录…');
     try {
@@ -214,10 +219,20 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             onClick={handleStravaOAuthLogin}
           />
 
+          <p className="text-[11px] text-[#8C9099] leading-relaxed px-0.5">
+            提示：Strava 官方扩容审核排队中，如遇授权人数上限，请优先使用上方{' '}
+            <span className="text-[#5E626B] font-medium">Intervals.icu</span> 一键登录（无人数上限，支持 Garmin / 高驰 / Wahoo / Zwift）。
+          </p>
+
           <div className="flex items-center justify-between pt-0.5 text-[11px]">
             <button
               type="button"
-              onClick={() => setShowIcuKeyForm((v) => !v)}
+              onClick={() => {
+                if (!showIcuKeyForm) {
+                  analytics.track('auth_click_icu_key', { surface: 'auth_modal', action: 'toggle' });
+                }
+                setShowIcuKeyForm((v) => !v);
+              }}
               className="text-[#5E626B] hover:text-[#111214] underline underline-offset-2"
             >
               {showIcuKeyForm ? '收起 Intervals.icu API Key 登录' : '用 Intervals.icu API Key 登录'}

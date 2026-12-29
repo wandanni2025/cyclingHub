@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import type {
   AthleteProfile,
   FtpEstimateReport,
@@ -124,6 +125,14 @@ export function FtpEstimatorModal({
         ftp: parsedTargetFtp,
         syncToIcu: Boolean(syncToIcu && targets?.icu.connected),
         syncIndoorFtp: Boolean(syncToIcu && syncIndoorFtp && targets?.icu.connected),
+      });
+      analytics.track('ftp_estimator_sync', {
+        ftp: parsedTargetFtp,
+        deltaWatts: report?.estimatedFtp != null ? parsedTargetFtp - (report.currentFtp || profile.ftp) : 0,
+        lookbackDays,
+        syncToIcu: Boolean(syncToIcu && targets?.icu.connected),
+        syncIndoorFtp: Boolean(syncToIcu && syncIndoorFtp && targets?.icu.connected),
+        icuSynced: res.icuSync.synced,
       });
       setSyncResult(res);
       onProfileUpdated(res.profile);
@@ -483,7 +492,10 @@ export function FtpEstimatorModal({
                         </span>
                         <button
                           type="button"
-                          onClick={onConnectIcu}
+                          onClick={() => {
+                            analytics.trackImmediate('auth_click_icu', { surface: 'ftp_modal' });
+                            onConnectIcu();
+                          }}
                           className="px-3 py-1 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-[11px] font-medium shrink-0"
                         >
                           授权写入权限 →

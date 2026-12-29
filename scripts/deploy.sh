@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 npm run test:engines
 npm run build
 
-COPYFILE_DISABLE=1 tar -czf - dist dist-server public/data | ssh -i "$KEY" "$HOST" '
+COPYFILE_DISABLE=1 tar -czf - dist dist-server public/data scripts/analytics-report.mjs | ssh -i "$KEY" "$HOST" '
   set -euo pipefail
   mkdir -p /opt/cycling-hub/dist/assets /var/lib/cycling-hub /etc/cycling-hub
   # Preserve previous hashed assets under /opt/cycling-hub/dist/assets for 3 days

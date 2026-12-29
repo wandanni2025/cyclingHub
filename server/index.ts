@@ -20,6 +20,12 @@ import {
   verifyPassword,
 } from './services/auth.ts';
 import {
+  classifyErrorCategory,
+  ingestClientEvents,
+  trackServerEvent,
+  type RawClientAnalyticsEvent,
+} from './services/analytics.ts';
+import {
   bindEmailAndPassword,
   createSessionForUser,
   createUserAccount,
@@ -216,6 +222,40 @@ const server = http.createServer(async (req, res) => {
   const pathname = parsedUrl.pathname;
 
   try {
+    // ── Public: Product Analytics Ingestion (supports sendBeacon) ─
+    if (req.method === 'POST' && (pathname === '/api/analytics/event' || pathname === '/api/analytics/batch')) {
+      const user = getAuthUser(req);
+      let rawBuf: Buffer;
+      try {
+        rawBuf = await readBodyBuffer(req, 64 * 1024);
+      } catch {
+        return sendJson(res, 413, { ok: false, error: 'analytics payload too large' }, allowOrigin);
+      }
+      let accepted = 0;
+      if (rawBuf.length > 0) {
+        try {
+          const parsed = JSON.parse(rawBuf.toString('utf-8')) as
+            | RawClientAnalyticsEvent
+            | { events?: RawClientAnalyticsEvent[] };
+          const list: RawClientAnalyticsEvent[] = pathname.endsWith('/batch')
+            ? Array.isArray((parsed as any)?.events)
+              ? (parsed as any).events
+              : []
+            : Array.isArray(parsed)
+              ? parsed
+              : [parsed as RawClientAnalyticsEvent];
+          accepted = ingestClientEvents(list, {
+            userId: user?.id || null,
+            uaHeader: req.headers['user-agent'],
+          });
+        } catch {
+          // Malformed analytics payload must never error noisily
+          return sendJson(res, 202, { ok: true, accepted: 0 }, allowOrigin);
+        }
+      }
+      return sendJson(res, 202, { ok: true, accepted }, allowOrigin);
+    }
+
     // ── Public: Health & Runtime Info (never exposes keys) ─
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(
@@ -260,6 +300,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/register') {
+      const startedAt = Date.now();
       const body = await readJsonBody<{
         account?: string;
         password?: string;
@@ -270,10 +311,20 @@ const server = http.createServer(async (req, res) => {
       }>(req);
       const parsed = normalizeAccount(String(body.account || ''));
       if (!parsed) {
+        trackServerEvent('server_auth_register_error', {
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: 'invalid_account' },
+        });
         return sendJson(res, 400, { error: '请输入有效的中国大陆手机号或邮箱地址' }, allowOrigin);
       }
       const password = String(body.password || '');
       if (password.length < 6) {
+        trackServerEvent('server_auth_register_error', {
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: 'weak_password' },
+        });
         return sendJson(res, 400, { error: '密码长度至少为 6 位' }, allowOrigin);
       }
       const user = createUserAccount({
@@ -286,6 +337,12 @@ const server = http.createServer(async (req, res) => {
         ftp: body.ftp ? Number(body.ftp) : undefined,
       });
       const sessionToken = createSessionForUser(user.id);
+      trackServerEvent('server_auth_register_success', {
+        userId: user.id,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: { kind: parsed.kind },
+      });
       return sendJson(
         res,
         200,
@@ -301,16 +358,33 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const startedAt = Date.now();
       const body = await readJsonBody<{ account?: string; password?: string }>(req);
       const parsed = normalizeAccount(String(body.account || ''));
       if (!parsed) {
+        trackServerEvent('server_auth_login_error', {
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: 'invalid_account' },
+        });
         return sendJson(res, 400, { error: '请输入有效的手机号或邮箱' }, allowOrigin);
       }
       const user = findUserByAccount(parsed.normalized);
       if (!user) {
+        trackServerEvent('server_auth_login_error', {
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: 'not_found' },
+        });
         return sendJson(res, 401, { error: '该邮箱尚未注册，请先注册或使用 Intervals.icu / Strava 一键登录' }, allowOrigin);
       }
       if (!user.passwordHash) {
+        trackServerEvent('server_auth_login_error', {
+          userId: user.id,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: 'oauth_only_account' },
+        });
         return sendJson(
           res,
           401,
@@ -319,9 +393,21 @@ const server = http.createServer(async (req, res) => {
         );
       }
       if (!verifyPassword(String(body.password || ''), user.passwordHash)) {
+        trackServerEvent('server_auth_login_error', {
+          userId: user.id,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: 'wrong_password' },
+        });
         return sendJson(res, 401, { error: '邮箱或密码不正确' }, allowOrigin);
       }
       const sessionToken = createSessionForUser(user.id);
+      trackServerEvent('server_auth_login_success', {
+        userId: user.id,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: { kind: parsed.kind },
+      });
       return sendJson(
         res,
         200,
@@ -397,8 +483,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      const user = getAuthUser(req);
       const rawToken = readSessionTokenFromReq(req);
       deleteSessionByToken(rawToken);
+      trackServerEvent('server_auth_logout', { userId: user?.id || null, path: pathname });
       return sendJson(
         res,
         200,
@@ -410,15 +498,37 @@ const server = http.createServer(async (req, res) => {
 
     // ── 1-Click Cycling Platform Login (ICU OAuth / Strava OAuth / ICU API Key / Local Dev) ─
     if (req.method === 'POST' && (pathname === '/api/icu/oauth/token' || pathname === '/api/oauth-token')) {
+      const startedAt = Date.now();
       const { code, redirect_uri } = await readJsonBody<{ code?: string; redirect_uri?: string }>(req);
       if (!code) return sendJson(res, 400, { error: '缺少 authorization code' }, allowOrigin);
       const currentUser = getAuthUser(req);
-      const info = await exchangeIcuOAuthCode(currentUser?.id || null, code, redirect_uri);
+      let info;
+      try {
+        info = await exchangeIcuOAuthCode(currentUser?.id || null, code, redirect_uri);
+      } catch (err) {
+        trackServerEvent('server_oauth_icu_error', {
+          userId: currentUser?.id || null,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: classifyErrorCategory(err) },
+        });
+        throw err;
+      }
       const targetUser = findUserById(info.userId)!;
       const extraHeaders: Record<string, string> = {};
       if (!currentUser) {
         extraHeaders['Set-Cookie'] = buildSessionCookie(createSessionForUser(targetUser.id));
       }
+      trackServerEvent('server_oauth_icu_success', {
+        userId: targetUser.id,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: {
+          isNewUser: info.isNewUser,
+          isBind: Boolean(currentUser),
+          hasFtp: Boolean(info.ftp),
+        },
+      });
       return sendJson(
         res,
         200,
@@ -435,15 +545,36 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/strava/oauth/token') {
+      const startedAt = Date.now();
       const { code } = await readJsonBody<{ code?: string }>(req);
       if (!code) return sendJson(res, 400, { error: '缺少 Strava authorization code' }, allowOrigin);
       const currentUser = getAuthUser(req);
-      const info = await exchangeStravaOAuthCode(currentUser?.id || null, code);
+      let info;
+      try {
+        info = await exchangeStravaOAuthCode(currentUser?.id || null, code);
+      } catch (err) {
+        trackServerEvent('server_oauth_strava_error', {
+          userId: currentUser?.id || null,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: classifyErrorCategory(err) },
+        });
+        throw err;
+      }
       const targetUser = findUserById(info.userId)!;
       const extraHeaders: Record<string, string> = {};
       if (!currentUser) {
         extraHeaders['Set-Cookie'] = buildSessionCookie(createSessionForUser(targetUser.id));
       }
+      trackServerEvent('server_oauth_strava_success', {
+        userId: targetUser.id,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: {
+          isNewUser: info.isNewUser,
+          isBind: Boolean(currentUser),
+        },
+      });
       return sendJson(
         res,
         200,
@@ -460,9 +591,26 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/icu-key') {
+      const startedAt = Date.now();
       const { apiKey, athleteId } = await readJsonBody<{ apiKey?: string; athleteId?: string }>(req);
-      const info = await loginWithIcuApiKey(apiKey || '', athleteId);
+      let info;
+      try {
+        info = await loginWithIcuApiKey(apiKey || '', athleteId);
+      } catch (err) {
+        trackServerEvent('server_auth_icu_key_error', {
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: classifyErrorCategory(err) },
+        });
+        throw err;
+      }
       const sessionToken = createSessionForUser(info.user.id);
+      trackServerEvent('server_auth_icu_key_success', {
+        userId: info.user.id,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: { isNewUser: info.isNewUser },
+      });
       return sendJson(
         res,
         200,
@@ -646,6 +794,17 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
+      trackServerEvent('server_ftp_sync', {
+        userId: uid,
+        path: pathname,
+        props: {
+          ftp: targetFtp,
+          syncToIcu: Boolean(body.syncToIcu),
+          icuSynced: icuSync.synced,
+          needsReauth: Boolean(icuSync.needsReauth),
+        },
+      });
+
       return sendJson(
         res,
         200,
@@ -664,6 +823,11 @@ const server = http.createServer(async (req, res) => {
       const normalized = String(code || '').trim().toUpperCase();
       const spec = REDEEM_CODES[normalized];
       if (!spec) {
+        trackServerEvent('server_pro_redeem_fail', {
+          userId: uid,
+          path: pathname,
+          props: { codeLen: normalized.length, reason: 'invalid_code' },
+        });
         return sendJson(res, 400, { error: '无效兑换码，请检查输入是否正确' }, allowOrigin);
       }
       const st = getUserState(uid);
@@ -681,6 +845,11 @@ const server = http.createServer(async (req, res) => {
         paidAt: new Date().toISOString(),
       });
       saveUserState(uid, st);
+      trackServerEvent('server_pro_redeem_success', {
+        userId: uid,
+        path: pathname,
+        props: { tier: spec.tier, days: spec.days, label: spec.label },
+      });
       return sendJson(res, 200, { ok: true, label: spec.label, profile: st.profile }, allowOrigin);
     }
 
@@ -710,6 +879,16 @@ const server = http.createServer(async (req, res) => {
         st.profile.proExpiresAt = new Date(Date.now() + spec.days * 86400000).toISOString();
       }
       saveUserState(uid, st);
+      trackServerEvent('server_pro_order', {
+        userId: uid,
+        path: pathname,
+        props: {
+          sku,
+          channel: order.channel,
+          amountYuan: order.amountYuan,
+          status: order.status,
+        },
+      });
       return sendJson(
         res,
         200,
@@ -955,6 +1134,18 @@ const server = http.createServer(async (req, res) => {
       st.nutritionLogs[dateYmd].unshift(entry);
       saveUserState(uid, st);
 
+      trackServerEvent('server_nutrition_meal_log', {
+        userId: uid,
+        path: pathname,
+        props: {
+          slot,
+          customMatchedCount: matchedItems.length,
+          itemCount: items.length,
+          totalKcal: entry.totalKcal,
+          isPro,
+        },
+      });
+
       return sendJson(
         res,
         200,
@@ -1003,12 +1194,19 @@ const server = http.createServer(async (req, res) => {
           allowOrigin
         );
       }
+      const startedAt = Date.now();
       const dashboard = buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0);
       const advice = await generateNutritionAiAdvice({
         dashboard,
         weightKg: st.profile.weightKg,
         ftp: st.profile.ftp,
         question: body.question,
+      });
+      trackServerEvent('server_ai_nutrition_advice', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: { hasQuestion: Boolean(body.question?.trim()) },
       });
       return sendJson(res, 200, { ok: true, advice: advice.text, dashboard }, allowOrigin);
     }
@@ -1041,14 +1239,33 @@ const server = http.createServer(async (req, res) => {
 
     // ── .FIT File Upload & Continuous-Window Analysis ─────
     if (req.method === 'POST' && pathname === '/api/activities/upload-fit') {
+      const startedAt = Date.now();
       const buf = await readBodyBuffer(req);
-      if (buf.length < 32) return sendJson(res, 400, { error: '请上传有效的 .fit 骑行记录文件' }, allowOrigin);
+      if (buf.length < 32) {
+        trackServerEvent('server_fit_upload_error', {
+          userId: uid,
+          path: pathname,
+          props: { errorCategory: 'file_too_small', sizeBytes: buf.length },
+        });
+        return sendJson(res, 400, { error: '请上传有效的 .fit 骑行记录文件' }, allowOrigin);
+      }
       const filename = decodeURIComponent(String(req.headers['x-file-name'] || 'upload.fit'));
       const st = getUserState(uid);
       const activity = parseFitActivityBuffer(buf, filename, st.profile.ftp);
       st.activities.unshift(activity);
       saveUserState(uid, st);
       refreshEmpiricalBenchmarkForUser(uid);
+      trackServerEvent('server_fit_upload_success', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: {
+          sizeBytes: buf.length,
+          workBlocks: activity.workBlocks.length,
+          npWatts: Math.round(activity.npWatts),
+          movingSec: activity.movingSec,
+        },
+      });
       return sendJson(res, 200, { ok: true, activity }, allowOrigin);
     }
 
@@ -1085,6 +1302,7 @@ const server = http.createServer(async (req, res) => {
           .reduce((s, a) => s + (a.tss || 0), 0)
       );
 
+      const startedAt = Date.now();
       const resAi = await generateSingleRideAiReview({
         activity: st.activities[idx],
         ftp: st.profile.ftp,
@@ -1098,6 +1316,12 @@ const server = http.createServer(async (req, res) => {
         aiReviewAt: new Date().toISOString(),
       };
       saveUserState(uid, st);
+      trackServerEvent('server_ai_ride_review', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: { cached: false, originProvider: st.activities[idx].originProvider },
+      });
       return sendJson(
         res,
         200,
@@ -1128,9 +1352,20 @@ const server = http.createServer(async (req, res) => {
       let aiAdvice: string | undefined;
       let aiModel: string | undefined;
       if (body.withAiAdvice && isPro) {
+        const startedAt = Date.now();
         const ai = await generateHexagonCoachAdvice(report);
         aiAdvice = ai.text;
         aiModel = ai.model;
+        trackServerEvent('server_ai_radar_diagnosis', {
+          userId: uid,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: {
+            cohortGender: cohort.gender,
+            province: cohort.province,
+            overallPercentile: report.overallPercentile,
+          },
+        });
       }
 
       return sendJson(res, 200, { report, aiAdvice, aiModel }, allowOrigin);
@@ -1220,6 +1455,7 @@ const server = http.createServer(async (req, res) => {
         .slice(0, 8)
         .map((w) => hydrateWorkoutServerSide(w));
 
+      const startedAt = Date.now();
       const recommendation = await generateTodayCoachDecision({
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
@@ -1231,6 +1467,18 @@ const server = http.createServer(async (req, res) => {
         userNote: note,
         availableMin: body.availableMin || null,
         candidates: uniqueCandidates,
+      });
+
+      trackServerEvent('server_ai_today_coach', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: {
+          readinessLevel: recommendation.readinessLevel,
+          tagCount: quickTags.length,
+          hasNote: Boolean(note),
+          recCount: recommendation.recommendedWorkouts.length,
+        },
       });
 
       return sendJson(res, 200, { ok: true, recommendation }, allowOrigin);
@@ -1266,6 +1514,7 @@ const server = http.createServer(async (req, res) => {
       if (msgs.length === 0) return sendJson(res, 400, { error: '请输入你想和教练沟通的内容' }, allowOrigin);
       const st = getUserState(uid);
       const audit = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg);
+      const startedAt = Date.now();
       const chatRes = await chatForRacePlanIntake({
         messages: msgs,
         currentInput: body.currentInput || {},
@@ -1275,10 +1524,17 @@ const server = http.createServer(async (req, res) => {
         activePlan: st.activePlan,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
       });
+      trackServerEvent('server_ai_plan_chat', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: { msgCount: msgs.length, readyToGenerate: Boolean(chatRes.readyToGenerate) },
+      });
       return sendJson(res, 200, { ok: true, audit, ...chatRes }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/plan/generate') {
+      const startedAt = Date.now();
       const body = await readJsonBody<{ input: RacePlanInput; withAiBrief?: boolean }>(req);
       const st = getUserState(uid);
       const catalog = loadServerWorkoutCatalog();
@@ -1308,6 +1564,18 @@ const server = http.createServer(async (req, res) => {
 
       st.activePlan = plan;
       saveUserState(uid, st);
+      trackServerEvent('server_ai_plan_generate', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: {
+          raceType: plan.input.raceType,
+          totalWeeks: plan.totalWeeks,
+          distanceKm: plan.input.distanceKm,
+          elevationM: plan.input.elevationM,
+          withAiBrief: body.withAiBrief !== false,
+        },
+      });
       return sendJson(res, 200, { plan }, allowOrigin);
     }
 
@@ -1355,6 +1623,7 @@ const server = http.createServer(async (req, res) => {
       }
       st.activePlan.dynamicAdjustmentAlert = null;
       saveUserState(uid, st);
+      trackServerEvent('server_plan_apply_replacement', { userId: uid, path: pathname });
       return sendJson(res, 200, { ok: true, plan: st.activePlan }, allowOrigin);
     }
 
@@ -1406,6 +1675,14 @@ const server = http.createServer(async (req, res) => {
         existingEventId,
         overrideBearer,
       });
+      trackServerEvent('server_icu_sync_workout', {
+        userId: uid,
+        path: pathname,
+        props: {
+          date,
+          allPctFtp: Boolean(result.verification?.allStepsUsePctFtp),
+        },
+      });
       return sendJson(res, 200, { ok: true, ...result }, allowOrigin);
     }
 
@@ -1424,6 +1701,7 @@ const server = http.createServer(async (req, res) => {
         existingNoteEventId,
         overrideBearer,
       });
+      trackServerEvent('server_icu_sync_note', { userId: uid, path: pathname });
       return sendJson(res, 200, { ok: true, ...result }, allowOrigin);
     }
 
@@ -1456,11 +1734,27 @@ const server = http.createServer(async (req, res) => {
         dryRun: pathname.endsWith('/preview'),
         forceRewrite,
       });
+      if (pathname.endsWith('/execute')) {
+        trackServerEvent('server_strava_writeback_execute', {
+          userId: uid,
+          path: pathname,
+          props: {
+            changed: Boolean(result.changed),
+            template: st.stravaWritebackSettings.template,
+            mode: result.mode,
+          },
+        });
+      }
       return sendJson(res, 200, { ok: true, ...result }, allowOrigin);
     }
 
     return sendJson(res, 404, { error: `未知接口: ${req.method} ${pathname}` }, allowOrigin);
   } catch (err: any) {
+    trackServerEvent('server_api_error', {
+      userId: getAuthUser(req)?.id || null,
+      path: pathname,
+      props: { method: req.method || 'GET', errorCategory: classifyErrorCategory(err) },
+    });
     return sendJson(res, 500, { error: err?.message || '服务端内部错误' }, allowOrigin);
   }
 });

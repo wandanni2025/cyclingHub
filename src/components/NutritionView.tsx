@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import type {
   ActivityRecord,
   AthleteProfile,
@@ -15,7 +16,7 @@ import { formatDuration } from '../types';
 interface NutritionViewProps {
   profile: AthleteProfile;
   activities: ActivityRecord[];
-  onOpenPro: () => void;
+  onOpenPro: (trigger?: string) => void;
 }
 
 const GOALS: Array<{ id: NutritionGoal; label: string; hint: string }> = [
@@ -133,8 +134,13 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
         extraKj,
         extraMin,
       });
+      analytics.track('nutrition_gap_fill', {
+        ok: true,
+        optionCount: res.plan.options.length,
+      });
       setGapFill(res.plan);
     } catch (err: any) {
+      analytics.track('nutrition_gap_fill', { ok: false });
       setError(err?.message || '倒推凑餐失败');
     } finally {
       setLoadingGapFill(false);
@@ -146,8 +152,14 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
     setError(null);
     try {
       const res = await apiClient.getRaceCarbLoadPlan(dur, gel);
+      analytics.track('nutrition_race_carb', {
+        durationMin: dur,
+        gelCarbG: gel,
+        ok: true,
+      });
       setRaceCarbPlan(res.plan);
     } catch (err: any) {
+      analytics.track('nutrition_race_carb', { durationMin: dur, gelCarbG: gel, ok: false });
       setError(err?.message || '生成赛前充碳表失败');
     } finally {
       setLoadingRaceCarb(false);
@@ -190,6 +202,7 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
 
   const handleGoalChange = async (goal: NutritionGoal) => {
     setError(null);
+    analytics.track('nutrition_goal_change', { goal });
     try {
       const res = await apiClient.updateNutritionGoal({
         goal,
@@ -210,6 +223,7 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
     setLoggingMeal(true);
     setError(null);
     try {
+      const rawLen = mealText.trim().length;
       const res = await apiClient.logNutritionMeal({
         date: selectedDate,
         slot,
@@ -217,9 +231,18 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
         extraKj,
         extraMin,
       });
+      analytics.track('nutrition_meal_log', {
+        slot,
+        charLen: rawLen,
+        totalKcal: res.meal.totalKcal,
+        itemCount: res.meal.items.length,
+        customMatched: res.meal.items.filter((i) => i.source === 'custom').length,
+        ok: true,
+      });
       setDashboard(res.dashboard);
       setMealText('');
     } catch (err: any) {
+      analytics.track('nutrition_meal_log', { slot, ok: false });
       setError(err.message);
     } finally {
       setLoggingMeal(false);
@@ -286,6 +309,10 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
         proteinG: Number(foodProtein) || 0,
         fatG: Number(foodFat) || 0,
       });
+      analytics.track('nutrition_custom_food_save', {
+        isEdit: Boolean(editingFoodId),
+        kcal: Number(foodKcal) || 0,
+      });
       setDashboard((prev) => (prev ? { ...prev, customFoods: res.customFoods } : prev));
       resetFoodForm();
     } catch (err: any) {
@@ -305,9 +332,10 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
     }
   };
 
-  const handleAskAi = async (customQ?: string) => {
+  const handleAskAi = async (customQ?: string, triggerSource = 'nutrition_ai_btn') => {
     if (!isPro) {
-      onOpenPro();
+      analytics.track('nutrition_ai_advice', { isQuickQuestion: Boolean(customQ), isPro: false, ok: false });
+      onOpenPro(triggerSource);
       return;
     }
     const q = (customQ ?? aiQuestion).trim();
@@ -320,12 +348,14 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
         extraKj,
         extraMin,
       });
+      analytics.track('nutrition_ai_advice', { isQuickQuestion: Boolean(customQ), isPro: true, ok: true });
       setAiAdvice(res.advice);
       setDashboard(res.dashboard);
       if (!customQ) setAiQuestion('');
     } catch (err: any) {
+      analytics.track('nutrition_ai_advice', { isQuickQuestion: Boolean(customQ), isPro: true, ok: false });
       if (/Pro/i.test(err.message)) {
-        onOpenPro();
+        onOpenPro('nutrition_ai_btn');
       } else {
         setError(err.message);
       }
@@ -658,7 +688,7 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
                     </p>
                     <button
                       type="button"
-                      onClick={onOpenPro}
+                      onClick={() => onOpenPro('nutrition_ai_card')}
                       className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
                     >
                       升级 Pro 启用 AI 营养师 →
@@ -692,7 +722,7 @@ export function NutritionView({ profile, activities, onOpenPro }: NutritionViewP
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  handleAskAi();
+                  handleAskAi(undefined, 'nutrition_ai_form');
                 }}
                 className="flex gap-2 pt-2 border-t border-[#F1F0EB]"
               >

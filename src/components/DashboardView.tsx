@@ -1,9 +1,17 @@
-import { useState } from 'react';
-import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, Workout } from '../types';
+import { useEffect, useState } from 'react';
+import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, DailyNutritionDashboard, Workout } from '../types';
 import { formatDuration } from '../types';
+import { apiClient } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
+import { StravaStubNoticeCard } from './StravaStubNoticeCard';
+
+function getTodayYmdLocal(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
 
 interface DashboardViewProps {
   authenticated: boolean;
@@ -13,6 +21,7 @@ interface DashboardViewProps {
   activities: ActivityRecord[];
   localDevAvailable?: boolean;
   icuConnected: boolean;
+  icuSkippedStravaStubs?: number;
   stravaConnected: boolean;
   featuredWorkout?: Workout;
   totalCatalogCount?: number;
@@ -56,6 +65,7 @@ export function DashboardView({
   activities,
   localDevAvailable = false,
   icuConnected,
+  icuSkippedStravaStubs = 0,
   stravaConnected,
   featuredWorkout,
   totalCatalogCount = 956,
@@ -71,6 +81,24 @@ export function DashboardView({
   syncingReal = false,
 }: DashboardViewProps) {
   const [showAllActivities, setShowAllActivities] = useState(false);
+  const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(null);
+
+  useEffect(() => {
+    if (!authenticated || !profile) {
+      setNutritionToday(null);
+      return;
+    }
+    let cancelled = false;
+    apiClient
+      .getNutritionDay(getTodayYmdLocal(), 0, 0)
+      .then((res) => {
+        if (!cancelled) setNutritionToday(res.dashboard);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authenticated, profile?.weightKg, profile?.ftp, profile?.gender, activities.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (authLoading) {
     return (
@@ -299,6 +327,68 @@ export function DashboardView({
         </div>
       </section>
 
+      {/* Lightweight Today Calorie Balance Shortcut Card (drives Nutrition adoption) */}
+      {nutritionToday && (
+        <button
+          type="button"
+          onClick={() => {
+            analytics.track('dashboard_nutrition_card_click', {
+              targetKcal: nutritionToday.budget.targetKcal,
+              consumedKcal: nutritionToday.consumed.kcal,
+              remainingKcal: nutritionToday.remaining.kcal,
+              goal: nutritionToday.budget.goal,
+            });
+            onNavigate('nutrition');
+          }}
+          className="w-full text-left bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] hover:border-[#BDBAB0] rounded-2xl px-5 py-3.5 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 group"
+        >
+          <div className="flex-1 min-w-0 space-y-2">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <span className="text-xs font-semibold text-[#111214]">今日热量余额</span>
+              <span className="px-2 py-0.5 rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[10px] text-[#5E626B]">
+                {nutritionToday.budget.goalLabel} · {nutritionToday.budget.dayTypeLabel}
+              </span>
+              <span className="text-[11px] text-[#8C9099] num-tabular">
+                目标 {nutritionToday.budget.targetKcal.toLocaleString()} kcal · 已摄入 {nutritionToday.consumed.kcal.toLocaleString()} kcal
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full bg-[#EFECE6] overflow-hidden max-w-md">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  nutritionToday.remaining.kcal < 0 ? 'bg-[#D94E1F]' : 'bg-[#111214]'
+                }`}
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((nutritionToday.consumed.kcal / Math.max(1, nutritionToday.budget.targetKcal)) * 100)
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+            <div className="flex items-baseline gap-1.5 num-tabular">
+              <span
+                className={`text-xl font-bold leading-none ${
+                  nutritionToday.remaining.kcal < 0 ? 'text-[#D94E1F]' : 'text-[#111214]'
+                }`}
+              >
+                {nutritionToday.remaining.kcal >= 0
+                  ? nutritionToday.remaining.kcal.toLocaleString()
+                  : `+${Math.abs(nutritionToday.remaining.kcal).toLocaleString()}`}
+              </span>
+              <span className="text-[11px] text-[#5E626B]">
+                {nutritionToday.remaining.kcal >= 0 ? 'kcal 剩余' : 'kcal 超出'}
+              </span>
+            </div>
+            <span className="px-3 py-1.5 rounded-lg bg-[#FAF9F6] group-hover:bg-[#111214] border border-[#E5E4DF] group-hover:border-[#111214] text-xs font-medium text-[#111214] group-hover:text-white transition-colors">
+              {nutritionToday.consumed.kcal > 0 ? '去记录 →' : '记一顿 →'}
+            </span>
+          </div>
+        </button>
+      )}
+
       {/* Today On-Demand AI Coach + Persistent Memory */}
       <TodayCoachCard
         profile={profile}
@@ -342,33 +432,43 @@ export function DashboardView({
             </div>
 
             {activities.length === 0 ? (
-              <div className="py-12 px-4 text-center space-y-3">
-                <div className="font-editorial text-lg font-semibold text-[#111214]">
-                  还没有同步任何骑行记录
+              icuConnected && icuSkippedStravaStubs > 0 ? (
+                <div className="py-5">
+                  <StravaStubNoticeCard
+                    skippedStravaStubs={icuSkippedStravaStubs}
+                    surface="dashboard"
+                    onGoConnections={() => onNavigate('connections')}
+                  />
                 </div>
-                <p className="text-xs text-[#5E626B] max-w-md mx-auto leading-relaxed">
-                  连接 Intervals.icu（支持 Garmin / 高驰 / Wahoo / Zwift）、Strava，或直接上传原始 `.fit` 文件，系统将自动计算连续时间窗功率曲线与室外做功块。
-                </p>
-                <div className="flex items-center justify-center gap-2.5 pt-2 flex-wrap">
-                  {localDevAvailable && onQuickSyncLocalDev && (
+              ) : (
+                <div className="py-12 px-4 text-center space-y-3">
+                  <div className="font-editorial text-lg font-semibold text-[#111214]">
+                    还没有同步任何骑行记录
+                  </div>
+                  <p className="text-xs text-[#5E626B] max-w-md mx-auto leading-relaxed">
+                    连接 Intervals.icu（支持 Garmin / 高驰 / Wahoo / Zwift）、Strava，或直接上传原始 `.fit` 文件，系统将自动计算连续时间窗功率曲线与室外做功块。
+                  </p>
+                  <div className="flex items-center justify-center gap-2.5 pt-2 flex-wrap">
+                    {localDevAvailable && onQuickSyncLocalDev && (
+                      <button
+                        type="button"
+                        disabled={syncingReal}
+                        onClick={onQuickSyncLocalDev}
+                        className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
+                      >
+                        {syncingReal ? '正在同步 90 天真实数据…' : '一键同步我的真实数据'}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      disabled={syncingReal}
-                      onClick={onQuickSyncLocalDev}
-                      className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
+                      onClick={() => onNavigate('connections')}
+                      className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
                     >
-                      {syncingReal ? '正在同步 90 天真实数据…' : '一键同步我的真实数据'}
+                      前往连接中心
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('connections')}
-                    className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
-                  >
-                    前往连接中心
-                  </button>
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               <>
                 <div className="divide-y divide-[#F1F0EB]">
@@ -416,7 +516,16 @@ export function DashboardView({
 
                         <div className="flex items-center gap-2 shrink-0 pt-0.5">
                           {act.stravaActivityId && (
-                            <ViewOnStravaLink activityId={act.stravaActivityId} stopPropagation />
+                            <span
+                              onClickCapture={() =>
+                                analytics.trackImmediate('view_on_strava_click', {
+                                  activityId: act.id,
+                                  surface: 'dashboard',
+                                })
+                              }
+                            >
+                              <ViewOnStravaLink activityId={act.stravaActivityId} stopPropagation />
+                            </span>
                           )}
                           <span className="px-2.5 py-1 rounded-lg bg-white border border-[#E5E4DF] group-hover:border-[#111214] text-[11px] text-[#5E626B] group-hover:text-[#111214] font-medium transition-colors">
                             分析 →

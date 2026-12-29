@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { apiClient } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import type {
   AthleteProfile,
   CoachMemoryProfile,
@@ -87,9 +88,16 @@ export function TodayCoachCard({
     setError(null);
     try {
       const parsedMin = parseInt(availableMin, 10);
+      const cleanNote = note.trim();
+      analytics.track('today_coach_ask', {
+        tagCount: selectedTags.length,
+        tags: selectedTags,
+        hasNote: Boolean(cleanNote),
+        hasAvailableMin: Number.isFinite(parsedMin) && parsedMin >= 25,
+      });
       const res = await apiClient.askTodayCoach({
         quickTags: selectedTags,
-        note: note.trim(),
+        note: cleanNote,
         availableMin: Number.isFinite(parsedMin) && parsedMin >= 25 ? parsedMin : null,
       });
       setRec(res.recommendation);
@@ -110,8 +118,10 @@ export function TodayCoachCard({
     try {
       const todayYmd = rec?.date || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       await apiClient.syncWorkoutToIcu(w, todayYmd, true);
+      analytics.track('workout_icu_sync', { workoutId: w.id, date: todayYmd, ok: true, surface: 'today_coach' });
       setSyncedNotice((prev) => ({ ...prev, [w.id]: `已写入 ${todayYmd} ICU 日历` }));
     } catch (err: any) {
+      analytics.track('workout_icu_sync', { workoutId: w.id, ok: false, surface: 'today_coach' });
       setError(err?.message || '推送到 Intervals.icu 失败');
     } finally {
       setSyncingId(null);
@@ -123,6 +133,15 @@ export function TodayCoachCard({
     setMemToast(null);
     try {
       const res = await apiClient.updateCoachMemory(memDraft);
+      analytics.track('coach_memory_save', {
+        workSchedule: res.coachMemory.workSchedule,
+        outdoorStyle: res.coachMemory.outdoorStyle,
+        taperPreference: res.coachMemory.taperPreference,
+        minHardIntervalHours: res.coachMemory.minHardIntervalHours,
+        strengthDayCount: res.coachMemory.strengthDays.length,
+        allowTwoRidesPerDay: res.coachMemory.allowTwoRidesPerDay,
+        cycleSensitive: res.coachMemory.cycleSensitive,
+      });
       setMemDraft(res.coachMemory);
       onMemoryUpdated?.(res.coachMemory);
       setMemToast('已记住你的训练习惯，后续今日调课与 AI 备赛都会自动遵循');

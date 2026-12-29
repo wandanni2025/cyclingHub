@@ -46,6 +46,8 @@ export interface StoredConnection {
   expiresAt?: number;
   connectedAt?: string;
   lastSyncAt?: string;
+  skippedStravaStubs?: number;
+  lastFetchedCount?: number;
 }
 
 export interface WritebackLogEntry {
@@ -507,6 +509,8 @@ export function saveConnectionTokens(
     expiresAt: tokens.expiresAt ?? state.connections[provider]?.expiresAt,
     connectedAt: state.connections[provider]?.connectedAt || new Date().toISOString(),
     lastSyncAt: state.connections[provider]?.lastSyncAt,
+    skippedStravaStubs: state.connections[provider]?.skippedStravaStubs,
+    lastFetchedCount: state.connections[provider]?.lastFetchedCount,
   };
   saveUserState(userId, state);
 }
@@ -687,6 +691,8 @@ export function getSafeClientState(userId: string) {
         athleteName: st.connections.icu.athleteName,
         connectedAt: st.connections.icu.connectedAt,
         lastSyncAt: st.connections.icu.lastSyncAt,
+        skippedStravaStubs: st.connections.icu.skippedStravaStubs ?? 0,
+        lastFetchedCount: st.connections.icu.lastFetchedCount,
       },
       strava: {
         provider: 'strava' as const,

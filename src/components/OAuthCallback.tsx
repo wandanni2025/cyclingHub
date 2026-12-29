@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useIntervalsOAuth } from '../hooks/useIntervalsOAuth';
+import { analytics } from '../services/analytics';
 
 const processedOAuthCodes = new Set<string>();
 const OAUTH_RETURN_KEY = 'chub_oauth_return_to';
@@ -43,9 +44,23 @@ export function OAuthCallback() {
     if (code) processedOAuthCodes.add(code);
     const state = params.get('state');
     const oauthError = params.get('error');
+    const provider = isStrava ? 'strava' : 'icu';
+    const startedAt = Date.now();
+
+    analytics.trackImmediate('oauth_callback_start', {
+      provider,
+      hasCode: Boolean(code),
+      hasError: Boolean(oauthError),
+    });
 
     if (oauthError || !code) {
-      setErrorMsg(params.get('error_description') || oauthError || '授权被取消或缺少授权码');
+      const msg = params.get('error_description') || oauthError || '授权被取消或缺少授权码';
+      analytics.trackImmediate(
+        'oauth_callback_error',
+        { provider, errorCategory: analytics.classifyError(msg) },
+        Date.now() - startedAt
+      );
+      setErrorMsg(msg);
       setStatus('error');
       return;
     }
@@ -70,14 +85,20 @@ export function OAuthCallback() {
                   : `Strava 授权失败 (${resp.status})`)
             );
           }
+          analytics.trackImmediate('oauth_callback_success', { provider: 'strava' }, Date.now() - startedAt);
           setStatus('success');
         })
         .catch((err: any) => {
-          if (err?.name === 'AbortError') {
-            setErrorMsg('连接 Strava 超时（跨境网络偶发波动），请点击下方重试');
-          } else {
-            setErrorMsg(err?.message || 'Strava 授权交换失败');
-          }
+          const msg =
+            err?.name === 'AbortError'
+              ? '连接 Strava 超时（跨境网络偶发波动），请点击下方重试'
+              : err?.message || 'Strava 授权交换失败';
+          analytics.trackImmediate(
+            'oauth_callback_error',
+            { provider: 'strava', errorCategory: analytics.classifyError(msg) },
+            Date.now() - startedAt
+          );
+          setErrorMsg(msg);
           setStatus('error');
         })
         .finally(() => clearTimeout(timeoutId));
@@ -85,12 +106,26 @@ export function OAuthCallback() {
     }
 
     if (!state) {
+      analytics.trackImmediate(
+        'oauth_callback_error',
+        { provider: 'icu', errorCategory: 'oauth_state' },
+        Date.now() - startedAt
+      );
       setErrorMsg('缺少 OAuth state 参数');
       setStatus('error');
       return;
     }
 
     handleCallback(code, state).then((ok) => {
+      if (ok) {
+        analytics.trackImmediate('oauth_callback_success', { provider: 'icu' }, Date.now() - startedAt);
+      } else {
+        analytics.trackImmediate(
+          'oauth_callback_error',
+          { provider: 'icu', errorCategory: 'exchange_failed' },
+          Date.now() - startedAt
+        );
+      }
       setStatus(ok ? 'success' : 'error');
     });
   }, [handleCallback, isStrava]);

@@ -58,7 +58,7 @@ export interface ClientAppState {
   profile: AthleteProfile;
   isDemoData?: boolean;
   connections: {
-    icu: { connected: boolean; authType?: 'oauth' | 'api_key'; athleteId?: string; athleteName?: string; connectedAt?: string; lastSyncAt?: string };
+    icu: { connected: boolean; authType?: 'oauth' | 'api_key'; athleteId?: string; athleteName?: string; connectedAt?: string; lastSyncAt?: string; skippedStravaStubs?: number; lastFetchedCount?: number };
     strava: { connected: boolean; athleteId?: string; athleteName?: string; scopes?: string; connectedAt?: string; lastSyncAt?: string };
   };
   stravaWritebackSettings: StravaWritebackSettings;

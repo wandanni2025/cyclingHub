@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import type { AthleteProfile } from '../types';
 
 interface ProUpgradeDialogProps {
@@ -33,6 +34,7 @@ export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: P
   }, [open]);
 
   const handlePay = async () => {
+    analytics.track('pro_pay_click', { sku: selectedSku, channel });
     setBusy(true);
     setMsg(null);
     try {
@@ -47,15 +49,19 @@ export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: P
   };
 
   const handleRedeem = async () => {
-    if (!redeemInput.trim()) return;
+    const clean = redeemInput.trim();
+    if (!clean) return;
+    analytics.track('pro_redeem_submit', { codeLen: clean.length });
     setBusy(true);
     setMsg(null);
     try {
-      const res = await apiClient.redeemCode(redeemInput.trim());
+      const res = await apiClient.redeemCode(clean);
+      analytics.track('pro_redeem_success', { label: res.label });
       onProfileUpdated(res.profile);
       setMsg({ type: 'ok', text: `兑换成功：已开通「${res.label}」` });
       setRedeemInput('');
     } catch (e: any) {
+      analytics.track('pro_redeem_fail', { reason: analytics.classifyError(e) });
       setMsg({ type: 'err', text: e.message });
     } finally {
       setBusy(false);
@@ -151,7 +157,10 @@ export function ProUpgradeDialog({ open, profile, onClose, onProfileUpdated }: P
               <button
                 key={p.sku}
                 type="button"
-                onClick={() => setSelectedSku(p.sku)}
+                onClick={() => {
+                  analytics.track('pro_sku_select', { sku: p.sku });
+                  setSelectedSku(p.sku);
+                }}
                 className={`text-left p-3.5 rounded-xl border transition-all relative ${
                   active
                     ? 'bg-white border-[#D94E1F] ring-1 ring-[#D94E1F]'

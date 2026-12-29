@@ -28,6 +28,7 @@ import { extractRawHexMetrics, isPlausibleBenchmarkSample } from '../engines/hex
 import { buildIcuNutritionNotePayload } from '../engines/nutrition.ts';
 import { mergeStravaDescription, renderRiduckBlock } from '../engines/stravaWriteback.ts';
 import { generateRiduckOneLiner } from './stepfunClient.ts';
+import { classifyErrorCategory, trackServerEvent } from './analytics.ts';
 import type { ActivityRecord, NutritionDayPlan, OriginProvider, Workout } from '../../src/types.ts';
 
 const ICU_BASE = 'https://intervals.icu/api/v1';
@@ -540,6 +541,7 @@ function selectPriorityStreamIds<T>(
 }
 
 export async function syncRealIcuActivities(userId: string, days = 365) {
+  const syncStartedAt = Date.now();
   markSyncState(userId, 'icu', true, '正在拉取 Intervals.icu 近 1 年骑行清单…');
   try {
     const { headers, athleteId } = getIcuAuthContext(userId);
@@ -753,8 +755,31 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
         : { added: 0, updated: 0, totalReal: getUserState(userId).activities.length };
     const freshSt = getUserState(userId);
     freshSt.connections.icu.lastSyncAt = new Date().toISOString();
+    freshSt.connections.icu.skippedStravaStubs = skippedStravaStubs;
+    freshSt.connections.icu.lastFetchedCount = yearRides.length;
     saveUserState(userId, freshSt);
     refreshEmpiricalBenchmarkForUser(userId);
+
+    const syncDurationMs = Date.now() - syncStartedAt;
+    trackServerEvent('server_sync_icu_complete', {
+      userId,
+      durationMs: syncDurationMs,
+      props: {
+        days,
+        fetched: yearRides.length,
+        streamFetched: enrichedRecords.length,
+        skippedStravaStubs,
+        added: mergeStats.added,
+        updated: mergeStats.updated,
+        totalReal: mergeStats.totalReal,
+      },
+    });
+    if (yearRides.length === 0 && skippedStravaStubs > 0) {
+      trackServerEvent('server_sync_zero_rides_strava_stubs', {
+        userId,
+        props: { skippedStravaStubs, totalReal: mergeStats.totalReal },
+      });
+    }
 
     return {
       provider: 'icu' as const,
@@ -763,13 +788,25 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       skippedStravaStubs,
       ...mergeStats,
     };
+  } catch (err) {
+    trackServerEvent('server_sync_icu_error', {
+      userId,
+      durationMs: Date.now() - syncStartedAt,
+      props: { days, errorCategory: classifyErrorCategory(err) },
+    });
+    throw err;
   } finally {
     markSyncState(userId, 'icu', false, '同步完成');
   }
 }
 
 export async function syncRealStravaActivities(userId: string, days = 365) {
+  const syncStartedAt = Date.now();
   if (isStravaRateThrottled(userId)) {
+    trackServerEvent('server_sync_strava_error', {
+      userId,
+      props: { days, errorCategory: 'rate_or_athlete_limit' },
+    });
     throw new Error('Strava API 15 分钟或日配额已达 80% 安全线，请稍后再试');
   }
   markSyncState(userId, 'strava', true, '正在拉取 Strava 近 1 年骑行清单…');
@@ -1029,12 +1066,32 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
     freshSt.connections.strava.lastSyncAt = new Date().toISOString();
     saveUserState(userId, freshSt);
 
+    trackServerEvent('server_sync_strava_complete', {
+      userId,
+      durationMs: Date.now() - syncStartedAt,
+      props: {
+        days,
+        fetched: yearRides.length,
+        streamFetched: enrichedRecords.length,
+        added: mergeStats.added,
+        updated: mergeStats.updated,
+        totalReal: mergeStats.totalReal,
+      },
+    });
+
     return {
       provider: 'strava' as const,
       fetched: yearRides.length,
       streamFetched: enrichedRecords.length,
       ...mergeStats,
     };
+  } catch (err) {
+    trackServerEvent('server_sync_strava_error', {
+      userId,
+      durationMs: Date.now() - syncStartedAt,
+      props: { days, errorCategory: classifyErrorCategory(err) },
+    });
+    throw err;
   } finally {
     markSyncState(userId, 'strava', false, '同步完成');
   }

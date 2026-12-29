@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, Suspense } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef, Suspense } from 'react';
 import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, TrainingPlan, Workout } from './types';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -7,6 +7,7 @@ import { useIntervalsOAuth } from './hooks/useIntervalsOAuth';
 import { useFavorites } from './hooks/useFavorites';
 import { useCustomWorkouts } from './hooks/useCustomWorkouts';
 import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
+import { analytics } from './services/analytics';
 import { apiClient, type AuthUserInfo, type ClientAppState, type ServerHealth } from './services/apiClient';
 import { WorkoutCard } from './components/WorkoutCard';
 import { WorkoutModal } from './components/WorkoutModal';
@@ -145,12 +146,52 @@ function App() {
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [health, setHealth] = useState<ServerHealth | null>(null);
   const [syncingReal, setSyncingReal] = useState(false);
+  const lastSearchTrackedRef = useRef('');
 
   const isOAuthCallback =
     window.location.pathname === '/oauth/callback' ||
     window.location.pathname === '/oauth/strava/callback';
 
-  const navigate = useCallback((next: AppRoute) => {
+  const openAuthModal = useCallback((trigger: string) => {
+    analytics.track('auth_modal_open', { trigger });
+    setShowAuthModal(true);
+  }, []);
+
+  const openProDialog = useCallback((trigger: string) => {
+    analytics.track('pro_dialog_open', { trigger });
+    setShowProDialog(true);
+  }, []);
+
+  const openFtpEstimator = useCallback((trigger: string) => {
+    analytics.track('ftp_estimator_open', { trigger });
+    setShowFtpEstimator(true);
+  }, []);
+
+  const openWorkout = useCallback((w: Workout, surface: string) => {
+    analytics.track('workout_open', {
+      workoutId: w.id,
+      category: w.category,
+      source: w.source,
+      durationSec: w.duration_seconds,
+      surface,
+    });
+    setSelectedWorkout(w);
+  }, []);
+
+  const openActivity = useCallback((a: ActivityRecord) => {
+    analytics.track('activity_detail_open', {
+      activityId: a.id,
+      originProvider: a.originProvider,
+      hasStreams: Boolean(a.streamPreview && a.streamPreview.length >= 10),
+      countsAsQuality: a.countsAsQuality,
+    });
+    setSelectedActivity(a);
+  }, []);
+
+  const navigate = useCallback((next: AppRoute, surface?: string) => {
+    if (surface) {
+      analytics.track('nav_click', { target: next, surface });
+    }
     setRoute(next);
     setShowUserMenu(false);
     setShowMetricsEditor(false);
@@ -162,10 +203,20 @@ function App() {
   }, []);
 
   useEffect(() => {
+    analytics.init();
     const onPop = () => setRoute(pathToRoute(window.location.pathname));
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  useEffect(() => {
+    if (isOAuthCallback) return;
+    analytics.trackPageView(route, ROUTE_TO_PATH[route], {
+      authenticated: Boolean(authUser && appState),
+    });
+    // Track on route change (avoid duplicate spam when authUser hydrates)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route, isOAuthCallback]);
 
   const applyAuthenticatedState = useCallback((user: AuthUserInfo | null, state: ClientAppState | null) => {
     setAuthUser(user);
@@ -244,6 +295,20 @@ function App() {
     TAG_DISPLAY_LABELS,
   } = useFilters(searchedWorkouts);
 
+  useEffect(() => {
+    const q = search.trim();
+    if (!q || q === lastSearchTrackedRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastSearchTrackedRef.current = q;
+      analytics.track('library_search', {
+        query: q.slice(0, 40),
+        queryLen: q.length,
+        resultCount: searchedWorkouts.length,
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [search, searchedWorkouts.length]);
+
   const isAuthenticated = Boolean(authUser && appState);
   const profile = appState?.profile || null;
   const activeFtp = profile?.ftp || 200;
@@ -315,6 +380,7 @@ function App() {
   );
 
   const handleCopyAndEdit = useCallback((w: Workout) => {
+    analytics.track('custom_workout_open', { mode: 'copy', sourceWorkoutId: w.id });
     setCopiedWorkout(w);
     setSelectedWorkout(null);
     setShowCustomForm(true);
@@ -358,27 +424,51 @@ function App() {
 
   const handleQuickSyncLocalDev = useCallback(async () => {
     if (!isAuthenticated) {
-      setShowAuthModal(true);
+      openAuthModal('quick_sync_local');
       return;
     }
+    const startedAt = Date.now();
+    analytics.track('sync_trigger', { provider: 'local_dev', surface: 'dashboard' });
     setSyncingReal(true);
     try {
       await apiClient.syncLocalDevCredentials();
+      analytics.track('sync_complete', {
+        provider: 'local_dev',
+        ok: true,
+        durationMs: Date.now() - startedAt,
+      });
       await refreshBackendState();
       oauth.syncFromStorage();
+    } catch {
+      analytics.track('sync_complete', {
+        provider: 'local_dev',
+        ok: false,
+        durationMs: Date.now() - startedAt,
+      });
     } finally {
       setSyncingReal(false);
     }
-  }, [isAuthenticated, refreshBackendState, oauth]);
+  }, [isAuthenticated, openAuthModal, refreshBackendState, oauth]);
 
-  const handleQuickSyncConnected = useCallback(async () => {
+  const handleQuickSyncConnected = useCallback(async (surface: 'dashboard' | 'radar' = 'dashboard') => {
     if (!isAuthenticated || !appState) return;
+    const startedAt = Date.now();
+    analytics.track('sync_trigger', { provider: 'all', surface });
     setSyncingReal(true);
     try {
       const jobs: Promise<any>[] = [];
       if (appState.connections.strava.connected) jobs.push(apiClient.syncStravaActivities(365).catch(() => null));
       if (oauth.connected || appState.connections.icu.connected) jobs.push(apiClient.syncIcuActivities(365).catch(() => null));
-      await Promise.all(jobs);
+      const results = await Promise.all(jobs);
+      const icuRes = results.find((r) => r?.sync?.provider === 'icu')?.sync;
+      analytics.track('sync_complete', {
+        provider: 'all',
+        surface,
+        ok: results.some(Boolean),
+        fetched: results.reduce((s, r) => s + (r?.sync?.fetched || 0), 0),
+        skippedStravaStubs: icuRes?.skippedStravaStubs ?? 0,
+        durationMs: Date.now() - startedAt,
+      });
       await refreshBackendState();
     } finally {
       setSyncingReal(false);
@@ -398,7 +488,7 @@ function App() {
         <div className="max-w-7xl mx-auto px-3.5 sm:px-5 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
-            onClick={() => navigate('dashboard')}
+            onClick={() => navigate('dashboard', 'logo')}
             className="font-display text-base sm:text-lg font-bold tracking-tight text-[#111214] shrink-0"
           >
             CyclingHub
@@ -411,7 +501,7 @@ function App() {
                 <button
                   key={item.route}
                   type="button"
-                  onClick={() => navigate(item.route)}
+                  onClick={() => navigate(item.route, 'header_desktop')}
                   className={`relative h-full px-1.5 text-[13px] transition-colors shrink-0 flex items-center ${
                     active ? 'text-[#111214] font-semibold' : 'text-[#5E626B] hover:text-[#111214]'
                   }`}
@@ -492,7 +582,7 @@ function App() {
                               type="button"
                               onClick={() => {
                                 setShowMetricsEditor(false);
-                                setShowFtpEstimator(true);
+                                openFtpEstimator('header_metrics');
                               }}
                               className="text-[10px] font-medium text-[#D94E1F] hover:underline"
                             >
@@ -572,7 +662,7 @@ function App() {
 
                 <button
                   type="button"
-                  onClick={() => setShowProDialog(true)}
+                  onClick={() => openProDialog('header_badge')}
                   className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-medium transition-colors shrink-0 ${
                     isPro
                       ? 'bg-[#F6F6F3] text-[#111214] border border-[#D0CEC7] hover:bg-[#ECEAE3]'
@@ -609,7 +699,7 @@ function App() {
                         type="button"
                         onClick={() => {
                           setShowUserMenu(false);
-                          navigate('connections');
+                          navigate('connections', 'user_menu');
                         }}
                         className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#FAF9F6] text-[#111214]"
                       >
@@ -619,7 +709,7 @@ function App() {
                         type="button"
                         onClick={() => {
                           setShowUserMenu(false);
-                          setShowProDialog(true);
+                          openProDialog('user_menu');
                         }}
                         className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#FAF9F6] text-[#111214]"
                       >
@@ -639,7 +729,7 @@ function App() {
             ) : (
               <button
                 type="button"
-                onClick={() => setShowAuthModal(true)}
+                onClick={() => openAuthModal('header')}
                 className="px-4 py-1.5 rounded-full bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
               >
                 登录 / 注册
@@ -659,7 +749,7 @@ function App() {
               <button
                 key={item.route}
                 type="button"
-                onClick={() => navigate(item.route)}
+                onClick={() => navigate(item.route, 'header_mobile')}
                 className={`relative h-full px-2 text-xs transition-colors shrink-0 flex items-center ${
                   active ? 'text-[#111214] font-semibold' : 'text-[#5E626B]'
                 }`}
@@ -701,17 +791,18 @@ function App() {
             activities={appState?.activities || []}
             localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
             icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
+            icuSkippedStravaStubs={appState?.connections.icu.skippedStravaStubs ?? 0}
             stravaConnected={Boolean(appState?.connections.strava.connected)}
-            onNavigate={navigate}
-            onOpenAuth={() => setShowAuthModal(true)}
-            onOpenPro={() => setShowProDialog(true)}
-            onOpenFtpEstimator={() => setShowFtpEstimator(true)}
+            onNavigate={(r) => navigate(r, 'dashboard_cta')}
+            onOpenAuth={() => openAuthModal('dashboard_hero')}
+            onOpenPro={() => openProDialog('dashboard_cta')}
+            onOpenFtpEstimator={() => openFtpEstimator('dashboard_card')}
             onMemoryUpdated={handleMemoryUpdated}
-            onSelectWorkout={setSelectedWorkout}
-            onSelectActivity={setSelectedActivity}
+            onSelectWorkout={(w) => openWorkout(w, 'dashboard')}
+            onSelectActivity={openActivity}
             featuredWorkout={featuredWorkout}
             totalCatalogCount={catalogWorkouts.length}
-            onQuickSyncConnected={handleQuickSyncConnected}
+            onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}
             onQuickSyncLocalDev={handleQuickSyncLocalDev}
             syncingReal={syncingReal || isBackgroundSyncing}
           />
@@ -732,6 +823,7 @@ function App() {
               <button
                 type="button"
                 onClick={() => {
+                  analytics.track('custom_workout_open', { mode: 'new' });
                   setShowCustomForm(true);
                   setCopiedWorkout(null);
                 }}
@@ -753,13 +845,34 @@ function App() {
               counts={counts}
               totalFiltered={filtered.length}
               totalAll={searchedWorkouts.length}
-              onToggleDuration={toggleDuration}
-              onToggleIntensity={toggleIntensity}
-              onToggleTag={toggleTag}
-              onSetIntensityMin={setIntensityMin}
-              onSetIntensityMax={setIntensityMax}
-              onSetSortMode={setSortMode}
-              onSetShowFavoritesOnly={setShowFavoritesOnly}
+              onToggleDuration={(d) => {
+                analytics.track('library_filter', { filterType: 'duration', value: d });
+                toggleDuration(d);
+              }}
+              onToggleIntensity={(i) => {
+                analytics.track('library_filter', { filterType: 'intensity', value: i });
+                toggleIntensity(i);
+              }}
+              onToggleTag={(t) => {
+                analytics.track('library_filter', { filterType: 'tag', value: t });
+                toggleTag(t);
+              }}
+              onSetIntensityMin={(v) => {
+                if (v !== null) analytics.track('library_filter', { filterType: 'range', value: `min:${Math.round(v * 100)}` });
+                setIntensityMin(v);
+              }}
+              onSetIntensityMax={(v) => {
+                if (v !== null) analytics.track('library_filter', { filterType: 'range', value: `max:${Math.round(v * 100)}` });
+                setIntensityMax(v);
+              }}
+              onSetSortMode={(m) => {
+                analytics.track('library_filter', { filterType: 'sort', value: m });
+                setSortMode(m);
+              }}
+              onSetShowFavoritesOnly={(v) => {
+                analytics.track('library_filter', { filterType: 'favorites', value: String(v) });
+                setShowFavoritesOnly(v);
+              }}
             />
 
             {catalogLoading && workouts.length === 0 ? (
@@ -773,7 +886,7 @@ function App() {
                     <WorkoutCard
                       workout={w}
                       ftp={activeFtp}
-                      onSelect={setSelectedWorkout}
+                      onSelect={(sel) => openWorkout(sel, 'library')}
                       isFavorite={isFavorite(w.id)}
                       onToggleFavorite={toggleFavorite}
                       isCustom={w.source === 'custom'}
@@ -794,14 +907,14 @@ function App() {
               <NutritionView
                 profile={profile}
                 activities={appState?.activities || []}
-                onOpenPro={() => setShowProDialog(true)}
+                onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
               />
             ) : (
               <AuthGateCard
                 title="每日营养与热量追踪"
                 description="登录后即可结合你的体重与当天真实骑行消耗（kJ），灵活设定减脂 / 维持 / 备赛目标，用大白话记饮食，让 AI 帮你算清吃了多少、还能吃多少。"
-                onLogin={() => setShowAuthModal(true)}
-                onBrowseLibrary={() => navigate('library')}
+                onLogin={() => openAuthModal('auth_gate_nutrition')}
+                onBrowseLibrary={() => navigate('library', 'auth_gate')}
               />
             ))}
 
@@ -817,16 +930,16 @@ function App() {
                   Boolean(appState?.connections.icu.connected || appState?.connections.strava.connected)
                 }
                 syncingReal={syncingReal || isBackgroundSyncing}
-                onSyncYearData={handleQuickSyncConnected}
+                onSyncYearData={() => handleQuickSyncConnected('radar')}
                 onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
-                onOpenPro={() => setShowProDialog(true)}
+                onOpenPro={(trigger = 'radar') => openProDialog(trigger)}
               />
             ) : (
               <AuthGateCard
                 title="六边形能力图与全国对比"
                 description="登录后连接 Intervals.icu / Strava 或上传 .FIT 骑行记录，系统将基于连续时间窗功率曲线生成你的专属 6 维雷达与全国同组百分位。"
-                onLogin={() => setShowAuthModal(true)}
-                onBrowseLibrary={() => navigate('library')}
+                onLogin={() => openAuthModal('auth_gate_radar')}
+                onBrowseLibrary={() => navigate('library', 'auth_gate')}
               />
             ))}
 
@@ -840,15 +953,15 @@ function App() {
                 icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
                 onPlanUpdated={handlePlanUpdated}
                 onEditWorkoutInCustomForm={handleCopyAndEdit}
-                onOpenPro={() => setShowProDialog(true)}
-                onGoConnect={() => navigate('connections')}
+                onOpenPro={(trigger = 'plan') => openProDialog(trigger)}
+                onGoConnect={() => navigate('connections', 'plan_cta')}
               />
             ) : (
               <AuthGateCard
                 title="AI 周期备赛计划"
                 description="登录后即可按你的目标赛事、FTP 与近期骑行负荷，自动生成多周结构化训练计划与每日营养目标，并一键同步到 Intervals.icu / 码表。"
-                onLogin={() => setShowAuthModal(true)}
-                onBrowseLibrary={() => navigate('library')}
+                onLogin={() => openAuthModal('auth_gate_plan')}
+                onBrowseLibrary={() => navigate('library', 'auth_gate')}
               />
             ))}
 
@@ -862,19 +975,19 @@ function App() {
                 stravaClientId={health?.oauth.stravaClientId}
                 icuOauth={oauth}
                 onStateRefresh={refreshBackendState}
-                onOpenPro={() => setShowProDialog(true)}
-                onGoLibrary={() => navigate('library')}
+                onOpenPro={(trigger = 'connections') => openProDialog(trigger)}
+                onGoLibrary={() => navigate('library', 'connections_cta')}
               />
             ) : (
               <AuthGateCard
                 title="多平台连接中心"
                 description="登录后即可在你的独立加密账号空间内绑定 Intervals.icu、Strava，配置 Riduck 风格简介模板，或上传 Garmin 国行 / 迈金 / 高驰的 .FIT 原文件。"
-                onLogin={() => setShowAuthModal(true)}
-                onBrowseLibrary={() => navigate('library')}
+                onLogin={() => openAuthModal('auth_gate_connections')}
+                onBrowseLibrary={() => navigate('library', 'auth_gate')}
               />
             ))}
         </Suspense>
-        {route === 'privacy' && <PrivacyView onBack={() => navigate('dashboard')} />}
+        {route === 'privacy' && <PrivacyView onBack={() => navigate('dashboard', 'privacy_back')} />}
       </main>
 
       <footer className="max-w-7xl mx-auto px-5 py-6 mt-6 border-t border-[#E5E4DF] flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-[#8C9099]">
@@ -883,7 +996,7 @@ function App() {
           <span>·</span>
           <button
             type="button"
-            onClick={() => navigate('privacy')}
+            onClick={() => navigate('privacy', 'footer')}
             className="hover:text-[#111214] underline underline-offset-2"
           >
             隐私政策与数据合规
@@ -929,7 +1042,7 @@ function App() {
           isFavorite={isFavorite(selectedWorkout.id)}
           onToggleFavorite={toggleFavorite}
           onCopyAndEdit={handleCopyAndEdit}
-          onGoConnect={() => (isAuthenticated ? navigate('connections') : setShowAuthModal(true))}
+          onGoConnect={() => (isAuthenticated ? navigate('connections', 'workout_modal') : openAuthModal('workout_modal'))}
         />
       )}
 
@@ -953,13 +1066,18 @@ function App() {
           >
             <CustomWorkoutForm
               onSave={(workout) => {
+                analytics.track('custom_workout_save', {
+                  blockCount: workout.blocks.length,
+                  durationSec: workout.duration_seconds,
+                  isCopy: Boolean(copiedWorkout),
+                });
                 addCustomWorkout(workout);
                 if (workout.favoriteAt && !isFavorite(workout.id)) {
                   toggleFavorite(workout.id);
                 }
                 setShowCustomForm(false);
                 setCopiedWorkout(null);
-                navigate('library');
+                navigate('library', 'custom_workout_save');
               }}
               onCancel={() => {
                 setShowCustomForm(false);

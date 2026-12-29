@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import { apiClient } from '../services/apiClient';
+import { analytics } from '../services/analytics';
 import type { AthleteProfile, HexagonDimensionKey, HexagonReport } from '../types';
 import { ProgressCompareSection } from './ProgressCompareSection';
 
@@ -11,7 +12,7 @@ interface HexagonRadarViewProps {
   syncingReal?: boolean;
   onSyncYearData?: () => Promise<void>;
   onJumpToWorkoutsByTags: (tags: string[]) => void;
-  onOpenPro: () => void;
+  onOpenPro: (trigger?: string) => void;
 }
 
 const PROVINCES = ['全国', '浙江', '上海', '北京', '广东', '江苏', '四川', '云南', '福建', '山东'];
@@ -366,8 +367,9 @@ export function HexagonRadarView({
   }, [gender, weightBand, ageGroup, province, profile.membership, profile.ftp, profile.weightKg, activityCount]);
 
   const handleAskAiDiagnosis = async () => {
+    analytics.track('radar_ai_diagnosis', { lockedForFree: Boolean(report?.lockedForFree) });
     if (report?.lockedForFree) {
-      onOpenPro();
+      onOpenPro('radar_ai_lock');
       return;
     }
     setLoadingAi(true);
@@ -424,8 +426,13 @@ export function HexagonRadarView({
   }, [report, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
 
   const handleCopyPoster = async () => {
+    analytics.track('poster_copy_click', {
+      format: posterFormat,
+      theme: posterTheme,
+      lockedForFree: Boolean(report?.lockedForFree),
+    });
     if (report?.lockedForFree) {
-      onOpenPro();
+      onOpenPro('radar_poster_copy_lock');
       return;
     }
     if (!posterRef.current) return;
@@ -458,8 +465,13 @@ export function HexagonRadarView({
   };
 
   const handleExportPoster = async () => {
+    analytics.track('poster_download_click', {
+      format: posterFormat,
+      theme: posterTheme,
+      lockedForFree: Boolean(report?.lockedForFree),
+    });
     if (report?.lockedForFree) {
-      onOpenPro();
+      onOpenPro('radar_poster_download_lock');
       return;
     }
     if (!posterRef.current) return;
@@ -504,7 +516,10 @@ export function HexagonRadarView({
           <span className="text-[#8C9099] mr-1">对标人群</span>
           <select
             value={gender}
-            onChange={(e) => setGender(e.target.value as any)}
+            onChange={(e) => {
+              analytics.track('radar_cohort_change', { dimension: 'gender', value: e.target.value });
+              setGender(e.target.value as any);
+            }}
             className="px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
           >
             <option value="ALL">全性别</option>
@@ -513,7 +528,10 @@ export function HexagonRadarView({
           </select>
           <select
             value={weightBand}
-            onChange={(e) => setWeightBand(e.target.value as any)}
+            onChange={(e) => {
+              analytics.track('radar_cohort_change', { dimension: 'weightBand', value: e.target.value });
+              setWeightBand(e.target.value as any);
+            }}
             className="px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
           >
             <option value="ALL">全量级</option>
@@ -524,7 +542,10 @@ export function HexagonRadarView({
           </select>
           <select
             value={ageGroup}
-            onChange={(e) => setAgeGroup(e.target.value as any)}
+            onChange={(e) => {
+              analytics.track('radar_cohort_change', { dimension: 'ageGroup', value: e.target.value });
+              setAgeGroup(e.target.value as any);
+            }}
             className="px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
           >
             <option value="ALL">全年龄段</option>
@@ -535,7 +556,10 @@ export function HexagonRadarView({
           </select>
           <select
             value={province}
-            onChange={(e) => setProvince(e.target.value)}
+            onChange={(e) => {
+              analytics.track('radar_cohort_change', { dimension: 'province', value: e.target.value });
+              setProvince(e.target.value);
+            }}
             className="px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
           >
             {PROVINCES.map((p) => (
@@ -560,7 +584,7 @@ export function HexagonRadarView({
           {isLocked && (
             <button
               type="button"
-              onClick={onOpenPro}
+              onClick={() => onOpenPro('radar_banner')}
               className="px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
             >
               升级 Pro 解锁全部 6 维与精准分位
@@ -624,7 +648,7 @@ export function HexagonRadarView({
                       {dimLocked ? (
                         <button
                           type="button"
-                          onClick={onOpenPro}
+                          onClick={() => onOpenPro('radar_dim_lock')}
                           className="text-[11px] text-[#D94E1F] hover:underline font-medium shrink-0"
                         >
                           Pro 解锁分位
@@ -706,7 +730,14 @@ export function HexagonRadarView({
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => setQuoteIdx((activeQuoteIdx + 1) % archetypeQuotes.length)}
+              onClick={() => {
+                const nextIdx = (activeQuoteIdx + 1) % archetypeQuotes.length;
+                analytics.track('poster_quote_shuffle', {
+                  quoteIdx: nextIdx,
+                  riderTypeEn: report.riderTypeEn,
+                });
+                setQuoteIdx(nextIdx);
+              }}
               className="px-2.5 py-1.5 rounded-lg text-xs border bg-white border-[#E5E4DF] text-[#5E626B] hover:text-[#111214] hover:border-[#B8B6AE] transition-colors"
               title="切换卡片底部金句"
             >
@@ -715,7 +746,10 @@ export function HexagonRadarView({
             <div className="inline-flex rounded-lg border border-[#E5E4DF] p-0.5 bg-[#FAF9F6] text-xs">
               <button
                 type="button"
-                onClick={() => setPosterTheme('light')}
+                onClick={() => {
+                  analytics.track('poster_theme_switch', { theme: 'light' });
+                  setPosterTheme('light');
+                }}
                 className={`px-2.5 py-1 rounded-md ${
                   !isDarkPoster ? 'bg-white text-[#111214] font-medium shadow-xs' : 'text-[#8C9099]'
                 }`}
@@ -724,7 +758,10 @@ export function HexagonRadarView({
               </button>
               <button
                 type="button"
-                onClick={() => setPosterTheme('dark')}
+                onClick={() => {
+                  analytics.track('poster_theme_switch', { theme: 'dark' });
+                  setPosterTheme('dark');
+                }}
                 className={`px-2.5 py-1 rounded-md ${
                   isDarkPoster ? 'bg-[#131417] text-white font-medium' : 'text-[#8C9099]'
                 }`}
@@ -742,7 +779,10 @@ export function HexagonRadarView({
               <button
                 key={k}
                 type="button"
-                onClick={() => setPosterFormat(k)}
+                onClick={() => {
+                  analytics.track('poster_format_switch', { format: k });
+                  setPosterFormat(k);
+                }}
                 className={`px-2.5 py-1.5 rounded-lg text-xs border num-tabular ${
                   posterFormat === k
                     ? 'bg-[#111214] border-[#111214] text-white font-medium'
