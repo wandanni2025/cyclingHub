@@ -598,9 +598,9 @@ export function HexagonRadarView({
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      {/* Compact Single-Strip Cohort Filter + Sync / Pro Actions */}
+      {/* Compact Cohort Filter + Sync / Pro Actions (40px touch targets & 2x2 roomy grid on mobile) */}
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="grid grid-cols-4 sm:flex items-center gap-1.5 text-xs">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-1.5 text-xs">
           <select
             aria-label="对标性别"
             value={gender}
@@ -608,7 +608,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'gender', value: e.target.value });
               setGender(e.target.value as any);
             }}
-            className="px-2 sm:px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate"
+            className="min-h-10 sm:min-h-9 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate touch-manipulation"
           >
             <option value="ALL">全性别</option>
             <option value="M">男子组</option>
@@ -621,7 +621,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'weightBand', value: e.target.value });
               setWeightBand(e.target.value as any);
             }}
-            className="px-2 sm:px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate"
+            className="min-h-10 sm:min-h-9 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate touch-manipulation"
           >
             <option value="ALL">全量级</option>
             <option value="<55">&lt;55kg</option>
@@ -636,7 +636,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'ageGroup', value: e.target.value });
               setAgeGroup(e.target.value as any);
             }}
-            className="px-2 sm:px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate"
+            className="min-h-10 sm:min-h-9 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate touch-manipulation"
           >
             <option value="ALL">全年龄</option>
             <option value="18-29">18–29岁</option>
@@ -651,7 +651,7 @@ export function HexagonRadarView({
               analytics.track('radar_cohort_change', { dimension: 'province', value: e.target.value });
               setProvince(e.target.value);
             }}
-            className="px-2 sm:px-3 py-1.5 rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate"
+            className="min-h-10 sm:min-h-9 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-white border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] truncate touch-manipulation"
           >
             {PROVINCES.map((p) => (
               <option key={p} value={p}>
@@ -668,7 +668,7 @@ export function HexagonRadarView({
           <button
             type="button"
             onClick={() => scrollToPosterStudio('radar_top_bar')}
-            className="px-3 py-1.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+            className="min-h-10 sm:min-h-9 px-3.5 py-1.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors touch-manipulation"
           >
             战力海报 ↓
           </button>
@@ -677,7 +677,7 @@ export function HexagonRadarView({
               type="button"
               disabled={syncingReal}
               onClick={onSyncYearData}
-              className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors disabled:opacity-50"
+              className="min-h-10 sm:min-h-9 px-3.5 py-1.5 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors disabled:opacity-50 touch-manipulation"
             >
               {syncingReal ? '同步中…' : '刷新峰值'}
             </button>
@@ -686,7 +686,7 @@ export function HexagonRadarView({
             <button
               type="button"
               onClick={() => onOpenPro('radar_banner')}
-              className="px-3 py-1.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
+              className="min-h-10 sm:min-h-9 px-3.5 py-1.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors touch-manipulation"
             >
               Pro 6 维分位
             </button>

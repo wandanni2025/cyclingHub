@@ -81,7 +81,11 @@ export function ProgressCompareSection({
           </p>
         </div>
 
-        <div className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-0.5 rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] p-0.5 text-[10px] sm:text-[11px]">
+        <div
+          role="group"
+          aria-label="选择跨阶段对比时间段"
+          className="w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-1 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] p-1 text-[11px] sm:text-xs"
+        >
           {(
             [
               ['1m_vs_prev1m', '本月 vs 上月'],
@@ -92,13 +96,14 @@ export function ProgressCompareSection({
             <button
               key={id}
               type="button"
+              aria-pressed={preset === id}
               onClick={() => {
                 analytics.track('progress_preset_switch', { preset: id });
                 setPreset(id);
               }}
-              className={`px-1.5 sm:px-2.5 py-1.5 sm:py-1 rounded-md transition-colors text-center leading-tight ${
+              className={`min-h-10 sm:min-h-8 px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg transition-colors text-center leading-tight touch-manipulation select-none ${
                 preset === id
-                  ? 'bg-[#111214] text-white font-medium'
+                  ? 'bg-[#111214] text-white font-medium shadow-2xs'
                   : 'text-[#5E626B] hover:text-[#111214]'
               }`}
             >

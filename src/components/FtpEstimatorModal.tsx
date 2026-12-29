@@ -204,14 +204,19 @@ export function FtpEstimatorModal({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <div className="flex items-center rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] p-0.5 text-[11px]">
+            <div
+              role="group"
+              aria-label="选择估算时间窗"
+              className="flex items-center gap-1 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] p-1 text-xs"
+            >
               {([42, 90] as const).map((d) => (
                 <button
                   key={d}
                   type="button"
+                  aria-pressed={lookbackDays === d}
                   disabled={loading}
                   onClick={() => setLookbackDays(d)}
-                  className={`px-2.5 py-1 rounded-md transition-colors ${
+                  className={`min-h-9 sm:min-h-8 px-3.5 py-1.5 rounded-lg transition-colors touch-manipulation select-none ${
                     lookbackDays === d
                       ? 'bg-[#111214] text-white font-medium'
                       : 'text-[#5E626B] hover:text-[#111214]'
@@ -226,7 +231,7 @@ export function FtpEstimatorModal({
               disabled={syncing}
               onClick={onClose}
               aria-label="关闭"
-              className="w-8 h-8 rounded-lg text-[#8C9099] hover:text-[#111214] hover:bg-[#F6F6F3] flex items-center justify-center text-lg"
+              className="w-10 h-10 sm:w-9 sm:h-9 rounded-xl text-[#8C9099] hover:text-[#111214] hover:bg-[#F6F6F3] flex items-center justify-center text-lg touch-manipulation"
             >
               ×
             </button>
