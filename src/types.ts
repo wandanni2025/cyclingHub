@@ -416,7 +416,12 @@ export interface TrainingPlan {
   } | null;
 }
 
-export type StravaWritebackTemplate = 'compact' | 'detailed' | 'climb_blocks' | 'social_minimal';
+export type StravaWritebackTemplate =
+  | 'compact'
+  | 'detailed'
+  | 'climb_blocks'
+  | 'social_minimal'
+  | 'custom';
 
 export type NutritionGoal = 'fat_loss' | 'maintain' | 'performance';
 
@@ -528,6 +533,7 @@ export interface StravaWritebackSettings {
   onlyCycling: boolean;
   includeSignature: boolean;
   includeShareLink: boolean;
+  customTemplate?: string;
 }
 
 export interface FtpEstimateCandidate {

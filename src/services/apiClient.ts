@@ -436,7 +436,11 @@ export const apiClient = {
       body: JSON.stringify(patch),
     }),
 
-  previewStravaWriteback: (activityId: string, existingDescription: string) =>
+  previewStravaWriteback: (
+    activityId: string,
+    existingDescription?: string,
+    settingsOverride?: Partial<StravaWritebackSettings>
+  ) =>
     apiFetch<{
       ok: boolean;
       mode: string;
@@ -446,9 +450,16 @@ export const apiClient = {
       skippedReason?: string;
       payloadHash: string;
       aiOneLiner?: string;
+      sourceUserNote?: string;
+      fetchedFromStrava?: boolean;
+      hasExistingReportOnStrava?: boolean;
     }>('/api/strava/writeback/preview', {
       method: 'POST',
-      body: JSON.stringify({ activityId, existingDescription }),
+      body: JSON.stringify({
+        activityId,
+        ...(existingDescription !== undefined ? { existingDescription } : {}),
+        ...(settingsOverride ? { settingsOverride } : {}),
+      }),
     }),
 
   executeStravaWriteback: (activityId: string, existingDescription?: string, forceRewrite = false) =>

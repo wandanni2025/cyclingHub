@@ -19,7 +19,14 @@ import {
   suggestGapFillMeals,
 } from '../nutrition.ts';
 import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } from '../hexagonBenchmark.ts';
-import { mergeStravaDescription, renderRiduckBlock, MARKER_START } from '../stravaWriteback.ts';
+import {
+  DEFAULT_CUSTOM_WRITEBACK_TEMPLATE,
+  MARKER_END,
+  MARKER_START,
+  extractUserHandwrittenNote,
+  mergeStravaDescription,
+  renderRiduckBlock,
+} from '../stravaWriteback.ts';
 import { generateRacePlan } from '../racePlanEngine.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
@@ -967,5 +974,88 @@ await (async () => {
   assert.ok(cp12Row?.note?.includes('计划课表'), 'Must clarify when ICU copied a Z2 planned workout title onto an outdoor climb ride');
 }
 
+// 17. Strava Writeback Repeat-Preview Fix, Live Handwritten Note Extraction & User Custom Template Engine
+{
+  // (a) Repeat preview after first writeback (`previouslyWrittenHash` exists + plain note without markers)
+  //     MUST always render full CyclingHub report block when `forceRewrite: true` (preview mode),
+  //     while background webhook (`forceRewrite: false`) still respects user opt-out!
+  const socialSettings = {
+    enabled: true,
+    template: 'social_minimal' as const,
+    position: 'append' as const,
+    includeSignature: true,
+    includeShareLink: false,
+  };
+  const renderedSocial = renderRiduckBlock(sampleActivity, socialSettings);
+  assert.ok(renderedSocial.blockText.includes(MARKER_START));
+
+  const webhookOptOut = mergeStravaDescription({
+    existingDescription: '今天室内有氧2小时',
+    blockText: renderedSocial.blockText,
+    payloadHash: renderedSocial.payloadHash,
+    position: 'append',
+    previouslyWrittenHash: 'prev_hash_123456',
+    forceRewrite: false,
+  });
+  assert.equal(webhookOptOut.changed, false);
+  assert.equal(webhookOptOut.skippedReason, 'user_removed_block');
+
+  const repeatPreviewMerge = mergeStravaDescription({
+    existingDescription: '今天室内有氧2小时',
+    blockText: renderedSocial.blockText,
+    payloadHash: renderedSocial.payloadHash,
+    position: 'append',
+    previouslyWrittenHash: 'prev_hash_123456',
+    forceRewrite: true,
+  });
+  assert.equal(repeatPreviewMerge.changed, true);
+  assert.ok(
+    repeatPreviewMerge.mergedDescription.includes(MARKER_START) &&
+      repeatPreviewMerge.mergedDescription.includes('今天室内有氧2小时'),
+    'Preview after first sync must NEVER be empty!'
+  );
+
+  // (b) extractUserHandwrittenNote strips CyclingHub report block while keeping handwritten text before/after
+  const onlyReport = extractUserHandwrittenNote(renderedSocial.blockText);
+  assert.equal(onlyReport.hasCyclingHubBlock, true);
+  assert.equal(onlyReport.userNote, '', 'Ride with only CyclingHub block must extract empty handwritten note');
+
+  const mixedDesc = `早起龙井爬坡两趟，状态回暖！\n\n${renderedSocial.blockText}\n\n#杭州骑行`;
+  const extractedMixed = extractUserHandwrittenNote(mixedDesc);
+  assert.equal(extractedMixed.hasCyclingHubBlock, true);
+  assert.equal(extractedMixed.userNote, '早起龙井爬坡两趟，状态回暖！\n\n#杭州骑行');
+  assert.ok(!extractedMixed.userNote.includes(MARKER_START) && !extractedMixed.userNote.includes(MARKER_END));
+
+  const untouchedDesc = extractUserHandwrittenNote('Zwift Z2 轻松踩 2 小时');
+  assert.equal(untouchedDesc.hasCyclingHubBlock, false);
+  assert.equal(untouchedDesc.userNote, 'Zwift Z2 轻松踩 2 小时');
+
+  // (c) Custom template variable substitution & automatic pruning of unavailable optional clauses/lines
+  const noHrNoBlockRide: ActivityRecord = {
+    ...sampleActivity,
+    avgHr: null,
+    decouplingPct: null,
+    workBlocks: [],
+  };
+  const customRendered = renderRiduckBlock(
+    noHrNoBlockRide,
+    {
+      enabled: true,
+      template: 'custom',
+      customTemplate: `${DEFAULT_CUSTOM_WRITEBACK_TEMPLATE}\n🤖 点评: {ai_comment}`,
+      position: 'append',
+      includeSignature: false,
+      includeShareLink: false,
+    },
+    { aiOneLiner: '有氧底子扎实，注意补水。' }
+  );
+  assert.ok(customRendered.blockText.includes(`🚴 ${noHrNoBlockRide.distanceKm} km`), 'Must render distance');
+  assert.ok(customRendered.blockText.includes(`NP ${Math.round(noHrNoBlockRide.npWatts)}W`), 'Must render NP');
+  assert.ok(customRendered.blockText.includes('碗米饭'), 'Must render rice equivalent');
+  assert.ok(customRendered.blockText.includes('🤖 点评: 有氧底子扎实，注意补水。'), 'Must render AI comment token');
+  assert.ok(!customRendered.blockText.includes('心率'), 'Missing avgHr clause `· 心率 {avg_hr}` must drop cleanly');
+  assert.ok(!customRendered.blockText.includes('核心分段'), 'Empty workBlocks line must drop cleanly');
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 16 TRAINING SCIENCE, FIT PARSER, SELF-HEALING STORE, FTP ENVELOPE & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 17 TRAINING SCIENCE, FIT PARSER, SELF-HEALING STORE, FTP ENVELOPE, STRAVA WRITEBACK & ANALYTICS ASSERTIONS PASSED!');

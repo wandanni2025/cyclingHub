@@ -22,10 +22,105 @@ interface ConnectionsViewProps {
   onGoLibrary?: () => void;
 }
 
+const DEFAULT_CUSTOM_TEMPLATE = [
+  '🚴 {distance} · {duration} · 爬升 {elevation}',
+  '⚡ NP {np}（均功 {avg_watts}）· IF {if} · TSS {tss}',
+  '🔥 连续峰值: {peaks}',
+  '⛰ 核心分段: {blocks}',
+  '🍚 消耗 {kj}（约 {rice}）· 心率 {avg_hr}',
+].join('\n');
+
+const CUSTOM_TEMPLATE_STARTERS: Array<{ id: string; label: string; content: string }> = [
+  { id: 'default', label: '全能', content: DEFAULT_CUSTOM_TEMPLATE },
+  {
+    id: 'compact',
+    label: '极简',
+    content: [
+      '⚡ NP {np} · IF {if} · TSS {tss} · 做功 {kj}',
+      '🔥 连续峰值: {peaks}',
+      '⛰ 真实做功块: {blocks}',
+      '🧭 {stimulus}',
+    ].join('\n'),
+  },
+  {
+    id: 'detailed',
+    label: 'AI点评',
+    content: [
+      '⚡ NP {np} · IF {if} · TSS {tss} · 做功 {kj}',
+      '🔥 连续峰值: {peaks}',
+      '⛰ 真实做功块: {blocks}',
+      '🧭 {stimulus} · 解耦 {decoupling}',
+      '🤖 AI 点评: {ai_comment}',
+    ].join('\n'),
+  },
+  {
+    id: 'climb',
+    label: '爬坡',
+    content: [
+      '⛰ {distance} · 爬升 {elevation} · {duration} · NP {np}',
+      '🔥 持续峰值: 5m {cp5m} · 20m {cp20m} · 做功 {kj}',
+      '📍 核心分段:',
+      '{blocks_list}',
+    ].join('\n'),
+  },
+  {
+    id: 'social',
+    label: '轻社交',
+    content: [
+      '🚴 {distance} · {duration} · 爬升 {elevation}',
+      '⚡ 均功 {avg_watts} · NP {np} · TSS {tss}',
+      '🍚 消耗 {kj}（约 {rice}，记得补碳）',
+      '🏷 {stimulus}',
+    ].join('\n'),
+  },
+];
+
+const CUSTOM_TEMPLATE_TOKENS: Array<{ label: string; token: string }> = [
+  { label: '距离', token: '{distance}' },
+  { label: '时长', token: '{duration}' },
+  { label: '爬升', token: '{elevation}' },
+  { label: 'NP', token: '{np}' },
+  { label: '均功', token: '{avg_watts}' },
+  { label: 'IF', token: '{if}' },
+  { label: 'TSS', token: '{tss}' },
+  { label: '做功kJ', token: '{kj}' },
+  { label: '米饭碗数', token: '{rice}' },
+  { label: '心率', token: '{avg_hr}' },
+  { label: '解耦%', token: '{decoupling}' },
+  { label: '连续峰值', token: '{peaks}' },
+  { label: '5m峰值', token: '{cp5m}' },
+  { label: '20m峰值', token: '{cp20m}' },
+  { label: '单行分段', token: '{blocks}' },
+  { label: '多行分段', token: '{blocks_list}' },
+  { label: '训练刺激', token: '{stimulus}' },
+  { label: 'AI短评', token: '{ai_comment}' },
+];
+
 export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, icuOauth, onStateRefresh, onOpenPro, onGoLibrary }: ConnectionsViewProps) {
   const [settings, setSettings] = useState<StravaWritebackSettings>(appState.stravaWritebackSettings);
-  const [sampleUserNote, setSampleUserNote] = useState('今天和车友一起拉了一趟周末长坡，后半程顶住了。');
-  const [selectedActivityId, setSelectedActivityId] = useState(appState.activities[0]?.id || '');
+  const [customTemplateDraft, setCustomTemplateDraft] = useState<string>(
+    appState.stravaWritebackSettings.customTemplate || DEFAULT_CUSTOM_TEMPLATE
+  );
+  const [customSaveStatus, setCustomSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [selectedActivityId, setSelectedActivityId] = useState(
+    () =>
+      appState.activities.find((a) => a?.stravaActivityId)?.id ||
+      appState.activities[0]?.id ||
+      ''
+  );
+  const [userNoteInput, setUserNoteInput] = useState('');
+  const [originalStravaNote, setOriginalStravaNote] = useState('');
+  const [noteEditedByUser, setNoteEditedByUser] = useState(false);
+  const [loadingActivityNote, setLoadingActivityNote] = useState(false);
+  const [noteMeta, setNoteMeta] = useState<{
+    loadedActivityId: string;
+    fetchedFromStrava: boolean;
+    hasExistingReportOnStrava: boolean;
+  }>({
+    loadedActivityId: '',
+    fetchedFromStrava: false,
+    hasExistingReportOnStrava: false,
+  });
   const [previewText, setPreviewText] = useState('');
   const [previewHash, setPreviewHash] = useState('');
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -43,73 +138,196 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const [savingAccount, setSavingAccount] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fitFileInputRef = useRef<HTMLInputElement>(null);
+  const customTplTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const customDirtyRef = useRef(false);
+  const customSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewSeqRef = useRef(0);
 
   const isPro = appState.profile.membership === 'pro' || appState.profile.membership === 'pro_race';
   const icuConnected = icuOauth.connected || appState.connections.icu.connected;
   const icuSkippedStravaStubs = appState.connections.icu.skippedStravaStubs ?? 0;
 
   useEffect(() => {
-    setSettings(appState.stravaWritebackSettings);
+    setSettings((prev) => ({
+      ...appState.stravaWritebackSettings,
+      customTemplate: customDirtyRef.current
+        ? prev.customTemplate
+        : appState.stravaWritebackSettings.customTemplate,
+    }));
+    if (!customDirtyRef.current && appState.stravaWritebackSettings.customTemplate) {
+      setCustomTemplateDraft(appState.stravaWritebackSettings.customTemplate);
+    }
   }, [appState.stravaWritebackSettings]);
 
   useEffect(() => {
     if (appState.activities.length > 0 && !appState.activities.some((a) => a.id === selectedActivityId)) {
-      setSelectedActivityId(appState.activities[0].id);
+      const nextId =
+        appState.activities.find((a) => a?.stravaActivityId)?.id ||
+        appState.activities[0].id;
+      setSelectedActivityId(nextId);
     }
   }, [appState.activities, selectedActivityId]);
 
-  const saveWritebackSetting = async (patch: Partial<StravaWritebackSettings>) => {
-    const next = { ...settings, ...patch };
-    setSettings(next);
-    if (patch.template !== undefined) {
-      analytics.track('strava_writeback_template', { template: patch.template });
-    }
-    if (patch.enabled !== undefined) {
-      analytics.track('strava_writeback_toggle', { field: 'enabled', value: patch.enabled });
-    }
-    if (patch.position !== undefined) {
-      analytics.track('strava_writeback_toggle', { field: 'position', value: patch.position });
-    }
-    if (patch.includeSignature !== undefined) {
-      analytics.track('strava_writeback_toggle', { field: 'includeSignature', value: patch.includeSignature });
-    }
-    try {
-      await apiClient.updateWritebackSettings(patch);
-      onStateRefresh();
-      if (selectedActivityId && appState.activities.length > 0) {
-        await runPreview(selectedActivityId, sampleUserNote);
-      }
-    } catch (e: any) {
-      setWritebackToast({ type: 'err', text: e.message });
-    }
-  };
+  useEffect(() => {
+    return () => {
+      if (customSaveTimerRef.current) clearTimeout(customSaveTimerRef.current);
+    };
+  }, []);
 
-  const runPreview = async (actId = selectedActivityId, note = sampleUserNote) => {
+  const buildEffectiveSettings = (
+    base: StravaWritebackSettings = settings,
+    draft: string = customTemplateDraft
+  ): StravaWritebackSettings => ({
+    ...base,
+    customTemplate: draft,
+  });
+
+  const runPreview = async (opts: {
+    actId?: string;
+    existingNote?: string;
+    fetchLiveStravaNote?: boolean;
+    overrideSettings?: StravaWritebackSettings;
+  }) => {
+    const actId = opts.actId ?? selectedActivityId;
     if (!actId || appState.activities.length === 0) {
       setPreviewText('');
       setPreviewHash('');
       return;
     }
+    const seq = ++previewSeqRef.current;
     setPreviewBusy(true);
+    if (opts.fetchLiveStravaNote) {
+      setLoadingActivityNote(true);
+    }
     try {
-      const res = await apiClient.previewStravaWriteback(actId, note);
+      const effective = opts.overrideSettings ?? buildEffectiveSettings();
+      const res = await apiClient.previewStravaWriteback(
+        actId,
+        opts.fetchLiveStravaNote ? undefined : opts.existingNote ?? userNoteInput,
+        effective
+      );
+      if (seq !== previewSeqRef.current) return;
+      if (opts.fetchLiveStravaNote) {
+        const pulledNote = res.sourceUserNote ?? '';
+        setOriginalStravaNote(pulledNote);
+        setUserNoteInput(pulledNote);
+        setNoteEditedByUser(false);
+        setNoteMeta({
+          loadedActivityId: actId,
+          fetchedFromStrava: Boolean(res.fetchedFromStrava),
+          hasExistingReportOnStrava: Boolean(res.hasExistingReportOnStrava),
+        });
+      }
       setPreviewText(res.mergedDescription);
       setPreviewHash(res.payloadHash);
     } catch (e: any) {
-      setWritebackToast({ type: 'err', text: e.message });
+      if (seq === previewSeqRef.current) {
+        setWritebackToast({ type: 'err', text: e.message });
+      }
     } finally {
-      setPreviewBusy(false);
+      if (seq === previewSeqRef.current) {
+        setPreviewBusy(false);
+        setLoadingActivityNote(false);
+      }
     }
   };
 
+  // Whenever selectedActivityId changes, pull that day's real Strava description (stripped of old report block)
+  // and render an accurate live preview immediately.
   useEffect(() => {
-    if (!selectedActivityId) return;
+    if (!selectedActivityId || appState.activities.length === 0) return;
+    runPreview({
+      actId: selectedActivityId,
+      fetchLiveStravaNote: true,
+      overrideSettings: buildEffectiveSettings(),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedActivityId]);
+
+  // Debounced live preview when user manually edits the note input or custom template draft
+  useEffect(() => {
+    if (!selectedActivityId || noteMeta.loadedActivityId !== selectedActivityId) return;
     const timer = setTimeout(() => {
-      runPreview(selectedActivityId, sampleUserNote);
-    }, 220);
+      runPreview({
+        actId: selectedActivityId,
+        existingNote: userNoteInput,
+        fetchLiveStravaNote: false,
+        overrideSettings: buildEffectiveSettings(),
+      });
+    }, 200);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedActivityId, sampleUserNote]);
+  }, [userNoteInput, customTemplateDraft]);
+
+  const saveWritebackSetting = async (patch: Partial<StravaWritebackSettings>) => {
+    const nextPatch: Partial<StravaWritebackSettings> =
+      patch.template === 'custom' && patch.customTemplate === undefined
+        ? { ...patch, customTemplate: customTemplateDraft }
+        : patch;
+    const next = buildEffectiveSettings({ ...settings, ...nextPatch }, nextPatch.customTemplate ?? customTemplateDraft);
+    setSettings(next);
+    if (nextPatch.template !== undefined) {
+      analytics.track('strava_writeback_template', { template: nextPatch.template });
+    }
+    if (nextPatch.enabled !== undefined) {
+      analytics.track('strava_writeback_toggle', { field: 'enabled', value: nextPatch.enabled });
+    }
+    if (nextPatch.position !== undefined) {
+      analytics.track('strava_writeback_toggle', { field: 'position', value: nextPatch.position });
+    }
+    if (nextPatch.includeSignature !== undefined) {
+      analytics.track('strava_writeback_toggle', { field: 'includeSignature', value: nextPatch.includeSignature });
+    }
+    if (selectedActivityId && appState.activities.length > 0) {
+      runPreview({
+        actId: selectedActivityId,
+        existingNote: userNoteInput,
+        fetchLiveStravaNote: noteMeta.loadedActivityId !== selectedActivityId,
+        overrideSettings: next,
+      });
+    }
+    try {
+      await apiClient.updateWritebackSettings(nextPatch);
+      onStateRefresh();
+    } catch (e: any) {
+      setWritebackToast({ type: 'err', text: e.message });
+    }
+  };
+
+  const handleCustomTemplateChange = (nextDraft: string) => {
+    const bounded = nextDraft.slice(0, 800);
+    customDirtyRef.current = true;
+    setCustomTemplateDraft(bounded);
+    setSettings((prev) => ({ ...prev, template: 'custom', customTemplate: bounded }));
+    setCustomSaveStatus('saving');
+    if (customSaveTimerRef.current) clearTimeout(customSaveTimerRef.current);
+    customSaveTimerRef.current = setTimeout(async () => {
+      try {
+        await apiClient.updateWritebackSettings({ template: 'custom', customTemplate: bounded });
+        customDirtyRef.current = false;
+        setCustomSaveStatus('saved');
+        onStateRefresh();
+      } catch (e: any) {
+        customDirtyRef.current = false;
+        setCustomSaveStatus('idle');
+        setWritebackToast({ type: 'err', text: e.message });
+      }
+    }, 600);
+  };
+
+  const insertCustomToken = (token: string) => {
+    const el = customTplTextareaRef.current;
+    const start = el ? el.selectionStart ?? customTemplateDraft.length : customTemplateDraft.length;
+    const end = el ? el.selectionEnd ?? start : start;
+    const nextVal = `${customTemplateDraft.slice(0, start)}${token}${customTemplateDraft.slice(end)}`.slice(0, 800);
+    handleCustomTemplateChange(nextVal);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      const pos = Math.min(start + token.length, nextVal.length);
+      el.setSelectionRange(pos, pos);
+    });
+  };
 
   const selectedActivity = appState.activities.find((a) => a.id === selectedActivityId) || null;
 
@@ -118,6 +336,16 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     setWritingStrava(true);
     setWritebackToast(null);
     try {
+      // Flush any unsaved custom template draft before executing live Strava writeback
+      if (settings.template === 'custom' && customDirtyRef.current) {
+        if (customSaveTimerRef.current) clearTimeout(customSaveTimerRef.current);
+        await apiClient.updateWritebackSettings({
+          template: 'custom',
+          customTemplate: customTemplateDraft,
+        });
+        customDirtyRef.current = false;
+        setCustomSaveStatus('saved');
+      }
       const res = await apiClient.executeStravaWriteback(selectedActivity.id, undefined, true);
       analytics.track('strava_writeback_execute', {
         activityId: selectedActivity.id,
@@ -126,11 +354,16 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         ok: true,
       });
       onStateRefresh();
+      await runPreview({
+        actId: selectedActivity.id,
+        fetchLiveStravaNote: true,
+        overrideSettings: buildEffectiveSettings(),
+      });
       setWritebackToast({
         type: 'ok',
         text: res.changed
-          ? `已成功写入 Strava 活动「${selectedActivity.name}」的简介（原手写日记完整保留）`
-          : `该 Strava 活动简介已是当前版本，无需重复写入`,
+          ? `已成功写入 Strava 活动「${selectedActivity.name}」的简介（原手写文案完整保留）`
+          : `该 Strava 活动简介已是当前模板最新版本，无需重复写入`,
       });
     } catch (e: any) {
       analytics.track('strava_writeback_execute', {
@@ -575,7 +808,90 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   <div className="text-[10px] opacity-75 mt-0.5">{tpl.desc}</div>
                 </button>
               ))}
+
+              <button
+                type="button"
+                onClick={() => saveWritebackSetting({ template: 'custom', customTemplate: customTemplateDraft })}
+                className={`col-span-2 py-2 px-3 rounded-xl border text-left transition-colors flex items-center justify-between gap-2 ${
+                  settings.template === 'custom'
+                    ? 'bg-[#111214] border-[#111214] text-white'
+                    : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B] hover:border-[#D0CEC7]'
+                }`}
+              >
+                <div>
+                  <div className="font-semibold">自定义模板</div>
+                  <div className="text-[10px] opacity-75 mt-0.5">自由编排文案、Emoji 与 {'{变量}'} 指标占位符</div>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-medium shrink-0 ${
+                    settings.template === 'custom'
+                      ? 'bg-white/15 text-white'
+                      : 'bg-white border border-[#E5E4DF] text-[#111214]'
+                  }`}
+                >
+                  {settings.template === 'custom' ? '编辑中' : '自定义'}
+                </span>
+              </button>
             </div>
+
+            {settings.template === 'custom' && (
+              <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                  <span className="font-medium text-[#111214]">
+                    自定义战报模板
+                    {customSaveStatus === 'saving' && (
+                      <span className="text-[#8C9099] font-normal ml-1.5">· 保存中…</span>
+                    )}
+                    {customSaveStatus === 'saved' && (
+                      <span className="text-[#15803D] font-normal ml-1.5">· 已保存</span>
+                    )}
+                  </span>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <span className="text-[10px] text-[#8C9099]">载入起点:</span>
+                    {CUSTOM_TEMPLATE_STARTERS.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => handleCustomTemplateChange(st.content)}
+                        className="px-1.5 py-0.5 rounded bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[10px] text-[#5E626B] hover:text-[#111214]"
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <textarea
+                  ref={customTplTextareaRef}
+                  rows={5}
+                  maxLength={800}
+                  value={customTemplateDraft}
+                  onChange={(e) => handleCustomTemplateChange(e.target.value)}
+                  placeholder="输入自定义战报模板，点击下方变量一键插入…"
+                  className="w-full px-3 py-2 rounded-xl bg-white border border-[#E5E4DF] text-[11px] font-mono leading-relaxed text-[#111214] focus:outline-none focus:border-[#111214] resize-y"
+                />
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-[#8C9099]">
+                    <span>点击插入指标变量（该场缺失的 · 子句会自动隐藏）</span>
+                    <span className="num-tabular">{customTemplateDraft.length}/800</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {CUSTOM_TEMPLATE_TOKENS.map((item) => (
+                      <button
+                        key={item.token}
+                        type="button"
+                        onClick={() => insertCustomToken(item.token)}
+                        title={item.token}
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-[#111214] hover:text-white border border-[#E5E4DF] text-[10px] text-[#111214] transition-colors"
+                      >
+                        +{item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="inline-flex p-0.5 rounded-lg bg-[#FAF9F6] border border-[#E5E4DF]">
@@ -615,13 +931,49 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               </label>
             </div>
 
-            <input
-              type="text"
-              value={sampleUserNote}
-              onChange={(e) => setSampleUserNote(e.target.value)}
-              placeholder="输入模拟原日记测试排版…"
-              className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
-            />
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-[#8C9099]">
+                  {loadingActivityNote
+                    ? '正在读取该场 Strava 原有文案…'
+                    : noteEditedByUser && userNoteInput !== originalStravaNote
+                      ? '预览模拟文案（实际写入时自动保留线上原文）'
+                      : noteMeta.fetchedFromStrava
+                        ? originalStravaNote
+                          ? `已载入该场 Strava 原有文案${noteMeta.hasExistingReportOnStrava ? '（已剥离旧战报）' : ''}`
+                          : `该场 Strava 暂无手写文案${noteMeta.hasExistingReportOnStrava ? '（线上已有战报块）' : ''}`
+                        : '预览附加文案（可输入文字测试合并排版）'}
+                </span>
+                {noteEditedByUser && userNoteInput !== originalStravaNote && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserNoteInput(originalStravaNote);
+                      setNoteEditedByUser(false);
+                    }}
+                    className="text-[11px] text-[#D94E1F] hover:underline shrink-0"
+                  >
+                    恢复该场原文
+                  </button>
+                )}
+              </div>
+              <textarea
+                rows={2}
+                value={userNoteInput}
+                onChange={(e) => {
+                  setUserNoteInput(e.target.value);
+                  setNoteEditedByUser(true);
+                }}
+                placeholder={
+                  loadingActivityNote
+                    ? '正在同步该场 Strava 原有简介…'
+                    : noteMeta.fetchedFromStrava
+                      ? '该场暂无手写简介（可在此输入文字模拟合并预览）…'
+                      : '可输入模拟手写日记测试合并排版…'
+                }
+                className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] resize-y"
+              />
+            </div>
 
             <div className="flex items-center gap-2">
               <select

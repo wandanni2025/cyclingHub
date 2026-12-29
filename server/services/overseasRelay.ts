@@ -26,10 +26,26 @@ import { computeCpCurve } from '../engines/cpWindows.ts';
 import { analyzeOutdoorWorkBlocks, buildStreamSummary } from '../engines/outdoorBlocks.ts';
 import { extractRawHexMetrics, isPlausibleBenchmarkSample } from '../engines/hexagonBenchmark.ts';
 import { buildIcuNutritionNotePayload } from '../engines/nutrition.ts';
-import { mergeStravaDescription, renderRiduckBlock } from '../engines/stravaWriteback.ts';
+import {
+  extractUserHandwrittenNote,
+  mergeStravaDescription,
+  renderRiduckBlock,
+} from '../engines/stravaWriteback.ts';
 import { generateRiduckOneLiner } from './stepfunClient.ts';
 import { classifyErrorCategory, trackServerEvent } from './analytics.ts';
-import type { ActivityRecord, NutritionDayPlan, OriginProvider, Workout } from '../../src/types.ts';
+import type {
+  ActivityRecord,
+  NutritionDayPlan,
+  OriginProvider,
+  StravaWritebackSettings,
+  Workout,
+} from '../../src/types.ts';
+
+const stravaOriginalNoteCache = new Map<
+  string,
+  { userNote: string; hasCyclingHubBlock: boolean; cachedAt: number }
+>();
+const riduckAiOneLinerCache = new Map<string, { text: string; cachedAt: number }>();
 
 const ICU_BASE = 'https://intervals.icu/api/v1';
 const STRAVA_BASE = 'https://www.strava.com/api/v3';
@@ -1537,6 +1553,63 @@ async function getValidStravaAccessToken(userId: string): Promise<string> {
   return refreshPromise;
 }
 
+async function fetchCachedStravaHandwrittenNote(
+  userId: string,
+  activity: ActivityRecord
+): Promise<{
+  sourceUserNote: string;
+  fetchedFromStrava: boolean;
+  hasExistingReportOnStrava: boolean;
+}> {
+  const st = getUserState(userId);
+  const stravaId = activity.stravaActivityId;
+  if (!st.connections.strava.connected || !stravaId) {
+    return { sourceUserNote: '', fetchedFromStrava: false, hasExistingReportOnStrava: false };
+  }
+  const cacheKey = `${userId}:${stravaId}`;
+  const cached = stravaOriginalNoteCache.get(cacheKey);
+  if (cached && Date.now() - cached.cachedAt < 3 * 60_000) {
+    return {
+      sourceUserNote: cached.userNote,
+      fetchedFromStrava: true,
+      hasExistingReportOnStrava: cached.hasCyclingHubBlock,
+    };
+  }
+  if (isStravaRateThrottled(userId)) {
+    return {
+      sourceUserNote: cached?.userNote || '',
+      fetchedFromStrava: Boolean(cached),
+      hasExistingReportOnStrava: Boolean(cached?.hasCyclingHubBlock),
+    };
+  }
+  try {
+    const token = await getValidStravaAccessToken(userId);
+    const getResp = await relayFetch(
+      `${STRAVA_BASE}/activities/${stravaId}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      5500
+    );
+    updateStravaRateHeaders(userId, getResp);
+    if (!getResp.ok) {
+      return { sourceUserNote: '', fetchedFromStrava: false, hasExistingReportOnStrava: false };
+    }
+    const liveAct: any = await getResp.json();
+    const extracted = extractUserHandwrittenNote(liveAct?.description || '');
+    stravaOriginalNoteCache.set(cacheKey, {
+      userNote: extracted.userNote,
+      hasCyclingHubBlock: extracted.hasCyclingHubBlock,
+      cachedAt: Date.now(),
+    });
+    return {
+      sourceUserNote: extracted.userNote,
+      fetchedFromStrava: true,
+      hasExistingReportOnStrava: extracted.hasCyclingHubBlock,
+    };
+  } catch {
+    return { sourceUserNote: '', fetchedFromStrava: false, hasExistingReportOnStrava: false };
+  }
+}
+
 export async function executeRiduckWriteback(
   userId: string,
   params: {
@@ -1544,11 +1617,12 @@ export async function executeRiduckWriteback(
     existingDescription?: string;
     dryRun?: boolean;
     forceRewrite?: boolean;
+    settingsOverride?: Partial<StravaWritebackSettings>;
   }
 ) {
   let activity = params.activity;
   if (
-    !params.dryRun &&
+    (!params.dryRun || params.existingDescription === undefined) &&
     activity.npWatts > 0 &&
     Object.keys(activity.cpWindows || {}).length < 3
   ) {
@@ -1561,24 +1635,38 @@ export async function executeRiduckWriteback(
   }
 
   const st = getUserState(userId);
-  const settings = st.stravaWritebackSettings;
+  const settings: StravaWritebackSettings = {
+    ...st.stravaWritebackSettings,
+    ...(params.settingsOverride || {}),
+  };
 
   let aiOneLiner: string | undefined;
-  if (settings.template === 'detailed') {
-    const blockSummary = activity.workBlocks
-      .slice(0, 2)
-      .map((b) => `${Math.round(b.durationSec / 60)}m@${Math.round(b.pctFtp ?? 90)}%`)
-      .join(' + ');
-    const aiRes = await generateRiduckOneLiner({
-      name: activity.name,
-      npWatts: activity.npWatts,
-      intensityFactor: activity.intensityFactor,
-      tss: activity.tss,
-      workKj: activity.workKj,
-      stimulusClass: activity.stimulusClass,
-      blockSummary,
-    });
-    aiOneLiner = aiRes.text;
+  const needsAiOneLiner =
+    settings.template === 'detailed' ||
+    (settings.template === 'custom' && /\{(ai_comment|ai点评)\}/i.test(settings.customTemplate || ''));
+  if (needsAiOneLiner) {
+    const cachedAi = riduckAiOneLinerCache.get(activity.id);
+    if (cachedAi && Date.now() - cachedAi.cachedAt < 15 * 60_000) {
+      aiOneLiner = cachedAi.text;
+    } else {
+      const blockSummary = activity.workBlocks
+        .slice(0, 2)
+        .map((b) => `${Math.round(b.durationSec / 60)}m@${Math.round(b.pctFtp ?? 90)}%`)
+        .join(' + ');
+      const aiRes = await generateRiduckOneLiner({
+        name: activity.name,
+        npWatts: activity.npWatts,
+        intensityFactor: activity.intensityFactor,
+        tss: activity.tss,
+        workKj: activity.workKj,
+        stimulusClass: activity.stimulusClass,
+        blockSummary,
+      });
+      aiOneLiner = aiRes.text;
+      if (aiOneLiner) {
+        riduckAiOneLinerCache.set(activity.id, { text: aiOneLiner, cachedAt: Date.now() });
+      }
+    }
   }
 
   const { blockText, payloadHash } = renderRiduckBlock(activity, settings, {
@@ -1586,13 +1674,24 @@ export async function executeRiduckWriteback(
   });
 
   if (params.dryRun || !st.connections.strava.connected || !activity.stravaActivityId) {
+    let resolvedNote = '';
+    let fetchedFromStrava = false;
+    let hasExistingReportOnStrava = false;
+    if (typeof params.existingDescription === 'string') {
+      resolvedNote = extractUserHandwrittenNote(params.existingDescription).userNote;
+    } else {
+      const liveNote = await fetchCachedStravaHandwrittenNote(userId, activity);
+      resolvedNote = liveNote.sourceUserNote;
+      fetchedFromStrava = liveNote.fetchedFromStrava;
+      hasExistingReportOnStrava = liveNote.hasExistingReportOnStrava;
+    }
+    // Always forceRewrite in preview so previouslyWrittenHash never suppresses the rendered block!
     const merge = mergeStravaDescription({
-      existingDescription: params.existingDescription ?? '今天和车友一起拉了一趟周末长坡，后半程顶住了。',
+      existingDescription: resolvedNote,
       blockText,
       payloadHash,
       position: settings.position,
-      previouslyWrittenHash: activity.writebackHash,
-      forceRewrite: params.forceRewrite,
+      forceRewrite: true,
     });
     return {
       mode: 'preview' as const,
@@ -1602,6 +1701,9 @@ export async function executeRiduckWriteback(
       skippedReason: merge.skippedReason,
       payloadHash,
       aiOneLiner,
+      sourceUserNote: resolvedNote,
+      fetchedFromStrava,
+      hasExistingReportOnStrava,
     };
   }
 
@@ -1618,6 +1720,7 @@ export async function executeRiduckWriteback(
   updateStravaRateHeaders(userId, getResp);
   if (!getResp.ok) throw new Error(`读取 Strava 活动失败 (${getResp.status})`);
   const liveAct: any = await getResp.json();
+  const extractedLive = extractUserHandwrittenNote(liveAct?.description || '');
 
   const merge = mergeStravaDescription({
     existingDescription: liveAct.description || '',
@@ -1630,6 +1733,11 @@ export async function executeRiduckWriteback(
 
   const latestSt = getUserState(userId);
   if (!merge.changed) {
+    stravaOriginalNoteCache.set(`${userId}:${stravaId}`, {
+      userNote: extractedLive.userNote,
+      hasCyclingHubBlock: extractedLive.hasCyclingHubBlock,
+      cachedAt: Date.now(),
+    });
     latestSt.writebackLogs.unshift({
       id: `wb_${Date.now()}`,
       activityId: activity.id,
@@ -1646,7 +1754,13 @@ export async function executeRiduckWriteback(
     });
     latestSt.writebackLogs = latestSt.writebackLogs.slice(0, 30);
     saveUserState(userId, latestSt);
-    return { mode: 'live' as const, ...merge, blockText, aiOneLiner };
+    return {
+      mode: 'live' as const,
+      ...merge,
+      blockText,
+      aiOneLiner,
+      sourceUserNote: extractedLive.userNote,
+    };
   }
 
   const putResp = await relayFetch(`${STRAVA_BASE}/activities/${stravaId}`, {
@@ -1659,6 +1773,12 @@ export async function executeRiduckWriteback(
   });
   updateStravaRateHeaders(userId, putResp);
   if (!putResp.ok) throw new Error(`写入 Strava 简介失败 (${putResp.status})`);
+
+  stravaOriginalNoteCache.set(`${userId}:${stravaId}`, {
+    userNote: extractedLive.userNote,
+    hasCyclingHubBlock: true,
+    cachedAt: Date.now(),
+  });
 
   const actIdx = latestSt.activities.findIndex((a) => a.id === activity.id);
   if (actIdx >= 0) {

@@ -1915,16 +1915,26 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'PUT' && pathname === '/api/strava/writeback/settings') {
       const body = await readJsonBody(req);
       const st = getUserState(uid);
-      st.stravaWritebackSettings = { ...st.stravaWritebackSettings, ...body };
+      const validTemplates = new Set(['compact', 'detailed', 'climb_blocks', 'social_minimal', 'custom']);
+      const patch: Record<string, unknown> = {};
+      if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+      if (typeof body.template === 'string' && validTemplates.has(body.template)) patch.template = body.template;
+      if (body.position === 'append' || body.position === 'prepend') patch.position = body.position;
+      if (typeof body.onlyCycling === 'boolean') patch.onlyCycling = body.onlyCycling;
+      if (typeof body.includeSignature === 'boolean') patch.includeSignature = body.includeSignature;
+      if (typeof body.includeShareLink === 'boolean') patch.includeShareLink = body.includeShareLink;
+      if (typeof body.customTemplate === 'string') patch.customTemplate = body.customTemplate.slice(0, 800);
+      st.stravaWritebackSettings = { ...st.stravaWritebackSettings, ...patch };
       saveUserState(uid, st);
       return sendJson(res, 200, { ok: true, settings: st.stravaWritebackSettings }, allowOrigin);
     }
 
     if (req.method === 'POST' && (pathname === '/api/strava/writeback/preview' || pathname === '/api/strava/writeback/execute')) {
-      const { activityId, existingDescription, forceRewrite } = await readJsonBody<{
+      const { activityId, existingDescription, forceRewrite, settingsOverride } = await readJsonBody<{
         activityId: string;
         existingDescription?: string;
         forceRewrite?: boolean;
+        settingsOverride?: Record<string, unknown>;
       }>(req);
       const st = getUserState(uid);
       const act = st.activities.find((a) => a.id === activityId) || st.activities[0];
@@ -1934,6 +1944,9 @@ const server = http.createServer(async (req, res) => {
         existingDescription,
         dryRun: pathname.endsWith('/preview'),
         forceRewrite,
+        settingsOverride: pathname.endsWith('/preview') && settingsOverride && typeof settingsOverride === 'object'
+          ? (settingsOverride as any)
+          : undefined,
       });
       if (pathname.endsWith('/execute')) {
         trackServerEvent('server_strava_writeback_execute', {
