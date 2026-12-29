@@ -37,6 +37,7 @@ import {
   buildGpxRouteSimulationWorkout,
   generateRacePlan,
   recommendGpxSpecialtyWorkouts,
+  sanitizeAiCustomWorkout,
 } from '../racePlanEngine.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
@@ -1898,7 +1899,76 @@ await (async () => {
   assert.equal(ittParsed.recommendedRaceType, 'lake_endurance', `ITT must not be misclassified as criterium, got ${ittParsed.recommendedRaceType}`);
   assert.ok(ittParsed.terrainArchetype.includes('个人计时赛'), `Expected ITT archetype, got ${ittParsed.terrainArchetype}`);
   assert.ok(ittParsed.demandSummary.includes('个人计时赛'));
+
+  // 26. User-First AI Custom %FTP Workout Composer + Exact-Duration Recurring Weekday Rule (e.g. Wednesday 3h)
+  const aiCustom = sanitizeAiCustomWorkout({
+    name: '高山低踏频爬坡｜4×8m @ 90% (68rpm)',
+    category: 'threshold',
+    blocks: [
+      { type: 'Warmup', durationMin: 10, powerLowPct: 50, powerHighPct: 70 },
+      { type: 'IntervalsT', repeat: 4, onMin: 8, offMin: 4, onPowerPct: 90, offPowerPct: 56, cadence: 68 },
+      { type: 'Cooldown', durationMin: 8, powerLowPct: 60, powerHighPct: 45 },
+    ],
+  });
+  assert.ok(aiCustom, 'sanitizeAiCustomWorkout must compile valid AI block specs');
+  assert.equal(aiCustom!.duration_seconds, (10 + 4 * 12 + 8) * 60, 'Custom workout duration must match exact sum of blocks (66m)');
+  assert.equal(aiCustom!.source, 'CyclingHub AI');
+  assert.equal(aiCustom!.blocks[1].cadence, 68);
+
+  const wedRuleRes = applyPlanRevisionOps({
+    plan: gpxPlan,
+    ops: [
+      {
+        op: 'set_weekday_rule',
+        weekday: 3,
+        durationMin: 180,
+        focus: 'climbing',
+        label: '周三 3h 合欢山长坡耐力',
+      },
+      {
+        op: 'set_custom_workout',
+        date: w1Quality.date,
+        workout: {
+          name: '定制低踏频爬坡｜4×8m @ 90%',
+          category: 'threshold',
+          blocks: [
+            { type: 'Warmup', durationMin: 10, powerLowPct: 50, powerHighPct: 70 },
+            { type: 'IntervalsT', repeat: 4, onMin: 8, offMin: 4, onPowerPct: 90, offPowerPct: 56, cadence: 68 },
+            { type: 'Cooldown', durationMin: 8, powerLowPct: 60, powerHighPct: 45 },
+          ],
+        },
+        focusNote: '按用户要求定制低踏频爬坡课',
+      },
+    ],
+    catalog: gpxCatalog,
+    gender: 'F',
+  });
+  const nonTaperWeds = wedRuleRes.plan.days.filter((d) => d.weekday === 3 && d.phase !== 'Taper');
+  assert.ok(nonTaperWeds.length >= 4, 'Expected multiple non-taper Wednesdays');
+  for (const wed of nonTaperWeds) {
+    assert.equal(
+      wed.workout?.duration_seconds,
+      10800,
+      `Every non-taper Wednesday must be EXACTLY 3h (10800s), got ${wed.workout?.duration_seconds}s on ${wed.date}`
+    );
+    assert.equal(wed.dayType, 'long', '3h Wednesday must be classified as long ride');
+    assert.equal(wed.nutrition.longRideRuleApplied, true, '3h Wednesday must trigger >=3h long-ride nutrition formula');
+  }
+  // Verify weekdayOverrides also survives full plan regeneration!
+  const regenWithOverride = generateRacePlan({
+    input: wedRuleRes.plan.input,
+    catalog: gpxCatalog,
+    recentActivities: [sampleActivity],
+    gender: 'F',
+    audit: audit30d,
+  });
+  const w1WedAfterRegen = regenWithOverride.days.find((d) => d.weekIndex === 1 && d.weekday === 3)!;
+  assert.equal(
+    w1WedAfterRegen.workout?.duration_seconds,
+    10800,
+    `Regenerated plan must preserve Wednesday 3h override, got ${w1WedAfterRegen.workout?.duration_seconds}s`
+  );
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 25 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 26 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');

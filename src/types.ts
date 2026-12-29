@@ -350,6 +350,13 @@ export interface GpxRouteProfile {
   profilePoints: Array<[number, number, number]>;
 }
 
+export interface WeekdayTrainingRule {
+  durationMin: number;
+  focus?: 'recovery' | 'endurance' | 'tempo' | 'sweetspot' | 'threshold' | 'vo2max' | 'climbing';
+  label?: string;
+  customWorkout?: AiCustomWorkoutSpec;
+}
+
 export interface RacePlanInput {
   goalMode?: CoachGoalMode;
   targetLimiter?: HexagonDimensionKey;
@@ -368,6 +375,8 @@ export interface RacePlanInput {
   startDate?: string;
   coachNotes?: string;
   gpxProfile?: GpxRouteProfile | null;
+  /** Per-weekday recurring duration/focus overrides (key: ISO weekday 1..7, e.g. { 3: { durationMin: 180, focus: 'climbing' } }) */
+  weekdayOverrides?: Record<number, WeekdayTrainingRule>;
 }
 
 export interface GpxSpecialtyRecommendation {
@@ -381,6 +390,32 @@ export interface GpxSpecialtyRecommendation {
 
 export type PlanDayQuickAction = 'swap_alt' | 'downgrade_recovery' | 'set_rest' | 'add_easy';
 
+export interface AiCustomWorkoutBlockSpec {
+  type: 'Warmup' | 'SteadyState' | 'IntervalsT' | 'Cooldown';
+  durationMin?: number;
+  durationSec?: number;
+  powerPct?: number;
+  powerLowPct?: number;
+  powerHighPct?: number;
+  repeat?: number;
+  onMin?: number;
+  onSec?: number;
+  offMin?: number;
+  offSec?: number;
+  onPowerPct?: number;
+  offPowerPct?: number;
+  cadence?: number;
+  text?: string;
+}
+
+export interface AiCustomWorkoutSpec {
+  name: string;
+  description?: string;
+  category?: 'recovery' | 'endurance' | 'tempo' | 'sweetspot' | 'threshold' | 'vo2max' | 'anaerobic' | 'sprint';
+  tags?: string[];
+  blocks: AiCustomWorkoutBlockSpec[];
+}
+
 export type PlanRevisionOp =
   | {
       op: 'set_rest';
@@ -392,6 +427,21 @@ export type PlanRevisionOp =
       op: 'swap_day';
       dateA: string;
       dateB: string;
+    }
+  | {
+      op: 'set_custom_workout';
+      date: string;
+      workout: AiCustomWorkoutSpec;
+      focusNote?: string;
+    }
+  | {
+      op: 'set_weekday_rule';
+      weekday: number; // 1=Mon..7=Sun
+      durationMin: number;
+      focus?: 'recovery' | 'endurance' | 'tempo' | 'sweetspot' | 'threshold' | 'vo2max' | 'climbing';
+      label?: string;
+      customWorkout?: AiCustomWorkoutSpec;
+      applyWeeks?: number[]; // omit => all non-taper weeks (taper scaled gently)
     }
   | {
       op: 'replace_workout';

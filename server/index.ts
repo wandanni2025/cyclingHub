@@ -79,6 +79,7 @@ import { buildLast30DaysAudit } from './engines/trainingAudit.ts';
 import { estimateCurrentFtp } from './engines/ftpEstimator.ts';
 import { buildProgressCompareReport } from './engines/progressCompare.ts';
 import {
+  composeCustomWorkoutsForPlan,
   generateHexagonCoachAdvice,
   generateNutritionAiAdvice,
   generateRaceCoachBrief,
@@ -2080,13 +2081,23 @@ const server = http.createServer(async (req, res) => {
               ? `${st.activePlan.input.coachNotes}；${feedback.slice(0, 80)}`
               : feedback.slice(0, 120)),
         };
-        const regenerated = generateRacePlan({
+        let regenerated = generateRacePlan({
           input: mergedInput,
           catalog,
           recentActivities: st.activities,
           gender: st.profile.gender,
           audit: audit90d,
         });
+        if (rev.dayOps.length > 0) {
+          const patchedAfterRegen = applyPlanRevisionOps({
+            plan: regenerated,
+            ops: rev.dayOps,
+            catalog,
+            gender: st.profile.gender,
+          });
+          regenerated = patchedAfterRegen.plan;
+          changesSummary.push(...patchedAfterRegen.appliedChanges);
+        }
         regenerated.days = regenerated.days.map((d) =>
           d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
         );
@@ -2097,6 +2108,16 @@ const server = http.createServer(async (req, res) => {
         if (rev.inputPatch.weeklyHours) changesSummary.push(`每周时长调整为 ${rev.inputPatch.weeklyHours}h`);
         if (rev.inputPatch.durationWeeks) changesSummary.push(`总周期调整为 ${rev.inputPatch.durationWeeks} 周`);
         if (rev.inputPatch.availableDays) changesSummary.push('已重排每周骑行日');
+        if (rev.inputPatch.weekdayOverrides) {
+          const wdNames = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+          for (const [wdKey, rule] of Object.entries(rev.inputPatch.weekdayOverrides)) {
+            const wd = Number(wdKey);
+            if (wd >= 1 && wd <= 7 && rule?.durationMin) {
+              const durZh = rule.durationMin >= 120 && rule.durationMin % 60 === 0 ? `${rule.durationMin / 60}h` : `${rule.durationMin}m`;
+              changesSummary.push(`每${wdNames[wd]}固定 ${durZh}`);
+            }
+          }
+        }
         if (rev.inputPatch.weekendHardRide !== undefined) {
           changesSummary.push(rev.inputPatch.weekendHardRide ? '开启周末团练替换' : '关闭周末团练替换');
         }
@@ -2183,7 +2204,7 @@ const server = http.createServer(async (req, res) => {
         empiricalPool: getEmpiricalPool(),
       });
 
-      const plan = generateRacePlan({
+      let plan = generateRacePlan({
         input: {
           ...body.input,
           weightKg: body.input.weightKg || st.profile.weightKg,
@@ -2195,16 +2216,27 @@ const server = http.createServer(async (req, res) => {
         audit: audit90d,
       });
 
+      if (body.withAiBrief !== false) {
+        const [brief, bespokeOps] = await Promise.all([
+          generateRaceCoachBrief(plan, audit90d),
+          composeCustomWorkoutsForPlan(plan, audit90d),
+        ]);
+        if (bespokeOps.length > 0) {
+          plan = applyPlanRevisionOps({
+            plan,
+            ops: bespokeOps,
+            catalog,
+            gender: st.profile.gender,
+          }).plan;
+        }
+        plan.aiCoachBrief = brief.text;
+        plan.aiModelUsed = brief.model;
+      }
+
       // Hydrate all workout blocks across every week so colorful WorkoutBarChart & ICU sync work on every day
       plan.days = plan.days.map((d) =>
         d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
       );
-
-      if (body.withAiBrief !== false) {
-        const brief = await generateRaceCoachBrief(plan, audit90d);
-        plan.aiCoachBrief = brief.text;
-        plan.aiModelUsed = brief.model;
-      }
 
       // Newly generated plans start in Studio Preview mode; user explicitly applies onto Training Calendar
       plan.appliedToCalendar = false;
