@@ -218,7 +218,7 @@ export function ProUpgradeDialog({
               PRO
             </span>
             <h1 id={titleId} className="text-lg font-semibold font-editorial text-[#18181B] tracking-tight">
-              CyclingHub AI 教练会员
+              CyclingHub 会员
             </h1>
           </div>
           <p className="text-xs text-[#71717A] mt-1 leading-relaxed">
