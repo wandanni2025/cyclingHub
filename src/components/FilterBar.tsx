@@ -60,6 +60,25 @@ export const FilterBar = memo(function FilterBar({
   const hasRange = intensityRange[0] !== null || intensityRange[1] !== null;
   const [showAdvanced, setShowAdvanced] = useState(hasRange);
   const [showAllMobileTags, setShowAllMobileTags] = useState(false);
+  const [mobileCollapsed, setMobileCollapsed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('chub_mobile_filter_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleMobileCollapsed = (next?: boolean) => {
+    setMobileCollapsed((prev) => {
+      const val = typeof next === 'boolean' ? next : !prev;
+      try {
+        sessionStorage.setItem('chub_mobile_filter_collapsed', val ? '1' : '0');
+      } catch {
+        // ignore storage quota errors
+      }
+      return val;
+    });
+  };
 
   const activeFilterCount =
     selectedDurations.size +
@@ -67,6 +86,23 @@ export const FilterBar = memo(function FilterBar({
     selectedTags.size +
     (showFavoritesOnly ? 1 : 0) +
     (hasRange ? 1 : 0);
+
+  const activeSummaryTokens: string[] = [];
+  if (showFavoritesOnly) activeSummaryTokens.push('★收藏');
+  for (const opt of DURATION_OPTIONS) {
+    if (selectedDurations.has(opt.key)) activeSummaryTokens.push(opt.label);
+  }
+  for (const opt of INTENSITY_OPTIONS) {
+    if (selectedIntensities.has(opt.key)) activeSummaryTokens.push(opt.label);
+  }
+  for (const t of selectedTags) {
+    activeSummaryTokens.push(tagDisplayLabels[t] || t);
+  }
+  if (hasRange) {
+    const lo = intensityRange[0] !== null ? Math.round(intensityRange[0] * 100) : 0;
+    const hi = intensityRange[1] !== null ? `${Math.round(intensityRange[1] * 100)}%` : '+';
+    activeSummaryTokens.push(`${lo}–${hi}`);
+  }
 
   const handleResetAll = () => {
     selectedDurations.forEach((d) => onToggleDuration(d));
@@ -85,7 +121,87 @@ export const FilterBar = memo(function FilterBar({
   const hiddenMobileTagCount = Math.max(0, allTagKeys.length - MOBILE_PRIMARY_TAG_LIMIT);
 
   return (
-    <div className="bg-white border border-[#E5E4DF] rounded-2xl p-3.5 sm:p-4 space-y-3">
+    <div className="bg-white border border-[#E5E4DF] rounded-2xl p-2.5 sm:p-4">
+      {/* Mobile Collapsible Header Bar (always visible on < sm, hidden on desktop) */}
+      <div className="flex sm:hidden items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-expanded={!mobileCollapsed}
+          onClick={() => toggleMobileCollapsed()}
+          className="flex-1 min-w-0 min-h-10 px-1.5 flex items-center gap-2 text-left touch-manipulation select-none"
+        >
+          <svg
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            aria-hidden="true"
+            className="w-4 h-4 text-[#111214] shrink-0"
+          >
+            <path d="M3 5h14M6 10h8M8.5 15h3" strokeLinecap="round" />
+          </svg>
+          {activeFilterCount > 0 ? (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="px-2 py-0.5 rounded-full bg-[#111214] text-white text-[11px] font-semibold num-tabular shrink-0">
+                已选 {activeFilterCount}
+              </span>
+              <span className="text-xs text-[#111214] font-medium truncate">
+                {activeSummaryTokens.slice(0, 3).join(' · ')}
+                {activeSummaryTokens.length > 3 ? ` +${activeSummaryTokens.length - 3}` : ''}
+              </span>
+              <span className="text-[11px] text-[#8C9099] num-tabular shrink-0">
+                ({mobileCollapsed ? `${totalFiltered}节` : `${totalFiltered}/${totalAll}节`})
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs font-semibold text-[#111214] shrink-0">筛选课表</span>
+              <span className="text-[11px] text-[#8C9099] num-tabular truncate">
+                {mobileCollapsed ? `时长 / 强度 / 标签 · 共 ${totalFiltered} 节` : `共 ${totalFiltered} 节`}
+              </span>
+            </div>
+          )}
+        </button>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={handleResetAll}
+              className="min-h-9 px-2.5 py-1 rounded-xl bg-[#FEF2F0] border border-[#F5C2B3] text-[#D94E1F] text-xs font-medium touch-manipulation active:scale-[0.98]"
+            >
+              清空
+            </button>
+          )}
+          <button
+            type="button"
+            aria-expanded={!mobileCollapsed}
+            onClick={() => toggleMobileCollapsed()}
+            className="min-h-9 px-3 py-1 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs font-medium text-[#111214] inline-flex items-center gap-1 touch-manipulation active:bg-[#F1F0EB]"
+          >
+            <span>{mobileCollapsed ? '展开' : '收起'}</span>
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              aria-hidden="true"
+              className={`w-3.5 h-3.5 text-[#5E626B] transition-transform ${
+                mobileCollapsed ? '' : 'rotate-180'
+              }`}
+            >
+              <path d="M4 6l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Filter Body on Mobile, Always Visible on Desktop (sm+) */}
+      <div
+        className={`${
+          mobileCollapsed ? 'hidden sm:block' : 'block pt-2.5 mt-2 border-t border-[#F1F0EB]'
+        } sm:pt-0 sm:mt-0 sm:border-t-0 space-y-3`}
+      >
       {/* Row 1: Dedicated Full-Width Duration Grid on Mobile (>=44px touch targets, 0 horizontal scroll) + Intensity & Favorites */}
       <div className="space-y-2.5 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5">
         <div className="space-y-2 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
@@ -256,32 +372,9 @@ export const FilterBar = memo(function FilterBar({
         )}
       </div>
 
-      {/* Row 3 (Mobile-only Toolbar): Result Count + 1-Tap Reset + Large Sort & %FTP Controls */}
+      {/* Row 3 (Mobile-only Bottom Action Bar): Sort + %FTP + Thumb-Friendly Collapse CTA */}
       <div className="flex sm:hidden items-center justify-between gap-2 pt-2.5 border-t border-[#F1F0EB]">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs text-[#5E626B] num-tabular truncate">
-            {activeFilterCount > 0 ? (
-              <>
-                筛出 <strong className="text-[#111214] font-semibold">{totalFiltered}</strong>/{totalAll} 节
-              </>
-            ) : (
-              <>
-                共 <strong className="text-[#111214] font-semibold">{totalFiltered}</strong> 节课表
-              </>
-            )}
-          </span>
-          {activeFilterCount > 0 && (
-            <button
-              type="button"
-              onClick={handleResetAll}
-              className="min-h-9 px-3 py-1.5 rounded-xl bg-[#FEF2F0] border border-[#F5C2B3] text-[#D94E1F] text-xs font-medium shrink-0 touch-manipulation active:scale-[0.98]"
-            >
-              清空 ({activeFilterCount})
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           <select
             aria-label="排序方式"
             value={sortMode}
@@ -297,7 +390,7 @@ export const FilterBar = memo(function FilterBar({
             type="button"
             aria-expanded={showAdvanced}
             onClick={() => setShowAdvanced((v) => !v)}
-            className={`min-h-10 px-3 py-1.5 text-xs rounded-xl border num-tabular transition-colors touch-manipulation ${
+            className={`min-h-10 px-3 py-1.5 text-xs rounded-xl border num-tabular transition-colors touch-manipulation shrink-0 ${
               showAdvanced || hasRange
                 ? 'bg-[#111214] border-[#111214] text-white font-medium'
                 : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B]'
@@ -306,6 +399,24 @@ export const FilterBar = memo(function FilterBar({
             %FTP
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => toggleMobileCollapsed(true)}
+          className="min-h-10 px-3.5 py-1.5 rounded-xl bg-[#111214] active:bg-[#2A2C30] text-white text-xs font-medium num-tabular shrink-0 inline-flex items-center gap-1 touch-manipulation"
+        >
+          <span>查看 {totalFiltered} 节</span>
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            aria-hidden="true"
+            className="w-3.5 h-3.5 rotate-180"
+          >
+            <path d="M4 6l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
       </div>
 
       {/* Optional On-Demand %FTP Range Disclosure */}
@@ -360,6 +471,7 @@ export const FilterBar = memo(function FilterBar({
           )}
         </div>
       )}
+      </div>
     </div>
   );
 });
