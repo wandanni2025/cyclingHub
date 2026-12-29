@@ -628,7 +628,7 @@ export function SyncToDeviceSheet({
                         onClick={() => handleSelectBrand(b.id)}
                         className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 transition-all duration-150 ${
                           isSelected
-                            ? 'bg-white border border-[#D94E1F] ring-2 ring-[#D94E1F]/16 shadow-[0_2px_8px_rgba(217,78,31,0.14)] -translate-y-0.5'
+                            ? 'bg-white border border-[#6E727B] ring-2 ring-[#111214]/10 shadow-[0_2px_8px_rgba(17,18,20,0.09)] -translate-y-0.5'
                             : 'bg-white/80 border border-[#E5E4DF] hover:bg-white hover:border-[#C8C5BC] hover:-translate-y-0.5 hover:shadow-xs active:scale-95'
                         }`}
                       >

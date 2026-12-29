@@ -1,9 +1,21 @@
 import { useState, useCallback, memo, useMemo } from 'react';
 import { Workout, Zone, getZone, ZONE_COLORS, getBlockPower, expandBlocks, previewBarsToBlocks } from '../types';
 
+const EDITORIAL_ZONE_COLORS: Record<Zone, string> = {
+  Z1: '#D8D7D1',
+  Z2: '#B8BFC9',
+  Z3: '#8A92A0',
+  Z4: '#545B68',
+  Z5: '#D94E1F',
+  Z6: '#C44217',
+  Z7: '#9E310E',
+};
+
 interface WorkoutBarChartProps {
   workout: Workout;
   compact?: boolean;
+  /** 'editorial' renders a calm low-saturation slate silhouette (Z5+ peak accent only) for dense calendar grids */
+  variant?: 'zone' | 'editorial';
   ftp?: number;
   showDuration?: boolean;
 }
@@ -15,7 +27,13 @@ interface TooltipInfo {
   blockMin: string;
 }
 
-export const WorkoutBarChart = memo(function WorkoutBarChart({ workout, compact = false, ftp, showDuration = false }: WorkoutBarChartProps) {
+export const WorkoutBarChart = memo(function WorkoutBarChart({
+  workout,
+  compact = false,
+  variant = 'zone',
+  ftp,
+  showDuration = false,
+}: WorkoutBarChartProps) {
   const [tooltip, setTooltip] = useState<TooltipInfo | null>(null);
 
   // Support both full blocks and lazy-indexed compact preview_bars
@@ -88,14 +106,16 @@ export const WorkoutBarChart = memo(function WorkoutBarChart({ workout, compact 
     return Math.max(high, low, MIN_POWER);
   }));
 
-  const containerHeight = compact ? 80 : 160;
-  const topPadding = 5;
+  const isEditorial = variant === 'editorial';
+  const palette = isEditorial ? EDITORIAL_ZONE_COLORS : ZONE_COLORS;
+  const containerHeight = isEditorial ? 52 : compact ? 80 : 160;
+  const topPadding = isEditorial ? 4 : 5;
   const availableHeight = containerHeight - topPadding;
 
   return (
     <>
       <div
-        className={`flex w-full items-end rounded-lg overflow-hidden bg-[#F2F1EC]`}
+        className={`flex w-full items-end rounded-lg overflow-hidden ${isEditorial ? 'bg-[#F3F2EE]' : 'bg-[#F2F1EC]'}`}
         style={{ height: `${containerHeight}px` }}
         title={compact ? `${workout.name} - ${formatMin(totalDuration)}` : undefined}
       >
@@ -111,7 +131,7 @@ export const WorkoutBarChart = memo(function WorkoutBarChart({ workout, compact 
         const isRamp = Math.abs(powerHigh - powerLow) > 0.01;
         const avgPower = getBlockPower(block);
         const zone = getZone(avgPower);
-        const color = isFreeRide ? '#4B5563' : ZONE_COLORS[zone]; // FreeRide 用灰色
+        const color = isFreeRide ? (isEditorial ? '#A7ADB8' : '#4B5563') : palette[zone];
 
         // Calculate bar heights relative to max power
         const peakPower = Math.max(powerLow, powerHigh);
@@ -153,8 +173,8 @@ export const WorkoutBarChart = memo(function WorkoutBarChart({ workout, compact 
                 ...(isRamp
                   ? {
                       background: isFreeRide
-                        ? `linear-gradient(to right, #6B7280, #4B5563)`
-                        : `linear-gradient(to right, ${ZONE_COLORS[getZone(powerLow)]}, ${ZONE_COLORS[getZone(powerHigh)]})`,
+                        ? `linear-gradient(to right, #9CA3AF, #6B7280)`
+                        : `linear-gradient(to right, ${palette[getZone(powerLow)]}, ${palette[getZone(powerHigh)]})`,
                       clipPath,
                     }
                   : {}),

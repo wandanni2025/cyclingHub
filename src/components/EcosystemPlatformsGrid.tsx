@@ -119,7 +119,7 @@ export function EcosystemPlatformsGrid({
           </p>
         </div>
 
-        <label className="btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0">
+        <label className="btn-surface inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0">
           <svg viewBox="0 0 16 16" className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
             <path d="M8 10.5V3m0 0L5.2 5.8M8 3l2.8 2.8M2.5 10.5v1.8A1.2 1.2 0 0 0 3.7 13.5h8.6a1.2 1.2 0 0 0 1.2-1.2v-1.8" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
@@ -245,8 +245,8 @@ export function EcosystemPlatformsGrid({
               }}
               className={`group relative w-11 h-11 rounded-2xl inline-flex items-center justify-center shrink-0 transition-all duration-150 ${
                 isSelected
-                  ? 'bg-white border border-[#D94E1F] ring-2 ring-[#D94E1F]/16 shadow-[0_3px_10px_rgba(217,78,31,0.14)] -translate-y-0.5'
-                  : 'bg-[#FAF9F6] border border-[#E5E4DF] hover:bg-white hover:border-[#C8C5BC] hover:-translate-y-0.5 hover:shadow-[0_2px_6px_rgba(17,18,20,0.07)] active:scale-95'
+                  ? 'bg-white border border-[#6E727B] ring-2 ring-[#111214]/10 shadow-[0_3px_10px_rgba(17,18,20,0.09)] -translate-y-0.5'
+                  : 'bg-[#FAF9F6] border border-[#E5E4DF] hover:bg-white hover:border-[#C8C5BC] hover:-translate-y-0.5 hover:shadow-[0_2px_6px_rgba(17,18,20,0.06)] active:scale-95'
               }`}
             >
               <DeviceBrandIcon src={item.iconSrc} alt={item.name} regionBadge={item.regionBadge} size="lg" />

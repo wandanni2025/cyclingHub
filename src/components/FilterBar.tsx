@@ -115,7 +115,7 @@ export const FilterBar = memo(function FilterBar({
 
   const pillCls = (active: boolean) =>
     active
-      ? 'bg-[#FFF5F0] border-[#D94E1F] text-[#BF3E13] font-semibold shadow-[0_0_0_2px_rgba(217,78,31,0.09)]'
+      ? 'bg-white border-[#6E727B] text-[#111214] font-semibold shadow-[0_0_0_2px_rgba(17,18,20,0.06)]'
       : 'bg-[#FAF9F6] sm:bg-white border-[#E5E4DF] text-[#5E626B] hover:border-[#BDBAB0] hover:text-[#111214] active:bg-[#F1F0EB]';
 
   const hiddenMobileTagCount = Math.max(0, allTagKeys.length - MOBILE_PRIMARY_TAG_LIMIT);
@@ -353,7 +353,7 @@ export const FilterBar = memo(function FilterBar({
               )}`}
             >
               <span>{label}</span>
-              <span className={`ml-1.5 text-[11px] num-tabular ${active ? 'text-[#D94E1F]/80' : 'text-[#8C9099]'}`}>
+              <span className={`ml-1.5 text-[11px] num-tabular ${active ? 'text-[#5E626B]' : 'text-[#8C9099]'}`}>
                 {count}
               </span>
             </button>

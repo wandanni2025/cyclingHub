@@ -168,11 +168,7 @@ function DraggablePlannedCard({
           title={canDrag ? '拖动此标签可改期到其他日期' : undefined}
           className={`px-1.5 py-0.5 rounded text-[10px] truncate ${
             canDrag ? 'cursor-grab active:cursor-grabbing' : ''
-          } ${
-            entry.longRideRuleApplied
-              ? 'bg-[#FFF7F4] text-[#D94E1F] border border-[#F5C2B3] font-medium'
-              : 'bg-white text-[#5E626B] border border-[#E5E4DF]'
-          }`}
+          } bg-white text-[#5E626B] border border-[#E5E4DF] font-medium`}
         >
           {canDrag ? '⋮⋮ ' : ''}
           {entry.longRideRuleApplied ? '≥3h 长骑' : entry.sourceLabel}
@@ -190,7 +186,7 @@ function DraggablePlannedCard({
         {entry.title}
       </button>
 
-      {entry.workout && <WorkoutBarChart workout={entry.workout} compact ftp={ftp} />}
+      {entry.workout && <WorkoutBarChart workout={entry.workout} compact variant="editorial" ftp={ftp} />}
 
       <div className="text-[11px] text-[#5E626B] num-tabular flex items-center justify-between gap-1">
         <span>{formatDuration(entry.durationSec)}</span>
@@ -203,44 +199,42 @@ function DraggablePlannedCard({
       </div>
 
       {entry.workout && (
-        <div className="pt-0.5 flex flex-col gap-1.5">
+        <div className="pt-1 border-t border-[#ECEAE4] flex items-center gap-1">
           <button
             type="button"
             onClick={() => onSync(entry, 'export')}
-            className="btn-tint w-full py-1.5 px-2 rounded-lg text-[11px] font-semibold"
+            className="btn-surface flex-1 py-1 px-2 rounded-lg text-[11px] font-medium truncate"
           >
-            {icuConnected ? '同步码表 (ICU)' : '同步到码表'}
+            {icuConnected ? '同步码表' : '同步码表'}
           </button>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => onSync(entry, 'cheat')}
-              className="btn-surface flex-1 py-1 px-1.5 rounded-lg text-[11px] font-medium"
-            >
-              速记卡
-            </button>
-            {entry.origin === 'scheduled' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onMoveDate(entry, nextDay)}
-                  title={`顺延至 ${nextDay.slice(5)}`}
-                  className="py-1 px-1.5 rounded-lg bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#5E626B]"
-                >
-                  顺延
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDelete(entry)}
-                  title="移出日历"
-                  aria-label="移出日历"
-                  className="py-1 px-1.5 rounded-lg bg-white hover:bg-[#FEF2F0] border border-[#E5E4DF] text-[11px] text-[#8C9099] hover:text-[#B42318]"
-                >
-                  ✕
-                </button>
-              </>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => onSync(entry, 'cheat')}
+            className="py-1 px-2 rounded-lg text-[11px] text-[#5E626B] hover:text-[#111214] hover:bg-white transition-colors shrink-0"
+          >
+            速记
+          </button>
+          {entry.origin === 'scheduled' && (
+            <>
+              <button
+                type="button"
+                onClick={() => onMoveDate(entry, nextDay)}
+                title={`顺延至 ${nextDay.slice(5)}`}
+                className="py-1 px-1.5 rounded-lg text-[11px] text-[#8C9099] hover:text-[#111214] hover:bg-white transition-colors shrink-0"
+              >
+                →
+              </button>
+              <button
+                type="button"
+                onClick={() => onDelete(entry)}
+                title="移出日历"
+                aria-label="移出日历"
+                className="py-1 px-1 rounded-lg text-[11px] text-[#8C9099] hover:text-[#B42318] transition-colors shrink-0"
+              >
+                ✕
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -264,11 +258,11 @@ function DroppableDayColumn({
       ref={setNodeRef}
       data-day={ymd}
       aria-label={`${weekdayLabel} ${ymd}`}
-      className={`rounded-2xl border p-3 flex flex-col justify-between gap-2.5 min-h-[260px] transition-colors ${
+      className={`rounded-2xl border p-3 flex flex-col justify-between gap-2.5 min-h-[248px] transition-all ${
         isOver
-          ? 'border-[#D94E1F] bg-[#FFF7F4] ring-2 ring-[#D94E1F]/30'
+          ? 'border-[#D94E1F] bg-[#FFF9F6] ring-2 ring-[#D94E1F]/20'
           : isToday
-            ? 'border-[#D94E1F] ring-1 ring-[#D94E1F]/20 bg-white'
+            ? 'border-[#BDB9AF] bg-white shadow-[0_2px_10px_rgba(17,18,20,0.05)]'
             : 'border-[#E5E4DF] bg-white'
       }`}
     >
@@ -660,9 +654,9 @@ export function CalendarHubView({
 
           {/* Dynamic Adjustment Alert from Active Race Plan */}
           {activePlan?.dynamicAdjustmentAlert && (
-            <div className="bg-white border border-[#D94E1F]/35 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+            <div className="bg-white border border-[#E5E4DF] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
               <div className="flex items-start sm:items-center gap-2.5">
-                <span className="w-2 h-2 rounded-full bg-[#D94E1F] mt-1 sm:mt-0 shrink-0" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 sm:mt-0 shrink-0" />
                 <span className="text-[#5E626B] leading-relaxed">
                   <strong className="text-[#111214]">动态调课建议：</strong>
                   {activePlan.dynamicAdjustmentAlert.suggestedAction}
@@ -672,7 +666,7 @@ export function CalendarHubView({
                 type="button"
                 disabled={applyingDynamic}
                 onClick={handleApplyDynamicAdjustment}
-                className="btn-tint px-3 py-1.5 rounded-lg font-semibold shrink-0 disabled:opacity-50"
+                className="btn-surface px-3 py-1.5 rounded-lg font-medium shrink-0 disabled:opacity-50"
               >
                 {applyingDynamic ? '应用中…' : '一键替换（不叠加）'}
               </button>
@@ -712,7 +706,7 @@ export function CalendarHubView({
                   <div className="text-[11px] text-[#8C9099]">质量课 · 完成度</div>
                   <div className="text-base sm:text-lg font-bold text-[#111214] num-tabular mt-0.5">
                     {activeWeekSummary.actualQualityCount} / {Math.max(activeWeekSummary.plannedQualityCount, activeWeekSummary.actualQualityCount)}
-                    <span className="text-[11px] font-medium text-[#067647] ml-1.5">
+                    <span className="text-[11px] font-medium text-[#5E626B] ml-1.5">
                       {activeWeekSummary.totalPlanCount > 0
                         ? `${activeWeekSummary.completedPlanCount}/${activeWeekSummary.totalPlanCount} 课`
                         : '自由周'}
@@ -721,21 +715,21 @@ export function CalendarHubView({
                 </div>
               </div>
 
-              {/* 3-Band Strain Composition Bar */}
+              {/* 3-Band Strain Composition Bar (Calm Editorial Scale) */}
               <div className="lg:w-60 shrink-0 space-y-1.5 border-t lg:border-t-0 lg:border-l border-[#F1F0EB] pt-3 lg:pt-0 lg:pl-4">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-[#5E626B] font-medium">刺激构成（耐力 · 阈值 · 高强）</span>
                   {payload?.planName && (
-                    <span className="text-[#D94E1F] font-medium truncate max-w-[96px]">{payload.planName}</span>
+                    <span className="text-[#5E626B] font-medium truncate max-w-[96px]">{payload.planName}</span>
                   )}
                 </div>
-                <div className="h-2 rounded-full bg-[#F1F0EB] overflow-hidden flex gap-0.5">
+                <div className="h-1.5 rounded-full bg-[#EFEEE9] overflow-hidden flex gap-0.5">
                   <div
-                    className="bg-[#3B82F6] h-full transition-all"
+                    className="bg-[#C0C6D0] h-full transition-all"
                     style={{ width: `${activeWeekSummary.strainSplit.lowPct}%` }}
                   />
                   <div
-                    className="bg-[#FACC15] h-full transition-all"
+                    className="bg-[#646B78] h-full transition-all"
                     style={{ width: `${activeWeekSummary.strainSplit.thresholdPct}%` }}
                   />
                   <div
@@ -793,11 +787,12 @@ export function CalendarHubView({
                     key={act.id}
                     type="button"
                     onClick={() => onSelectActivity(act)}
-                    className="w-full text-left bg-white border border-[#ABEFC6] rounded-2xl p-3.5 space-y-2"
+                    className="w-full text-left bg-white border border-[#E2E5E2] rounded-2xl p-3.5 space-y-2"
                   >
                     <div className="flex items-center justify-between text-xs">
-                      <span className="px-2 py-0.5 rounded-md bg-[#ECFDF3] text-[#067647] font-semibold">
-                        已完成骑行 ✓
+                      <span className="inline-flex items-center gap-1.5 text-[#181A1E] font-semibold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
+                        已完成骑行
                       </span>
                       <span className="text-[11px] text-[#8C9099]">{ORIGIN_MINI[act.originProvider] || '.FIT'}</span>
                     </div>
@@ -829,11 +824,11 @@ export function CalendarHubView({
                     <div
                       key={entry.id}
                       className={`bg-white border rounded-2xl p-3.5 space-y-3 ${
-                        mobileDay === today ? 'border-[#D94E1F]/50' : 'border-[#E5E4DF]'
+                        mobileDay === today ? 'border-[#BDB9AF] shadow-[0_2px_8px_rgba(17,18,20,0.04)]' : 'border-[#E5E4DF]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="px-2 py-0.5 rounded-md bg-[#FFF7F4] border border-[#F5C2B3] text-[#D94E1F] font-medium">
+                        <span className="px-2 py-0.5 rounded-md bg-[#FAF9F6] border border-[#E5E4DF] text-[#5E626B] font-medium">
                           {entry.sourceLabel}
                         </span>
                         <span className="text-[#5E626B] num-tabular font-semibold">
@@ -870,7 +865,7 @@ export function CalendarHubView({
                             )}
                           </div>
 
-                          {entry.workout && <WorkoutBarChart workout={entry.workout} compact ftp={profile.ftp} />}
+                          {entry.workout && <WorkoutBarChart workout={entry.workout} compact variant="editorial" ftp={profile.ftp} />}
 
                           {cheatOneLiner && (
                             <div className="p-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#5E626B] num-tabular leading-relaxed">
@@ -980,7 +975,7 @@ export function CalendarHubView({
                                 </span>
                                 <span className="text-xs text-[#8C9099] num-tabular">{ymd.slice(5).replace('-', '/')}</span>
                                 {isToday && (
-                                  <span className="px-1.5 py-0.5 rounded bg-[#D94E1F] text-white text-[10px] font-semibold">
+                                  <span className="px-1.5 py-0.5 rounded-md bg-[#FFF4EF] text-[#D94E1F] text-[10px] font-semibold">
                                     今日
                                   </span>
                                 )}
@@ -1001,14 +996,14 @@ export function CalendarHubView({
                                 key={act.id}
                                 type="button"
                                 onClick={() => onSelectActivity(act)}
-                                className="w-full text-left p-2.5 rounded-xl bg-[#ECFDF3]/75 hover:bg-[#ECFDF3] border border-[#ABEFC6] space-y-1 transition-colors"
+                                className="w-full text-left p-2.5 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E2E5E2] space-y-1 transition-colors"
                               >
                                 <div className="flex items-center justify-between gap-1">
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#067647]">
+                                  <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-[#2E3A33]">
                                     <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
                                     已实骑
                                   </span>
-                                  <span className="text-[10px] text-[#067647] num-tabular font-semibold">
+                                  <span className="text-[10px] text-[#5E626B] num-tabular font-semibold">
                                     {Math.round(act.tss)} TSS
                                   </span>
                                 </div>
@@ -1018,8 +1013,8 @@ export function CalendarHubView({
                                 <div className="text-[11px] text-[#5E626B] num-tabular">
                                   {formatDuration(act.movingSec)} · {Math.round(act.npWatts)}W NP
                                 </div>
-                                <div className="flex items-center justify-between text-[10px] text-[#067647] pt-0.5">
-                                  <span className="px-1.5 py-0.5 rounded bg-white/80 border border-[#ABEFC6]">
+                                <div className="flex items-center justify-between text-[10px] text-[#8C9099] pt-0.5">
+                                  <span className="px-1.5 py-0.5 rounded bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
                                     {ORIGIN_MINI[act.originProvider] || '.FIT'}
                                   </span>
                                   <span className="num-tabular">{Math.round(act.workKj)} kJ</span>
@@ -1149,9 +1144,10 @@ export function CalendarHubView({
                                         key={act.id}
                                         type="button"
                                         onClick={() => onSelectActivity(act)}
-                                        className="w-full text-left px-1.5 py-1 rounded bg-[#ECFDF3] border border-[#ABEFC6] text-[11px] text-[#067647] truncate font-medium"
+                                        className="w-full text-left px-1.5 py-1 rounded bg-white border border-[#DDE3DE] text-[11px] text-[#181A1E] truncate font-medium flex items-center gap-1"
                                       >
-                                        ✓ {act.name}
+                                        <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A] shrink-0" />
+                                        <span className="truncate">{act.name}</span>
                                       </button>
                                     ))}
                                     {dayPlans
@@ -1166,9 +1162,9 @@ export function CalendarHubView({
                                               ? onOpenPro('calendar_month_lock')
                                               : p.workout && setSyncSheetState({ entry: p, tab: 'export' })
                                           }
-                                          className="w-full text-left px-1.5 py-1 rounded bg-[#FFF7F4] border border-[#F5C2B3] hover:border-[#D94E1F] text-[11px] text-[#111214] truncate font-medium"
+                                          className="w-full text-left px-1.5 py-1 rounded bg-[#FAF9F6] border border-[#E5E4DF] hover:border-[#B8B5AC] text-[11px] text-[#3F434B] truncate font-medium"
                                         >
-                                          ▸ {p.title}
+                                          {p.title}
                                         </button>
                                       ))}
                                   </div>
@@ -1203,7 +1199,7 @@ export function CalendarHubView({
                               </div>
                               <div className="h-1.5 rounded-full bg-[#E5E4DF] overflow-hidden mt-2">
                                 <div
-                                  className={`h-full ${isCurWeek ? 'bg-[#D94E1F]' : 'bg-[#111214]'}`}
+                                  className={`h-full ${isCurWeek ? 'bg-[#D94E1F]' : 'bg-[#6F7684]'}`}
                                   style={{ width: `${compPct}%` }}
                                 />
                               </div>

@@ -935,7 +935,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                         {tpl.title}
                       </span>
                       {active && (
-                        <span className="w-4 h-4 rounded-full bg-[#D94E1F] text-white text-[9px] font-bold flex items-center justify-center shrink-0">
+                        <span className="w-4 h-4 rounded-full bg-[#111214]/8 border border-[#6E727B]/40 text-[#111214] text-[9px] font-bold flex items-center justify-center shrink-0">
                           ✓
                         </span>
                       )}
