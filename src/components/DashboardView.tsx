@@ -180,6 +180,30 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
+      {/* Editorial Welcome Greeting */}
+      <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-0.5">
+        <h1 className="font-editorial text-xl sm:text-2xl md:text-[28px] font-bold text-[#18181B] leading-snug">
+          {profile.nickname}，欢迎来到骑行实验室
+        </h1>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('radar')}
+            className="btn-surface h-8 px-3.5 rounded-[10px] text-xs font-medium"
+          >
+            六边形能力图
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('calendar')}
+            className="btn-surface h-8 px-3.5 rounded-[10px] text-xs font-medium"
+          >
+            训练日历与备赛
+          </button>
+        </div>
+      </section>
+
       {/* 4 Airy Borderless KPI Tiles */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         <button

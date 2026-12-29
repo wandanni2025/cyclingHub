@@ -211,13 +211,11 @@ function EditorialRadarSvg({
   lockedForFree,
   darkPoster = false,
   compactLabels = false,
-  posterBaseMode = false,
 }: {
   report: HexagonReport;
   lockedForFree: boolean;
   darkPoster?: boolean;
   compactLabels?: boolean;
-  posterBaseMode?: boolean;
 }) {
   const cx = 160;
   const cy = 158;
@@ -305,18 +303,14 @@ function EditorialRadarSvg({
             : cy + (radius + 10) * sinA;
         const topPct = Math.max(1, Math.round(100 - d.percentile));
         const highlightTop = !locked && topPct <= 15;
-        const subLabel = locked
-          ? posterBaseMode
-            ? `${scoreToGrade(d.score)} 级`
-            : 'PRO'
-          : `Top ${topPct}%`;
+        const subLabel = locked ? 'PRO' : `Top ${topPct}%`;
         return (
           <g key={d.key}>
             <circle
               cx={vx}
               cy={vy}
               r={3.5}
-              fill={locked && !posterBaseMode ? medianStroke : vertexFill}
+              fill={locked ? medianStroke : vertexFill}
               stroke={vertexStroke}
               strokeWidth={1.4}
             />
@@ -469,7 +463,7 @@ export function HexagonRadarView({
   const posterSignature = useMemo(() => {
     if (!report) return '';
     const dimsSig = report.dimensions.map((d) => `${d.key}:${d.score}:${d.percentile}`).join('|');
-    const modeTag = report.lockedForFree ? 'free_qr_v2' : proIncludeQr ? 'pro_qr_v2' : 'pro_clean_v2';
+    const modeTag = report.lockedForFree ? 'free_qr_v3' : proIncludeQr ? 'pro_qr_v3' : 'pro_clean_v3';
     return `${modeTag}_${posterFormat}_${posterTheme}_${quoteIdx ?? 0}_${province}_${profile.nickname}_${report.overallScore}_${report.overallPercentile}_${report.riderTypeEn}_${dimsSig}`;
   }, [report, proIncludeQr, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
 
@@ -849,7 +843,7 @@ export function HexagonRadarView({
                 }}
                 className="text-xs text-[#D94E1F] hover:underline font-medium"
               >
-                去水印 · Pro
+                解锁 6 维数值 & 去水印 · Pro
               </button>
             ) : (
               <button
@@ -1057,39 +1051,51 @@ export function HexagonRadarView({
                   lockedForFree={isLocked}
                   darkPoster={isDarkPoster}
                   compactLabels
-                  posterBaseMode
                 />
               </div>
 
               <div className={posterFormat === 'strava' ? 'col-span-7 space-y-3' : 'space-y-3'}>
-                {/* 2x3 RPG Segmented Attribute Bars (0-100 Base Score & Grade — ZERO FTP/watts!) */}
+                {/* 2x3 RPG Segmented Attribute Bars (respects FREE_VISIBLE_KEYS when isLocked so locked dims never leak) */}
                 <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
                   {report.dimensions.map((d) => {
+                    const dimLocked = isLocked && !FREE_VISIBLE_KEYS.has(d.key);
                     const grade = scoreToGrade(d.score);
                     const fillWidth = Math.max(12, Math.min(100, Math.round(d.score)));
-                    const isTopTier = grade === 'S+' || grade === 'S';
+                    const isTopTier = !dimLocked && (grade === 'S+' || grade === 'S');
                     return (
                       <div key={d.key} className="space-y-1">
                         <div className="flex items-center justify-between text-[11px] gap-1">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="font-semibold truncate">{d.shortLabel}</span>
+                            {!dimLocked && (
+                              <span
+                                className={`px-1 py-[1px] text-[9px] font-semibold leading-none rounded-xs border num-tabular ${
+                                  isTopTier
+                                    ? isDarkPoster
+                                      ? 'border-[#E85A2A]/60 text-[#E85A2A] bg-[#E85A2A]/10'
+                                      : 'border-[#D94E1F]/40 text-[#D94E1F] bg-[#D94E1F]/5'
+                                    : isDarkPoster
+                                      ? 'border-[#323640] text-[#A0A5B1]'
+                                      : 'border-[#D4D1C7] text-[#5E626B]'
+                                }`}
+                              >
+                                {grade}
+                              </span>
+                            )}
+                          </div>
+                          {dimLocked ? (
                             <span
-                              className={`px-1 py-[1px] text-[9px] font-semibold leading-none rounded-xs border num-tabular ${
-                                isTopTier
-                                  ? isDarkPoster
-                                    ? 'border-[#E85A2A]/60 text-[#E85A2A] bg-[#E85A2A]/10'
-                                    : 'border-[#D94E1F]/40 text-[#D94E1F] bg-[#D94E1F]/5'
-                                  : isDarkPoster
-                                    ? 'border-[#323640] text-[#A0A5B1]'
-                                    : 'border-[#D4D1C7] text-[#5E626B]'
+                              className={`text-[9.5px] font-semibold tracking-wider uppercase num-tabular ${
+                                isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
                               }`}
                             >
-                              {grade}
+                              PRO
                             </span>
-                          </div>
-                          <span className="font-bold num-tabular">
-                            {Math.round(d.score)}
-                          </span>
+                          ) : (
+                            <span className="font-bold num-tabular">
+                              {Math.round(d.score)}
+                            </span>
+                          )}
                         </div>
                         <div
                           className={`h-[3.5px] rounded-full overflow-hidden ${
@@ -1098,9 +1104,15 @@ export function HexagonRadarView({
                         >
                           <div
                             className={`h-full rounded-full ${
-                              isDarkPoster ? 'bg-[#E85A2A]' : 'bg-[#D94E1F]'
+                              dimLocked
+                                ? isDarkPoster
+                                  ? 'bg-[#353944] w-1/2'
+                                  : 'bg-[#D5D2C8] w-1/2'
+                                : isDarkPoster
+                                  ? 'bg-[#E85A2A]'
+                                  : 'bg-[#D94E1F]'
                             }`}
-                            style={{ width: `${fillWidth}%` }}
+                            style={dimLocked ? undefined : { width: `${fillWidth}%` }}
                           />
                         </div>
                       </div>
