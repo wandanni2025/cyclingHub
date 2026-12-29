@@ -376,6 +376,16 @@ export type CoachGoalMode = 'weekly_free' | 'improvement' | 'race';
 
 export type WeeklyFreeFocus = 'balanced' | 'endurance' | 'climbing' | 'threshold' | 'recovery';
 
+export type PlanStimulusEmphasis =
+  | 'vo2max'
+  | 'threshold'
+  | 'sweetspot'
+  | 'climbing'
+  | 'anaerobic'
+  | 'sprint'
+  | 'durability'
+  | 'recovery';
+
 export interface GpxClimbSegment {
   index: number;
   startKm: number;
@@ -439,6 +449,8 @@ export interface RacePlanInput {
   weekendHardRide: boolean;
   /** When true (e.g. Weekend Warrior or deliberate 2-day overload block), allows 2 consecutive hard/long days (never >=3, never violates D-3..D-1 taper) */
   allowBackToBack?: boolean;
+  /** Explicit multi-week physiological stimulus preference requested by the rider (e.g. "我想要更多的vo2max") */
+  stimulusEmphasis?: PlanStimulusEmphasis;
   weightKg: number;
   ftp: number;
   startDate?: string;

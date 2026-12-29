@@ -244,6 +244,12 @@ export function RacePlanView({
   const [weekendHardRide, setWeekendHardRide] = useState(
     activePlan?.input.weekendHardRide ?? false
   );
+  const [allowBackToBack, setAllowBackToBack] = useState<boolean | undefined>(
+    activePlan?.input.allowBackToBack
+  );
+  const [stimulusEmphasis, setStimulusEmphasis] = useState(
+    activePlan?.input.stimulusEmphasis
+  );
   const [coachNotes, setCoachNotes] = useState(activePlan?.input.coachNotes || '');
   const [showManualRaceMeta, setShowManualRaceMeta] = useState(false);
 
@@ -727,6 +733,10 @@ export function RacePlanView({
         setWeekendHardRide(p.weekendHardRide);
         patched = true;
       }
+      if (typeof p.allowBackToBack === 'boolean') {
+        setAllowBackToBack(p.allowBackToBack);
+        patched = true;
+      }
       if (p.coachNotes) {
         setCoachNotes(p.coachNotes);
         patched = true;
@@ -901,6 +911,8 @@ export function RacePlanView({
         availableDays: availableDays.length >= 2 ? availableDays : [2, 4, 6, 7],
         strengthDays,
         weekendHardRide,
+        allowBackToBack,
+        stimulusEmphasis,
         weightKg: profile.weightKg,
         ftp: profile.ftp,
         coachNotes: coachNotes.trim() || undefined,
@@ -1052,6 +1064,23 @@ export function RacePlanView({
         changeCount: res.changesSummary.length,
         ok: true,
       });
+      activePlanIdRef.current = res.plan.id;
+      if (res.plan.input) {
+        setWeeklyHours(res.plan.input.weeklyHours);
+        if (Array.isArray(res.plan.input.availableDays) && res.plan.input.availableDays.length >= 2) {
+          setAvailableDays(res.plan.input.availableDays);
+        }
+        if (Array.isArray(res.plan.input.strengthDays)) {
+          setStrengthDays(res.plan.input.strengthDays);
+        }
+        setWeekendHardRide(Boolean(res.plan.input.weekendHardRide));
+        setAllowBackToBack(res.plan.input.allowBackToBack);
+        setStimulusEmphasis(res.plan.input.stimulusEmphasis);
+        setCoachNotes(res.plan.input.coachNotes || '');
+      }
+      if (selectedWeek > res.plan.totalWeeks) {
+        setSelectedWeek(res.plan.totalWeeks);
+      }
       onPlanUpdated(res.plan);
       setRevisionBanner({
         reply: res.reply,

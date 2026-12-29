@@ -35,9 +35,11 @@ import {
 } from '../../src/types.ts';
 import { calculateDailyNutrition } from './nutrition.ts';
 import {
+  buildWeek1DirectiveWorkout,
   composeGoalSpecificQualityWorkout,
   composeGoalSpecificWeekendWorkout,
   detectBackToBackPreference,
+  parseCoachNoteDirectives,
   resolveGoalProfile,
 } from './goalWorkoutComposer.ts';
 import {
@@ -517,9 +519,14 @@ export function reconcileWorkoutTitleWithBlocks(workout: Workout): string {
 
   let hasConflict = false;
 
-  // 1. Check explicit total duration claim (e.g. "120m", "2.5h") when not part of NxM interval
-  const strippedIntervals = rawName.replace(/\d+\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:m|min|分钟|s|秒)/gi, '');
-  const durMinMatch = strippedIntervals.match(/(?:^|[^\d])(\d{2,3})\s*(?:m|min|分钟)(?!\w)/i);
+  // 1. Check explicit total duration claim (e.g. "120m", "2.5h") when not part of NxM interval or multi-part "+" formula
+  const hasCompoundPlus = /\+/.test(rawName);
+  const strippedIntervals = rawName
+    .replace(/\d+\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:m|min|分钟|s|秒)/gi, '')
+    .replace(/\d{1,3}\s*(?:m|min|分钟)\s*(?:预消耗|Z[123]|热身|主课|有氧)/gi, '');
+  const durMinMatch = !hasCompoundPlus
+    ? strippedIntervals.match(/(?:^|[^\d])(\d{2,3})\s*(?:m|min|分钟)(?!\w)/i)
+    : null;
   if (durMinMatch) {
     const claimedMin = Number(durMinMatch[1]);
     if (Number.isFinite(claimedMin) && Math.abs(claimedMin - actualMin) >= Math.max(10, actualMin * 0.25)) {
@@ -594,54 +601,59 @@ export function sanitizeAiCustomWorkout(
   const compiled: WorkoutBlock[] = [];
   for (const rawItem of spec.blocks.slice(0, 18)) {
     if (!rawItem || typeof rawItem !== 'object') continue;
-    const raw = rawItem as Record<string, any>;
-    const tNorm = String(raw.type || '').trim().toLowerCase();
-    const cadNum = Number(raw.cadence ?? raw.targetCadence ?? raw.rpm);
+    // Normalize keys case-insensitively and strip underscores/hyphens so PascalCase Zwift keys
+    // (Duration, OnDuration, OnPower, PowerLow, PowerHigh, Cadence, Repeat) and snake_case never fall back to defaults!
+    const raw: Record<string, any> = {};
+    for (const [k, v] of Object.entries(rawItem as Record<string, any>)) {
+      raw[k.toLowerCase().replace(/[_-]/g, '')] = v;
+    }
+    const tNorm = String(raw.type || raw.kind || raw.blocktype || '').trim().toLowerCase().replace(/[_-]/g, '');
+    const cadNum = Number(raw.cadence ?? raw.targetcadence ?? raw.rpm ?? raw.cadencetarget);
     const cadence =
       Number.isFinite(cadNum) && cadNum >= 45 && cadNum <= 130 ? Math.round(cadNum) : undefined;
     const text = typeof raw.text === 'string' && raw.text.trim() ? raw.text.trim().slice(0, 80) : undefined;
 
-    if (tNorm === 'warmup' || tNorm === 'rampup' || tNorm === 'warm_up') {
+    if (tNorm === 'warmup' || tNorm === 'rampup') {
       const duration = resolveFlexibleDurationSec(raw, {
-        secKeys: ['durationSec', 'durationSeconds', 'seconds'],
-        minKeys: ['durationMin', 'durationMinutes', 'minutes'],
-        ambiguousKeys: ['duration'],
+        secKeys: ['durationsec', 'durationseconds', 'seconds', 'sec'],
+        minKeys: ['durationmin', 'durationminutes', 'minutes', 'min'],
+        ambiguousKeys: ['duration', 'time', 'length'],
         fallbackSec: 600,
         minSec: 180,
-        maxSec: 1800,
-        smallThresholdAsMinutes: 30,
+        maxSec: 2400,
+        smallThresholdAsMinutes: 35,
       });
       const powerLow = normalizePowerFraction(
-        raw.powerLowPct ?? raw.powerLow ?? raw.startPowerPct ?? raw.startPower ?? raw.powerStart,
+        raw.powerlowpct ?? raw.powerlow ?? raw.startpowerpct ?? raw.startpower ?? raw.powerstart ?? raw.lowpower ?? raw.frompower,
         0.48,
         0.4,
         0.85
       );
       const powerHigh = normalizePowerFraction(
-        raw.powerHighPct ?? raw.powerHigh ?? raw.endPowerPct ?? raw.endPower ?? raw.powerEnd,
+        raw.powerhighpct ?? raw.powerhigh ?? raw.endpowerpct ?? raw.endpower ?? raw.powerend ?? raw.highpower ?? raw.topower,
         Math.max(0.68, powerLow + 0.14),
         powerLow,
         0.95
       );
       compiled.push({ type: 'Warmup', duration, powerLow, powerHigh, ...(cadence ? { cadence } : {}), ...(text ? { text } : {}) });
-    } else if (tNorm === 'cooldown' || tNorm === 'rampdown' || tNorm === 'cool_down') {
+    } else if (tNorm === 'cooldown' || tNorm === 'rampdown') {
       const duration = resolveFlexibleDurationSec(raw, {
-        secKeys: ['durationSec', 'durationSeconds', 'seconds'],
-        minKeys: ['durationMin', 'durationMinutes', 'minutes'],
-        ambiguousKeys: ['duration'],
+        secKeys: ['durationsec', 'durationseconds', 'seconds', 'sec'],
+        minKeys: ['durationmin', 'durationminutes', 'minutes', 'min'],
+        ambiguousKeys: ['duration', 'time', 'length'],
         fallbackSec: 480,
         minSec: 180,
-        maxSec: 1500,
+        maxSec: 1800,
         smallThresholdAsMinutes: 30,
       });
       const powerLow = normalizePowerFraction(
-        raw.powerLowPct ?? raw.powerLow ?? raw.startPowerPct ?? raw.startPower ?? raw.powerStart,
+        raw.powerlowpct ?? raw.powerlow ?? raw.startpowerpct ?? raw.startpower ?? raw.powerstart ?? raw.highpower ?? raw.frompower,
         0.62,
         0.4,
         0.85
       );
       const powerHigh = normalizePowerFraction(
-        raw.powerHighPct ?? raw.powerHigh ?? raw.endPowerPct ?? raw.endPower ?? raw.powerEnd,
+        raw.powerhighpct ?? raw.powerhigh ?? raw.endpowerpct ?? raw.endpower ?? raw.powerend ?? raw.lowpower ?? raw.topower,
         0.45,
         0.35,
         powerLow
@@ -650,39 +662,49 @@ export function sanitizeAiCustomWorkout(
     } else if (tNorm === 'intervalst' || tNorm === 'intervals' || tNorm === 'interval' || tNorm === 'repeat') {
       const repeat = Math.max(
         1,
-        Math.min(20, Math.round(Number(raw.repeat ?? raw.reps ?? raw.sets ?? raw.count) || 3))
+        Math.min(20, Math.round(Number(raw.repeat ?? raw.reps ?? raw.sets ?? raw.count ?? raw.intervals) || 3))
       );
       const onPower = normalizePowerFraction(
-        raw.onPowerPct ?? raw.onPower ?? raw.powerPct ?? raw.power ?? raw.workPowerPct ?? raw.workPower ?? raw.intensity,
+        raw.onpowerpct ?? raw.onpower ?? raw.powerpct ?? raw.power ?? raw.workpowerpct ?? raw.workpower ?? raw.intensity ?? raw.targetpower ?? raw.highpower,
         0.92,
         0.55,
         2.2
       );
       const offPower = normalizePowerFraction(
-        raw.offPowerPct ?? raw.offPower ?? raw.restPowerPct ?? raw.restPower ?? raw.recoveryPowerPct,
+        raw.offpowerpct ?? raw.offpower ?? raw.restpowerpct ?? raw.restpower ?? raw.recoverypowerpct ?? raw.recoverypower ?? raw.lowpower,
         0.56,
         0.4,
         0.88
       );
-      const onDuration = resolveFlexibleDurationSec(raw, {
-        secKeys: ['onSec', 'onSeconds', 'onDurationSec', 'workSec'],
-        minKeys: ['onMin', 'onMinutes', 'onDurationMin', 'workMin'],
-        ambiguousKeys: ['onDuration', 'workDuration', 'duration'],
+      let onDuration = resolveFlexibleDurationSec(raw, {
+        secKeys: ['onsec', 'onseconds', 'ondurationsec', 'ondurationseconds', 'worksec', 'workseconds'],
+        minKeys: ['onmin', 'onminutes', 'ondurationmin', 'ondurationminutes', 'workmin', 'workminutes'],
+        ambiguousKeys: ['onduration', 'workduration', 'duration', 'work'],
         fallbackSec: 240,
         minSec: 10,
         maxSec: 2400,
         smallThresholdAsMinutes: onPower >= 1.35 ? 0 : 25,
       });
+      // Physiological Plausibility Cap: prevent humanly-impossible intervals (e.g. "3×8m @110% VO2max" = 24m Z5!)
+      if (onPower >= 1.45) {
+        onDuration = Math.min(onDuration, 30);
+      } else if (onPower >= 1.22) {
+        onDuration = Math.min(onDuration, 120);
+      } else if (onPower >= 1.07) {
+        onDuration = Math.min(onDuration, 300);
+        if (repeat * onDuration > 1200) {
+          onDuration = Math.max(120, Math.floor(1080 / repeat / 30) * 30);
+        }
+      }
       const offDuration = resolveFlexibleDurationSec(raw, {
-        secKeys: ['offSec', 'offSeconds', 'offDurationSec', 'restSec'],
-        minKeys: ['offMin', 'offMinutes', 'offDurationMin', 'restMin'],
-        ambiguousKeys: ['offDuration', 'restDuration'],
+        secKeys: ['offsec', 'offseconds', 'offdurationsec', 'offdurationseconds', 'restsec', 'restseconds', 'recoverysec'],
+        minKeys: ['offmin', 'offminutes', 'offdurationmin', 'offdurationminutes', 'restmin', 'restminutes', 'recoverymin'],
+        ambiguousKeys: ['offduration', 'restduration', 'recoveryduration', 'rest'],
         fallbackSec: 180,
         minSec: 0,
         maxSec: 1200,
         smallThresholdAsMinutes: 15,
       });
-      // Emit canonical CyclingHub SteadyState pair sharing groupId + repeat (compatible with WorkoutBarChart, ZWO, FIT & ICU)
       const gid = `ai_grp_${compiled.length}_${Math.random().toString(36).slice(2, 6)}`;
       compiled.push({
         type: 'SteadyState',
@@ -701,18 +723,24 @@ export function sanitizeAiCustomWorkout(
           groupId: gid,
         });
       }
-    } else if (tNorm === 'steadystate' || tNorm === 'steady' || tNorm === 'cruise' || tNorm === 'main' || tNorm === 'recovery') {
+    } else if (tNorm === 'steadystate' || tNorm === 'steady' || tNorm === 'cruise' || tNorm === 'main' || tNorm === 'recovery' || tNorm === 'endurance') {
       const duration = resolveFlexibleDurationSec(raw, {
-        secKeys: ['durationSec', 'durationSeconds', 'seconds'],
-        minKeys: ['durationMin', 'durationMinutes', 'minutes'],
-        ambiguousKeys: ['duration'],
+        secKeys: ['durationsec', 'durationseconds', 'seconds', 'sec'],
+        minKeys: ['durationmin', 'durationminutes', 'minutes', 'min'],
+        ambiguousKeys: ['duration', 'time', 'length'],
         fallbackSec: 600,
         minSec: 30,
-        maxSec: 14400,
+        maxSec: 18000,
         smallThresholdAsMinutes: 240,
       });
+      const lowP = raw.powerlowpct ?? raw.powerlow;
+      const highP = raw.powerhighpct ?? raw.powerhigh;
+      const rangeAvg =
+        lowP !== undefined && highP !== undefined
+          ? (normalizePowerFraction(lowP, 0.62) + normalizePowerFraction(highP, 0.68)) / 2
+          : undefined;
       const power = normalizePowerFraction(
-        raw.powerPct ?? raw.power ?? raw.onPowerPct ?? raw.onPower ?? raw.ftpPct ?? raw.intensity,
+        raw.powerpct ?? raw.power ?? rangeAvg ?? raw.onpowerpct ?? raw.onpower ?? raw.ftppct ?? raw.intensity ?? raw.targetpower,
         0.72,
         0.42,
         1.8
@@ -1371,7 +1399,100 @@ export function healWorkoutObject(workout: Workout): { workout: Workout; healed:
     };
   }
 
+  // Detect legacy PascalCase-dropped AI custom workouts (e.g. "降量恢复有氧｜120m @60–65% · 85rpm" dropped to 28m,
+  // or "短VO2唤醒｜3×8m @110% · 90rpm" / "阈值抗衰减｜3×12m @96% · 90rpm" dropped to 3×4m @92%) and rebuild true blocks!
+  const isAiCustomId =
+    workout.source === 'CyclingHub AI' &&
+    (String(workout.id || '').startsWith('ai_rev_') || String(workout.id || '').startsWith('ai_custom'));
+  if (isAiCustomId && cleaned.length >= 3) {
+    const titleStr = String(workout.name || '');
+    const rpmM = titleStr.match(/(\d{2,3})\s*rpm/i);
+    const cad = rpmM ? Math.max(55, Math.min(120, Number(rpmM[1]))) : undefined;
+    const pctM = titleStr.match(/@\s*(\d{2,3})(?:\s*[–—-]\s*(\d{2,3}))?\s*%/);
+    const claimedPow = pctM
+      ? ((Number(pctM[1]) + Number(pctM[2] || pctM[1])) / 2) / 100
+      : null;
+
+    // Signature A: SteadyState fallback (600s warmup + 600s @0.72 + 480s cooldown = 1680s) when title claimed >= 45m
+    const isDroppedSteady =
+      cleaned.length === 3 &&
+      blockTotalSec === 1680 &&
+      cleaned[1].duration === 600 &&
+      cleaned[1].power === 0.72;
+    const durMinClaimM = titleStr
+      .replace(/\d+\s*[×xX*]\s*\d+\s*m/gi, '')
+      .match(/(?:^|[^\d])(\d{2,3})\s*(?:m|min|分钟)(?!\w)/i);
+    if (isDroppedSteady && durMinClaimM && Number(durMinClaimM[1]) >= 45) {
+      const targetTotalSec = Math.min(18000, Number(durMinClaimM[1]) * 60);
+      const p = claimedPow && claimedPow >= 0.45 && claimedPow <= 0.95 ? Math.round(claimedPow * 100) / 100 : 0.63;
+      const warmS = Math.min(900, Math.round(targetTotalSec * 0.12));
+      const coolS = Math.min(600, Math.round(targetTotalSec * 0.08));
+      const mainS = Math.max(1200, targetTotalSec - warmS - coolS);
+      const rebuiltBlocks: WorkoutBlock[] = [
+        { type: 'Warmup', duration: warmS, powerLow: 0.48, powerHigh: p, ...(cad ? { cadence: cad } : {}) },
+        { type: 'SteadyState', duration: mainS, power: p, ...(cad ? { cadence: cad } : {}) },
+        { type: 'Cooldown', duration: coolS, powerLow: p, powerHigh: 0.45 },
+      ];
+      const rebuiltW: Workout = {
+        ...workout,
+        category: p <= 0.62 ? 'recovery' : 'endurance',
+        duration_seconds: targetTotalSec,
+        normalized_power_pct: p,
+        blocks: rebuiltBlocks,
+        preview_bars: undefined,
+      };
+      rebuiltW.name = reconcileWorkoutTitleWithBlocks(rebuiltW);
+      return { workout: rebuiltW, healed: true };
+    }
+
+    // Signature B: IntervalsT fallback (600s warmup + 3×(240s @0.92 + 120..240s @0.55..0.56) + 480s cooldown)
+    const isDroppedIntervals =
+      cleaned.length === 4 &&
+      cleaned[1].duration === 240 &&
+      cleaned[1].power === 0.92 &&
+      cleaned[2].duration >= 120 &&
+      cleaned[2].duration <= 240;
+    const intClaimM = titleStr.match(/(\d+)\s*[×xX*]\s*(\d+(?:\.\d+)?)\s*(?:m|min|分钟)/i);
+    if (isDroppedIntervals && (intClaimM || (claimedPow && Math.abs(claimedPow - 0.92) >= 0.04))) {
+      const reps = intClaimM ? Math.max(1, Math.min(15, Math.round(Number(intClaimM[1])))) : 3;
+      const p = claimedPow && claimedPow >= 0.6 && claimedPow <= 1.8 ? Math.round(claimedPow * 100) / 100 : 0.96;
+      let onSec = intClaimM ? Math.round(Number(intClaimM[2]) * 60) : 240;
+      if (p >= 1.07) {
+        onSec = Math.min(onSec, 300);
+        if (reps * onSec > 1200) onSec = Math.max(120, Math.floor(960 / reps / 60) * 60);
+      }
+      const offSec = p >= 1.05 ? 180 : 240;
+      const gid = `healed_grp_${Math.random().toString(36).slice(2, 6)}`;
+      const rebuiltBlocks: WorkoutBlock[] = [
+        { type: 'Warmup', duration: 720, powerLow: 0.48, powerHigh: 0.72, ...(cad ? { cadence: cad } : {}) },
+        { type: 'SteadyState', duration: onSec, power: p, ...(cad ? { cadence: cad } : {}), repeat: reps, groupId: gid },
+        { type: 'SteadyState', duration: offSec, power: 0.55, repeat: reps, groupId: gid },
+        { type: 'Cooldown', duration: 480, powerLow: 0.60, powerHigh: 0.45 },
+      ];
+      const exp = expandBlocks(rebuiltBlocks);
+      const totS = exp.reduce((s, b) => s + b.duration, 0);
+      const wPow4 = exp.reduce((s, b) => s + b.duration * Math.pow(getBlockPower(b), 4), 0);
+      const np = Math.round(Math.pow(wPow4 / Math.max(1, totS), 0.25) * 100) / 100;
+      const rebuiltW: Workout = {
+        ...workout,
+        category: p >= 1.06 ? 'vo2max' : p >= 0.93 ? 'threshold' : 'sweetspot',
+        duration_seconds: totS,
+        normalized_power_pct: np,
+        blocks: rebuiltBlocks,
+        preview_bars: undefined,
+      };
+      rebuiltW.name = reconcileWorkoutTitleWithBlocks(rebuiltW);
+      return { workout: rebuiltW, healed: true };
+    }
+  }
+
   if (!changed) {
+    if (isAiCustomId) {
+      const reconciled = reconcileWorkoutTitleWithBlocks(workout);
+      if (reconciled !== workout.name) {
+        return { workout: { ...workout, name: reconciled }, healed: true };
+      }
+    }
     return { workout, healed: false };
   }
 
@@ -2041,313 +2162,89 @@ export function generateRacePlan(params: {
   const usedIds = new Set<string>();
   const days: PlanDayItem[] = [];
   const totalDays = Math.min(rawDays + 1, totalWeeks * 7);
+  const notesAll = normalizedInput.coachNotes || '';
+  const startWeekday = getIsoWeekday(startDate);
+  const hasActOnStart = recentActivities.some((a) => a.date === startDate);
+  const noteDirectives = parseCoachNoteDirectives({
+    coachNotes: notesAll,
+    coachMemory,
+    startWeekday,
+    hasActivityOnStartDate: hasActOnStart,
+  });
 
-  for (let dIdx = 0; dIdx < totalDays; dIdx++) {
-    const date = addDays(startDate, dIdx);
-    const weekday = getIsoWeekday(date);
-    const weekIndex = Math.min(totalWeeks - 1, Math.floor(dIdx / 7));
+  // Parse explicit user weekday / weekend duration caps from coachNotes (e.g. "工作日最多 45 分钟", "周中最多 1 小时", "周末最多 2 小时")
+  const explicitWeekdayCapSec = (() => {
+    const mMin = notesAll.match(/(?:工作日|周中)[^，。；\n]{0,10}?(?:最多|不超过|以内|上限)\s*(\d{2,3})\s*(?:m|min|分钟)/i);
+    if (mMin) return Math.max(1800, Math.min(7200, Number(mMin[1]) * 60));
+    const mHr = notesAll.match(/(?:工作日|周中)[^，。；\n]{0,10}?(?:最多|不超过|以内|上限)\s*(\d+(?:\.\d+)?)\s*(?:h|小时)/i);
+    if (mHr) return Math.max(1800, Math.min(7200, Math.round(Number(mHr[1]) * 3600)));
+    if (/工作日.*(?:1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notesAll)) return 3600;
+    return null;
+  })();
+  const explicitWeekendCapSec = (() => {
+    const mHr = notesAll.match(/周末[^，。；\n]{0,10}?(?:最多|不超过|以内|上限|改短到)\s*(\d+(?:\.\d+)?)\s*(?:h|小时)/i);
+    if (mHr) return Math.max(3600, Math.min(18000, Math.round(Number(mHr[1]) * 3600)));
+    const mMin = notesAll.match(/周末[^，。；\n]{0,10}?(?:最多|不超过|以内|上限|改短到)\s*(\d{2,3})\s*(?:m|min|分钟)/i);
+    if (mMin) return Math.max(3600, Math.min(18000, Number(mMin[1]) * 60));
+    return null;
+  })();
+
+  // Pre-solve each 7-day microcycle chunk using TRUE calendar dates (not ISO weekday subtraction!)
+  // so non-Monday start dates never confuse Sunday->Monday adjacency or drop rides across Taper boundaries.
+  for (let weekIndex = 0; weekIndex < totalWeeks; weekIndex++) {
+    const chunkStartIdx = weekIndex * 7;
+    const chunkEndIdx = Math.min(totalDays, chunkStartIdx + 7);
+    if (chunkStartIdx >= chunkEndIdx) break;
+
     const phase = weekPhaseMap[weekIndex] || 'Taper';
-    const isRaceDay = !isWeeklyFree && date === effectiveTargetDate;
-    const daysToRace = isWeeklyFree ? 999 : daysBetween(date, effectiveTargetDate);
-    const isFinalRaceWeek = !isWeeklyFree && daysToRace >= 1 && daysToRace <= 6;
-    const isTaperProtected = phase === 'Taper' || isFinalRaceWeek;
-    const isDeloadWeek = totalWeeks >= 6 && weekIndex > 0 && weekIndex % 4 === 3 && !isTaperProtected;
+    const chunkDates: Array<{
+      dIdx: number;
+      offset: number;
+      date: string;
+      weekday: number;
+      daysToRace: number;
+      isRaceDay: boolean;
+      isAvailable: boolean;
+    }> = [];
+    for (let dIdx = chunkStartIdx; dIdx < chunkEndIdx; dIdx++) {
+      const date = addDays(startDate, dIdx);
+      const weekday = getIsoWeekday(date);
+      const isRaceDay = !isWeeklyFree && date === effectiveTargetDate;
+      const daysToRace = isWeeklyFree ? 999 : daysBetween(date, effectiveTargetDate);
+      chunkDates.push({
+        dIdx,
+        offset: dIdx - chunkStartIdx,
+        date,
+        weekday,
+        daysToRace,
+        isRaceDay,
+        isAvailable: avail.includes(weekday),
+      });
+    }
+
+    // A chunk is Taper-protected only if its phase is Taper OR the majority of its riding days lie within 5 days of Race Day
+    const chunkMinDaysToRace = Math.min(...chunkDates.filter((c) => !c.isRaceDay).map((c) => c.daysToRace));
+    const chunkIsTaper = phase === 'Taper' || (!isWeeklyFree && chunkMinDaysToRace <= 3);
+    const isDeloadWeek = totalWeeks >= 6 && weekIndex > 0 && weekIndex % 4 === 3 && !chunkIsTaper;
     const weekScale = isWeeklyFree
       ? weeklyFocus === 'recovery'
         ? 0.72
         : needsWeek1RampGuard
           ? 0.9
           : 1.0
-      : isTaperProtected
+      : chunkIsTaper
         ? 0.55
-        : isDeloadWeek
-          ? 0.78
-          : weekIndex === 0 && needsWeek1RampGuard
-            ? 0.86
-            : 1.0;
+        : weekIndex === 0 && noteDirectives.firstWeekDeload
+          ? 0.58
+          : isDeloadWeek
+            ? 0.78
+            : weekIndex === 0 && needsWeek1RampGuard
+              ? 0.86
+              : 1.0;
     const targetWeekSec = normalizedInput.weeklyHours * 3600 * weekScale;
 
-    if (isRaceDay) {
-      if (isImprovement) {
-        const retestWorkout = buildMilestoneRetestWorkout();
-        const retestWatts = Math.round(normalizedInput.ftp * 0.84);
-        const nutrition = calculateDailyNutrition({
-          date,
-          weightKg: normalizedInput.weightKg,
-          gender,
-          movingSec: retestWorkout.duration_seconds,
-          avgWatts: retestWatts,
-          isQuality: true,
-          workSourceLabel: `能力复测日约 ${retestWatts}W × 1.0h`,
-        });
-        days.push({
-          date,
-          weekday,
-          weekIndex: weekIndex + 1,
-          phase: 'Taper',
-          dayType: 'quality',
-          title: `📊 阶段能力复测｜${normalizedInput.raceName}`,
-          purpose: `检验 ${totalWeeks} 周「${LIMITER_LABELS[resolvedLimiter]}」提升成果，完成后同步数据即可自动刷新 eFTP 与六维能力雷达。`,
-          stimulusTag: 'milestone_retest',
-          workoutId: retestWorkout.id,
-          workout: retestWorkout,
-          nutrition,
-        });
-        continue;
-      }
-
-      const estRaceHours = gpx
-        ? Math.max(0.8, gpx.estimatedFinishMin / 60)
-        : Math.max(1.2, normalizedInput.distanceKm / (normalizedInput.raceType === 'climb' ? 18 : 30));
-      const raceSec = Math.round(estRaceHours * 3600);
-      const raceAvgW = gpx
-        ? Math.max(90, Math.round((gpx.estimatedWorkKj * 1000) / Math.max(900, raceSec)))
-        : Math.round(normalizedInput.ftp * (estRaceHours >= 3 ? 0.76 : 0.86));
-      const nutrition = calculateDailyNutrition({
-        date,
-        weightKg: normalizedInput.weightKg,
-        gender,
-        movingSec: raceSec,
-        avgWatts: raceAvgW,
-        isQuality: true,
-        workSourceLabel: `比赛日预估 ${raceAvgW}W × ${estRaceHours.toFixed(1)}h`,
-      });
-      const gpxRaceHint = keyGpxClimb
-        ? `重点控好 km ${keyGpxClimb.startKm} 决胜坡（${keyGpxClimb.lengthKm}km @ ${keyGpxClimb.avgGradePct}%，目标 ~${Math.round(keyGpxClimb.targetPctFtp * 100)}% FTP）`
-        : '前段克制稳住有氧节奏';
-      days.push({
-        date,
-        weekday,
-        weekIndex: weekIndex + 1,
-        phase: 'Taper',
-        dayType: raceSec >= 10800 ? 'long' : 'quality',
-        title: `🏁 比赛日｜${normalizedInput.raceName}`,
-        purpose: `${normalizedInput.distanceKm} km / 爬升 ${normalizedInput.elevationM} m（预计约 ${estRaceHours.toFixed(1)}h）· ${gpxRaceHint}，按每小时 60–90g 碳水稳定补给！`,
-        stimulusTag: 'race_day',
-        nutrition,
-      });
-      continue;
-    }
-
-    const isAvailable = avail.includes(weekday);
-
-    // Final 72-Hour Race / Retest Countdown Physiology Guard (D-1 / D-2 / D-3):
-    // Strictly overrides long rides, tempo/threshold/VO2 quality sessions, recurring overrides, and lower-body strength
-    // so the athlete NEVER depletes glycogen or accumulates leg fatigue in the final 72h before Race Day.
-    if (!isWeeklyFree && daysToRace >= 1 && daysToRace <= 3) {
-      const d1Weekday = getIsoWeekday(addDays(effectiveTargetDate, -1));
-      const d1IsAvailable = avail.includes(d1Weekday);
-
-      if (daysToRace === 1) {
-        if (isAvailable) {
-          const openers = buildPreRaceOpenersWorkout(isImprovement);
-          const avgW = Math.round(normalizedInput.ftp * 0.64);
-          const nutrition = calculateDailyNutrition({
-            date,
-            weightKg: normalizedInput.weightKg,
-            gender,
-            movingSec: openers.duration_seconds,
-            avgWatts: avgW,
-            isQuality: false,
-            workSourceLabel: `赛前开腿激活 ${avgW}W × 40m`,
-          });
-          days.push({
-            date,
-            weekday,
-            weekIndex: weekIndex + 1,
-            phase: 'Taper',
-            dayType: 'easy',
-            title: openers.name,
-            purpose: isImprovement
-              ? '复测前 1 天：40 分钟轻快开腿激活（含 3×1m 高踏频唤醒），严控低负荷不耗糖原'
-              : '赛前倒数第 1 天：40 分钟轻快开腿激活（含 3×1m 高踏频唤醒），只唤醒神经腿感、绝不透支肌糖原',
-            stimulusTag: 'pre_race_openers',
-            workoutId: openers.id,
-            workout: openers,
-            nutrition,
-          });
-        } else {
-          const nutrition = calculateDailyNutrition({
-            date,
-            weightKg: normalizedInput.weightKg,
-            gender,
-            movingSec: 0,
-            avgWatts: 0,
-            workSourceLabel: isImprovement ? '复测前完全休息日' : '赛前完全休息 & 补碳日',
-          });
-          days.push({
-            date,
-            weekday,
-            weekIndex: weekIndex + 1,
-            phase: 'Taper',
-            dayType: 'rest',
-            title: isImprovement ? '复测前完全休息日' : '赛前完全休息 & 补碳日',
-            purpose: isImprovement
-              ? '复测前 1 天完全休息（不做下肢力量），保证充足睡眠与碳水补库，明日满电测试'
-              : '赛前最后 1 天完全休息（禁止下肢力量训练），重点补水补碳、检查车辆装备与早睡蓄能',
-            stimulusTag: 'pre_race_rest',
-            nutrition,
-          });
-        }
-        continue;
-      }
-
-      if (daysToRace === 2) {
-        if (!d1IsAvailable && isAvailable) {
-          // D-1 is a rest day, so place the 40m openers on D-2
-          const openers = buildPreRaceOpenersWorkout(isImprovement);
-          const avgW = Math.round(normalizedInput.ftp * 0.64);
-          const nutrition = calculateDailyNutrition({
-            date,
-            weightKg: normalizedInput.weightKg,
-            gender,
-            movingSec: openers.duration_seconds,
-            avgWatts: avgW,
-            isQuality: false,
-            workSourceLabel: `赛前开腿激活 ${avgW}W × 40m`,
-          });
-          days.push({
-            date,
-            weekday,
-            weekIndex: weekIndex + 1,
-            phase: 'Taper',
-            dayType: 'easy',
-            title: openers.name,
-            purpose: isImprovement
-              ? '复测前 2 天（明日全休）：40 分钟轻快开腿激活，保持神经张力并预留明日完全超量恢复'
-              : '赛前倒数第 2 天（明日全休）：40 分钟轻快开腿激活，保持神经张力同时预留明日完全补碳恢复',
-            stimulusTag: 'pre_race_openers',
-            workoutId: openers.id,
-            workout: openers,
-            nutrition,
-          });
-        } else {
-          // Classic pro countdown: D-2 Complete Rest & Carb-Loading -> D-1 40m Openers -> Race Day
-          const nutrition = calculateDailyNutrition({
-            date,
-            weightKg: normalizedInput.weightKg,
-            gender,
-            movingSec: 0,
-            avgWatts: 0,
-            workSourceLabel: isImprovement ? '复测前恢复与补碳日' : '赛前完全休息 & 充碳补库日',
-          });
-          days.push({
-            date,
-            weekday,
-            weekIndex: weekIndex + 1,
-            phase: 'Taper',
-            dayType: 'rest',
-            title: isImprovement ? '复测前完全休息 & 补库日' : '赛前完全休息 & 充碳补库日',
-            purpose: isImprovement
-              ? '复测前倒数第 2 天安排完全休息（不做下肢力量），配合明日短开腿实现充分超量恢复'
-              : '赛前倒数第 2 天安排完全休息（不做下肢力量），开启高碳低纤补库，配合明日 40m 轻开腿以满电状态站上起点',
-            stimulusTag: 'pre_race_rest',
-            nutrition,
-          });
-        }
-        continue;
-      }
-
-      if (daysToRace === 3) {
-        if (isAvailable) {
-          const flushSec = 2700; // 45m strict easy flush
-          const flushWorkout = matchWorkoutFromCatalog(
-            catalog,
-            flushSec,
-            { searchTags: ['recovery', 'endurance'], minNp: 0.48, maxNp: 0.64 },
-            usedIds,
-            {
-              minDurationSec: 2100,
-              maxDurationSec: 3300,
-              fallback: () => buildEasyRecoveryWorkout(flushSec),
-            }
-          );
-          const avgW = Math.round(normalizedInput.ftp * Math.max(0.52, flushWorkout.normalized_power_pct * 0.94));
-          const nutrition = calculateDailyNutrition({
-            date,
-            weightKg: normalizedInput.weightKg,
-            gender,
-            movingSec: flushWorkout.duration_seconds,
-            avgWatts: avgW,
-            isQuality: false,
-            workSourceLabel: `赛前轻踩排酸 ${avgW}W × ${Math.round(flushWorkout.duration_seconds / 60)}m`,
-          });
-          days.push({
-            date,
-            weekday,
-            weekIndex: weekIndex + 1,
-            phase: 'Taper',
-            dayType: 'easy',
-            title: flushWorkout.name,
-            purpose: '进入赛前最后 72 小时减量保护，仅安排 40–50m 轻松 Z1–Z2 有氧促循环排酸，严控时长不透支',
-            stimulusTag: 'pre_race_flush',
-            workoutId: flushWorkout.id,
-            workout: flushWorkout,
-            nutrition,
-          });
-        } else {
-          const nutrition = calculateDailyNutrition({
-            date,
-            weightKg: normalizedInput.weightKg,
-            gender,
-            movingSec: 0,
-            avgWatts: 0,
-            workSourceLabel: '赛前减量休息日',
-          });
-          days.push({
-            date,
-            weekday,
-            weekIndex: weekIndex + 1,
-            phase: 'Taper',
-            dayType: 'rest',
-            title: '赛前减量休息日',
-            purpose: '进入赛前最后 72 小时，暂停下肢力量与大负荷训练，专注睡眠与软组织放松',
-            stimulusTag: 'pre_race_rest',
-            nutrition,
-          });
-        }
-        continue;
-      }
-    }
-
-    if (!isAvailable) {
-      const isStrength = input.strengthDays.includes(weekday);
-      const nutrition = calculateDailyNutrition({
-        date,
-        weightKg: input.weightKg,
-        gender,
-        movingSec: 0,
-        avgWatts: 0,
-        workSourceLabel: isStrength
-          ? isTaperProtected
-            ? '减量周核心激活 & 拉伸日（无骑行）'
-            : '休息/力量日（无骑行）'
-          : '完全休息日',
-      });
-      days.push({
-        date,
-        weekday,
-        weekIndex: weekIndex + 1,
-        phase,
-        dayType: 'rest',
-        title: isStrength ? (isTaperProtected ? '轻量核心 & 拉伸恢复日' : '核心力量 & 恢复日') : '完全休息日',
-        purpose: isStrength
-          ? isTaperProtected
-            ? '减量周仅做轻量核心稳定与下肢拉伸，避免大重量下肢力量造成延迟性酸痛'
-            : '下肢力量/核心稳定（不叠加高强度骑行，确保次日恢复）'
-          : '睡眠与碳水补库，消化前序训练适应',
-        stimulusTag: isStrength ? 'strength' : 'rest',
-        nutrition,
-      });
-      continue;
-    }
-
-    // Holistic Weekly Microcycle Solver:
-    // Every workout in the week interacts physiologically — long/hard overrides (e.g. "每周三 3h 长坡")
-    // become primary anchors around which neighboring recovery days, >=48h-spaced quality sessions,
-    // and remaining weekly hours are holistically balanced.
-    const resolveOverrideMinForPhase = (ov: WeekdayTrainingRule): number => {
-      if (isTaperProtected) return Math.max(40, Math.min(75, Math.round((ov.durationMin * 0.55) / 5) * 5));
+    const resolveOverrideMinForChunk = (ov: WeekdayTrainingRule, dayTaper: boolean): number => {
+      if (dayTaper) return Math.max(40, Math.min(75, Math.round((ov.durationMin * 0.55) / 5) * 5));
       if (!ov.progressiveDuration) return ov.durationMin;
       const mult = isDeloadWeek
         ? 0.78
@@ -2361,114 +2258,158 @@ export function generateRacePlan(params: {
       return Math.max(45, Math.round((ov.durationMin * mult) / 15) * 15);
     };
 
-    const overrideWeekdaysList = avail.filter((wd) => {
-      const ov = normalizedInput.weekdayOverrides?.[wd];
+    // Eligible active riding slots in this chunk (excluding Race Day, already-ridden startDate, Week-1 explicit rest directives, and final 72h D-1..D-3 countdown)
+    const normalAvailSlots = chunkDates.filter((c) => {
+      if (!c.isAvailable || c.isRaceDay) return false;
+      if (!isWeeklyFree && c.daysToRace <= 3) return false;
+      if (weekIndex === 0 && c.dIdx === 0 && noteDirectives.alreadyRiddenStartDay) return false;
+      if (weekIndex === 0 && noteDirectives.week1ByWeekday.get(c.weekday)?.kind === 'rest') return false;
+      return true;
+    });
+    const w1DirectiveSlots =
+      weekIndex === 0
+        ? normalAvailSlots.filter((c) => noteDirectives.week1ByWeekday.has(c.weekday))
+        : [];
+    const overrideSlots = normalAvailSlots.filter((c) => {
+      if (w1DirectiveSlots.some((w1) => w1.offset === c.offset)) return false;
+      const ov = normalizedInput.weekdayOverrides?.[c.weekday];
       return Boolean(ov && ov.durationMin >= 25);
     });
-    const longOverrideWeekdays = isTaperProtected
+    const longOverrideSlots = chunkIsTaper
       ? []
-      : overrideWeekdaysList.filter(
-          (wd) => resolveOverrideMinForPhase(normalizedInput.weekdayOverrides![wd]) >= 135
+      : overrideSlots.filter(
+          (c) => resolveOverrideMinForChunk(normalizedInput.weekdayOverrides![c.weekday], c.daysToRace <= 6) >= 135
         );
-    const nonOverrideAvail = avail.filter((wd) => !overrideWeekdaysList.includes(wd));
+    const nonOverrideSlots = normalAvailSlots.filter(
+      (c) =>
+        !overrideSlots.some((o) => o.offset === c.offset) &&
+        !w1DirectiveSlots.some((w1) => w1.offset === c.offset)
+    );
 
-    // Check if Simulation week requires a >95m GPX 1:1 full-route simulation on the weekend
-    const simWeekendAnchorWd = (() => {
-      if (isTaperProtected || !gpx || gpx.estimatedFinishMin <= 95 || phase !== 'Simulation') return null;
-      const cand = nonOverrideAvail[nonOverrideAvail.length - 1];
-      if (!cand) return null;
-      const candDate = addDays(date, cand - weekday);
-      return daysBetween(candDate, effectiveTargetDate) >= 7 ? cand : null;
-    })();
+    // Prefer placing the primary endurance/weekend anchor on Sat/Sun (weekday >= 6) within this chunk if available,
+    // else the latest non-override available slot in the chunk (provided daysToRace >= 6).
+    // Skip automatic mega-long ride in Week 1 if user explicitly declared "本周降量" and already specified their Saturday ride!
+    const w1HasWeekendDirective =
+      weekIndex === 0 && w1DirectiveSlots.some((s) => s.weekday >= 6 || s.offset >= 4);
+    const anchorEligibleSlots =
+      chunkIsTaper || (weekIndex === 0 && noteDirectives.firstWeekDeload && w1HasWeekendDirective)
+        ? []
+        : nonOverrideSlots.filter((c) => isWeeklyFree || c.daysToRace >= 6);
+    const weekendEligible = anchorEligibleSlots.filter((c) => c.weekday >= 6);
+    const preferredAnchorSlot =
+      weekendEligible.length > 0
+        ? weekendEligible[weekendEligible.length - 1]
+        : anchorEligibleSlots.length > 0
+          ? anchorEligibleSlots[anchorEligibleSlots.length - 1]
+          : null;
 
-    // NEVER assign a weekend mega-long ride in Taper week or within the final 6 days before Race Day!
-    // Also skip automatic weekend long ride when the rider already anchored a >=2h15m long ride mid-week.
-    const longDay: number | null = isTaperProtected
+    const simWeekendOffset: number | null =
+      !chunkIsTaper &&
+      gpx &&
+      gpx.estimatedFinishMin > 95 &&
+      phase === 'Simulation' &&
+      preferredAnchorSlot &&
+      preferredAnchorSlot.daysToRace >= 7
+        ? preferredAnchorSlot.offset
+        : null;
+
+    const longOffset: number | null = chunkIsTaper
       ? null
-      : simWeekendAnchorWd !== null
-        ? simWeekendAnchorWd
-        : longOverrideWeekdays.length > 0
+      : simWeekendOffset !== null
+        ? simWeekendOffset
+        : longOverrideSlots.length > 0
           ? null
-          : nonOverrideAvail.length > 0
-            ? nonOverrideAvail[nonOverrideAvail.length - 1]
+          : preferredAnchorSlot
+            ? preferredAnchorSlot.offset
             : null;
 
-    // Track all hard / long anchor weekdays in this week so we protect adjacent days and space quality >= 48h apart
-    const hardOrLongWeekdays = new Set<number>();
-    const longAnchorWeekdays = new Set<number>(longOverrideWeekdays);
-    let anchorQualityCount = 0;
+    // Track hard/long offsets in TRUE calendar-day coordinates (including previous chunk's last 2 days to prevent cross-week 3-day streaks!)
+    const hardOrLongOffsets = new Set<number>();
+    const longAnchorOffsets = new Set<number>(longOverrideSlots.map((s) => s.offset));
+    for (let lookback = 1; lookback <= 2; lookback++) {
+      const prevDay = days[days.length - lookback];
+      if (
+        prevDay &&
+        (prevDay.dayType === 'quality' ||
+          prevDay.dayType === 'long' ||
+          (prevDay.workout?.duration_seconds || 0) >= 8100)
+      ) {
+        hardOrLongOffsets.add(-lookback);
+      }
+    }
 
-    for (const wd of overrideWeekdaysList) {
-      const ov = normalizedInput.weekdayOverrides![wd];
-      const effMin = resolveOverrideMinForPhase(ov);
+    let anchorQualityCount = 0;
+    for (const w1s of w1DirectiveSlots) {
+      const dir = noteDirectives.week1ByWeekday.get(w1s.weekday)!;
+      if (dir.kind !== 'easy' && dir.kind !== 'rest') {
+        hardOrLongOffsets.add(w1s.offset);
+        anchorQualityCount++;
+      } else if (dir.durationMin >= 135) {
+        longAnchorOffsets.add(w1s.offset);
+      }
+    }
+    for (const s of overrideSlots) {
+      const ov = normalizedInput.weekdayOverrides![s.weekday];
+      const effMin = resolveOverrideMinForChunk(ov, !isWeeklyFree && s.daysToRace <= 6);
       const isHardFocus =
         ov.focus === 'climbing' ||
         ov.focus === 'threshold' ||
         ov.focus === 'vo2max' ||
         ov.focus === 'sweetspot' ||
         ov.focus === 'tempo';
-      if (effMin >= 135 || isHardFocus) {
-        hardOrLongWeekdays.add(wd);
-      }
-      if (isHardFocus || effMin >= 150) {
-        anchorQualityCount++;
-      }
+      if (effMin >= 135 || isHardFocus) hardOrLongOffsets.add(s.offset);
+      // Long endurance/climbing weekday overrides (>=135m) act as the week's long-ride anchor (just like longOffset)
+      // rather than consuming structured interval quality slots, unless explicitly pinned as VO2max/Threshold intervals!
+      const isStructuredIntervalOverride =
+        ov.focus === 'vo2max' || ov.focus === 'threshold' || (effMin < 135 && (ov.focus === 'sweetspot' || ov.focus === 'climbing'));
+      if (isStructuredIntervalOverride) anchorQualityCount++;
     }
-    if (longDay !== null) {
-      longAnchorWeekdays.add(longDay);
-      if (simWeekendAnchorWd === longDay || (normalizedInput.weekendHardRide && phase !== 'Taper')) {
-        hardOrLongWeekdays.add(longDay);
+    if (longOffset !== null) {
+      longAnchorOffsets.add(longOffset);
+      if (simWeekendOffset === longOffset || (normalizedInput.weekendHardRide && !chunkIsTaper)) {
+        hardOrLongOffsets.add(longOffset);
         anchorQualityCount++;
       }
     }
 
-    const weekdayCandidates = nonOverrideAvail.filter((wd) => {
-      if (wd === longDay) return false;
-      if (!isWeeklyFree) {
-        const candDate = addDays(date, wd - weekday);
-        const candDaysToRace = daysBetween(candDate, effectiveTargetDate);
-        if (candDaysToRace <= 3) return false;
-      }
-      return true;
-    });
+    const qualityCandidateSlots = nonOverrideSlots.filter((c) => c.offset !== longOffset);
     const maxWeeklyQuality = isWeeklyFree
       ? weeklyFocus === 'recovery'
         ? 0
         : weeklyFocus === 'endurance'
           ? 1
           : 2
-      : isTaperProtected || isDeloadWeek
+      : chunkIsTaper || isDeloadWeek
         ? 1
         : 2;
     const qualitySlotsNeeded = Math.max(
       0,
-      Math.min(weekdayCandidates.length, maxWeeklyQuality - anchorQualityCount)
+      Math.min(qualityCandidateSlots.length, maxWeeklyQuality - anchorQualityCount)
     );
 
-    const wouldCause3DayHardStreak = (cand: number): boolean => {
-      const has = (wd: number) => wd === cand || hardOrLongWeekdays.has(wd);
+    const wouldCause3DayHardStreak = (candOff: number): boolean => {
+      const has = (off: number) => off === candOff || hardOrLongOffsets.has(off);
       return (
-        (has(cand - 2) && has(cand - 1) && has(cand)) ||
-        (has(cand - 1) && has(cand) && has(cand + 1)) ||
-        (has(cand) && has(cand + 1) && has(cand + 2))
+        (has(candOff - 2) && has(candOff - 1) && has(candOff)) ||
+        (has(candOff - 1) && has(candOff) && has(candOff + 1)) ||
+        (has(candOff) && has(candOff + 1) && has(candOff + 2))
       );
     };
 
-    const qualityDays: number[] = [];
-    const remainingCands = [...weekdayCandidates];
-    while (qualityDays.length < qualitySlotsNeeded && remainingCands.length > 0) {
-      let bestWd = remainingCands[0];
+    const qualityOffsets: number[] = [];
+    const remainingCands = [...qualityCandidateSlots];
+    while (qualityOffsets.length < qualitySlotsNeeded && remainingCands.length > 0) {
+      let bestSlot = remainingCands[0];
       let bestScore = -Infinity;
       let bestMinGap = 7;
       let bestStreak3 = false;
       for (const cand of remainingCands) {
         let minHardGap = 7;
-        for (const h of hardOrLongWeekdays) {
-          minHardGap = Math.min(minHardGap, Math.abs(cand - h));
+        for (const h of hardOrLongOffsets) {
+          minHardGap = Math.min(minHardGap, Math.abs(cand.offset - h));
         }
-        const streak3 = wouldCause3DayHardStreak(cand);
-        const longGap = longDay !== null ? Math.abs(cand - longDay) : 7;
-        // Hard guardrail: NEVER 3 consecutive hard days; Soft policy: allow 2-day back-to-back when requested/needed
+        const streak3 = wouldCause3DayHardStreak(cand.offset);
+        const longGap = longOffset !== null ? Math.abs(cand.offset - longOffset) : 7;
         const gapScore = streak3
           ? -500
           : minHardGap <= 1
@@ -2479,270 +2420,587 @@ export function generateRacePlan(params: {
               ? 60
               : 35;
         const longScore = goalProfile.wantsBackToBack && longGap === 1 ? 24 : longGap <= 1 ? -10 : 8;
-        const weekendBonus = (longOverrideWeekdays.length > 0 || goalProfile.wantsBackToBack) && cand >= 6 ? 12 : 0;
+        const weekendBonus = (longOverrideSlots.length > 0 || goalProfile.wantsBackToBack) && cand.weekday >= 6 ? 12 : 0;
         const score = gapScore + longScore + weekendBonus;
         if (score > bestScore) {
           bestScore = score;
-          bestWd = cand;
+          bestSlot = cand;
           bestMinGap = minHardGap;
           bestStreak3 = streak3;
         }
       }
       if (bestStreak3) break;
-      // Default spacing guard when user did NOT ask for back-to-back
-      if (!goalProfile.wantsBackToBack && bestMinGap <= 1 && (hardOrLongWeekdays.size > 0 || qualityDays.length > 0)) {
+      if (!goalProfile.wantsBackToBack && bestMinGap <= 1 && (hardOrLongOffsets.size > 0 || qualityOffsets.length > 0)) {
         break;
       }
-      qualityDays.push(bestWd);
-      hardOrLongWeekdays.add(bestWd);
-      remainingCands.splice(remainingCands.indexOf(bestWd), 1);
+      qualityOffsets.push(bestSlot.offset);
+      hardOrLongOffsets.add(bestSlot.offset);
+      remainingCands.splice(remainingCands.indexOf(bestSlot), 1);
     }
-    qualityDays.sort((a, b) => a - b);
+    qualityOffsets.sort((a, b) => a - b);
 
-    // Compute remaining weekly volume budget after subtracting anchored overrides so total weekly load stays balanced
-    const anchoredOverrideSec = overrideWeekdaysList.reduce(
-      (sum, wd) => sum + resolveOverrideMinForPhase(normalizedInput.weekdayOverrides![wd]) * 60,
+    const anchoredOverrideSec = overrideSlots.reduce(
+      (sum, s) =>
+        sum + resolveOverrideMinForChunk(normalizedInput.weekdayOverrides![s.weekday], !isWeeklyFree && s.daysToRace <= 6) * 60,
       0
     );
-    const unanchoredCount = Math.max(1, nonOverrideAvail.length);
-    const remainingWeekSec = Math.max(
-      unanchoredCount * 2700,
-      targetWeekSec - anchoredOverrideSec
-    );
+    const unanchoredCount = Math.max(1, nonOverrideSlots.length);
+    const remainingWeekSec = Math.max(unanchoredCount * 2700, targetWeekSec - anchoredOverrideSec);
 
-    const dayOverride = normalizedInput.weekdayOverrides?.[weekday];
-    let workout: Workout;
-    let dayType: DayType;
-    let purpose: string;
-    let stimulusTag: string;
+    for (const c of chunkDates) {
+      const { date, weekday, offset, isRaceDay, daysToRace, isAvailable } = c;
+      const isTaperProtected = chunkIsTaper || (!isWeeklyFree && daysToRace >= 1 && daysToRace <= 5);
 
-    if (dayOverride && dayOverride.durationMin >= 25) {
-      const scaledMin = resolveOverrideMinForPhase(dayOverride);
-      workout = buildTailoredDurationWorkout({
-        durationMin: scaledMin,
-        focus: dayOverride.focus,
-        label: dayOverride.label,
-        phase,
-        weekIndex: weekIndex + 1,
-        isDeloadWeek,
-        customWorkout: phase === 'Taper' ? undefined : dayOverride.customWorkout,
-        allowStaticCustom: false,
-      });
-      dayType =
-        workout.duration_seconds >= 10800
-          ? 'long'
-          : dayOverride.focus === 'recovery' || (dayOverride.focus === 'endurance' && scaledMin < 135)
-            ? 'easy'
-            : 'quality';
-      purpose =
-        phase === 'Taper'
-          ? `减量保锋周：保留固定骑行习惯并减量至 ${Math.round(workout.duration_seconds / 60)}m`
-          : isDeloadWeek
-            ? `第 ${weekIndex + 1} 周减载吸收：按固定时长下调强度消化前期负荷`
-            : dayOverride.label
-              ? `周期递进定制「${dayOverride.label}」（第 ${weekIndex + 1} 周阶段进阶 · ${Math.round(workout.duration_seconds / 60)}m）`
-              : `按固定时长进行第 ${weekIndex + 1} 周周期递进训练（${Math.round(workout.duration_seconds / 60)}m）`;
-      stimulusTag = `weekday_override_${dayOverride.focus || 'custom'}`;
-    } else if (longDay !== null && weekday === longDay) {
-      const daysToRaceLong = daysBetween(date, effectiveTargetDate);
-      if (gpx && gpx.estimatedFinishMin > 95 && phase === 'Simulation' && daysToRaceLong >= 7) {
-        workout = buildGpxRouteSimulationWorkout(gpx);
-        purpose = `GPX 1:1 全程赛道模拟：按 ${gpx.distanceKm}km 完整路书地形与预计完赛耗时实景预演目标配速、踏频与每小时补碳节奏`;
-        stimulusTag = 'gpx_route_sim';
-        dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
-      } else {
-        const shareRatio = overrideWeekdaysList.length > 0 ? Math.min(0.44, goalProfile.weekendShareRatio + 0.05) : goalProfile.weekendShareRatio;
-        let rawLongSec = remainingWeekSec * shareRatio;
-        if (gpx && !isTaperProtected && longOverrideWeekdays.length === 0 && goalProfile.weekendStyle !== 'crit_surges') {
-          const gpxTargetSec = gpx.estimatedFinishMin * 60 * (phase === 'Simulation' ? 0.88 : 0.74);
-          rawLongSec = Math.min(targetWeekSec * 0.45, Math.max(rawLongSec, gpxTargetSec));
+      if (isRaceDay) {
+        if (isImprovement) {
+          const retestWorkout = buildMilestoneRetestWorkout();
+          const retestWatts = Math.round(normalizedInput.ftp * 0.84);
+          const nutrition = calculateDailyNutrition({
+            date,
+            weightKg: normalizedInput.weightKg,
+            gender,
+            movingSec: retestWorkout.duration_seconds,
+            avgWatts: retestWatts,
+            isQuality: true,
+            workSourceLabel: `能力复测日约 ${retestWatts}W × 1.0h`,
+          });
+          days.push({
+            date,
+            weekday,
+            weekIndex: weekIndex + 1,
+            phase: 'Taper',
+            dayType: 'quality',
+            title: `📊 阶段能力复测｜${normalizedInput.raceName}`,
+            purpose: `检验 ${totalWeeks} 周「${LIMITER_LABELS[resolvedLimiter]}」提升成果，完成后同步数据即可自动刷新 eFTP 与六维能力雷达。`,
+            stimulusTag: 'milestone_retest',
+            workoutId: retestWorkout.id,
+            workout: retestWorkout,
+            nutrition,
+          });
+          continue;
         }
-        const isBackToBackDay2 =
-          goalProfile.wantsBackToBack &&
-          (qualityDays.includes(weekday - 1) || hardOrLongWeekdays.has(weekday - 1));
-        const composedWeekend = composeGoalSpecificWeekendWorkout({
-          profile: goalProfile,
-          phase,
-          weekIndex,
-          totalWeeks,
-          isDeloadWeek,
-          targetDurationSec: rawLongSec,
-          raceName: normalizedInput.raceName,
-          isBackToBackDay2,
-          weekendHardRide: Boolean(normalizedInput.weekendHardRide && !isTaperProtected),
+
+        const estRaceHours = gpx
+          ? Math.max(0.8, gpx.estimatedFinishMin / 60)
+          : Math.max(1.2, normalizedInput.distanceKm / (normalizedInput.raceType === 'climb' ? 18 : 30));
+        const raceSec = Math.round(estRaceHours * 3600);
+        const raceAvgW = gpx
+          ? Math.max(90, Math.round((gpx.estimatedWorkKj * 1000) / Math.max(900, raceSec)))
+          : Math.round(normalizedInput.ftp * (estRaceHours >= 3 ? 0.76 : 0.86));
+        const nutrition = calculateDailyNutrition({
+          date,
+          weightKg: normalizedInput.weightKg,
+          gender,
+          movingSec: raceSec,
+          avgWatts: raceAvgW,
+          isQuality: true,
+          workSourceLabel: `比赛日预估 ${raceAvgW}W × ${estRaceHours.toFixed(1)}h`,
         });
-        workout = composedWeekend.workout;
-        purpose = composedWeekend.purpose;
-        stimulusTag = composedWeekend.stimulusTag;
+        const gpxRaceHint = keyGpxClimb
+          ? `重点控好 km ${keyGpxClimb.startKm} 决胜坡（${keyGpxClimb.lengthKm}km @ ${keyGpxClimb.avgGradePct}%，目标 ~${Math.round(keyGpxClimb.targetPctFtp * 100)}% FTP）`
+          : '前段克制稳住有氧节奏';
+        days.push({
+          date,
+          weekday,
+          weekIndex: weekIndex + 1,
+          phase: 'Taper',
+          dayType: raceSec >= 10800 ? 'long' : 'quality',
+          title: `🏁 比赛日｜${normalizedInput.raceName}`,
+          purpose: `${normalizedInput.distanceKm} km / 爬升 ${normalizedInput.elevationM} m（预计约 ${estRaceHours.toFixed(1)}h）· ${gpxRaceHint}，按每小时 60–90g 碳水稳定补给！`,
+          stimulusTag: 'race_day',
+          nutrition,
+        });
+        continue;
+      }
+
+      // Final 72-Hour Race / Retest Countdown Physiology Guard (D-1 / D-2 / D-3)
+      if (!isWeeklyFree && daysToRace >= 1 && daysToRace <= 3) {
+        const d1Weekday = getIsoWeekday(addDays(effectiveTargetDate, -1));
+        const d1IsAvailable = avail.includes(d1Weekday);
+
+        if (daysToRace === 1) {
+          if (isAvailable) {
+            const openers = buildPreRaceOpenersWorkout(isImprovement);
+            const avgW = Math.round(normalizedInput.ftp * 0.64);
+            const nutrition = calculateDailyNutrition({
+              date,
+              weightKg: normalizedInput.weightKg,
+              gender,
+              movingSec: openers.duration_seconds,
+              avgWatts: avgW,
+              isQuality: false,
+              workSourceLabel: `赛前开腿激活 ${avgW}W × 40m`,
+            });
+            days.push({
+              date,
+              weekday,
+              weekIndex: weekIndex + 1,
+              phase: 'Taper',
+              dayType: 'easy',
+              title: openers.name,
+              purpose: isImprovement
+                ? '复测前 1 天：40 分钟轻快开腿激活（含 3×1m 高踏频唤醒），严控低负荷不耗糖原'
+                : '赛前倒数第 1 天：40 分钟轻快开腿激活（含 3×1m 高踏频唤醒），只唤醒神经腿感、绝不透支肌糖原',
+              stimulusTag: 'pre_race_openers',
+              workoutId: openers.id,
+              workout: openers,
+              nutrition,
+            });
+          } else {
+            const nutrition = calculateDailyNutrition({
+              date,
+              weightKg: normalizedInput.weightKg,
+              gender,
+              movingSec: 0,
+              avgWatts: 0,
+              workSourceLabel: isImprovement ? '复测前完全休息日' : '赛前完全休息 & 补碳日',
+            });
+            days.push({
+              date,
+              weekday,
+              weekIndex: weekIndex + 1,
+              phase: 'Taper',
+              dayType: 'rest',
+              title: isImprovement ? '复测前完全休息日' : '赛前完全休息 & 补碳日',
+              purpose: isImprovement
+                ? '复测前 1 天完全休息（不做下肢力量），保证充足睡眠与碳水补库，明日满电测试'
+                : '赛前最后 1 天完全休息（禁止下肢力量训练），重点补水补碳、检查车辆装备与早睡蓄能',
+              stimulusTag: 'pre_race_rest',
+              nutrition,
+            });
+          }
+          continue;
+        }
+
+        if (daysToRace === 2) {
+          if (!d1IsAvailable && isAvailable) {
+            const openers = buildPreRaceOpenersWorkout(isImprovement);
+            const avgW = Math.round(normalizedInput.ftp * 0.64);
+            const nutrition = calculateDailyNutrition({
+              date,
+              weightKg: normalizedInput.weightKg,
+              gender,
+              movingSec: openers.duration_seconds,
+              avgWatts: avgW,
+              isQuality: false,
+              workSourceLabel: `赛前开腿激活 ${avgW}W × 40m`,
+            });
+            days.push({
+              date,
+              weekday,
+              weekIndex: weekIndex + 1,
+              phase: 'Taper',
+              dayType: 'easy',
+              title: openers.name,
+              purpose: isImprovement
+                ? '复测前 2 天（明日全休）：40 分钟轻快开腿激活，保持神经张力并预留明日完全超量恢复'
+                : '赛前倒数第 2 天（明日全休）：40 分钟轻快开腿激活，保持神经张力同时预留明日完全补碳恢复',
+              stimulusTag: 'pre_race_openers',
+              workoutId: openers.id,
+              workout: openers,
+              nutrition,
+            });
+          } else {
+            const nutrition = calculateDailyNutrition({
+              date,
+              weightKg: normalizedInput.weightKg,
+              gender,
+              movingSec: 0,
+              avgWatts: 0,
+              workSourceLabel: isImprovement ? '复测前恢复与补碳日' : '赛前完全休息 & 充碳补库日',
+            });
+            days.push({
+              date,
+              weekday,
+              weekIndex: weekIndex + 1,
+              phase: 'Taper',
+              dayType: 'rest',
+              title: isImprovement ? '复测前完全休息 & 补库日' : '赛前完全休息 & 充碳补库日',
+              purpose: isImprovement
+                ? '复测前倒数第 2 天安排完全休息（不做下肢力量），配合明日短开腿实现充分超量恢复'
+                : '赛前倒数第 2 天安排完全休息（不做下肢力量），开启高碳低纤补库，配合明日 40m 轻开腿以满电状态站上起点',
+              stimulusTag: 'pre_race_rest',
+              nutrition,
+            });
+          }
+          continue;
+        }
+
+        if (daysToRace === 3) {
+          if (isAvailable) {
+            const flushSec = 2700;
+            const flushWorkout = matchWorkoutFromCatalog(
+              catalog,
+              flushSec,
+              { searchTags: ['recovery', 'endurance'], minNp: 0.48, maxNp: 0.64 },
+              usedIds,
+              {
+                minDurationSec: 2100,
+                maxDurationSec: 3300,
+                fallback: () => buildEasyRecoveryWorkout(flushSec),
+              }
+            );
+            const avgW = Math.round(normalizedInput.ftp * Math.max(0.52, flushWorkout.normalized_power_pct * 0.94));
+            const nutrition = calculateDailyNutrition({
+              date,
+              weightKg: normalizedInput.weightKg,
+              gender,
+              movingSec: flushWorkout.duration_seconds,
+              avgWatts: avgW,
+              isQuality: false,
+              workSourceLabel: `赛前轻踩排酸 ${avgW}W × ${Math.round(flushWorkout.duration_seconds / 60)}m`,
+            });
+            days.push({
+              date,
+              weekday,
+              weekIndex: weekIndex + 1,
+              phase: 'Taper',
+              dayType: 'easy',
+              title: flushWorkout.name,
+              purpose: '进入赛前最后 72 小时减量保护，仅安排 40–50m 轻松 Z1–Z2 有氧促循环排酸，严控时长不透支',
+              stimulusTag: 'pre_race_flush',
+              workoutId: flushWorkout.id,
+              workout: flushWorkout,
+              nutrition,
+            });
+          } else {
+            const nutrition = calculateDailyNutrition({
+              date,
+              weightKg: normalizedInput.weightKg,
+              gender,
+              movingSec: 0,
+              avgWatts: 0,
+              workSourceLabel: '赛前减量休息日',
+            });
+            days.push({
+              date,
+              weekday,
+              weekIndex: weekIndex + 1,
+              phase: 'Taper',
+              dayType: 'rest',
+              title: '赛前减量休息日',
+              purpose: '进入赛前最后 72 小时，暂停下肢力量与大负荷训练，专注睡眠与软组织放松',
+              stimulusTag: 'pre_race_rest',
+              nutrition,
+            });
+          }
+          continue;
+        }
+      }
+
+      if (
+        (weekIndex === 0 && c.dIdx === 0 && noteDirectives.alreadyRiddenStartDay) ||
+        (weekIndex === 0 && noteDirectives.week1ByWeekday.get(weekday)?.kind === 'rest')
+      ) {
+        const isDoneToday = c.dIdx === 0 && noteDirectives.alreadyRiddenStartDay;
+        const nutrition = calculateDailyNutrition({
+          date,
+          weightKg: input.weightKg,
+          gender,
+          movingSec: 0,
+          avgWatts: 0,
+          workSourceLabel: isDoneToday ? '今日骑行已完成（不再叠加排课）' : '按首周安排休息',
+        });
+        days.push({
+          date,
+          weekday,
+          weekIndex: weekIndex + 1,
+          phase,
+          dayType: 'rest',
+          title: isDoneToday ? '今日骑行已完成 · 恢复休息' : '完全休息日',
+          purpose: isDoneToday
+            ? '已记录你今日完成骑行，不再重复叠加计划课表，专注补水补碳与睡眠恢复'
+            : '按你首周降量/日程安排完全休息，消化前期累积疲劳',
+          stimulusTag: 'rest',
+          nutrition,
+        });
+        continue;
+      }
+
+      if (!isAvailable) {
+        const isStrength = input.strengthDays.includes(weekday);
+        const nutrition = calculateDailyNutrition({
+          date,
+          weightKg: input.weightKg,
+          gender,
+          movingSec: 0,
+          avgWatts: 0,
+          workSourceLabel: isStrength
+            ? isTaperProtected
+              ? '减量周核心激活 & 拉伸日（无骑行）'
+              : '休息/力量日（无骑行）'
+            : '完全休息日',
+        });
+        days.push({
+          date,
+          weekday,
+          weekIndex: weekIndex + 1,
+          phase,
+          dayType: 'rest',
+          title: isStrength ? (isTaperProtected ? '轻量核心 & 拉伸恢复日' : '核心力量 & 恢复日') : '完全休息日',
+          purpose: isStrength
+            ? isTaperProtected
+              ? '减量周仅做轻量核心稳定与下肢拉伸，避免大重量下肢力量造成延迟性酸痛'
+              : '下肢力量/核心稳定（不叠加高强度骑行，确保次日恢复）'
+            : '睡眠与碳水补库，消化前序训练适应',
+          stimulusTag: isStrength ? 'strength' : 'rest',
+          nutrition,
+        });
+        continue;
+      }
+
+      const w1Dir = weekIndex === 0 ? noteDirectives.week1ByWeekday.get(weekday) : undefined;
+      const dayOverride = normalizedInput.weekdayOverrides?.[weekday];
+      const dayCapSec = weekday <= 5 ? explicitWeekdayCapSec : explicitWeekendCapSec;
+      let workout: Workout;
+      let dayType: DayType;
+      let purpose: string;
+      let stimulusTag: string;
+
+      if (w1Dir && w1Dir.kind !== 'rest') {
+        const built = buildWeek1DirectiveWorkout(w1Dir, noteDirectives.preferWarmupMin);
+        workout = built.workout;
+        dayType = built.dayType;
+        purpose = built.purpose;
+        stimulusTag = built.stimulusTag;
+      } else if (dayOverride && dayOverride.durationMin >= 25) {
+        const scaledMin = resolveOverrideMinForChunk(dayOverride, isTaperProtected);
+        workout = buildTailoredDurationWorkout({
+          durationMin: scaledMin,
+          focus: dayOverride.focus,
+          label: dayOverride.label,
+          phase,
+          weekIndex: weekIndex + 1,
+          isDeloadWeek,
+          customWorkout: isTaperProtected ? undefined : dayOverride.customWorkout,
+          allowStaticCustom: false,
+        });
         dayType =
           workout.duration_seconds >= 10800
             ? 'long'
-            : normalizedInput.weekendHardRide || goalProfile.weekendStyle === 'crit_surges'
-              ? 'quality'
-              : 'easy';
-      }
-    } else if (qualityDays.includes(weekday)) {
-      const notes = normalizedInput.coachNotes || '';
-      const capWeekday60 =
-        weekday <= 5 && /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
-      const qIdx = qualityDays.indexOf(weekday);
-      const budgetShareSec = Math.round((remainingWeekSec / Math.max(2, unanchoredCount)) * 1.12);
-      const maxQualityDurSec = isTaperProtected
-        ? 3600
-        : capWeekday60
+            : dayOverride.focus === 'recovery' || (dayOverride.focus === 'endurance' && scaledMin < 135)
+              ? 'easy'
+              : 'quality';
+        purpose =
+          isTaperProtected
+            ? `减量保锋周：保留固定骑行习惯并减量至 ${Math.round(workout.duration_seconds / 60)}m`
+            : isDeloadWeek
+              ? `第 ${weekIndex + 1} 周减载吸收：按固定时长下调强度消化前期负荷`
+              : dayOverride.label
+                ? `周期递进定制「${dayOverride.label}」（第 ${weekIndex + 1} 周阶段进阶 · ${Math.round(workout.duration_seconds / 60)}m）`
+                : `按固定时长进行第 ${weekIndex + 1} 周周期递进训练（${Math.round(workout.duration_seconds / 60)}m）`;
+        stimulusTag = `weekday_override_${dayOverride.focus || 'custom'}`;
+      } else if (longOffset !== null && offset === longOffset) {
+        if (gpx && gpx.estimatedFinishMin > 95 && phase === 'Simulation' && daysToRace >= 7) {
+          workout = buildGpxRouteSimulationWorkout(gpx);
+          purpose = `GPX 1:1 全程赛道模拟：按 ${gpx.distanceKm}km 完整路书地形与预计完赛耗时实景预演目标配速、踏频与每小时补碳节奏`;
+          stimulusTag = 'gpx_route_sim';
+          dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
+        } else {
+          const shareRatio =
+            overrideSlots.length > 0
+              ? Math.min(0.44, goalProfile.weekendShareRatio + 0.05)
+              : goalProfile.weekendShareRatio;
+          let rawLongSec = remainingWeekSec * shareRatio;
+          if (gpx && !isTaperProtected && longOverrideSlots.length === 0 && goalProfile.weekendStyle !== 'crit_surges') {
+            const gpxTargetSec = gpx.estimatedFinishMin * 60 * (phase === 'Simulation' ? 0.88 : 0.74);
+            rawLongSec = Math.min(targetWeekSec * 0.45, Math.max(rawLongSec, gpxTargetSec));
+          }
+          if (dayCapSec) rawLongSec = Math.min(rawLongSec, dayCapSec);
+          const isBackToBackDay2 =
+            goalProfile.wantsBackToBack &&
+            (qualityOffsets.includes(offset - 1) || hardOrLongOffsets.has(offset - 1));
+          const composedWeekend = composeGoalSpecificWeekendWorkout({
+            profile: goalProfile,
+            phase,
+            weekIndex,
+            totalWeeks,
+            isDeloadWeek,
+            targetDurationSec: rawLongSec,
+            raceName: normalizedInput.raceName,
+            isBackToBackDay2,
+            weekendHardRide: Boolean(normalizedInput.weekendHardRide && !isTaperProtected),
+          });
+          workout = composedWeekend.workout;
+          purpose = composedWeekend.purpose;
+          stimulusTag = composedWeekend.stimulusTag;
+          dayType =
+            workout.duration_seconds >= 10800
+              ? 'long'
+              : normalizedInput.weekendHardRide || goalProfile.weekendStyle === 'crit_surges'
+                ? 'quality'
+                : 'easy';
+        }
+      } else if (qualityOffsets.includes(offset)) {
+        const qIdx = qualityOffsets.indexOf(offset);
+        const weekendBudgetUsed =
+          longOffset !== null
+            ? Math.min(
+                goalProfile.weekendDurationBoundsSec[1],
+                Math.max(goalProfile.weekendDurationBoundsSec[0], Math.round(remainingWeekSec * goalProfile.weekendShareRatio))
+              )
+            : 0;
+        const nonLongPoolSec = Math.max(unanchoredCount * 2400, remainingWeekSec - weekendBudgetUsed);
+        const nonLongSlots = Math.max(1, nonOverrideSlots.length - (longOffset !== null ? 1 : 0));
+        const slotTargetSec = Math.round((nonLongPoolSec / nonLongSlots) / 300) * 300;
+        const maxQualityDurSec = isTaperProtected
           ? 3600
-          : Math.max(3600, Math.min(5400, Math.round(Math.min(targetWeekSec * 0.25, budgetShareSec) / 300) * 300));
-      const longDayHandlesGpxSim = simWeekendAnchorWd !== null;
-      if (
-        gpx &&
-        phase === 'Simulation' &&
-        !isTaperProtected &&
-        qIdx === 0 &&
-        !longDayHandlesGpxSim &&
-        daysToRace >= 7 &&
-        !(weekIndex === 0 && goalProfile.isGentleBaseline)
-      ) {
-        workout = buildGpxRouteSimulationWorkout(gpx);
-        purpose = `GPX 1:1 全程赛道模拟：按 ${gpx.distanceKm}km 完整路书地形与预计完赛耗时预演目标配速与踏频节奏，检验赛前状态`;
-        stimulusTag = 'gpx_route_sim';
+          : dayCapSec
+            ? dayCapSec
+            : Math.max(3600, Math.min(6000, Math.max(slotTargetSec + 600, Math.round(targetWeekSec * 0.28))));
+        const longDayHandlesGpxSim = simWeekendOffset !== null;
+        if (
+          gpx &&
+          phase === 'Simulation' &&
+          !isTaperProtected &&
+          qIdx === 0 &&
+          !longDayHandlesGpxSim &&
+          daysToRace >= 7 &&
+          !(weekIndex === 0 && goalProfile.isGentleBaseline)
+        ) {
+          workout = buildGpxRouteSimulationWorkout(gpx);
+          purpose = `GPX 1:1 全程赛道模拟：按 ${gpx.distanceKm}km 完整路书地形与预计完赛耗时预演目标配速与踏频节奏，检验赛前状态`;
+          stimulusTag = 'gpx_route_sim';
+        } else {
+          const composed = composeGoalSpecificQualityWorkout({
+            profile: goalProfile,
+            phase: isTaperProtected ? 'Taper' : phase,
+            qIdx,
+            weekIndex,
+            totalWeeks,
+            isDeloadWeek,
+            targetDurationSec: isTaperProtected ? 2700 : Math.min(maxQualityDurSec, slotTargetSec),
+            maxDurationSec: maxQualityDurSec,
+            raceName: normalizedInput.raceName,
+            weeklyFocus,
+            keyGpxClimb,
+            gpx,
+          });
+          workout = composed.workout;
+          purpose = composed.purpose;
+          stimulusTag = composed.stimulusTag;
+        }
+        dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
       } else {
-        const composed = composeGoalSpecificQualityWorkout({
-          profile: goalProfile,
-          phase: isTaperProtected ? 'Taper' : phase,
-          qIdx,
-          weekIndex,
-          totalWeeks,
-          isDeloadWeek,
-          maxDurationSec: maxQualityDurSec,
-          raceName: normalizedInput.raceName,
-          weeklyFocus,
-          keyGpxClimb,
-          gpx,
-        });
-        workout = composed.workout;
-        purpose = composed.purpose;
-        stimulusTag = composed.stimulusTag;
-      }
-      dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
-    } else {
-      const notes = input.coachNotes || '';
-      const capWeekday60 =
-        weekday <= 5 && /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
-      const isDayAfterLongOrHard = hardOrLongWeekdays.has(weekday - 1) || longAnchorWeekdays.has(weekday - 1);
-      const isDayBeforeLong = longAnchorWeekdays.has(weekday + 1);
-      const isWeekendAerobicSlot = weekday >= 6 && longOverrideWeekdays.length > 0 && !isDayAfterLongOrHard && !isDayBeforeLong;
-      const easySeed = archetypeSeed + weekIndex * 7 + weekday;
+        const isDayAfterLongOrHard = hardOrLongOffsets.has(offset - 1) || longAnchorOffsets.has(offset - 1);
+        const isDayBeforeLong = longAnchorOffsets.has(offset + 1);
+        const isWeekendAerobicSlot =
+          weekday >= 6 && longOverrideSlots.length > 0 && !isDayAfterLongOrHard && !isDayBeforeLong;
+        const easySeed = archetypeSeed + weekIndex * 7 + weekday;
+        const nonLongSlots = Math.max(1, nonOverrideSlots.length - (longOffset !== null ? 1 : 0));
+        const fairEasyShareSec = Math.round(((remainingWeekSec * (1 - (longOffset !== null ? goalProfile.weekendShareRatio : 0))) / nonLongSlots) / 300) * 300;
 
-      if (isDayAfterLongOrHard) {
-        // Day immediately after a 3h long climb or hard quality session -> protected short active recovery
-        const recSec = 2700; // 45m light flush
-        workout = matchWorkoutFromCatalog(
-          catalog,
-          recSec,
-          { searchTags: ['recovery'], minNp: 0.45, maxNp: 0.62 },
-          usedIds,
-          {
-            minDurationSec: 2100,
-            maxDurationSec: 3300,
-            varietySeed: easySeed,
-            fallback: () => buildEasyRecoveryWorkout(recSec),
-          }
-        );
-        purpose = '承接前一日高负荷/长骑，安排高踏频低功率主动恢复排酸，不叠加疲劳';
-        stimulusTag = 'post_hard_recovery';
-        dayType = 'easy';
-      } else if (isDayBeforeLong) {
-        // Day immediately before a >=2h15m long anchor (e.g. Tue before 3h Wed) -> light aerobic primer, save glycogen
-        const primerSec = 2700; // 45m
-        workout = matchWorkoutFromCatalog(
-          catalog,
-          primerSec,
-          { searchTags: ['recovery', 'endurance'], minNp: 0.48, maxNp: 0.64 },
-          usedIds,
-          {
-            minDurationSec: 2100,
-            maxDurationSec: 3300,
-            varietySeed: easySeed,
-            fallback: () => buildEasyRecoveryWorkout(primerSec),
-          }
-        );
-        purpose = '次日有长距离主课，今日轻快踩踏激活腿感、保留糖原储备不透支';
-        stimulusTag = 'pre_long_primer';
-        dayType = 'easy';
-      } else if (isWeekendAerobicSlot) {
-        // Weekend balanced Z2 endurance ride when primary long ride was moved mid-week (e.g. Wed 3h -> Sun 85-105m Z2)
-        const wkndAeroSec = Math.max(
-          4200,
-          Math.min(6600, Math.round((remainingWeekSec / Math.max(2, unanchoredCount)) / 300) * 300)
-        );
-        workout = matchWorkoutFromCatalog(
-          catalog,
-          wkndAeroSec,
-          { searchTags: ['endurance', 'tempo'], minNp: 0.6, maxNp: 0.73 },
-          usedIds,
-          {
-            minDurationSec: 3600,
-            maxDurationSec: 7200,
-            varietySeed: easySeed,
-            fallback: () => buildLongEnduranceWorkout(Math.max(5400, wkndAeroSec), phase),
-          }
-        );
-        purpose = '配合周中长骑平衡全周有氧容量，稳态 Z2 巡航巩固耐力底座而不重复透支';
-        stimulusTag = 'easy_aerobic';
-        dayType = 'easy';
-      } else {
-        const maxEasySec = isTaperProtected ? 3600 : capWeekday60 ? 3600 : 3900;
-        const easySec = Math.max(
-          2400,
-          Math.min(
-            maxEasySec,
-            Math.round((remainingWeekSec / Math.max(3, unanchoredCount + 1)) / 300) * 300
-          )
-        );
-        workout = matchWorkoutFromCatalog(
-          catalog,
-          easySec,
-          { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: isTaperProtected ? 0.65 : 0.68 },
-          usedIds,
-          {
-            minDurationSec: 2100,
-            maxDurationSec: isTaperProtected ? 3900 : capWeekday60 ? 3900 : 4500,
-            varietySeed: easySeed,
-            fallback: () => buildEasyRecoveryWorkout(easySec),
-          }
-        );
-        purpose = isTaperProtected
-          ? '减量保锋期轻松 Z1–Z2 巡航，严控时长与强度、保留肌糖原与体能新鲜度'
-          : '轻松 Z1–Z2 填充有氧容量，服务两次质量课之间的恢复';
-        stimulusTag = 'easy_aerobic';
-        dayType = 'easy';
+        if (isDayAfterLongOrHard) {
+          const prevWasLongAnchor = longAnchorOffsets.has(offset - 1);
+          const recCap = prevWasLongAnchor || normalizedInput.weeklyHours < 11.5 ? 3600 : 4500;
+          const recSec = Math.max(
+            2400,
+            Math.min(dayCapSec || recCap, Math.min(recCap, Math.round((fairEasyShareSec * 0.78) / 300) * 300))
+          );
+          workout = matchWorkoutFromCatalog(
+            catalog,
+            recSec,
+            { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: 0.63 },
+            usedIds,
+            {
+              minDurationSec: Math.max(2100, recSec - 600),
+              maxDurationSec: Math.max(3300, recSec + 300),
+              varietySeed: easySeed,
+              fallback: () => buildEasyRecoveryWorkout(recSec),
+            }
+          );
+          purpose = '承接前一日高负荷/长骑，安排高踏频低功率主动恢复排酸，不叠加疲劳';
+          stimulusTag = 'post_hard_recovery';
+          dayType = 'easy';
+        } else if (isDayBeforeLong) {
+          const primerCap = normalizedInput.weeklyHours >= 13 ? 3900 : 3000;
+          const primerSec = Math.max(2400, Math.min(dayCapSec || 3900, Math.min(primerCap, fairEasyShareSec)));
+          workout = matchWorkoutFromCatalog(
+            catalog,
+            primerSec,
+            { searchTags: ['recovery', 'endurance'], minNp: 0.48, maxNp: 0.64 },
+            usedIds,
+            {
+              minDurationSec: Math.max(2100, primerSec - 600),
+              maxDurationSec: Math.max(3600, primerSec + 300),
+              varietySeed: easySeed,
+              fallback: () => buildEasyRecoveryWorkout(primerSec),
+            }
+          );
+          purpose = '次日有长距离主课，今日轻快踩踏激活腿感、保留糖原储备不透支';
+          stimulusTag = 'pre_long_primer';
+          dayType = 'easy';
+        } else if (isWeekendAerobicSlot) {
+          const wkndAeroSec = Math.max(
+            4200,
+            Math.min(dayCapSec || 8400, Math.round((remainingWeekSec / Math.max(2, unanchoredCount)) / 300) * 300)
+          );
+          workout = matchWorkoutFromCatalog(
+            catalog,
+            wkndAeroSec,
+            { searchTags: ['endurance', 'tempo'], minNp: 0.6, maxNp: 0.73 },
+            usedIds,
+            {
+              minDurationSec: Math.max(3600, Math.round(wkndAeroSec * 0.8)),
+              maxDurationSec: Math.max(4800, dayCapSec || wkndAeroSec + 900),
+              varietySeed: easySeed,
+              fallback: () => buildLongEnduranceWorkout(Math.max(5400, wkndAeroSec), phase),
+            }
+          );
+          purpose = '配合周中长骑平衡全周有氧容量，稳态 Z2 巡航巩固耐力底座而不重复透支';
+          stimulusTag = 'easy_aerobic';
+          dayType = workout.duration_seconds >= 10800 ? 'long' : 'easy';
+        } else {
+          const maxEasySec = isTaperProtected ? 3600 : dayCapSec || (longOverrideSlots.length > 0 ? 7800 : 6600);
+          const easySec = Math.max(2400, Math.min(maxEasySec, fairEasyShareSec));
+          workout = matchWorkoutFromCatalog(
+            catalog,
+            easySec,
+            { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: isTaperProtected ? 0.65 : 0.69 },
+            usedIds,
+            {
+              minDurationSec: isTaperProtected ? 2100 : Math.max(2400, Math.round(easySec * 0.78)),
+              maxDurationSec: isTaperProtected ? 3900 : Math.max(3900, easySec + 600),
+              varietySeed: easySeed,
+              fallback: () =>
+                easySec >= 5700 && !isTaperProtected
+                  ? buildLongEnduranceWorkout(easySec, phase)
+                  : buildEasyRecoveryWorkout(easySec),
+            }
+          );
+          purpose = isTaperProtected
+            ? '减量保锋期轻松 Z1–Z2 巡航，严控时长与强度、保留肌糖原与体能新鲜度'
+            : '轻松 Z1–Z2 填充有氧容量，服务两次质量课之间的恢复';
+          stimulusTag = 'easy_aerobic';
+          dayType = 'easy';
+        }
       }
+
+      const estAvgWatts = Math.round(input.ftp * Math.max(0.52, workout.normalized_power_pct * 0.94));
+      const nutrition = calculateDailyNutrition({
+        date,
+        weightKg: input.weightKg,
+        gender,
+        movingSec: workout.duration_seconds,
+        avgWatts: estAvgWatts,
+        isQuality: dayType === 'quality',
+        workSourceLabel: `计划约 ${estAvgWatts}W × ${(workout.duration_seconds / 3600).toFixed(1)}h`,
+      });
+
+      days.push({
+        date,
+        weekday,
+        weekIndex: weekIndex + 1,
+        phase,
+        dayType,
+        title: workout.name,
+        purpose,
+        stimulusTag,
+        workoutId: workout.id,
+        workout,
+        nutrition,
+      });
     }
-
-    const estAvgWatts = Math.round(input.ftp * Math.max(0.52, workout.normalized_power_pct * 0.94));
-    const nutrition = calculateDailyNutrition({
-      date,
-      weightKg: input.weightKg,
-      gender,
-      movingSec: workout.duration_seconds,
-      avgWatts: estAvgWatts,
-      isQuality: dayType === 'quality',
-      workSourceLabel: `计划约 ${estAvgWatts}W × ${(workout.duration_seconds / 3600).toFixed(1)}h`,
-    });
-
-    days.push({
-      date,
-      weekday,
-      weekIndex: weekIndex + 1,
-      phase,
-      dayType,
-      title: workout.name,
-      purpose,
-      stimulusTag,
-      workoutId: workout.id,
-      workout,
-      nutrition,
-    });
   }
 
   // Dynamic Re-planning Check: inspect recent 4 days for an unscheduled hard outdoor ride
@@ -2956,6 +3214,36 @@ export function applyPlanRevisionOps(params: {
         picked = buildGpxRouteSimulationWorkout(nextPlan.input.gpxProfile);
         nextDayType = picked.duration_seconds >= 10800 ? 'long' : 'quality';
         label = 'GPX 1:1 全程赛道模拟';
+      } else if (
+        op.targetCategory === 'vo2max' ||
+        op.targetCategory === 'threshold' ||
+        op.targetCategory === 'sweetspot' ||
+        op.targetCategory === 'anaerobic' ||
+        op.targetCategory === 'sprint'
+      ) {
+        const cat = op.targetCategory;
+        const spec = REVISION_CATEGORY_SPEC[cat];
+        const durMin = Math.max(40, Math.min(135, Math.round(op.durationMin || spec.defaultMin)));
+        const durSec = durMin * 60;
+        const baseProfile = resolveGoalProfile({
+          input: { ...nextPlan.input, stimulusEmphasis: cat },
+          avail: nextPlan.input.availableDays || [2, 4, 6, 7],
+        });
+        const composed = composeGoalSpecificQualityWorkout({
+          profile: baseProfile,
+          phase: target.phase === 'Taper' ? 'Specificity' : target.phase,
+          qIdx: 0,
+          weekIndex: Math.max(0, target.weekIndex - 1),
+          totalWeeks: nextPlan.totalWeeks,
+          isDeloadWeek: false,
+          targetDurationSec: durSec,
+          maxDurationSec: durSec + 600,
+          raceName: nextPlan.input.raceName,
+          weeklyFocus: nextPlan.input.weeklyFocus,
+        });
+        picked = composed.workout;
+        nextDayType = 'quality';
+        label = spec.label;
       } else {
         const cat = op.targetCategory === 'gpx_sim' ? 'threshold' : op.targetCategory;
         const spec = REVISION_CATEGORY_SPEC[cat] || REVISION_CATEGORY_SPEC.sweetspot;
@@ -3252,15 +3540,16 @@ export function applyPlanRevisionOps(params: {
     for (const anchor of pinnedHardDays) {
       for (const neighbor of wDays) {
         if (isProtectedAnchor(neighbor) || !neighbor.workout || neighbor.dayType === 'rest') continue;
-        if (Math.abs(neighbor.weekday - anchor.weekday) !== 1) continue;
+        const dayDiff = daysBetween(anchor.date, neighbor.date);
+        if (Math.abs(dayDiff) !== 1) continue;
         if (!isHardOrLongDay(neighbor)) continue;
         if (planAllowsB2B) {
-          const hardWds = new Set(wDays.filter(isHardOrLongDay).map((x) => x.weekday));
-          const nw = neighbor.weekday;
+          const hardDateSet = new Set(wDays.filter(isHardOrLongDay).map((x) => x.date));
+          const nd = neighbor.date;
           const forms3Streak =
-            (hardWds.has(nw - 2) && hardWds.has(nw - 1) && hardWds.has(nw)) ||
-            (hardWds.has(nw - 1) && hardWds.has(nw) && hardWds.has(nw + 1)) ||
-            (hardWds.has(nw) && hardWds.has(nw + 1) && hardWds.has(nw + 2));
+            (hardDateSet.has(addDays(nd, -2)) && hardDateSet.has(addDays(nd, -1)) && hardDateSet.has(nd)) ||
+            (hardDateSet.has(addDays(nd, -1)) && hardDateSet.has(nd) && hardDateSet.has(addDays(nd, 1))) ||
+            (hardDateSet.has(nd) && hardDateSet.has(addDays(nd, 1)) && hardDateSet.has(addDays(nd, 2)));
           if (!forms3Streak) continue;
         }
 
@@ -3281,24 +3570,36 @@ export function applyPlanRevisionOps(params: {
         neighbor.workoutId = recW.id;
         neighbor.title = recW.name;
         neighbor.dayType = 'easy';
-        neighbor.stimulusTag = neighbor.weekday > anchor.weekday ? 'post_hard_recovery' : 'pre_long_primer';
+        neighbor.stimulusTag = dayDiff > 0 ? 'post_hard_recovery' : 'pre_long_primer';
         neighbor.purpose =
-          neighbor.weekday > anchor.weekday
+          dayDiff > 0
             ? '承接前一日高负荷主课联动调整为主动恢复排酸，避免连续高强度堆叠'
             : '配合次日核心主课联动调整为轻松激活，保留体能储备';
         neighbor.nutrition = recalcDayNutrition(neighbor, nextPlan.input, gender);
 
         // Relocate the displaced quality stimulus to a >=48h-spaced unpinned easy day in the same week if available
         if (displacedWasQuality && displacedWorkout) {
-          const currentHardWds = wDays.filter(isHardOrLongDay).map((x) => x.weekday);
-          const spacedEasy = wDays.find(
-            (cand) =>
-              !isProtectedAnchor(cand) &&
-              cand.date !== neighbor.date &&
-              cand.dayType === 'easy' &&
-              cand.workout &&
-              currentHardWds.every((hw) => Math.abs(cand.weekday - hw) >= 2)
-          );
+          const currentHardDates = wDays.filter(isHardOrLongDay).map((x) => x.date);
+          const strictQualityDates = wDays
+            .filter((x) => x.dayType === 'quality' || pinnedDates.has(x.date))
+            .map((x) => x.date);
+          const spacedEasy =
+            wDays.find(
+              (cand) =>
+                !isProtectedAnchor(cand) &&
+                cand.date !== neighbor.date &&
+                cand.dayType === 'easy' &&
+                cand.workout &&
+                currentHardDates.every((hd) => Math.abs(daysBetween(hd, cand.date)) >= 2)
+            ) ||
+            wDays.find(
+              (cand) =>
+                !isProtectedAnchor(cand) &&
+                cand.date !== neighbor.date &&
+                cand.dayType === 'easy' &&
+                cand.workout &&
+                strictQualityDates.every((qd) => Math.abs(daysBetween(qd, cand.date)) >= 2)
+            );
           if (spacedEasy) {
             spacedEasy.workout = displacedWorkout;
             spacedEasy.workoutId = displacedWorkout.id;
@@ -3313,34 +3614,41 @@ export function applyPlanRevisionOps(params: {
     }
 
     // Step 2: If setting a day to rest/recovery left a non-Taper week short on quality stimuli,
-    // promote a well-spaced (>=48h from all hard/long days) unpinned easy day
+    // promote a well-spaced (>=48h from all hard/long days) unpinned easy day using our native goal composer
     if (phase !== 'Taper') {
       const hardCountNow = wDays.filter(isHardOrLongDay).length;
       if (hardCountNow < 2) {
-        const currentHardWds = wDays.filter(isHardOrLongDay).map((x) => x.weekday);
+        const currentHardDates = wDays.filter(isHardOrLongDay).map((x) => x.date);
         const spacedEasy = wDays.find(
           (cand) =>
             !isProtectedAnchor(cand) &&
             cand.dayType === 'easy' &&
             cand.workout &&
-            currentHardWds.every((hw) => Math.abs(cand.weekday - hw) >= 2)
+            currentHardDates.every((hd) => Math.abs(daysBetween(hd, cand.date)) >= (planAllowsB2B ? 1 : 2))
         );
         if (spacedEasy) {
-          const baseRotation =
-            nextPlan.input.goalMode === 'improvement'
-              ? LIMITER_ROTATION[nextPlan.input.targetLimiter || 'threshold']
-              : STIMULUS_ROTATION[nextPlan.input.raceType];
-          const slot = baseRotation[phase][0];
-          const promotedW = matchWorkoutFromCatalog(catalog, 3600, slot, used, {
-            minDurationSec: 2700,
-            maxDurationSec: 4800,
+          const revGoalProfile = resolveGoalProfile({
+            input: nextPlan.input,
+            avail: nextPlan.input.availableDays || [2, 4, 6, 7],
           });
-          spacedEasy.workout = promotedW;
-          spacedEasy.workoutId = promotedW.id;
-          spacedEasy.title = promotedW.name;
+          const composed = composeGoalSpecificQualityWorkout({
+            profile: revGoalProfile,
+            phase,
+            qIdx: hardCountNow,
+            weekIndex: Math.max(0, wNum - 1),
+            totalWeeks: nextPlan.totalWeeks,
+            isDeloadWeek: false,
+            targetDurationSec: 3600,
+            maxDurationSec: 4500,
+            raceName: nextPlan.input.raceName,
+            weeklyFocus: nextPlan.input.weeklyFocus,
+          });
+          spacedEasy.workout = composed.workout;
+          spacedEasy.workoutId = composed.workout.id;
+          spacedEasy.title = composed.workout.name;
           spacedEasy.dayType = 'quality';
-          spacedEasy.stimulusTag = slot.tag;
-          spacedEasy.purpose = `${slot.label}：同周训练日变动后联动补齐核心专项刺激`;
+          spacedEasy.stimulusTag = composed.stimulusTag;
+          spacedEasy.purpose = `${composed.purpose}（同周训练日变动后联动补齐核心专项刺激）`;
           spacedEasy.nutrition = recalcDayNutrition(spacedEasy, nextPlan.input, gender);
         }
       }

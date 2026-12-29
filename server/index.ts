@@ -77,6 +77,10 @@ import {
   recommendGpxSpecialtyWorkouts,
 } from './engines/racePlanEngine.ts';
 import {
+  detectStimulusEmphasis,
+  STIMULUS_EMPHASIS_LABELS,
+} from './engines/goalWorkoutComposer.ts';
+import {
   enrichGpxRecsWithCoachNotes,
   enrichPlanWithCoachNotes,
   enrichTodayCoachWithNotes,
@@ -764,6 +768,47 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { authenticated: false, user: null, state: null }, allowOrigin);
       }
       const st = getUserState(user.id);
+      if (st.activePlan && !st.activePlan.appliedToCalendar) {
+        const expectedEmph = detectStimulusEmphasis({
+          input: st.activePlan.input,
+          coachMemory: st.coachMemory,
+        });
+        if (
+          expectedEmph === 'vo2max' &&
+          !st.activePlan.days.some((d) => d.workout?.category === 'vo2max' || d.workout?.tags?.includes('vo2max'))
+        ) {
+          const catalog = loadServerWorkoutCatalog();
+          const audit90d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
+            profile: st.profile,
+            empiricalPool: getEmpiricalPool(),
+          });
+          let healedPlan = generateRacePlan({
+            input: {
+              ...st.activePlan.input,
+              stimulusEmphasis: 'vo2max',
+              startDate: st.activePlan.input.startDate || st.activePlan.days[0]?.date,
+            },
+            catalog,
+            recentActivities: st.activities,
+            gender: st.profile.gender,
+            audit: audit90d,
+            coachMemory: st.coachMemory,
+          });
+          healedPlan.days = healedPlan.days.map((d) =>
+            d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
+          );
+          healedPlan = enrichPlanWithCoachNotes(healedPlan, {
+            ftp: st.profile.ftp,
+            audit: audit90d,
+            coachMemory: st.coachMemory,
+          });
+          healedPlan.id = st.activePlan.id;
+          healedPlan.createdAt = st.activePlan.createdAt;
+          healedPlan.aiCoachBrief = st.activePlan.aiCoachBrief;
+          st.activePlan = healedPlan;
+          saveUserState(user.id, st);
+        }
+      }
       const syncStatus = getUserSyncStatus(user.id);
       if (
         st.connections.icu.connected &&
@@ -2101,19 +2146,25 @@ const server = http.createServer(async (req, res) => {
 
       let updatedPlan = st.activePlan;
       let changesSummary: string[] = [];
+      const focusWeek = Math.max(1, Math.min(st.activePlan.totalWeeks, body.selectedWeek || 1));
 
       if (rev.mode === 'regenerate_with_patch' && rev.inputPatch) {
+        const prevInput = st.activePlan.input;
         const audit90d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
           profile: st.profile,
           empiricalPool: getEmpiricalPool(),
         });
         const mergedInput: RacePlanInput = {
-          ...st.activePlan.input,
+          ...prevInput,
           ...rev.inputPatch,
+          startDate:
+            rev.inputPatch.startDate ||
+            prevInput.startDate ||
+            (!rev.inputPatch.durationWeeks ? st.activePlan.days[0]?.date : undefined),
           coachNotes:
             rev.inputPatch.coachNotes ||
-            (st.activePlan.input.coachNotes
-              ? `${st.activePlan.input.coachNotes}；${feedback.slice(0, 80)}`
+            (prevInput.coachNotes
+              ? `${prevInput.coachNotes}；${feedback.slice(0, 80)}`
               : feedback.slice(0, 120)),
         };
         let regenerated = generateRacePlan({
@@ -2146,23 +2197,90 @@ const server = http.createServer(async (req, res) => {
         regenerated.appliedToCalendar = st.activePlan.appliedToCalendar;
         regenerated.appliedAt = st.activePlan.appliedAt;
         updatedPlan = regenerated;
-        if (rev.inputPatch.weeklyHours) changesSummary.push(`每周时长调整为 ${rev.inputPatch.weeklyHours}h`);
-        if (rev.inputPatch.durationWeeks) changesSummary.push(`总周期调整为 ${rev.inputPatch.durationWeeks} 周`);
-        if (rev.inputPatch.availableDays) changesSummary.push('已重排每周骑行日');
+
+        if (rev.inputPatch.stimulusEmphasis) {
+          const emph = rev.inputPatch.stimulusEmphasis;
+          const emphLabel = STIMULUS_EMPHASIS_LABELS[emph] || emph;
+          const matchesEmph = (d: (typeof regenerated.days)[number]) => {
+            const w = d.workout;
+            if (!w || d.dayType === 'rest') return false;
+            const tags = w.tags || [];
+            if (emph === 'vo2max') return w.category === 'vo2max' || tags.includes('vo2max');
+            if (emph === 'threshold') return w.category === 'threshold' || tags.includes('threshold');
+            if (emph === 'sweetspot') return w.category === 'sweetspot' || tags.includes('sweetspot');
+            if (emph === 'climbing') return tags.includes('climbing');
+            if (emph === 'anaerobic') return w.category === 'anaerobic' || tags.includes('anaerobic');
+            if (emph === 'sprint') return w.category === 'sprint' || tags.includes('sprint');
+            if (emph === 'durability') return tags.includes('durability') || d.dayType === 'long';
+            return d.dayType === 'quality' || d.dayType === 'easy';
+          };
+          const matchedDays = regenerated.days.filter(matchesEmph);
+          const focusWeekUpdated = regenerated.days.filter(
+            (d) => d.weekIndex === focusWeek && d.dayType === 'quality' && matchesEmph(d)
+          );
+          if (matchedDays.length > 0) {
+            changesSummary.push(`全周期排入 ${matchedDays.length} 节阶梯递进 ${emphLabel}主课`);
+          }
+          if (focusWeekUpdated.length > 0) {
+            const leadTitle = focusWeekUpdated[0].title.split(' · ')[0];
+            changesSummary.push(
+              `第 ${focusWeek} 周已更新为「${leadTitle}」${
+                focusWeekUpdated.length > 1 ? `等 ${focusWeekUpdated.length} 节专项课` : ''
+              }`
+            );
+          }
+        }
+        if (rev.inputPatch.weeklyHours && rev.inputPatch.weeklyHours !== prevInput.weeklyHours) {
+          changesSummary.push(`每周时长调整为 ${rev.inputPatch.weeklyHours}h`);
+        }
+        if (regenerated.totalWeeks !== st.activePlan.totalWeeks) {
+          changesSummary.push(`总周期调整为 ${regenerated.totalWeeks} 周`);
+        }
+        if (
+          rev.inputPatch.availableDays &&
+          JSON.stringify([...rev.inputPatch.availableDays].sort()) !==
+            JSON.stringify([...(prevInput.availableDays || [])].sort())
+        ) {
+          changesSummary.push('已重排每周骑行日');
+        }
         if (rev.inputPatch.weekdayOverrides) {
           const wdNames = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
           for (const [wdKey, rule] of Object.entries(rev.inputPatch.weekdayOverrides)) {
             const wd = Number(wdKey);
-            if (wd >= 1 && wd <= 7 && rule?.durationMin) {
-              const durZh = rule.durationMin >= 120 && rule.durationMin % 60 === 0 ? `${rule.durationMin / 60}h` : `${rule.durationMin}m`;
-              changesSummary.push(`每${wdNames[wd]}固定 ${durZh}`);
+            const prevRule = prevInput.weekdayOverrides?.[wd];
+            const changed =
+              !prevRule || prevRule.durationMin !== rule?.durationMin || prevRule.focus !== rule?.focus;
+            if (wd >= 1 && wd <= 7 && rule?.durationMin && changed) {
+              const durZh =
+                rule.durationMin >= 120 && rule.durationMin % 60 === 0
+                  ? `${rule.durationMin / 60}h`
+                  : `${rule.durationMin}m`;
+              if (!changesSummary.some((s) => s.includes(`每${wdNames[wd]}`))) {
+                changesSummary.push(`每${wdNames[wd]}固定 ${durZh}`);
+              }
             }
           }
         }
-        if (rev.inputPatch.weekendHardRide !== undefined) {
+        if (
+          rev.inputPatch.weekendHardRide !== undefined &&
+          rev.inputPatch.weekendHardRide !== prevInput.weekendHardRide
+        ) {
           changesSummary.push(rev.inputPatch.weekendHardRide ? '开启周末团练替换' : '关闭周末团练替换');
         }
-        if (changesSummary.length === 0) changesSummary.push('已按新目标参数重排全周期课表');
+        if (
+          rev.inputPatch.allowBackToBack !== undefined &&
+          rev.inputPatch.allowBackToBack !== prevInput.allowBackToBack
+        ) {
+          changesSummary.push(rev.inputPatch.allowBackToBack ? '开启双日背靠背负荷块' : '恢复 ≥48h 强度间隔保护');
+        }
+        if (changesSummary.length === 0) {
+          const diffCount = regenerated.days.filter(
+            (d, i) => st.activePlan?.days[i] && st.activePlan.days[i].title !== d.title
+          ).length;
+          changesSummary.push(
+            diffCount > 0 ? `已联动更新全周期 ${diffCount} 节训练课表` : '已按最新偏好重排全周期课表'
+          );
+        }
       } else {
         const applied = applyPlanRevisionOps({
           plan: st.activePlan,

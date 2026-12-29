@@ -10,6 +10,10 @@
  */
 import { getServerConfig } from '../config/env.ts';
 import { fallbackParseChineseMeal } from '../engines/nutrition.ts';
+import {
+  parseFeedbackStimulusEmphasis,
+  STIMULUS_EMPHASIS_LABELS,
+} from '../engines/goalWorkoutComposer.ts';
 import { sanitizeAiCustomWorkout } from '../engines/racePlanEngine.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../engines/trainingAudit.ts';
 import type {
@@ -23,6 +27,7 @@ import type {
   MealSlot,
   PlanChatMessage,
   PlanRevisionOp,
+  PlanStimulusEmphasis,
   RacePlanInput,
   RaceType,
   TodayCoachRecommendation,
@@ -1422,6 +1427,22 @@ export async function reviseTrainingPlanWithAi(params: {
   const focusWeek = Math.max(1, Math.min(plan.totalWeeks, params.selectedWeek || 1));
   const defaultLongMin = Math.max(120, Math.min(210, Math.round((plan.input.weeklyHours * 0.38 * 60) / 15) * 15));
   const explicitRule = extractExplicitWeekdayDurationRule(feedback, defaultLongMin);
+  const stimulusIntent = parseFeedbackStimulusEmphasis(feedback);
+  const mentionedWeekdays = parseChineseWeekdayMentions(feedback);
+
+  const mentionsWeeklyHours =
+    /(?:每周|周量|周总|总时长|每周骑)[^，。；\n]{0,14}\d+(?:\.\d+)?\s*(?:小时|h)|(?:加量|减量|压缩总时长|增加周量|减少周量)/i.test(
+      feedback
+    ) ||
+    (!explicitRule && mentionedWeekdays.length === 0 && /\d+(?:\.\d+)?\s*(?:小时|h)/i.test(feedback));
+  const mentionsAvailDaysChange =
+    /(?:骑行日|训练日|可骑|能骑|只有.*有空|每周骑\s*\d+\s*天|(?:每|固定)(?:周|星期|礼拜)[一二三四五六日天].*(?:休息|不骑|没空|有空|加一天))/i.test(
+      feedback
+    );
+  const mentionsStrengthChange = /力量/.test(feedback);
+  const mentionsDurationWeeks = /\d+\s*周/.test(feedback) && /周期|计划|改成|缩短|延长|共/.test(feedback);
+  const mentionsWeekendGroup = /团练|外骑团|车队/.test(feedback);
+  const mentionsBackToBack = /背靠背|连练|连续两天|不要背靠背|不连练|隔天|48\s*小时/i.test(feedback);
 
   // Include focused week + next week so AI sees exact dates and weekday mappings
   const visibleDays = plan.days.filter(
@@ -1445,36 +1466,32 @@ export async function reviseTrainingPlanWithAi(params: {
   const memoryPrompt = formatCoachMemoryForPrompt(params.coachMemory);
 
   const systemPrompt = [
-    '你是 CyclingHub 的 AI 骑行教练，正在根据车手对【已生成训练计划】的修改意见，进行**全局联动重排**。',
+    '你是 CyclingHub 的 AI 骑行教练，正在根据车手对【已生成训练计划】的修改意见，进行**精准联动重排**。',
     '核心原则（必须严格执行）：',
-    '1. 【课与课互相影响 · 调整即整体联动编排】周内与跨周每节课的疲劳和刺激都会互相影响！',
-    '   - 当车手提出【固定星期几长骑 / 固定星期几具体时长或专项】（如“每周三长骑”、“每周周三固定 3 小时长坡”）、修改工作日时长上限、调整周训练量或改变整体专项倾向时，优先使用 `op: "set_weekday_rule"`（或 `mode: "regenerate_with_patch"` 写入 `inputPatch.weekdayOverrides`）。',
-    '   - **严禁在 `set_weekday_rule` 中塞入单一静态 `customWorkout` 让每周复制同一节课**！只传 `weekday`、`durationMin`、`focus`、`label`，由周期引擎为第 1..N 周自动生成随阶段递进（建量→甜区延展→扭矩攻坚→减载吸收→赛前模拟→减量唤醒）的不同课表，并自动联动重排该周前后相邻训练日（长骑前后自动改为轻松激活/主动排酸、高强度质量课自动拉开≥48h间距、周末时长自动平衡）！',
-    '2. 【单日定制也要兼顾同周平衡，且标题与 blocks 必须 100% 数值一致】当车手只针对某一个具体日期提出特定间歇结构（如“把这周六改成 4×8m 90% 68rpm 低踏频爬坡”）时，使用 `op: "set_custom_workout"` 原创编排 `%FTP` 分段 `blocks`。严格使用以下字段名：`Warmup`/`Cooldown` 用 `{type, durationMin, powerLowPct, powerHighPct}`，`SteadyState` 用 `{type, durationMin, powerPct, cadence}`，`IntervalsT` 用 `{type, repeat, onMin, offMin, onPowerPct, offPowerPct, cadence}`——**标题里写的总时长、组数、%FTP 必须与 `blocks` 严格一致**！',
-    '   - 若车手明确要求“周六周日背靠背连练”或“周末块状负荷”，设置 `inputPatch.allowBackToBack: true`，系统将放行双日背靠背（严禁连续 3 天高强度及破坏赛前最后 72h 减量保护）。',
-    '3. 回复必须实事求是，清晰说明：① 核心修改已如何按跨周递进生效；② 同周前后相邻训练日如何自动联动调整（如前后天改恢复排酸、质量课移至周末拉开恢复窗口、总周量平衡）。所有日期严格使用给定排期里的 YYYY-MM-DD（默认针对当前第 ' +
+    '1. 【只输出本次明确要求修改的项 · 严禁复读未改动的现有参数】',
+    '   - 严禁把车手本次未提及的现有 `weeklyHours`、`availableDays`、`weekdayOverrides` 原样抄进 `inputPatch` 或 `dayOps`！',
+    '   - 当车手提出【全局刺激偏好调整】（如“我想要更多的 VO2max”、“多排一些阈值课”、“增加甜区”、“多练低踏频爬坡”、“多加无氧/冲刺”、“整体降强度”），必须使用 `mode: "regenerate_with_patch"` 并设置 `inputPatch.stimulusEmphasis`（取值：`vo2max | threshold | sweetspot | climbing | anaerobic | sprint | durability | recovery`），`dayOps` 留空 `[]`，周期引擎会在全周期所有非减量周自动排入阶梯递进的对应主课，同时完整保留车手原有的周固定安排与周时长！',
+    '2. 【固定星期几长骑 / 固定时长专项】',
+    '   - 仅当车手在本次意见中明确提到固定星期几骑多久/什么专项（如“每周三长骑”、“每周周三固定 3 小时长坡”）时，使用 `op: "set_weekday_rule"`（只传 `weekday`、`durationMin`、`focus`、`label`，严禁塞单一静态 `customWorkout`）。',
+    '3. 【单日定制或单周局部微调，标题与 blocks 必须 100% 数值一致】',
+    '   - 当车手只针对某一个具体日期或当前单周提出间歇要求（如“把这周六改成 4×8m 90% 68rpm 低踏频爬坡”）时，使用 `mode: "patch_days"` 与 `op: "set_custom_workout"` / `replace_workout` / `set_rest` / `swap_day` / `scale_week_intensity`。',
+    '   - `set_custom_workout` 字段名规范：`Warmup`/`Cooldown` 用 `{type, durationMin, powerLowPct, powerHighPct}`，`SteadyState` 用 `{type, durationMin, powerPct, cadence}`，`IntervalsT` 用 `{type, repeat, onMin, offMin, onPowerPct, offPowerPct, cadence}`——**标题里写的总时长、组数、%FTP 必须与 `blocks` 严格一致（VO2max 单组 ≤5m、总高强度段 ≤20m）**！',
+    '   - 若车手明确要求“周六周日背靠背连练”，设置 `inputPatch.allowBackToBack: true`。',
+    '4. 回复（70-140字）必须实事求是，直接说明本次新增/修改的课程（如全周期各阶段如何递进增加 VO2max 主课，以及同周前后恢复日的 ≥48h 联动安排）。所有日期严格使用给定排期里的 YYYY-MM-DD（当前焦点第 ' +
       focusWeek +
       ' 周）。',
-    '严格只输出合法 JSON 对象（不要 markdown 代码块或额外解释）：',
+    '严格只输出合法 JSON 对象（不要 markdown 代码块或额外解释；未修改的 inputPatch 字段一律省略不要写！）：',
     '{',
-    '  "mode": "patch_days | regenerate_with_patch",',
-    '  "reply": "给车手的简明修改说明（70-150字，点明跨周递进安排与全周前后训练日的联动重排逻辑）",',
-    '  "dayOps": [',
-    '    {"op": "set_weekday_rule", "weekday": 3, "durationMin": 180, "focus": "climbing", "label": "周三长坡耐力"},',
-    '    {"op": "set_custom_workout", "date": "YYYY-MM-DD", "focusNote": "按要求定制", "workout": {"name": "低踏频爬坡｜4×8m @ 90%", "category": "threshold", "blocks": [{"type":"Warmup","durationMin":10,"powerLowPct":50,"powerHighPct":72},{"type":"IntervalsT","repeat":4,"onMin":8,"offMin":4,"onPowerPct":90,"offPowerPct":56,"cadence":68},{"type":"Cooldown","durationMin":8,"powerLowPct":60,"powerHighPct":45}]}},',
-    '    {"op": "set_rest", "date": "YYYY-MM-DD", "isStrength": false, "reason": "..."},',
-    '    {"op": "swap_day", "dateA": "YYYY-MM-DD", "dateB": "YYYY-MM-DD"},',
-    '    {"op": "replace_workout", "date": "YYYY-MM-DD", "targetCategory": "sweetspot", "durationMin": 60, "focusNote": "..."},',
-    '    {"op": "scale_week_intensity", "weekIndex": 1, "direction": "easier | harder | shorter", "maxDurationMin": 60}',
-    '  ],',
+    '  "mode": "patch_days 或 regenerate_with_patch",',
+    '  "reply": "给车手的简明修改说明（70-140字）",',
+    '  "dayOps": [],',
     '  "inputPatch": {',
-    '    "weeklyHours": 14,',
-    '    "availableDays": [2,3,4,6,7],',
-    '    "strengthDays": [1],',
-    '    "weekendHardRide": true,',
-    '    "durationWeeks": 6,',
-    '    "weekdayOverrides": {"3": {"durationMin": 180, "focus": "climbing", "label": "周三 3h 长坡有氧耐力"}},',
-    '    "coachNotes": "合并后的长期偏好"',
+    '    "stimulusEmphasis": "可选: vo2max | threshold | sweetspot | climbing | anaerobic | sprint | durability | recovery",',
+    '    "weeklyHours": "可选 number: 仅当车手明确要求改每周总小时数时填写",',
+    '    "availableDays": "可选 number[]: 仅当车手明确要求改每周可骑星期几时填写",',
+    '    "allowBackToBack": "可选 boolean: 仅当车手明确提及背靠背/隔天要求时填写",',
+    '    "weekdayOverrides": "可选 object: 仅当车手本次新增或修改某星期固定规则时填写",',
+    '    "coachNotes": "可选 string: 合并后的长期偏好简述"',
     '  }',
     '}',
   ].join('\n');
@@ -1514,6 +1531,30 @@ export async function reviseTrainingPlanWithAi(params: {
     'sprint',
     'gpx_sim',
   ]);
+  const validStimulusEmphases = new Set<PlanStimulusEmphasis>([
+    'vo2max',
+    'threshold',
+    'sweetspot',
+    'climbing',
+    'anaerobic',
+    'sprint',
+    'durability',
+    'recovery',
+  ]);
+
+  const mergeCoachNotesForStimulus = (existingNotes: string | undefined, emphasis: PlanStimulusEmphasis): string => {
+    const label = STIMULUS_EMPHASIS_LABELS[emphasis];
+    const cleanClauses = String(existingNotes || '')
+      .split(/[；;。\n]+/)
+      .map((s) => s.trim())
+      .filter(
+        (s) =>
+          Boolean(s) &&
+          !/^(?:提高|增加|更多|强化|侧重).*训练占比$/.test(s)
+      );
+    cleanClauses.push(`提高 ${label} 训练占比`);
+    return cleanClauses.join('；').slice(0, 260);
+  };
 
   if (res.live && res.text) {
     try {
@@ -1522,7 +1563,7 @@ export async function reviseTrainingPlanWithAi(params: {
       const last = cleaned.lastIndexOf('}');
       if (first >= 0 && last > first) {
         const parsed = JSON.parse(cleaned.slice(first, last + 1));
-        const mode: 'patch_days' | 'regenerate_with_patch' =
+        let mode: 'patch_days' | 'regenerate_with_patch' =
           parsed.mode === 'regenerate_with_patch' ? 'regenerate_with_patch' : 'patch_days';
 
         const dayOps: PlanRevisionOp[] = [];
@@ -1532,20 +1573,35 @@ export async function reviseTrainingPlanWithAi(params: {
             if (raw.op === 'set_weekday_rule') {
               const wd = Math.round(Number(raw.weekday));
               const dur = Math.round(Number(raw.durationMin));
+              const applyWeeks = Array.isArray(raw.applyWeeks)
+                ? raw.applyWeeks.map(Number).filter((n: number) => Number.isInteger(n) && n >= 1)
+                : undefined;
+              // Guard against prompt-pollution / re-echoing an unchanged weekday rule that the user never mentioned!
+              const userMentionedThisWd =
+                explicitRule?.weekday === wd || mentionedWeekdays.includes(wd) || /周末|长骑/.test(feedback);
+              if (!userMentionedThisWd) continue;
+              const normalizedFocus = VALID_RULE_FOCUSES.has(String(raw.focus)) ? raw.focus : undefined;
+              const existingRule = plan.input.weekdayOverrides?.[wd];
+              if (
+                (!applyWeeks || applyWeeks.length === 0) &&
+                existingRule &&
+                existingRule.durationMin === dur &&
+                existingRule.focus === normalizedFocus
+              ) {
+                continue;
+              }
               if (wd >= 1 && wd <= 7 && dur >= 25 && dur <= 360) {
                 dayOps.push({
                   op: 'set_weekday_rule',
                   weekday: wd,
                   durationMin: dur,
-                  focus: VALID_RULE_FOCUSES.has(String(raw.focus)) ? raw.focus : undefined,
+                  focus: normalizedFocus,
                   label: typeof raw.label === 'string' ? raw.label.slice(0, 44) : undefined,
                   customWorkout:
                     raw.customWorkout && Array.isArray(raw.customWorkout.blocks)
                       ? raw.customWorkout
                       : undefined,
-                  applyWeeks: Array.isArray(raw.applyWeeks)
-                    ? raw.applyWeeks.map(Number).filter((n: number) => Number.isInteger(n) && n >= 1)
-                    : undefined,
+                  applyWeeks,
                 });
               }
             } else if (
@@ -1605,34 +1661,75 @@ export async function reviseTrainingPlanWithAi(params: {
         if (parsed.inputPatch && typeof parsed.inputPatch === 'object') {
           const rp = parsed.inputPatch;
           const patch: Partial<RacePlanInput> = {};
-          if (typeof rp.weeklyHours === 'number' && rp.weeklyHours >= 3 && rp.weeklyHours <= 25) {
-            patch.weeklyHours = Math.round(rp.weeklyHours * 2) / 2;
+          if (
+            mentionsWeeklyHours &&
+            typeof rp.weeklyHours === 'number' &&
+            rp.weeklyHours >= 3 &&
+            rp.weeklyHours <= 25
+          ) {
+            const roundedHours = Math.round(rp.weeklyHours * 2) / 2;
+            if (roundedHours !== plan.input.weeklyHours) {
+              patch.weeklyHours = roundedHours;
+            }
           }
-          if (Array.isArray(rp.availableDays)) {
+          if ((mentionsAvailDaysChange || explicitRule?.isRecurring) && Array.isArray(rp.availableDays)) {
             const days = Array.from(
               new Set(rp.availableDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 1 && d <= 7))
             ).sort((a, b) => a - b) as number[];
-            if (days.length >= 2) patch.availableDays = days;
+            const prevDays = [...(plan.input.availableDays || [])].sort((a, b) => a - b);
+            if (days.length >= 2 && JSON.stringify(days) !== JSON.stringify(prevDays)) {
+              patch.availableDays = days;
+            }
           }
-          if (Array.isArray(rp.strengthDays)) {
-            patch.strengthDays = Array.from(
+          if (mentionsStrengthChange && Array.isArray(rp.strengthDays)) {
+            const sDays = Array.from(
               new Set(rp.strengthDays.map(Number).filter((d: number) => Number.isInteger(d) && d >= 1 && d <= 7))
             ).sort((a, b) => a - b) as number[];
+            const prevSDays = [...(plan.input.strengthDays || [])].sort((a, b) => a - b);
+            if (JSON.stringify(sDays) !== JSON.stringify(prevSDays)) {
+              patch.strengthDays = sDays;
+            }
           }
-          if (typeof rp.weekendHardRide === 'boolean') patch.weekendHardRide = rp.weekendHardRide;
-          if (typeof rp.allowBackToBack === 'boolean') patch.allowBackToBack = rp.allowBackToBack;
-          if (typeof rp.durationWeeks === 'number' && rp.durationWeeks >= 3 && rp.durationWeeks <= 16) {
+          if (
+            mentionsWeekendGroup &&
+            typeof rp.weekendHardRide === 'boolean' &&
+            rp.weekendHardRide !== plan.input.weekendHardRide
+          ) {
+            patch.weekendHardRide = rp.weekendHardRide;
+          }
+          if (
+            mentionsBackToBack &&
+            typeof rp.allowBackToBack === 'boolean' &&
+            rp.allowBackToBack !== plan.input.allowBackToBack
+          ) {
+            patch.allowBackToBack = rp.allowBackToBack;
+          }
+          if (
+            mentionsDurationWeeks &&
+            typeof rp.durationWeeks === 'number' &&
+            rp.durationWeeks >= 3 &&
+            rp.durationWeeks <= 16 &&
+            Math.round(rp.durationWeeks) !== plan.totalWeeks
+          ) {
             patch.durationWeeks = Math.round(rp.durationWeeks);
+          }
+          if (validStimulusEmphases.has(rp.stimulusEmphasis)) {
+            patch.stimulusEmphasis = rp.stimulusEmphasis;
           }
           if (rp.weekdayOverrides && typeof rp.weekdayOverrides === 'object') {
             const cleanOverrides: Record<number, WeekdayTrainingRule> = {};
             for (const [k, val] of Object.entries(rp.weekdayOverrides as Record<string, any>)) {
               const wd = Number(k);
-              const dur = Number(val?.durationMin);
+              const dur = Math.round(Number(val?.durationMin));
+              const userMentionedWd = explicitRule?.weekday === wd || mentionedWeekdays.includes(wd);
+              if (!userMentionedWd) continue;
               if (Number.isInteger(wd) && wd >= 1 && wd <= 7 && Number.isFinite(dur) && dur >= 25 && dur <= 360) {
+                const focus = VALID_RULE_FOCUSES.has(String(val?.focus)) ? val.focus : undefined;
+                const prevOv = plan.input.weekdayOverrides?.[wd];
+                if (prevOv && prevOv.durationMin === dur && prevOv.focus === focus) continue;
                 cleanOverrides[wd] = {
-                  durationMin: Math.round(dur),
-                  focus: VALID_RULE_FOCUSES.has(String(val?.focus)) ? val.focus : undefined,
+                  durationMin: dur,
+                  focus,
                   label: typeof val?.label === 'string' ? val.label.slice(0, 44) : undefined,
                   customWorkout:
                     val?.customWorkout && Array.isArray(val.customWorkout.blocks)
@@ -1651,7 +1748,42 @@ export async function reviseTrainingPlanWithAi(params: {
           if (Object.keys(patch).length > 0) inputPatch = patch;
         }
 
-        // Truthfulness Guardrail: if user explicitly requested a weekday + duration (e.g. "每周周三固定 3 小时"),
+        // Truthfulness Guardrail A: if user explicitly requested a global stimulus emphasis (e.g. "我想要更多的vo2max"),
+        // ALWAYS enact `stimulusEmphasis` via `regenerate_with_patch` so workouts across every week visibly update!
+        if (stimulusIntent?.isGlobal) {
+          mode = 'regenerate_with_patch';
+          inputPatch = {
+            ...(inputPatch || {}),
+            stimulusEmphasis: stimulusIntent.emphasis,
+            coachNotes: mergeCoachNotesForStimulus(
+              inputPatch?.coachNotes || plan.input.coachNotes,
+              stimulusIntent.emphasis
+            ),
+          };
+        } else if (stimulusIntent && !stimulusIntent.isGlobal && mode === 'patch_days' && dayOps.length === 0) {
+          const weekDays = plan.days.filter((d) => d.weekIndex === focusWeek);
+          const targetDay =
+            (mentionedWeekdays[0] && weekDays.find((d) => d.weekday === mentionedWeekdays[0])) ||
+            weekDays.find((d) => d.dayType === 'quality') ||
+            weekDays.find((d) => d.dayType !== 'rest' && d.stimulusTag !== 'race_day');
+          if (targetDay) {
+            const mappedCat =
+              stimulusIntent.emphasis === 'climbing'
+                ? 'threshold'
+                : stimulusIntent.emphasis === 'durability'
+                  ? 'sweetspot'
+                  : stimulusIntent.emphasis;
+            dayOps.push({
+              op: 'replace_workout',
+              date: targetDay.date,
+              targetCategory: mappedCat,
+              durationMin: targetDay.workout ? Math.round(targetDay.workout.duration_seconds / 60) : 65,
+              focusNote: feedback.trim().slice(0, 90),
+            });
+          }
+        }
+
+        // Truthfulness Guardrail B: if user explicitly requested a weekday + duration (e.g. "每周周三固定 3 小时"),
         // ensure it is ALWAYS enacted in dayOps / weekdayOverrides — never silently dropped to a 77m catalog card!
         if (explicitRule) {
           const hasMatchingRuleOp = dayOps.some(
@@ -1707,10 +1839,21 @@ export async function reviseTrainingPlanWithAi(params: {
     }
   }
 
-  // Deterministic Chinese revision fallback so feedback ALWAYS works cleanly
+  // Deterministic Chinese revision fallback so feedback ALWAYS works cleanly even without LLM
+  if (stimulusIntent?.isGlobal) {
+    return {
+      mode: 'regenerate_with_patch',
+      reply: `已按你的意见提高全周期「${stimulusIntent.labelZh}」主课占比：在基础期、强化期与模拟期排入随周阶梯递进的 ${stimulusIntent.labelZh} 专项间歇，同时严格保持高强度课 ≥48 小时恢复间隔并保留你原有的固定训练习惯。`,
+      dayOps: [],
+      inputPatch: {
+        stimulusEmphasis: stimulusIntent.emphasis,
+        coachNotes: mergeCoachNotesForStimulus(plan.input.coachNotes, stimulusIntent.emphasis),
+      },
+      live: false,
+    };
+  }
   const txt = feedback.trim();
   const weekDays = plan.days.filter((d) => d.weekIndex === focusWeek);
-  const mentionedWeekdays = parseChineseWeekdayMentions(txt);
   const dayOps: PlanRevisionOp[] = [];
 
   if (explicitRule) {

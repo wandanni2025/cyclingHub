@@ -65,8 +65,9 @@ function classifyEffortLabel(pctFrac: number): string {
   if (pctFrac >= 1.28) return '冲刺爆发';
   if (pctFrac >= 1.16) return '无氧间歇';
   if (pctFrac >= 1.05) return 'VO2max 高摄氧';
-  if (pctFrac >= 0.95) return '持续阈值';
-  if (pctFrac >= 0.86) return '甜区巡航';
+  if (pctFrac >= 0.94) return '持续阈值';
+  if (pctFrac >= 0.90) return '甜区/亚阈值';
+  if (pctFrac >= 0.85) return '甜区巡航';
   if (pctFrac >= 0.76) return '节奏巡航';
   if (pctFrac >= 0.64) return '稳态有氧';
   return '轻松恢复';
@@ -76,8 +77,8 @@ function classifyShortEffortNoun(pctFrac: number): string {
   if (pctFrac >= 1.28) return '冲刺';
   if (pctFrac >= 1.16) return '无氧';
   if (pctFrac >= 1.05) return 'VO2max';
-  if (pctFrac >= 0.95) return '阈值';
-  if (pctFrac >= 0.86) return '甜区';
+  if (pctFrac >= 0.91) return '阈值';
+  if (pctFrac >= 0.85) return '甜区';
   if (pctFrac >= 0.76) return '节奏';
   if (pctFrac >= 0.64) return 'Z2 有氧';
   return '主动恢复';
@@ -147,10 +148,10 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
     benefitClause = `共 ${z5PlusMin} 分钟 Z5+ 高摄氧刺激，直接抬高心肺摄氧天花板与陡坡抗拉爆上限`;
   } else if (maxWorkPow >= 1.22 && zoneSec.Z5 + zoneSec.Z6 + zoneSec.Z7 >= 90) {
     benefitClause = `通过高功率无氧/神经爆发刺激，强化瞬间提速响应与高乳酸清酸效率`;
-  } else if (z4Min >= 12) {
+  } else if (z4Min >= 12 && maxWorkPow >= 0.94) {
     benefitClause = `共 ${z4Min} 分钟 Z4 阈值区做功，直接推高 FTP 可持续上限与乳酸清除能力`;
-  } else if (z3Min + z4Min >= 15) {
-    benefitClause = `共 ${z3Min + z4Min} 分钟甜区/节奏有效做功，在可控疲劳下拉长高功率抗衰减时长`;
+  } else if (z3Min + z4Min >= 12) {
+    benefitClause = `共 ${z3Min + z4Min} 分钟甜区/亚阈值有效做功，在可控疲劳下拉长高功率抗衰减时长`;
   } else if (workout.duration_seconds >= 7200) {
     const aeroMin = Math.max(z2Min + z3Min, Math.round(totalMin * 0.78));
     benefitClause = `共 ${aeroMin} 分钟有氧耐力累积，夯实脂肪供能底盘并压低后程心率漂移`;
@@ -702,15 +703,25 @@ export function enrichPlanWithCoachNotes(
       day.workout.description.length >= 65;
 
     // Guard against legacy or LLM-authored custom workouts whose title claims a duration/power
-    // that contradicts their actual compiled blocks (e.g. title says "120m" or "3×8m @110%" while blocks are 28m / 3×4m @92%)
+    // that contradicts their actual compiled blocks (e.g. title says "120m" or "3×8m @110%" while blocks are 28m / 3×4m @92%).
+    // Only checks LLM bespoke workouts (never false-triggers on deterministic multi-segment titles like "30m 预消耗 + 2×20m").
     let reconciledTitle = day.title;
     let reconciledWorkoutName = day.workout.name;
-    if (day.workout.source === 'CyclingHub AI' && day.workout.blocks?.length > 0) {
+    const isLlmCustomWorkout =
+      day.workout.source === 'CyclingHub AI' &&
+      (day.workout.id.startsWith('ai_custom') ||
+        day.workout.id.startsWith('ai_rev_') ||
+        day.workout.id.startsWith('ai_rule_') ||
+        day.stimulusTag.startsWith('ai_custom_'));
+    if (isLlmCustomWorkout && day.workout.blocks?.length > 0) {
       const actualMin = Math.round((day.workout.duration_seconds || 0) / 60);
       const actualMaxPct = Math.round(struct.maxWorkPow * 100);
       const actualNpPct = Math.round((day.workout.normalized_power_pct || 0.65) * 100);
-      const strippedInt = reconciledTitle.replace(/\d+\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:m|min|分钟|s|秒)/gi, '');
-      const durM = strippedInt.match(/(?:^|[^\d])(\d{2,3})\s*(?:m|min|分钟)(?!\w)/i);
+      const hasCompoundPlus = /\+/.test(reconciledTitle);
+      const strippedInt = reconciledTitle
+        .replace(/\d+\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:m|min|分钟|s|秒)/gi, '')
+        .replace(/\d{1,3}\s*(?:m|min|分钟)\s*(?:预消耗|Z[123]|热身|主课|有氧)/gi, '');
+      const durM = !hasCompoundPlus ? strippedInt.match(/(?:^|[^\d])(\d{2,3})\s*(?:m|min|分钟)(?!\w)/i) : null;
       const pctM = reconciledTitle.match(/@\s*(\d{2,3})(?:\s*[–—-]\s*(\d{2,3}))?\s*%/);
       const intM = reconciledTitle.match(/(\d+)\s*[×xX*]\s*(\d+(?:\.\d+)?)\s*(m|min|分钟)/i);
       const durConflict =

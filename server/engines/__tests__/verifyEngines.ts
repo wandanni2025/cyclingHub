@@ -40,7 +40,9 @@ import {
   recommendGpxSpecialtyWorkouts,
   sanitizeAiCustomWorkout,
 } from '../racePlanEngine.ts';
-import { expandBlocks } from '../../../src/types.ts';
+import { expandBlocks, getBlockPower } from '../../../src/types.ts';
+import { parseFeedbackStimulusEmphasis } from '../goalWorkoutComposer.ts';
+import { enrichPlanWithCoachNotes } from '../../../src/utils/coachWorkoutNotes.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
@@ -2807,9 +2809,24 @@ await (async () => {
   assert.equal(b2bD1?.stimulusTag, 'pre_race_openers', 'Back-to-back preference must NEVER override D-1 pre-race openers guard');
 }
 
-// 36. AI Custom Workout Field Aliases + Title-vs-Blocks Truth Reconciler (reproduces real user bug: "3×8m @110%" vs 3×4m @92%, "120m" vs 28m)
+// 36. AI Custom Workout Field Aliases + Physiological Cap + Title-vs-Blocks Truth Reconciler
 {
-  // Case A: LLM uses standard Zwift-like field aliases (`onDuration`, `onPower`, `duration`, `power`)
+  // Case A1: LLM uses PascalCase Zwift-like field aliases (`OnDuration`, `OnPower`, `Duration`, `Cadence`) on valid 3×12m @96% threshold
+  const aliasedThr = sanitizeAiCustomWorkout({
+    name: '阈值抗衰减｜3×12m @96% (264W) · 90rpm',
+    category: 'threshold',
+    blocks: [
+      { type: 'Warmup', Duration: 600, PowerLow: 0.5, PowerHigh: 0.72, Cadence: 90 } as any,
+      { type: 'IntervalsT', Repeat: 3, OnDuration: 720, OffDuration: 240, OnPower: 0.96, OffPower: 0.55, Cadence: 90 } as any,
+      { type: 'Cooldown', Duration: 480, PowerLow: 0.6, PowerHigh: 0.45 } as any,
+    ],
+  });
+  assert.ok(aliasedThr, 'PascalCase aliased IntervalsT should compile cleanly');
+  assert.equal(aliasedThr!.duration_seconds, 600 + 3 * (720 + 240) + 480, '3×12m @96% with PascalCase aliases must preserve exact 720s work duration, NOT fall back to 4m!');
+  assert.ok(aliasedThr!.blocks.some((b) => b.duration === 720 && b.power === 0.96 && b.cadence === 90), 'Must preserve 720s @ 96% @ 90rpm');
+
+  // Case A2: Physiological Plausibility Cap — if LLM hallucinates humanly-impossible 3×8m @110% VO2max (24m Z5!),
+  // clamp single VO2max rep to <=5m (300s) AND reconcile title so title and blocks stay 100% truthful!
   const aliasedVo2 = sanitizeAiCustomWorkout({
     name: '短VO2唤醒｜3×8m @110% (305W) · 90rpm',
     category: 'vo2max',
@@ -2819,9 +2836,10 @@ await (async () => {
       { type: 'Cooldown', duration: 480, powerLow: 0.6, powerHigh: 0.45 } as any,
     ],
   });
-  assert.ok(aliasedVo2, 'Aliased IntervalsT should compile cleanly');
-  assert.equal(aliasedVo2!.duration_seconds, 600 + 3 * (480 + 180) + 480, '3×8m VO2 with aliases must preserve exact 480s work duration (51m), NOT fall back to 4m!');
-  assert.ok(aliasedVo2!.blocks.some((b) => b.duration === 480 && b.power === 1.1), 'Must preserve 480s @ 110%, NOT silently fall back to 240s @ 92%');
+  assert.ok(aliasedVo2, 'Aliased VO2 IntervalsT should compile cleanly');
+  assert.equal(aliasedVo2!.duration_seconds, 600 + 3 * (300 + 180) + 480, '3×8m @110% hallucination must clamp to physiologically sound 3×5m @110% (2520s)');
+  assert.ok(aliasedVo2!.blocks.some((b) => b.duration === 300 && b.power === 1.1), 'Must clamp work rep to 300s @ 110%');
+  assert.ok(!aliasedVo2!.name.includes('3×8m'), `Clamped VO2 workout must reconcile title away from 3×8m, got: ${aliasedVo2!.name}`);
 
   const aliasedLong = sanitizeAiCustomWorkout({
     name: '降量恢复有氧｜120m @60–65% · 85rpm',
@@ -2851,5 +2869,121 @@ await (async () => {
   assert.ok(mismatched!.name.includes('3×4m') && mismatched!.name.includes('39m'), `Reconciled title must accurately reflect 3×4m (39m), got: ${mismatched!.name}`);
 }
 
+// 37. Real User `sunsun` Reproduction: Legacy Broken `ai_rev_*` Auto-Heal + Week-1 Tactical Directives + Non-Monday Cross-Week 48h Guard
+{
+  const healedEasy = healWorkoutObject({
+    id: 'ai_rev_20270102_legacy',
+    name: '降量恢复有氧｜120m @60–65% · 85rpm',
+    description: '首周降量恢复',
+    category: 'endurance',
+    source: 'CyclingHub AI',
+    sportType: 'bike',
+    tags: ['endurance'],
+    author: 'CyclingHub AI',
+    duration_seconds: 1680,
+    normalized_power_pct: 0.63,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.72 },
+      { type: 'SteadyState', duration: 600, power: 0.72 },
+      { type: 'Cooldown', duration: 480, powerLow: 0.6, powerHigh: 0.45 },
+    ],
+    raw_zwo_file: '',
+  });
+  assert.equal(healedEasy.healed, true, 'Legacy 28m dropped 120m custom ride must auto-heal');
+  assert.equal(healedEasy.workout.duration_seconds, 7200, 'Healed 120m custom ride must restore full 7200s');
+
+  const sunsunPlan = enrichPlanWithCoachNotes(
+    generateRacePlan({
+      input: {
+        goalMode: 'race',
+        targetLimiter: 'threshold',
+        raceName: '经典长爬坡赛',
+        raceDate: '2027-02-23',
+        raceType: 'climb',
+        distanceKm: 35,
+        elevationM: 1150,
+        weeklyHours: 17.5,
+        availableDays: [1, 2, 3, 5, 6],
+        strengthDays: [2, 3, 5],
+        weekendHardRide: false,
+        weightKg: 75,
+        ftp: 275,
+        startDate: '2026-12-29',
+        coachNotes:
+          '本周降量；周一、周二已骑完；周三休息或极轻恢复；周四、周日休息；周五短VO2 60–75分钟，高质量段≤12分钟，疲劳明显则顺延；周六轻松骑≤2小时；强度课至少间隔48小时；近期负荷偏高',
+      },
+      catalog: [repeatFixtureWorkout],
+      gender: 'M',
+      coachMemory: {
+        workSchedule: 'flexible',
+        outdoorStyle: 'structured_everywhere',
+        taperPreference: 'keep_sharpness',
+        minHardIntervalHours: 48,
+        strengthDays: [4],
+        allowTwoRidesPerDay: true,
+        cycleSensitive: false,
+        customNotes: '30分钟左右慢慢热身',
+        updatedAt: '2026-12-29T08:49:11.882Z',
+      },
+    }),
+    { ftp: 275 }
+  );
+  assert.equal(sunsunPlan.days[0].dayType, 'rest', 'Tuesday start day marked 已骑完 must be rest');
+  assert.equal(sunsunPlan.days[1].dayType, 'easy', 'Wednesday 极轻恢复 must be easy');
+  const sunFri = sunsunPlan.days[3];
+  assert.equal(sunFri.workout?.category, 'vo2max', 'Friday 短VO2 directive must schedule VO2max workout');
+  const friHighSec = expandBlocks(sunFri.workout!.blocks)
+    .filter((b) => getBlockPower(b) >= 1.05)
+    .reduce((s, b) => s + b.duration, 0);
+  assert.ok(friHighSec <= 720, `Friday high-intensity work must honor <=12m cap, got ${friHighSec}s`);
+  assert.equal(sunsunPlan.days[4].dayType, 'easy', 'Saturday 轻松骑≤2小时 must stay easy');
+  assert.ok((sunsunPlan.days[4].workout?.duration_seconds || 0) <= 7200, 'Saturday 轻松骑 must be <=2h');
+  assert.equal(sunsunPlan.days[7].dayType, 'easy', 'Week 2 Tuesday immediately after Week 1 Monday quality must be easy recovery');
+}
+
+// 38. Natural-Language Multi-Week Stimulus Revision ("我想要更多的vo2max" on Wuling 109km/2930m + Wed 3h Override)
+{
+  const globalVo2 = parseFeedbackStimulusEmphasis('我想要更多的vo2max');
+  assert.ok(globalVo2 && globalVo2.emphasis === 'vo2max' && globalVo2.isGlobal === true, 'Global VO2max revision must parse as isGlobal=true');
+  const singleDayVo2 = parseFeedbackStimulusEmphasis('把这周六换成 vo2max');
+  assert.ok(singleDayVo2 && singleDayVo2.emphasis === 'vo2max' && singleDayVo2.isGlobal === false, 'Single-day VO2max revision must parse as isGlobal=false');
+  const wedRuleOnly = parseFeedbackStimulusEmphasis('每周三排 3 小时长坡');
+  assert.equal(wedRuleOnly, null, 'Fixed weekday duration rule must not hijack global stimulus emphasis');
+
+  const wulingVo2Plan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      targetLimiter: 'sprint',
+      raceName: '合歡山（西進武嶺）',
+      raceDate: '2027-02-08',
+      raceType: 'gran_fondo',
+      distanceKm: 109,
+      elevationM: 2930,
+      weeklyHours: 14,
+      availableDays: [1, 2, 3, 4, 5, 6, 7],
+      strengthDays: [1, 3],
+      weekendHardRide: true,
+      stimulusEmphasis: 'vo2max',
+      weightKg: 50,
+      ftp: 210,
+      startDate: '2026-12-29',
+      weekdayOverrides: {
+        3: { durationMin: 180, focus: 'climbing', label: '周三 3h 户外爬坡耐力' },
+      },
+    },
+    catalog: [repeatFixtureWorkout],
+    gender: 'F',
+  });
+
+  // Every non-Taper week (W1..W5, including Deload W4 and focused W3!) must visibly contain progressive VO2max workouts
+  for (let w = 1; w <= 5; w++) {
+    const wDays = wulingVo2Plan.days.filter((d) => d.weekIndex === w);
+    const vo2Count = wDays.filter((d) => d.workout?.category === 'vo2max' || d.workout?.tags?.includes('vo2max')).length;
+    assert.ok(vo2Count >= (w === 4 ? 1 : 2), `Week ${w} of VO2max-emphasized Wuling plan must have VO2max sessions, got ${vo2Count}`);
+    const wed = wDays.find((d) => d.weekday === 3)!;
+    assert.equal(wed.workout?.duration_seconds, 10800, `Week ${w} Wednesday 3h override must remain intact`);
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 36 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, GOAL DIFFERENTIATION & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 38 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, GOAL DIFFERENTIATION & STIMULUS REVISION ASSERTIONS PASSED!');

@@ -25,6 +25,8 @@ import type {
   TrainingPlan,
 } from '../../src/types.ts';
 import { healWorkoutObject } from '../engines/racePlanEngine.ts';
+import { calculateDailyNutrition } from '../engines/nutrition.ts';
+import { enrichPlanWithCoachNotes } from '../../src/utils/coachWorkoutNotes.ts';
 import type { BenchmarkSample } from '../engines/hexagonBenchmark.ts';
 import { encryptSecret, decryptSecret } from './tokenVault.ts';
 import {
@@ -303,16 +305,41 @@ export function loadMultiUserDb(): MultiUserDb {
           }
           if (!Array.isArray(user.state.orders)) user.state.orders = [];
           if (!Array.isArray(user.state.writebackLogs)) user.state.writebackLogs = [];
-          // Auto-heal legacy dirty IntervalsT / truncated / empty workout blocks in activePlan & scheduledWorkouts
+          // Auto-heal legacy dirty IntervalsT / truncated / empty / PascalCase-dropped workout blocks in activePlan & scheduledWorkouts
           if (user.state.activePlan?.days && Array.isArray(user.state.activePlan.days)) {
+            let planHealed = false;
             for (const day of user.state.activePlan.days) {
               if (day?.workout) {
                 const h = healWorkoutObject(day.workout);
                 if (h.healed) {
                   day.workout = h.workout;
+                  day.workoutId = h.workout.id;
+                  if (day.stimulusTag !== 'milestone_retest' && day.stimulusTag !== 'race_day') {
+                    day.title = h.workout.name;
+                  }
+                  const estAvgW = Math.round(
+                    (user.state.profile?.ftp || 200) *
+                      Math.max(0.52, (h.workout.normalized_power_pct || 0.65) * 0.94)
+                  );
+                  day.nutrition = calculateDailyNutrition({
+                    date: day.date,
+                    weightKg: user.state.profile?.weightKg || 65,
+                    gender: user.state.profile?.gender || 'M',
+                    movingSec: h.workout.duration_seconds,
+                    avgWatts: estAvgW,
+                    isQuality: day.dayType === 'quality',
+                    workSourceLabel: `计划约 ${estAvgW}W × ${(h.workout.duration_seconds / 3600).toFixed(1)}h`,
+                  });
+                  planHealed = true;
                   healedCorruptRecords++;
                 }
               }
+            }
+            if (planHealed) {
+              user.state.activePlan = enrichPlanWithCoachNotes(user.state.activePlan, {
+                ftp: user.state.profile?.ftp || 200,
+                coachMemory: user.state.coachMemory,
+              });
             }
           }
           if (Array.isArray(user.state.scheduledWorkouts)) {
