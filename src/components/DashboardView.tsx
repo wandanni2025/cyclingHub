@@ -97,9 +97,21 @@ export function DashboardView({
 
   if (authLoading) {
     return (
-      <div className="py-24 flex flex-col items-center justify-center gap-3 text-xs text-[#A1A1AA]">
-        <span className="inline-block w-5 h-5 border-2 border-[#E5E5E0] border-t-[#18181B] rounded-full animate-spin" />
-        <span>正在加载…</span>
+      <div className="skeleton-surface space-y-6" aria-busy="true" inert aria-hidden="true">
+        <div className="skeleton-block h-8 w-64" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          {Array.from({ length: 4 }, (_, idx) => (
+            <div key={idx} className="bg-white rounded-[20px] p-5 sm:p-6 space-y-3">
+              <div className="skeleton-block h-3.5 w-16" />
+              <div className="skeleton-block h-7 w-24" />
+              <div className="skeleton-block h-3 w-20" />
+            </div>
+          ))}
+        </div>
+        <div className="bg-white rounded-[20px] p-6 space-y-4">
+          <div className="skeleton-block h-5 w-32" />
+          <div className="skeleton-block h-10 w-full rounded-xl" />
+        </div>
       </div>
     );
   }

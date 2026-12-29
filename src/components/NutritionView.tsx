@@ -472,7 +472,21 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
       )}
 
       {loading && !dashboard ? (
-        <div className="py-16 text-center text-xs text-[#A1A1AA]">正在计算热量预算…</div>
+        <div className="skeleton-surface grid grid-cols-1 lg:grid-cols-12 gap-6" aria-busy="true" inert aria-hidden="true">
+          <div className="lg:col-span-7 bg-white rounded-[20px] p-6 sm:p-8 space-y-5">
+            <div className="skeleton-block h-10 w-44" />
+            <div className="grid grid-cols-3 gap-3">
+              <div className="skeleton-block h-16 rounded-2xl" />
+              <div className="skeleton-block h-16 rounded-2xl" />
+              <div className="skeleton-block h-16 rounded-2xl" />
+            </div>
+            <div className="skeleton-block h-24 w-full rounded-2xl" />
+          </div>
+          <div className="lg:col-span-5 bg-white rounded-[20px] p-6 space-y-4">
+            <div className="skeleton-block h-6 w-32" />
+            <div className="skeleton-block h-36 w-full rounded-2xl" />
+          </div>
+        </div>
       ) : budget && consumed && remaining && dashboard ? (
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Primary Column: Borderless Calorie HUD + 3-Col Macros + Instant Meal Logger */}

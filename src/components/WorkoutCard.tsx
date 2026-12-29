@@ -49,15 +49,17 @@ export const WorkoutCard = memo(function WorkoutCard({
   return (
     <div
       onClick={() => onSelect(workout)}
-      className="bg-white border border-[#E5E4DF] rounded-2xl p-4 cursor-pointer hover:border-[#BDBAB0] hover:shadow-[0_4px_20px_rgba(17,18,20,0.04)] transition-all group relative"
+      className="bg-white rounded-[18px] p-4 cursor-pointer hover:-translate-y-[1px] hover:shadow-[0_8px_24px_rgba(24,24,27,0.05)] active:scale-[0.995] transition-[transform,box-shadow] duration-150 ease-out group relative"
     >
       {/* Favorite button */}
       <button
+        type="button"
         onClick={handleFavoriteClick}
-        className={`absolute top-3 right-3 z-10 w-7 h-7 flex items-center justify-center rounded-full transition-colors ${
+        aria-label={isFavorite ? '取消收藏' : '收藏课表'}
+        className={`absolute top-3 right-3 z-10 w-8 h-8 flex items-center justify-center rounded-full transition-colors touch-manipulation ${
           isFavorite
             ? 'text-[#D94E1F] bg-[#FAF9F6]'
-            : 'text-[#C2C0B8] hover:text-[#111214] bg-white/80'
+            : 'text-[#C2C0B8] hover:text-[#18181B] bg-white/85'
         }`}
         title={isFavorite ? '取消收藏' : '收藏'}
       >
@@ -103,13 +105,13 @@ export const WorkoutCard = memo(function WorkoutCard({
         </span>
       </div>
 
-      <div className="flex items-center gap-1.5 mt-2.5 pt-2.5 border-t border-[#F1F0EB]">
+      <div className="flex items-center gap-1.5 mt-2.5 pt-2.5 border-t border-[#F2F2EE]">
         {isCustom && (
-          <span className="px-2 py-0.5 bg-[#111214] text-white text-[10px] rounded-md font-medium">
+          <span className="px-2 py-0.5 bg-[#18181B] text-white text-[10px] rounded-md font-medium">
             自定义
           </span>
         )}
-        <span className="px-2 py-0.5 bg-[#F6F6F3] text-[#5E626B] text-[10px] rounded-md border border-[#ECEBE6]">
+        <span className="px-2 py-0.5 bg-[#F4F4F0] text-[#71717A] text-[10px] rounded-md">
           {CATEGORY_LABELS[workout.category] || workout.category}
         </span>
         {isCustom && onDeleteCustom && (

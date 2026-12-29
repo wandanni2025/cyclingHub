@@ -673,7 +673,18 @@ export function CalendarHubView({
           )}
 
           {loading && !payload ? (
-            <div className="py-16 text-center text-xs text-[#A1A1AA]">正在加载训练日历…</div>
+            <div className="skeleton-surface bg-white rounded-[20px] p-5 sm:p-6 space-y-4" aria-busy="true" inert aria-hidden="true">
+              <div className="grid grid-cols-7 gap-2">
+                {Array.from({ length: 7 }, (_, idx) => (
+                  <div key={idx} className="skeleton-block h-20 sm:h-28 rounded-2xl" />
+                ))}
+              </div>
+              <div className="hidden md:grid grid-cols-7 gap-2">
+                {Array.from({ length: 7 }, (_, idx) => (
+                  <div key={idx} className="skeleton-block h-28 rounded-2xl" />
+                ))}
+              </div>
+            </div>
           ) : (
             <>
               {/* ── MOBILE (< md): Clean Borderless 7-Day Strip + Single Day View ── */}

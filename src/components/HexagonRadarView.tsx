@@ -568,7 +568,32 @@ export function HexagonRadarView({
   };
 
   if (loading && !report) {
-    return <div className="py-20 text-center text-[#8C9099] text-sm">正在计算连续时间窗六边形能力模型…</div>;
+    return (
+      <div className="skeleton-surface space-y-5" aria-busy="true" inert aria-hidden="true">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-6 bg-white rounded-[20px] p-6 space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="skeleton-block h-7 w-40" />
+              <div className="skeleton-block h-8 w-24" />
+            </div>
+            <div className="skeleton-block h-64 w-64 rounded-full mx-auto" />
+            <div className="skeleton-block h-12 w-full rounded-xl" />
+          </div>
+          <div className="lg:col-span-6 bg-white rounded-[20px] p-6 space-y-4">
+            <div className="skeleton-block h-6 w-28" />
+            {Array.from({ length: 6 }, (_, idx) => (
+              <div key={idx} className="space-y-2 pt-1">
+                <div className="flex justify-between">
+                  <div className="skeleton-block h-3.5 w-24" />
+                  <div className="skeleton-block h-3.5 w-20" />
+                </div>
+                <div className="skeleton-block h-1.5 w-full rounded-full" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
   }
   if (!report) return null;
 

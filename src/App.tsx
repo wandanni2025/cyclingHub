@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useCallback, useRef, Suspense } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef, useDeferredValue, Suspense } from 'react';
+import { flushSync } from 'react-dom';
 import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, TrainingPlan, Workout } from './types';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -20,27 +21,37 @@ import { AuthModal } from './components/AuthModal';
 import { PrivacyView } from './components/PrivacyView';
 import { PoweredByStravaBadge } from './components/StravaBrand';
 
-const CustomWorkoutForm = lazyWithRetry(() =>
-  import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }))
-);
-const HexagonRadarView = lazyWithRetry(() =>
-  import('./components/HexagonRadarView').then((m) => ({ default: m.HexagonRadarView }))
-);
-const CalendarHubView = lazyWithRetry(() =>
-  import('./components/CalendarHubView').then((m) => ({ default: m.CalendarHubView }))
-);
-const ConnectionsView = lazyWithRetry(() =>
-  import('./components/ConnectionsView').then((m) => ({ default: m.ConnectionsView }))
-);
-const NutritionView = lazyWithRetry(() =>
-  import('./components/NutritionView').then((m) => ({ default: m.NutritionView }))
-);
-const ActivityDetailModal = lazyWithRetry(() =>
-  import('./components/ActivityDetailModal').then((m) => ({ default: m.ActivityDetailModal }))
-);
-const FtpEstimatorModal = lazyWithRetry(() =>
-  import('./components/FtpEstimatorModal').then((m) => ({ default: m.FtpEstimatorModal }))
-);
+const loadCustomWorkoutForm = () =>
+  import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }));
+const loadHexagonRadarView = () =>
+  import('./components/HexagonRadarView').then((m) => ({ default: m.HexagonRadarView }));
+const loadCalendarHubView = () =>
+  import('./components/CalendarHubView').then((m) => ({ default: m.CalendarHubView }));
+const loadConnectionsView = () =>
+  import('./components/ConnectionsView').then((m) => ({ default: m.ConnectionsView }));
+const loadNutritionView = () =>
+  import('./components/NutritionView').then((m) => ({ default: m.NutritionView }));
+const loadActivityDetailModal = () =>
+  import('./components/ActivityDetailModal').then((m) => ({ default: m.ActivityDetailModal }));
+const loadFtpEstimatorModal = () =>
+  import('./components/FtpEstimatorModal').then((m) => ({ default: m.FtpEstimatorModal }));
+
+const CustomWorkoutForm = lazyWithRetry(loadCustomWorkoutForm);
+const HexagonRadarView = lazyWithRetry(loadHexagonRadarView);
+const CalendarHubView = lazyWithRetry(loadCalendarHubView);
+const ConnectionsView = lazyWithRetry(loadConnectionsView);
+const NutritionView = lazyWithRetry(loadNutritionView);
+const ActivityDetailModal = lazyWithRetry(loadActivityDetailModal);
+const FtpEstimatorModal = lazyWithRetry(loadFtpEstimatorModal);
+
+const LIBRARY_INITIAL_BATCH = 28;
+const LIBRARY_BATCH_STEP = 28;
+const SKELETON_BAR_PATTERNS: number[][] = [
+  [36, 48, 66, 82, 66, 84, 66, 86, 45, 32],
+  [34, 54, 56, 56, 58, 56, 58, 54, 44, 30],
+  [32, 46, 92, 40, 92, 40, 94, 40, 90, 32],
+  [35, 52, 74, 76, 48, 76, 78, 46, 74, 32],
+];
 
 const ROUTE_TO_PATH: Record<AppRoute, string> = {
   dashboard: '/',
@@ -122,10 +133,60 @@ function NavTabIcon({ route, active }: { route: AppRoute; active: boolean }) {
   }
 }
 
-function PageAuthLoading() {
+function PageRouteSkeleton() {
   return (
-    <div className="py-20 flex flex-col items-center justify-center gap-2.5 text-xs text-[#8C9099]">
-      <span className="inline-block w-5 h-5 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
+    <div className="skeleton-surface space-y-5" aria-busy="true" inert aria-hidden="true">
+      <div className="bg-white rounded-[20px] p-6 space-y-4">
+        <div className="flex items-center justify-between gap-4">
+          <div className="skeleton-block h-6 w-44" />
+          <div className="skeleton-block h-8 w-24 rounded-[10px]" />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
+          <div className="skeleton-block h-24 rounded-2xl" />
+          <div className="skeleton-block h-24 rounded-2xl" />
+          <div className="skeleton-block h-24 rounded-2xl" />
+        </div>
+      </div>
+      <div className="bg-white rounded-[20px] p-6 space-y-3">
+        <div className="skeleton-block h-5 w-36" />
+        <div className="skeleton-block h-44 rounded-2xl" />
+      </div>
+    </div>
+  );
+}
+
+function WorkoutLibrarySkeleton() {
+  return (
+    <div
+      className="skeleton-surface grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5"
+      aria-busy="true"
+      inert
+      aria-hidden="true"
+    >
+      {Array.from({ length: 12 }, (_, cardIdx) => {
+        const heights = SKELETON_BAR_PATTERNS[cardIdx % SKELETON_BAR_PATTERNS.length];
+        return (
+          <div key={cardIdx} className="bg-white rounded-[18px] p-4 space-y-3">
+            <div className="h-[80px] flex items-end gap-1 pt-2 px-0.5">
+              {heights.map((h, barIdx) => (
+                <div
+                  key={barIdx}
+                  className="skeleton-block flex-1 rounded-t-[3px] rounded-b-[1px]"
+                  style={{ height: `${h}%` }}
+                />
+              ))}
+            </div>
+            <div className="skeleton-block h-4 w-3/4" />
+            <div className="flex items-center justify-between pt-0.5">
+              <div className="skeleton-block h-3.5 w-14" />
+              <div className="skeleton-block h-3.5 w-16" />
+            </div>
+            <div className="pt-2.5 border-t border-[#F2F2EE]">
+              <div className="skeleton-block h-4 w-12 rounded-md" />
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -198,9 +259,41 @@ function App() {
 
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
+  const [visibleLibraryCount, setVisibleLibraryCount] = useState(LIBRARY_INITIAL_BATCH);
+  const [libraryStatusText, setLibraryStatusText] = useState('');
   const [health, setHealth] = useState<ServerHealth | null>(null);
   const [syncingReal, setSyncingReal] = useState(false);
   const lastSearchTrackedRef = useRef('');
+  const mainStageRef = useRef<HTMLElement>(null);
+  const libraryLoadMoreRef = useRef<HTMLDivElement>(null);
+  const catalogLoadedRef = useRef(false);
+
+  const ensureCatalogLoaded = useCallback(() => {
+    if (catalogLoadedRef.current) return;
+    catalogLoadedRef.current = true;
+    loadWorkoutCatalogIndex()
+      .then((list) => setCatalogWorkouts(list))
+      .catch(() => setCatalogWorkouts([]))
+      .finally(() => setCatalogLoading(false));
+  }, []);
+
+  const preloadRouteResources = useCallback(
+    (target: AppRoute) => {
+      if (target === 'library' || target === 'dashboard') {
+        ensureCatalogLoaded();
+      } else if (target === 'radar') {
+        void loadHexagonRadarView();
+      } else if (target === 'calendar' || target === 'plan') {
+        ensureCatalogLoaded();
+        void loadCalendarHubView();
+      } else if (target === 'nutrition') {
+        void loadNutritionView();
+      } else if (target === 'connections') {
+        void loadConnectionsView();
+      }
+    },
+    [ensureCatalogLoaded]
+  );
 
   const isOAuthCallback =
     window.location.pathname === '/oauth/callback' ||
@@ -243,19 +336,55 @@ function App() {
     setSelectedActivity(a);
   }, []);
 
-  const navigate = useCallback((next: AppRoute, surface?: string) => {
-    if (surface) {
-      analytics.track('nav_click', { target: next, surface });
-    }
-    setRoute(next);
-    setShowUserMenu(false);
-    setShowMetricsEditor(false);
-    const targetPath = ROUTE_TO_PATH[next];
-    if (window.location.pathname !== targetPath) {
-      window.history.pushState({}, '', targetPath);
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const navigate = useCallback(
+    (next: AppRoute, surface?: string) => {
+      if (surface) {
+        analytics.track('nav_click', { target: next, surface });
+      }
+      preloadRouteResources(next);
+      setShowUserMenu(false);
+      setShowMetricsEditor(false);
+      if (next === route) return;
+
+      const targetPath = ROUTE_TO_PATH[next];
+      const commitRoute = () => {
+        setRoute(next);
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({}, '', targetPath);
+        }
+      };
+
+      const focusStageIfOrphaned = () => {
+        if (!document.activeElement || document.activeElement === document.body) {
+          mainStageRef.current?.focus({ preventScroll: true });
+        }
+      };
+
+      const docWithVt = document as Document & {
+        startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+      };
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+      if (docWithVt.startViewTransition && !prefersReducedMotion) {
+        const vt = docWithVt.startViewTransition(() => {
+          try {
+            flushSync(commitRoute);
+          } catch {
+            commitRoute();
+          }
+          window.scrollTo(0, 0);
+        });
+        vt.finished.finally(focusStageIfOrphaned);
+      } else {
+        commitRoute();
+        window.scrollTo(0, 0);
+        requestAnimationFrame(focusStageIfOrphaned);
+      }
+    },
+    [route, preloadRouteResources]
+  );
 
   useEffect(() => {
     analytics.init();
@@ -325,18 +454,33 @@ function App() {
     apiClient.getHealth().then(setHealth).catch(() => {});
   }, [isOAuthCallback]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Only fetch the 688KB workout catalog when needed (never blocks /radar or /connections refresh)
-  const catalogLoadedRef = useRef(false);
+  // Fetch workout catalog immediately for routes that consume it, AND warm-prefetch all tabs on idle
   useEffect(() => {
-    if (isOAuthCallback || catalogLoadedRef.current) return;
+    if (isOAuthCallback) return;
     if (route === 'library' || route === 'dashboard' || route === 'calendar' || route === 'plan') {
-      catalogLoadedRef.current = true;
-      loadWorkoutCatalogIndex()
-        .then((list) => setCatalogWorkouts(list))
-        .catch(() => setCatalogWorkouts([]))
-        .finally(() => setCatalogLoading(false));
+      ensureCatalogLoaded();
     }
-  }, [route, isOAuthCallback]);
+  }, [route, isOAuthCallback, ensureCatalogLoaded]);
+
+  useEffect(() => {
+    if (isOAuthCallback) return;
+    const warmAll = () => {
+      ensureCatalogLoaded();
+      void loadHexagonRadarView();
+      void loadCalendarHubView();
+      void loadNutritionView();
+      void loadConnectionsView();
+    };
+    const ric = (window as any).requestIdleCallback as
+      | ((cb: () => void, opts?: { timeout: number }) => number)
+      | undefined;
+    if (ric) {
+      const id = ric(warmAll, { timeout: 1400 });
+      return () => (window as any).cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warmAll, 750);
+    return () => window.clearTimeout(timer);
+  }, [isOAuthCallback, ensureCatalogLoaded]);
 
   const workouts = useMemo(() => {
     return applyFavorites([...customWorkouts, ...catalogWorkouts]);
@@ -373,6 +517,54 @@ function App() {
     setShowFavoritesOnly,
     TAG_DISPLAY_LABELS,
   } = useFilters(searchedWorkouts);
+
+  const deferredFiltered = useDeferredValue(filtered);
+  const isLibraryFiltering = deferredFiltered !== filtered;
+  const visibleLibraryItems = useMemo(
+    () => deferredFiltered.slice(0, visibleLibraryCount),
+    [deferredFiltered, visibleLibraryCount]
+  );
+  const hasMoreLibraryItems = visibleLibraryCount < deferredFiltered.length;
+
+  // Reset rendered window cleanly whenever filter criteria or route back to library changes
+  useEffect(() => {
+    setVisibleLibraryCount(LIBRARY_INITIAL_BATCH);
+  }, [
+    search,
+    selectedDurations,
+    selectedIntensities,
+    selectedTags,
+    intensityRange,
+    sortMode,
+    showFavoritesOnly,
+  ]);
+
+  // Accessible status live-region update for library skeleton loading (Modern Web Guidance)
+  useEffect(() => {
+    if (route !== 'library') return;
+    if (catalogLoading && workouts.length === 0) {
+      const t = window.setTimeout(() => setLibraryStatusText('正在加载课表库…'), 80);
+      return () => window.clearTimeout(t);
+    }
+    setLibraryStatusText('');
+  }, [route, catalogLoading, workouts.length]);
+
+  // Smooth progressive infinite windowing via IntersectionObserver (keeps initial mount < 8ms instead of 956-SVG freeze)
+  useEffect(() => {
+    if (route !== 'library' || !hasMoreLibraryItems) return;
+    const node = libraryLoadMoreRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleLibraryCount((prev) => Math.min(deferredFiltered.length, prev + LIBRARY_BATCH_STEP));
+        }
+      },
+      { rootMargin: '900px 0px' }
+    );
+    io.observe(node);
+    return () => io.disconnect();
+  }, [route, hasMoreLibraryItems, deferredFiltered.length]);
 
   useEffect(() => {
     const q = search.trim();
@@ -566,7 +758,7 @@ function App() {
   return (
     <div className="min-h-screen bg-[#F7F7F5] text-[#18181B] overflow-x-clip pb-16 md:pb-0">
       {/* Swiss Editorial Light Single-Row Sticky Top Bar */}
-      <header className="sticky top-0 z-40 bg-white border-b border-[#EFEFED]">
+      <header className="site-header sticky top-0 z-40 bg-white border-b border-[#EFEFED]">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-5 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
@@ -584,6 +776,8 @@ function App() {
                   key={item.route}
                   type="button"
                   aria-current={active ? 'page' : undefined}
+                  onPointerEnter={() => preloadRouteResources(item.route)}
+                  onFocus={() => preloadRouteResources(item.route)}
                   onClick={() => navigate(item.route, 'header_desktop')}
                   className={`relative h-full px-1.5 text-[13px] transition-colors shrink-0 flex items-center ${
                     active ? 'text-[#111214] font-semibold' : 'text-[#5E626B] hover:text-[#111214]'
@@ -591,7 +785,7 @@ function App() {
                 >
                   {item.label}
                   {active && (
-                    <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#D94E1F] rounded-full" />
+                    <span className="nav-active-indicator absolute bottom-0 left-0 right-0 h-[2px] bg-[#D94E1F] rounded-full" />
                   )}
                 </button>
               );
@@ -837,7 +1031,13 @@ function App() {
       )}
 
       {/* Main Canvas */}
-      <main className="max-w-7xl mx-auto px-3 sm:px-5 py-4 sm:py-6">
+      <main
+        id="main-stage"
+        ref={mainStageRef}
+        tabIndex={-1}
+        className="main-stage max-w-7xl mx-auto px-3 sm:px-5 py-4 sm:py-6"
+      >
+        <div key={route === 'plan' ? 'calendar' : route} className="view-enter">
         {route === 'dashboard' && (
           <DashboardView
             authenticated={isAuthenticated}
@@ -866,7 +1066,7 @@ function App() {
         )}
 
         {route === 'library' && (
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <div className="flex items-center gap-2">
               <div className="relative flex-1 max-w-lg">
                 <svg
@@ -890,6 +1090,7 @@ function App() {
               </div>
               <button
                 type="button"
+                onPointerEnter={() => void loadCustomWorkoutForm()}
                 onClick={() => {
                   analytics.track('custom_workout_open', { mode: 'new' });
                   setShowCustomForm(true);
@@ -943,34 +1144,62 @@ function App() {
               }}
             />
 
+            <p role="status" className="sr-only-live">
+              {libraryStatusText}
+            </p>
+
             {catalogLoading && workouts.length === 0 ? (
-              <div className="text-center py-16 text-[#8C9099] text-sm">正在加载课表索引…</div>
-            ) : filtered.length === 0 ? (
-              <div className="text-center py-20 text-[#8C9099] text-sm">没有匹配的训练课程，请调整筛选条件</div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-                {filtered.map((w, idx) => (
-                  <div key={w.id} className={idx >= 12 ? 'workout-card-deferred' : undefined}>
-                    <WorkoutCard
-                      workout={w}
-                      ftp={activeFtp}
-                      onSelect={(sel) => openWorkout(sel, 'library')}
-                      isFavorite={isFavorite(w.id)}
-                      onToggleFavorite={toggleFavorite}
-                      isCustom={w.source === 'custom'}
-                      onDeleteCustom={deleteCustomWorkout}
-                    />
-                  </div>
-                ))}
+              <WorkoutLibrarySkeleton />
+            ) : deferredFiltered.length === 0 ? (
+              <div className="bg-white rounded-[20px] text-center py-16 text-[#8C9099] text-sm view-enter">
+                没有匹配的训练课程，请调整筛选条件
               </div>
+            ) : (
+              <>
+                <div
+                  className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 transition-opacity duration-150 ${
+                    isLibraryFiltering ? 'opacity-70' : 'opacity-100'
+                  }`}
+                >
+                  {visibleLibraryItems.map((w, idx) => (
+                    <div key={w.id} className={idx >= 12 ? 'workout-card-deferred' : undefined}>
+                      <WorkoutCard
+                        workout={w}
+                        ftp={activeFtp}
+                        onSelect={(sel) => openWorkout(sel, 'library')}
+                        isFavorite={isFavorite(w.id)}
+                        onToggleFavorite={toggleFavorite}
+                        isCustom={w.source === 'custom'}
+                        onDeleteCustom={deleteCustomWorkout}
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {hasMoreLibraryItems && (
+                  <div ref={libraryLoadMoreRef} className="py-4 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleLibraryCount((prev) =>
+                          Math.min(deferredFiltered.length, prev + LIBRARY_BATCH_STEP * 2)
+                        )
+                      }
+                      className="btn-surface px-4 py-2 rounded-xl text-xs font-medium text-[#71717A] num-tabular"
+                    >
+                      已展示 {visibleLibraryItems.length} / {deferredFiltered.length} 节 · 继续加载
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
 
-        <Suspense fallback={<PageAuthLoading />}>
+        <Suspense fallback={<PageRouteSkeleton />}>
           {route === 'nutrition' &&
             (authLoading ? (
-              <PageAuthLoading />
+              <PageRouteSkeleton />
             ) : isAuthenticated && profile ? (
               <NutritionView
                 profile={profile}
@@ -989,7 +1218,7 @@ function App() {
 
           {route === 'radar' &&
             (authLoading ? (
-              <PageAuthLoading />
+              <PageRouteSkeleton />
             ) : isAuthenticated && profile ? (
               <HexagonRadarView
                 profile={profile}
@@ -1014,7 +1243,7 @@ function App() {
 
           {(route === 'calendar' || route === 'plan') &&
             (authLoading ? (
-              <PageAuthLoading />
+              <PageRouteSkeleton />
             ) : isAuthenticated && profile ? (
               <CalendarHubView
                 profile={profile}
@@ -1047,7 +1276,7 @@ function App() {
 
           {route === 'connections' &&
             (authLoading ? (
-              <PageAuthLoading />
+              <PageRouteSkeleton />
             ) : isAuthenticated && appState ? (
               <ConnectionsView
                 appState={appState}
@@ -1068,6 +1297,7 @@ function App() {
             ))}
         </Suspense>
         {route === 'privacy' && <PrivacyView onBack={() => navigate('dashboard', 'privacy_back')} />}
+        </div>
       </main>
 
       <footer className="max-w-7xl mx-auto px-5 py-5 mt-4 border-t border-[#E5E4DF] flex flex-row items-center justify-between gap-2 text-[11px] text-[#8C9099] flex-wrap">
@@ -1092,7 +1322,7 @@ function App() {
       {/* Mobile Native-Style Fixed Bottom Tab Bar (Thumb-Friendly, Single-Row) */}
       <nav
         aria-label="移动端底部导航"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E5E4DF] pb-[env(safe-area-inset-bottom,0px)]"
+        className="mobile-tabbar md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E5E4DF] pb-[env(safe-area-inset-bottom,0px)]"
       >
         <div className="grid grid-cols-6 h-13 px-1">
           {NAV_ITEMS.map((item) => {
@@ -1102,8 +1332,10 @@ function App() {
                 key={item.route}
                 type="button"
                 aria-current={active ? 'page' : undefined}
+                onPointerEnter={() => preloadRouteResources(item.route)}
+                onTouchStart={() => preloadRouteResources(item.route)}
                 onClick={() => navigate(item.route, 'header_mobile')}
-                className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                className={`flex flex-col items-center justify-center gap-0.5 transition-colors touch-manipulation ${
                   active ? 'text-[#111214] font-semibold' : 'text-[#8C9099] active:text-[#111214]'
                 }`}
               >
