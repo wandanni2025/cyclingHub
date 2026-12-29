@@ -34,6 +34,18 @@ export interface AuthUserInfo {
   createdAt: string;
 }
 
+export interface MembershipRuntimeConfig {
+  paymentMode: 'mbd_redeem' | 'direct_pay';
+  mockPayEnabled: boolean;
+  mbdStoreUrl?: string;
+  mbdUrls?: {
+    pro_race?: string;
+    pro_month?: string;
+    pro_quarter?: string;
+    pro_year?: string;
+  };
+}
+
 export interface ServerHealth {
   ok: boolean;
   deployRegion: string;
@@ -51,6 +63,7 @@ export interface ServerHealth {
     overseasRelayEnabled: boolean;
     localDevCredentialsAvailable?: boolean;
   };
+  membership?: MembershipRuntimeConfig;
 }
 
 export interface ClientAppState {
@@ -220,7 +233,15 @@ export const apiClient = {
     ),
 
   redeemCode: (code: string) =>
-    apiFetch<{ ok: boolean; label: string; profile: AthleteProfile }>('/api/membership/redeem', {
+    apiFetch<{
+      ok: boolean;
+      sku?: 'pro_race' | 'pro_month' | 'pro_quarter' | 'pro_year';
+      label: string;
+      days?: number;
+      extended?: boolean;
+      proExpiresAt?: string;
+      profile: AthleteProfile;
+    }>('/api/membership/redeem', {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),

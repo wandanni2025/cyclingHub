@@ -1146,6 +1146,7 @@ function App() {
         <ProUpgradeDialog
           open={showProDialog}
           profile={profile}
+          membershipConfig={health?.membership}
           onClose={() => setShowProDialog(false)}
           onProfileUpdated={handleProfileUpdated}
         />

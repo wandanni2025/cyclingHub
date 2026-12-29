@@ -67,6 +67,29 @@ export interface ServerConfig {
   stravaWebhookVerifyToken: string;
   overseasRelayUrl: string;
   overseasRelaySecret: string;
+  allowLegacyRedeemCodes: boolean;
+  realDomesticPayConfigured: boolean;
+  mbd: {
+    storeUrl: string;
+    urls: {
+      pro_race: string;
+      pro_month: string;
+      pro_quarter: string;
+      pro_year: string;
+    };
+  };
+}
+
+function sanitizeHttpUrl(raw?: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+  } catch {
+    // ignore malformed URL
+  }
+  return '';
 }
 
 export function getServerConfig(): ServerConfig {
@@ -147,5 +170,24 @@ export function getServerConfig(): ServerConfig {
       process.env.STRAVA_WEBHOOK_VERIFY_TOKEN || 'cyclinghub-verify-token',
     overseasRelayUrl: (process.env.OVERSEAS_RELAY_URL || '').replace(/\/+$/, ''),
     overseasRelaySecret: process.env.OVERSEAS_RELAY_SECRET || '',
+    allowLegacyRedeemCodes: (() => {
+      const explicit = (process.env.ALLOW_LEGACY_REDEEM_CODES || '').trim().toLowerCase();
+      if (explicit === 'true' || explicit === '1') return true;
+      if (explicit === 'false' || explicit === '0') return false;
+      return process.env.NODE_ENV !== 'production';
+    })(),
+    realDomesticPayConfigured: Boolean(
+      (process.env.ALIPAY_APP_ID && process.env.ALIPAY_PRIVATE_KEY) ||
+        (process.env.WECHAT_MCH_ID && process.env.WECHAT_API_V3_KEY)
+    ),
+    mbd: {
+      storeUrl: sanitizeHttpUrl(process.env.MBD_STORE_URL),
+      urls: {
+        pro_race: sanitizeHttpUrl(process.env.MBD_URL_PRO_RACE),
+        pro_month: sanitizeHttpUrl(process.env.MBD_URL_PRO_MONTH),
+        pro_quarter: sanitizeHttpUrl(process.env.MBD_URL_PRO_QUARTER),
+        pro_year: sanitizeHttpUrl(process.env.MBD_URL_PRO_YEAR),
+      },
+    },
   };
 }

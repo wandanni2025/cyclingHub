@@ -65,7 +65,7 @@ export interface WritebackLogEntry {
 export interface DomesticPaymentOrder {
   orderNo: string;
   sku: 'pro_race' | 'pro_month' | 'pro_quarter' | 'pro_year';
-  channel: 'alipay_f2f' | 'wechat_native' | 'redeem';
+  channel: 'alipay_f2f' | 'wechat_native' | 'redeem' | 'mbd_redeem';
   amountYuan: number;
   status: 'pending' | 'paid';
   createdAt: string;
@@ -734,3 +734,27 @@ export function getDefaultCoachMemory(): CoachMemoryProfile {
     customNotes: '',
   };
 }
+
+export {
+  MEMBERSHIP_SKUS,
+  LEGACY_REDEEM_CODES,
+  REDEEM_CODE_ALPHABET,
+  getRedeemCodesFilePath,
+  loadRedeemCodesDb,
+  saveRedeemCodesDb,
+  generateOneTimeCodes,
+  importRedeemCodes,
+  findRedeemCodeRecord,
+  consumeRedeemCode,
+  computeStackedMembership,
+  resolveDomesticPayPolicy,
+  checkRedeemRateLimit,
+  recordRedeemFailure,
+  resetRedeemRateLimiter,
+  resetRedeemStoreCache,
+  type RedeemSku,
+  type RedeemCodeRecord,
+  type RedeemCodesDb,
+  type MembershipSkuSpec,
+  type ConsumeRedeemResult,
+} from './redeemStore.ts';

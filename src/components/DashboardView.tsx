@@ -641,7 +641,7 @@ export function DashboardView({
                   onClick={onOpenPro}
                   className="w-full py-2.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
                 >
-                  解锁 Pro 会员（单场 ¥9.9 / 年卡 ¥68）
+                  解锁 Pro 会员（月卡 ¥9.9 / 年卡 ¥68）
                 </button>
               )}
             </div>

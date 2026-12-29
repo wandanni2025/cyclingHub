@@ -303,6 +303,10 @@ export function trackPageView(route: AppRoute | 'oauth_callback', path?: string,
 export function classifyClientError(err: unknown): string {
   const msg = String((err as any)?.message || err || '').toLowerCase();
   if (!msg) return 'unknown';
+  if (/已被使用|already_used/.test(msg)) return 'redeem_used';
+  if (/已失效|撤销|revoked/.test(msg)) return 'redeem_revoked';
+  if (/无效兑换码|invalid_code/.test(msg)) return 'redeem_invalid';
+  if (/尝试次数过多|rate_limited|429/.test(msg)) return 'rate_limited';
   if (/limit|max|exceed|capacity|403|number of athletes|too many|上限/.test(msg)) return 'athlete_limit';
   if (/timeout|timed out|abort|超时|504|502/.test(msg)) return 'timeout';
   if (/csrf|state/.test(msg)) return 'oauth_state';

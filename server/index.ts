@@ -6,6 +6,7 @@
  *             resilient Strava / Intervals.icu outbound proxy.
  */
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,9 @@ import {
 } from './services/analytics.ts';
 import {
   bindEmailAndPassword,
+  checkRedeemRateLimit,
+  computeStackedMembership,
+  consumeRedeemCode,
   createSessionForUser,
   createUserAccount,
   deleteSessionByToken,
@@ -40,9 +44,13 @@ import {
   getSafeClientState,
   getUserState,
   issueSmsOtp,
+  MEMBERSHIP_SKUS,
+  recordRedeemFailure,
+  resolveDomesticPayPolicy,
   resolveSessionUser,
   saveUserState,
   verifySmsOtp,
+  type RedeemSku,
   type StoredUserAccount,
 } from './services/store.ts';
 import { parseFitActivityBuffer } from './services/fitParser.ts';
@@ -135,18 +143,12 @@ function hydrateWorkoutServerSide(workout: Workout): Workout {
   return workout;
 }
 
-const REDEEM_CODES: Record<string, { tier: 'pro' | 'pro_race'; days: number; label: string }> = {
-  CYCLINGPRO2026: { tier: 'pro', days: 365, label: 'Pro 创始年卡' },
-  RACE2026: { tier: 'pro_race', days: 90, label: '单场赛事备赛包（90天）' },
-  VIP7DAYS: { tier: 'pro', days: 7, label: 'Pro 7 天体验卡' },
-};
-
-const DOMESTIC_SKUS = {
-  pro_race: { price: 9.9, days: 90, tier: 'pro_race' as const, label: '单场备赛计划包（最多12周）' },
-  pro_month: { price: 9.9, days: 30, tier: 'pro' as const, label: 'Pro 月卡（30天）' },
-  pro_quarter: { price: 25, days: 90, tier: 'pro' as const, label: 'Pro 季卡（90天）' },
-  pro_year: { price: 68, days: 365, tier: 'pro' as const, label: 'Pro 年卡（365天）' },
-};
+function getClientIp(req: http.IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(fwd) ? fwd[0] : fwd;
+  if (raw) return raw.split(',')[0].trim().slice(0, 64);
+  return String(req.socket.remoteAddress || '').slice(0, 64);
+}
 
 function sendJson(
   res: http.ServerResponse,
@@ -302,6 +304,20 @@ const server = http.createServer(async (req, res) => {
             localDevCredentialsAvailable: Boolean(
               cfg.localDevIcuApiKey || cfg.localDevStravaRefreshToken || cfg.localDevStravaAccessToken
             ),
+          },
+          membership: {
+            paymentMode: cfg.realDomesticPayConfigured ? 'direct_pay' : 'mbd_redeem',
+            mockPayEnabled: resolveDomesticPayPolicy({
+              nodeEnv: process.env.NODE_ENV,
+              realPayConfigured: cfg.realDomesticPayConfigured,
+            }).mockPayAllowed,
+            mbdStoreUrl: cfg.mbd.storeUrl || undefined,
+            mbdUrls: {
+              pro_race: cfg.mbd.urls.pro_race || undefined,
+              pro_month: cfg.mbd.urls.pro_month || undefined,
+              pro_quarter: cfg.mbd.urls.pro_quarter || undefined,
+              pro_year: cfg.mbd.urls.pro_year || undefined,
+            },
           },
         },
         allowOrigin
@@ -840,66 +856,151 @@ const server = http.createServer(async (req, res) => {
       );
     }
 
-    // ── Membership: Domestic Payment & Redeem Code ────────
+    // ── Membership: One-Time Redeem Code Pool & Domestic Payment ──
     if (req.method === 'POST' && pathname === '/api/membership/redeem') {
-      const { code } = await readJsonBody<{ code?: string }>(req);
-      const normalized = String(code || '').trim().toUpperCase();
-      const spec = REDEEM_CODES[normalized];
-      if (!spec) {
+      const clientIp = getClientIp(req);
+      const userLimit = checkRedeemRateLimit(`user:${uid}`, 8);
+      const ipLimit = clientIp ? checkRedeemRateLimit(`ip:${clientIp}`, 20) : { allowed: true, retryAfterSec: 0 };
+      if (!userLimit.allowed || !ipLimit.allowed) {
+        const retrySec = Math.max(userLimit.retryAfterSec, ipLimit.retryAfterSec);
+        const waitMin = Math.max(1, Math.ceil(retrySec / 60));
         trackServerEvent('server_pro_redeem_fail', {
           userId: uid,
           path: pathname,
-          props: { codeLen: normalized.length, reason: 'invalid_code' },
+          props: { reason: 'rate_limited', retryAfterSec: retrySec },
         });
-        return sendJson(res, 400, { error: '无效兑换码，请检查输入是否正确' }, allowOrigin);
+        return sendJson(
+          res,
+          429,
+          { error: `尝试次数过多，请 ${waitMin} 分钟后再试`, code: 'RATE_LIMITED' },
+          allowOrigin,
+          { 'Retry-After': String(retrySec) }
+        );
       }
+
+      const { code } = await readJsonBody<{ code?: string }>(req);
+      const rawInput = String(code || '');
       const st = getUserState(uid);
-      const exp = new Date(Date.now() + spec.days * 86400000).toISOString();
-      st.profile.membership = spec.tier;
-      st.profile.proExpiresAt = exp;
-      if (!st.usedRedeemCodes.includes(normalized)) st.usedRedeemCodes.push(normalized);
+      const consumed = consumeRedeemCode({
+        rawCode: rawInput,
+        userId: uid,
+        allowLegacyCodes: cfg.allowLegacyRedeemCodes,
+      });
+      if (!consumed.ok) {
+        recordRedeemFailure(`user:${uid}`);
+        if (clientIp) recordRedeemFailure(`ip:${clientIp}`);
+        trackServerEvent('server_pro_redeem_fail', {
+          userId: uid,
+          path: pathname,
+          props: { codeLen: rawInput.trim().length, reason: consumed.reason },
+        });
+        return sendJson(res, 400, { error: consumed.error, code: consumed.reason.toUpperCase() }, allowOrigin);
+      }
+
+      const nowIso = new Date().toISOString();
+      const stacked = computeStackedMembership({
+        currentTier: st.profile.membership,
+        currentExpiresAt: st.profile.proExpiresAt,
+        addTier: consumed.tier,
+        addDays: consumed.days,
+      });
+      st.profile.membership = stacked.membership;
+      st.profile.proExpiresAt = stacked.proExpiresAt;
+      if (!st.usedRedeemCodes.includes(consumed.code)) st.usedRedeemCodes.push(consumed.code);
       st.orders.unshift({
-        orderNo: `RDM${Date.now()}`,
-        sku: spec.tier === 'pro_race' ? 'pro_race' : 'pro_year',
-        channel: 'redeem',
-        amountYuan: 0,
+        orderNo: `${consumed.channel === 'mbd_redeem' ? 'MBD' : 'RDM'}${Date.now()}${crypto
+          .randomBytes(2)
+          .toString('hex')
+          .toUpperCase()}`,
+        sku: consumed.sku,
+        channel: consumed.channel,
+        amountYuan: consumed.priceYuan,
         status: 'paid',
-        createdAt: new Date().toISOString(),
-        paidAt: new Date().toISOString(),
+        createdAt: nowIso,
+        paidAt: nowIso,
       });
       saveUserState(uid, st);
       trackServerEvent('server_pro_redeem_success', {
         userId: uid,
         path: pathname,
-        props: { tier: spec.tier, days: spec.days, label: spec.label },
+        props: {
+          source: consumed.source,
+          sku: consumed.sku,
+          channel: consumed.channel,
+          tier: stacked.membership,
+          days: consumed.days,
+          extended: stacked.extended,
+          label: consumed.label,
+        },
       });
-      return sendJson(res, 200, { ok: true, label: spec.label, profile: st.profile }, allowOrigin);
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          sku: consumed.sku,
+          label: consumed.label,
+          days: consumed.days,
+          extended: stacked.extended,
+          proExpiresAt: stacked.proExpiresAt,
+          profile: st.profile,
+        },
+        allowOrigin
+      );
     }
 
     if (req.method === 'POST' && pathname === '/api/membership/domestic-pay') {
+      const payPolicy = resolveDomesticPayPolicy({
+        nodeEnv: process.env.NODE_ENV,
+        realPayConfigured: cfg.realDomesticPayConfigured,
+      });
+      if (!payPolicy.mockPayAllowed && !payPolicy.realPayConfigured) {
+        trackServerEvent('server_pro_mock_pay_blocked', {
+          userId: uid,
+          path: pathname,
+          props: { nodeEnv: process.env.NODE_ENV || 'unknown' },
+        });
+        return sendJson(
+          res,
+          403,
+          {
+            error: '线上已关闭模拟支付，请前往面包多购买兑换码并在弹窗内兑换激活 Pro',
+            code: 'MOCK_PAY_DISABLED',
+          },
+          allowOrigin
+        );
+      }
+
       const { sku, channel, confirmMockPay } = await readJsonBody<{
-        sku: keyof typeof DOMESTIC_SKUS;
+        sku: RedeemSku;
         channel: 'alipay_f2f' | 'wechat_native';
         confirmMockPay?: boolean;
       }>(req);
-      const spec = DOMESTIC_SKUS[sku];
+      const spec = MEMBERSHIP_SKUS[sku];
       if (!spec) return sendJson(res, 400, { error: '无效会员套餐 SKU' }, allowOrigin);
 
       const st = getUserState(uid);
+      const allowGrant = payPolicy.mockPayAllowed && Boolean(confirmMockPay);
       const orderNo = `CH${Date.now()}`;
       const order = {
         orderNo,
         sku,
         channel: channel || 'wechat_native',
-        amountYuan: spec.price,
-        status: confirmMockPay ? ('paid' as const) : ('pending' as const),
+        amountYuan: spec.priceYuan,
+        status: allowGrant ? ('paid' as const) : ('pending' as const),
         createdAt: new Date().toISOString(),
-        paidAt: confirmMockPay ? new Date().toISOString() : undefined,
+        paidAt: allowGrant ? new Date().toISOString() : undefined,
       };
       st.orders.unshift(order);
-      if (confirmMockPay) {
-        st.profile.membership = spec.tier;
-        st.profile.proExpiresAt = new Date(Date.now() + spec.days * 86400000).toISOString();
+      if (allowGrant) {
+        const stacked = computeStackedMembership({
+          currentTier: st.profile.membership,
+          currentExpiresAt: st.profile.proExpiresAt,
+          addTier: spec.tier,
+          addDays: spec.days,
+        });
+        st.profile.membership = stacked.membership;
+        st.profile.proExpiresAt = stacked.proExpiresAt;
       }
       saveUserState(uid, st);
       trackServerEvent('server_pro_order', {
@@ -919,7 +1020,7 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           order,
           profile: st.profile,
-          message: confirmMockPay
+          message: allowGrant
             ? `已完成「${spec.label}」国内收款（开发态验证开通）`
             : '已生成待支付订单，接入正式微信/支付宝商户私钥后返回真实收款二维码',
         },
@@ -928,6 +1029,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/membership/reset-free') {
+      if (process.env.NODE_ENV === 'production') {
+        return sendJson(
+          res,
+          403,
+          { error: '生产环境禁止直接清空会员状态', code: 'RESET_FREE_DISABLED' },
+          allowOrigin
+        );
+      }
       const st = getUserState(uid);
       st.profile.membership = 'free';
       st.profile.proExpiresAt = null;

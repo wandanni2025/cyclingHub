@@ -24,6 +24,21 @@ import { generateRacePlan } from '../racePlanEngine.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
 import { buildProgressCompareReport } from '../progressCompare.ts';
+import {
+  MEMBERSHIP_SKUS,
+  REDEEM_CODE_ALPHABET,
+  checkRedeemRateLimit,
+  computeStackedMembership,
+  consumeRedeemCode,
+  generateOneTimeCodes,
+  importRedeemCodes,
+  loadRedeemCodesDb,
+  recordRedeemFailure,
+  resetRedeemRateLimiter,
+  resetRedeemStoreCache,
+  resolveDomesticPayPolicy,
+  saveRedeemCodesDb,
+} from '../../services/redeemStore.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -604,5 +619,125 @@ assert.ok(
   `Expected GC Contender / Pure Climber for female endurance climber, got ${fRepLowFtp.riderTypeEn}`
 );
 
+// 13. One-Time Redeem Code Pool, Single-Use Guard, Renewal Stacking & Production Mock-Pay Lock
+const prevDataDir = process.env.DATA_DIR;
+const redeemTestDir = path.join(tmpDir, 'redeem-store');
+process.env.DATA_DIR = redeemTestDir;
+resetRedeemStoreCache();
+resetRedeemRateLimiter();
+try {
+  // Alphabet strictly excludes 0, O, 1, I and prefixes match SKU specs
+  for (const ch of ['0', 'O', '1', 'I']) {
+    assert.equal(REDEEM_CODE_ALPHABET.includes(ch), false, `Alphabet must omit confusing char ${ch}`);
+  }
+  const monthCodes = generateOneTimeCodes({ sku: 'pro_month', count: 5, batch: 'test_b1' });
+  const quarterCodes = generateOneTimeCodes({ sku: 'pro_quarter', count: 2, batch: 'test_b1' });
+  const yearCodes = generateOneTimeCodes({ sku: 'pro_year', count: 2, batch: 'test_b1' });
+  const raceCodes = generateOneTimeCodes({ sku: 'pro_race', count: 2, batch: 'test_b1' });
+  assert.ok(monthCodes.every((r) => /^CHM-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 30 && r.priceYuan === 9.9));
+  assert.ok(quarterCodes.every((r) => /^CHQ-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 90 && r.priceYuan === 25));
+  assert.ok(yearCodes.every((r) => /^CHY-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 365 && r.priceYuan === 68));
+  assert.ok(raceCodes.every((r) => /^CHR-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(r.code) && r.days === 7 && r.priceYuan === 9.9 && r.tier === 'pro_race'));
+  assert.equal(MEMBERSHIP_SKUS.pro_race.days, 7);
+
+  const importRes = importRedeemCodes([...monthCodes, ...quarterCodes, ...yearCodes, ...raceCodes]);
+  assert.equal(importRes.added, 11);
+  const dupImport = importRedeemCodes([monthCodes[0]]);
+  assert.equal(dupImport.added, 0);
+  assert.equal(dupImport.skipped, 1);
+
+  // Case + whitespace + missing-hyphen tolerance on first redemption
+  const targetCode = monthCodes[0].code;
+  const messyInput = `  ${targetCode.toLowerCase().replace(/-/g, ' ')}  `;
+  const r1 = consumeRedeemCode({ rawCode: messyInput, userId: 'u_alice', allowLegacyCodes: false });
+  assert.equal(r1.ok, true);
+  if (r1.ok) {
+    assert.equal(r1.channel, 'mbd_redeem');
+    assert.equal(r1.sku, 'pro_month');
+    assert.equal(r1.days, 30);
+    assert.equal(r1.priceYuan, 9.9);
+  }
+
+  // Second redemption by same OR another user MUST fail with exact message
+  const r2 = consumeRedeemCode({ rawCode: targetCode, userId: 'u_alice', allowLegacyCodes: false });
+  assert.equal(r2.ok, false);
+  if (!r2.ok) {
+    assert.equal(r2.reason, 'already_used');
+    assert.equal(r2.error, '该兑换码已被使用');
+  }
+  const r3 = consumeRedeemCode({ rawCode: targetCode.replace(/-/g, ''), userId: 'u_bob', allowLegacyCodes: false });
+  assert.equal(r3.ok, false);
+  if (!r3.ok) assert.equal(r3.error, '该兑换码已被使用');
+
+  // Revoked code rejected
+  const poolDb = loadRedeemCodesDb();
+  poolDb.codes[monthCodes[1].code].revoked = true;
+  saveRedeemCodesDb(poolDb);
+  const rRev = consumeRedeemCode({ rawCode: monthCodes[1].code, userId: 'u_bob', allowLegacyCodes: false });
+  assert.equal(rRev.ok, false);
+  if (!rRev.ok) assert.equal(rRev.reason, 'revoked');
+
+  // Legacy code switch respected
+  const rLegOff = consumeRedeemCode({ rawCode: 'CYCLINGPRO2026', userId: 'u_bob', allowLegacyCodes: false });
+  assert.equal(rLegOff.ok, false);
+  const rLegOn = consumeRedeemCode({ rawCode: 'cyclingpro2026', userId: 'u_bob', allowLegacyCodes: true });
+  assert.equal(rLegOn.ok, true);
+  if (rLegOn.ok) assert.equal(rLegOn.channel, 'redeem');
+
+  // Renewal expiry stacking & non-downgrade protection
+  const baseNow = Date.UTC(2026, 11, 29, 0, 0, 0);
+  const firstGrant = computeStackedMembership({
+    currentTier: 'free',
+    currentExpiresAt: null,
+    addTier: 'pro',
+    addDays: 30,
+    nowMs: baseNow,
+  });
+  assert.equal(firstGrant.extended, false);
+  const stackedGrant = computeStackedMembership({
+    currentTier: firstGrant.membership,
+    currentExpiresAt: firstGrant.proExpiresAt,
+    addTier: 'pro',
+    addDays: 90,
+    nowMs: baseNow,
+  });
+  assert.equal(stackedGrant.extended, true);
+  const totalDays = Math.round((Date.parse(stackedGrant.proExpiresAt) - baseNow) / 86_400_000);
+  assert.equal(totalDays, 120, `Expected stacked 30+90=120 days, got ${totalDays}`);
+
+  const noDowngrade = computeStackedMembership({
+    currentTier: 'pro',
+    currentExpiresAt: stackedGrant.proExpiresAt,
+    addTier: 'pro_race',
+    addDays: 7,
+    nowMs: baseNow,
+  });
+  assert.equal(noDowngrade.membership, 'pro', 'Stacking 7-day pro_race must never downgrade active pro');
+  assert.equal(Math.round((Date.parse(noDowngrade.proExpiresAt) - baseNow) / 86_400_000), 127);
+
+  // Brute-force rate limiter blocks after 8 failures in 10 minutes
+  for (let i = 0; i < 8; i++) {
+    assert.equal(checkRedeemRateLimit('user:brute', 8, baseNow + i * 1000).allowed, true);
+    recordRedeemFailure('user:brute', baseNow + i * 1000);
+  }
+  assert.equal(checkRedeemRateLimit('user:brute', 8, baseNow + 9000).allowed, false);
+  assert.equal(checkRedeemRateLimit('user:brute', 8, baseNow + 11 * 60_000).allowed, true);
+
+  // Production mock payment MUST be disabled when no real merchant configured
+  assert.equal(
+    resolveDomesticPayPolicy({ nodeEnv: 'production', realPayConfigured: false }).mockPayAllowed,
+    false
+  );
+  assert.equal(
+    resolveDomesticPayPolicy({ nodeEnv: 'development', realPayConfigured: false }).mockPayAllowed,
+    true
+  );
+} finally {
+  if (prevDataDir === undefined) delete process.env.DATA_DIR;
+  else process.env.DATA_DIR = prevDataDir;
+  resetRedeemStoreCache();
+  resetRedeemRateLimiter();
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 12 TRAINING SCIENCE ENGINE ASSERTIONS PASSED (including OpenData n=216 calibration & V2 durability)!');
+console.log('✅ ALL 13 TRAINING SCIENCE & MEMBERSHIP ENGINE ASSERTIONS PASSED (including one-time redeem pool, stacking & prod mock-pay lock)!');

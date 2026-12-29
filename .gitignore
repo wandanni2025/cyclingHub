@@ -33,4 +33,10 @@ dist-ssr
 server/data/
 public/data/
 
+# Never commit production redeem codes
+redeem-codes/
+redeem-codes.json
+*-redeem-codes*.txt
+mbd_*_pro_*.txt
+
 
