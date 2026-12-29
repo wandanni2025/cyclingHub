@@ -13,7 +13,8 @@ export interface AthleteInfo {
  * Intervals.icu OAuth2 hook — strictly scoped to the authenticated user's session.
  * Never caches another user's identity in localStorage across logouts.
  */
-export function useIntervalsOAuth() {
+export function useIntervalsOAuth(options?: { passive?: boolean }) {
+  const passive = Boolean(options?.passive);
   const [connected, setConnected] = useState(false);
   const [athlete, setAthleteState] = useState<AthleteInfo | null>(null);
   const [connecting, setConnecting] = useState(false);
@@ -21,6 +22,7 @@ export function useIntervalsOAuth() {
   const [authorizeUrl] = useState<string | null>(null);
 
   const syncFromStorage = useCallback(() => {
+    if (passive) return;
     apiClient
       .getState()
       .then((env) => {
@@ -42,23 +44,20 @@ export function useIntervalsOAuth() {
         }
       })
       .catch(() => {
-        setConnected(false);
-        setAthleteState(null);
+        // Keep existing state on transient offline errors
       });
-  }, []);
+  }, [passive]);
 
   useEffect(() => {
     if (
+      passive ||
       window.location.pathname === '/oauth/callback' ||
       window.location.pathname === '/oauth/strava/callback'
     ) {
       return;
     }
     syncFromStorage();
-    const focusHandler = () => syncFromStorage();
-    window.addEventListener('focus', focusHandler);
-    return () => window.removeEventListener('focus', focusHandler);
-  }, [syncFromStorage]);
+  }, [passive, syncFromStorage]);
 
   const disconnect = useCallback(async () => {
     try {

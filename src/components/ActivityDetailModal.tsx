@@ -366,7 +366,7 @@ export function ActivityDetailModal({
       !(initialActivity.streamPreview && initialActivity.streamPreview.length >= 10) ||
       (initialActivity.avgWatts > 20 && !initialActivity.zoneSeconds);
 
-    if (needsDetail && (initialActivity.stravaActivityId || initialActivity.id.startsWith('icu_'))) {
+    if (needsDetail) {
       let active = true;
       setLoadingStream(true);
       apiClient
@@ -374,6 +374,7 @@ export function ActivityDetailModal({
         .then((res) => {
           if (!active) return;
           setAct(res.activity);
+          if (res.activity.aiReview) setReview(res.activity.aiReview);
           onActivityUpdated(res.activity);
         })
         .catch((err: any) => {

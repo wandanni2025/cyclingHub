@@ -1,39 +1,55 @@
 import { useEffect, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import { offlineCache } from '../services/offlineCache';
 import type { ProgressCompareReport } from '../types';
 
 export function ProgressCompareSection({
+  userId = '',
   refreshKey = 0,
   hasConnectedSource = false,
   syncingReal = false,
   onSyncYearData,
 }: {
+  userId?: string;
   refreshKey?: number;
   hasConnectedSource?: boolean;
   syncingReal?: boolean;
   onSyncYearData?: () => Promise<void>;
 }) {
   const [preset, setPreset] = useState<'1m_vs_prev1m' | '3m_vs_prev3m' | '3m_vs_6m_ago'>('1m_vs_prev1m');
-  const [loading, setLoading] = useState(true);
-  const [report, setReport] = useState<ProgressCompareReport | null>(null);
+  const [report, setReport] = useState<ProgressCompareReport | null>(
+    () => (userId ? offlineCache.readProgressSync(userId, '1m_vs_prev1m')?.report || null : null)
+  );
+  const [loading, setLoading] = useState(!report);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const cached = userId ? offlineCache.readProgressSync(userId, preset) : null;
+    if (cached?.report) {
+      setReport(cached.report);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     apiClient
       .getProgressCompare(preset)
       .then((res) => {
-        if (!cancelled) setReport(res.report);
+        if (!cancelled) {
+          setReport(res.report);
+          if (userId) offlineCache.saveProgress(userId, preset, res.report);
+        }
       })
-      .catch(() => {})
+      .catch(() => {
+        // Offline: preserve cached report
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [preset, refreshKey]);
+  }, [userId, preset, refreshKey]);
 
   if (loading && !report) {
     return (

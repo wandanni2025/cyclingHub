@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import { offlineCache } from '../services/offlineCache';
 import type { AthleteProfile, HexagonDimensionKey, HexagonReport } from '../types';
 import { ProgressCompareSection } from './ProgressCompareSection';
 
@@ -329,9 +330,20 @@ export function HexagonRadarView({
   const [weightBand, setWeightBand] = useState<'ALL' | '<55' | '55-65' | '65-75' | '75+'>('ALL');
   const [ageGroup, setAgeGroup] = useState<'ALL' | '18-29' | '30-39' | '40-49' | '50+'>('ALL');
   const [province, setProvince] = useState<string>('全国');
-  const [report, setReport] = useState<HexagonReport | null>(null);
-  const [aiAdvice, setAiAdvice] = useState<string>('');
-  const [loading, setLoading] = useState(true);
+  const initialCached = useMemo(
+    () =>
+      offlineCache.readRadarSync(profile.id, {
+        gender: profile.gender,
+        weightBand: 'ALL',
+        ageGroup: 'ALL',
+        province: '全国',
+      }),
+    [profile.id, profile.gender]
+  );
+  const [report, setReport] = useState<HexagonReport | null>(() => initialCached?.report || null);
+  const [aiAdvice, setAiAdvice] = useState<string>(() => initialCached?.aiAdvice || '');
+  const [loading, setLoading] = useState(!initialCached?.report);
+  const [refreshingBg, setRefreshingBg] = useState(false);
   const [loadingAi, setLoadingAi] = useState(false);
   const [posterFormat, setPosterFormat] = useState<'xhs' | 'wechat' | 'strava'>('xhs');
   const [posterTheme, setPosterTheme] = useState<'light' | 'dark'>('light');
@@ -352,19 +364,38 @@ export function HexagonRadarView({
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    const cohort = { gender, weightBand, ageGroup, province };
+    const cached = offlineCache.readRadarSync(profile.id, cohort);
+    if (cached?.report) {
+      setReport(cached.report);
+      if (cached.aiAdvice && !aiAdvice) setAiAdvice(cached.aiAdvice);
+      setLoading(false);
+      setRefreshingBg(true);
+    } else {
+      setLoading(true);
+    }
+
     apiClient
-      .getHexagonReport({ gender, weightBand, ageGroup, province }, false)
+      .getHexagonReport(cohort, false)
       .then((res) => {
-        if (active) setReport(res.report);
+        if (!active) return;
+        setReport(res.report);
+        offlineCache.saveRadar(profile.id, cohort, res.report);
+      })
+      .catch(() => {
+        // Offline / flaky network: keep displaying cached report seamlessly
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setRefreshingBg(false);
+        }
       });
     return () => {
       active = false;
     };
-  }, [gender, weightBand, ageGroup, province, profile.membership, profile.ftp, profile.weightKg, activityCount]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile.id, gender, weightBand, ageGroup, province, profile.membership, profile.ftp, profile.weightKg, activityCount]);
 
   const handleAskAiDiagnosis = async () => {
     analytics.track('radar_ai_diagnosis', { lockedForFree: Boolean(report?.lockedForFree) });
@@ -374,9 +405,11 @@ export function HexagonRadarView({
     }
     setLoadingAi(true);
     try {
-      const res = await apiClient.getHexagonReport({ gender, weightBand, ageGroup, province }, true);
+      const cohort = { gender, weightBand, ageGroup, province };
+      const res = await apiClient.getHexagonReport(cohort, true);
       setReport(res.report);
       setAiAdvice(res.aiAdvice || '');
+      offlineCache.saveRadar(profile.id, cohort, res.report, res.aiAdvice || '');
     } finally {
       setLoadingAi(false);
     }
@@ -398,32 +431,53 @@ export function HexagonRadarView({
     });
   };
 
+  const posterSignature = useMemo(() => {
+    if (!report) return '';
+    const dimsSig = report.dimensions.map((d) => `${d.key}:${d.score}:${d.percentile}`).join('|');
+    return `${posterFormat}_${posterTheme}_${quoteIdx ?? 0}_${province}_${profile.nickname}_${report.overallScore}_${report.overallPercentile}_${report.riderTypeEn}_${dimsSig}`;
+  }, [report, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
+
   // Pre-render a real PNG <img> overlay whenever unlocked card changes so mobile/WeChat users
   // can directly long-press the card to save to Photos, and desktop users can right-click copy!
+  // Uses IndexedDB PNG cache so refreshes don't re-run expensive html-to-image canvas rendering.
   useEffect(() => {
-    if (!report || report.lockedForFree) {
+    if (!report || report.lockedForFree || !posterSignature) {
       setPosterDataUrl(null);
       return;
     }
     let cancelled = false;
-    setPosterDataUrl(null);
-    setRenderingImg(true);
-    const timer = window.setTimeout(() => {
-      renderPosterDataUrl()
-        .then((url) => {
-          if (!cancelled && url) setPosterDataUrl(url);
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (!cancelled) setRenderingImg(false);
-        });
-    }, 180);
+    let timer: number | undefined;
+
+    offlineCache.readPosterPng(profile.id, posterSignature).then((cachedPng) => {
+      if (cancelled) return;
+      if (cachedPng) {
+        setPosterDataUrl(cachedPng);
+        setRenderingImg(false);
+        return;
+      }
+      setPosterDataUrl(null);
+      setRenderingImg(true);
+      timer = window.setTimeout(() => {
+        renderPosterDataUrl()
+          .then((url) => {
+            if (!cancelled && url) {
+              setPosterDataUrl(url);
+              offlineCache.savePosterPng(profile.id, posterSignature, url);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (!cancelled) setRenderingImg(false);
+          });
+      }, 180);
+    });
+
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [report, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
+  }, [posterSignature, report?.lockedForFree, profile.id]);
 
   const handleCopyPoster = async () => {
     analytics.track('poster_copy_click', {
@@ -571,6 +625,9 @@ export function HexagonRadarView({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap shrink-0">
+          {refreshingBg && !syncingReal && (
+            <span className="text-[11px] text-[#8C9099]">后台校验中…</span>
+          )}
           {hasConnectedSource && onSyncYearData && (
             <button
               type="button"
@@ -1040,6 +1097,7 @@ export function HexagonRadarView({
 
       {/* Multi-Period CP & Aerobic Efficiency Progress Comparison */}
       <ProgressCompareSection
+        userId={profile.id}
         refreshKey={activityCount}
         hasConnectedSource={hasConnectedSource}
         syncingReal={syncingReal}

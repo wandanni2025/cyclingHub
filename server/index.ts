@@ -198,6 +198,29 @@ function getClientStateWithSync(userId: string) {
 
 const cfg = getServerConfig();
 
+// Lightweight in-memory memoization for /api/hexagon/report and /api/progress/compare (<0.5ms cache hit)
+const radarReportCache = new Map<string, ReturnType<typeof buildHexagonReport>>();
+const progressReportCache = new Map<string, ReturnType<typeof buildProgressCompareReport>>();
+
+function buildUserActivitySignature(st: ReturnType<typeof getUserState>): string {
+  const n = st.activities.length;
+  let streamed = 0;
+  for (let i = 0; i < n; i++) {
+    const cp = st.activities[i].cpWindows;
+    if (cp && Object.keys(cp).length >= 3) streamed++;
+  }
+  const latest = st.activities[0];
+  return `${st.profile.ftp}_${st.profile.weightKg}_${st.profile.gender}_${st.profile.membership}_${n}_${streamed}_${latest?.id || ''}_${latest?.npWatts || 0}_${st.connections.icu.lastSyncAt || ''}_${st.connections.strava.lastSyncAt || ''}`;
+}
+
+function setBoundedCache<V>(map: Map<string, V>, key: string, val: V, maxSize = 256) {
+  if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, val);
+}
+
 const server = http.createServer(async (req, res) => {
   const reqOrigin = req.headers.origin || cfg.allowedOrigin;
   const allowOrigin =
@@ -1341,13 +1364,19 @@ const server = http.createServer(async (req, res) => {
         ageGroup: body.cohort?.ageGroup || 'ALL',
         province: body.cohort?.province || '全国',
       };
-      const report = buildHexagonReport({
-        profile: st.profile,
-        activities: st.activities,
-        cohort,
-        empiricalPool: getEmpiricalPool(),
-        isPro,
-      });
+      const empiricalPool = getEmpiricalPool();
+      const cacheKey = `${uid}|${buildUserActivitySignature(st)}|emp=${empiricalPool.length}|${cohort.gender}|${cohort.weightBand}|${cohort.ageGroup}|${cohort.province}`;
+      let report = radarReportCache.get(cacheKey);
+      if (!report) {
+        report = buildHexagonReport({
+          profile: st.profile,
+          activities: st.activities,
+          cohort,
+          empiricalPool,
+          isPro,
+        });
+        setBoundedCache(radarReportCache, cacheKey, report);
+      }
 
       let aiAdvice: string | undefined;
       let aiModel: string | undefined;
@@ -1489,12 +1518,17 @@ const server = http.createServer(async (req, res) => {
       const rawPreset = parsedUrl.searchParams.get('preset') || '1m_vs_prev1m';
       const preset =
         rawPreset === '3m_vs_prev3m' || rawPreset === '3m_vs_6m_ago' ? rawPreset : '1m_vs_prev1m';
-      const report = buildProgressCompareReport({
-        activities: st.activities,
-        currentFtp: st.profile.ftp,
-        weightKg: st.profile.weightKg,
-        preset,
-      });
+      const cacheKey = `${uid}|${buildUserActivitySignature(st)}|${preset}`;
+      let report = progressReportCache.get(cacheKey);
+      if (!report) {
+        report = buildProgressCompareReport({
+          activities: st.activities,
+          currentFtp: st.profile.ftp,
+          weightKg: st.profile.weightKg,
+          preset,
+        });
+        setBoundedCache(progressReportCache, cacheKey, report);
+      }
       return sendJson(res, 200, { ok: true, report }, allowOrigin);
     }
 

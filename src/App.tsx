@@ -8,6 +8,7 @@ import { useFavorites } from './hooks/useFavorites';
 import { useCustomWorkouts } from './hooks/useCustomWorkouts';
 import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
 import { analytics } from './services/analytics';
+import { offlineCache } from './services/offlineCache';
 import { apiClient, type AuthUserInfo, type ClientAppState, type ServerHealth } from './services/apiClient';
 import { WorkoutCard } from './components/WorkoutCard';
 import { WorkoutModal } from './components/WorkoutModal';
@@ -116,19 +117,21 @@ function AuthGateCard({
 }
 
 function App() {
-  const oauth = useIntervalsOAuth();
+  const oauth = useIntervalsOAuth({ passive: true });
   const { toggleFavorite, isFavorite, applyFavorites } = useFavorites();
   const { customWorkouts, addCustomWorkout, deleteCustomWorkout } = useCustomWorkouts();
 
+  const initialShell = useMemo(() => offlineCache.readShellSync(), []);
   const [route, setRoute] = useState<AppRoute>(() => pathToRoute(window.location.pathname));
-  const [authLoading, setAuthLoading] = useState(true);
-  const [authUser, setAuthUser] = useState<AuthUserInfo | null>(null);
-  const [appState, setAppState] = useState<ClientAppState | null>(null);
+  const [authLoading, setAuthLoading] = useState(!initialShell);
+  const [isOfflineMode, setIsOfflineMode] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUserInfo | null>(() => initialShell?.user || null);
+  const [appState, setAppState] = useState<ClientAppState | null>(() => initialShell?.state || null);
 
   // Only populated & rendered when authenticated; guests see neutral 200W inside public workout cards
-  const [ftpInput, setFtpInput] = useState('');
-  const [weightInput, setWeightInput] = useState('');
-  const [genderInput, setGenderInput] = useState<'M' | 'F'>('F');
+  const [ftpInput, setFtpInput] = useState(() => (initialShell?.state.profile ? String(initialShell.state.profile.ftp) : ''));
+  const [weightInput, setWeightInput] = useState(() => (initialShell?.state.profile ? String(initialShell.state.profile.weightKg) : ''));
+  const [genderInput, setGenderInput] = useState<'M' | 'F'>(() => initialShell?.state.profile?.gender || 'F');
   const [showMetricsEditor, setShowMetricsEditor] = useState(false);
   const [savingMetrics, setSavingMetrics] = useState(false);
 
@@ -218,13 +221,14 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, isOAuthCallback]);
 
-  const applyAuthenticatedState = useCallback((user: AuthUserInfo | null, state: ClientAppState | null) => {
+  const applyAuthenticatedState = useCallback((user: AuthUserInfo | null, state: ClientAppState | null, persist = true) => {
     setAuthUser(user);
     setAppState(state);
-    if (state?.profile) {
+    if (user && state?.profile) {
       setFtpInput(String(state.profile.ftp));
       setWeightInput(String(state.profile.weightKg));
       setGenderInput(state.profile.gender);
+      if (persist) offlineCache.saveState(user, state);
     } else {
       setFtpInput('');
       setWeightInput('');
@@ -235,29 +239,51 @@ function App() {
     return apiClient
       .getState()
       .then((env) => {
-        if (env.authenticated && env.state) {
-          applyAuthenticatedState(env.user, env.state);
+        setIsOfflineMode(false);
+        if (env.authenticated && env.state && env.user) {
+          applyAuthenticatedState(env.user, env.state, true);
         } else {
-          applyAuthenticatedState(null, null);
+          offlineCache.clearAll();
+          applyAuthenticatedState(null, null, false);
         }
       })
       .catch(() => {
-        applyAuthenticatedState(null, null);
+        // Network offline / server unreachable: preserve locally cached offline state if present
+        if (offlineCache.readShellSync()) {
+          setIsOfflineMode(true);
+        } else {
+          applyAuthenticatedState(null, null, false);
+        }
       })
       .finally(() => setAuthLoading(false));
   }, [applyAuthenticatedState]);
 
   useEffect(() => {
     if (isOAuthCallback) return;
-    oauth.syncFromStorage();
+    // Hydrate full activity history from IndexedDB immediately if we booted from sync shell
+    if (initialShell?.user?.id) {
+      offlineCache.readFullState(initialShell.user.id).then((full) => {
+        if (full && full.state.activities.length > (initialShell.state.activities.length || 0)) {
+          setAppState((prev) => (prev && prev.activities.length <= initialShell.state.activities.length ? full.state : prev));
+        }
+      });
+    }
     refreshBackendState();
     apiClient.getHealth().then(setHealth).catch(() => {});
-
-    loadWorkoutCatalogIndex()
-      .then((list) => setCatalogWorkouts(list))
-      .catch(() => setCatalogWorkouts([]))
-      .finally(() => setCatalogLoading(false));
   }, [isOAuthCallback]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Only fetch the 688KB workout catalog when needed (never blocks /radar or /connections refresh)
+  const catalogLoadedRef = useRef(false);
+  useEffect(() => {
+    if (isOAuthCallback || catalogLoadedRef.current) return;
+    if (route === 'library' || route === 'dashboard' || route === 'plan') {
+      catalogLoadedRef.current = true;
+      loadWorkoutCatalogIndex()
+        .then((list) => setCatalogWorkouts(list))
+        .catch(() => setCatalogWorkouts([]))
+        .finally(() => setCatalogLoading(false));
+    }
+  }, [route, isOAuthCallback]);
 
   const workouts = useMemo(() => {
     return applyFavorites([...customWorkouts, ...catalogWorkouts]);
@@ -362,7 +388,9 @@ function App() {
     } catch {
       // ignore
     }
-    applyAuthenticatedState(null, null);
+    offlineCache.clearAll();
+    setIsOfflineMode(false);
+    applyAuthenticatedState(null, null, false);
     oauth.syncFromStorage();
   };
 
@@ -763,6 +791,21 @@ function App() {
           })}
         </nav>
       </header>
+
+      {isAuthenticated && isOfflineMode && (
+        <div className="bg-[#FAF9F6] border-b border-[#E5E4DF]">
+          <div className="max-w-7xl mx-auto px-5 py-1.5 flex items-center justify-between gap-3 text-xs text-[#5E626B]">
+            <span>当前处于离线/弱网状态，正在展示本地已保存数据</span>
+            <button
+              type="button"
+              onClick={() => refreshBackendState()}
+              className="text-[#D94E1F] font-medium hover:underline shrink-0"
+            >
+              重新同步
+            </button>
+          </div>
+        </div>
+      )}
 
       {isAuthenticated && isBackgroundSyncing && (
         <div className="bg-[#FAF9F6] border-b border-[#E5E4DF]">
