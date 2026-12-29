@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
@@ -390,25 +390,34 @@ export function HexagonRadarView({
   const [loading, setLoading] = useState(!initialCached?.report);
   const [refreshingBg, setRefreshingBg] = useState(false);
   const [loadingAi, setLoadingAi] = useState(false);
+  const posterDialogTitleId = useId();
+  const [posterModalOpen, setPosterModalOpen] = useState(false);
   const [posterFormat, setPosterFormat] = useState<'xhs' | 'wechat' | 'strava'>('xhs');
   const [posterTheme, setPosterTheme] = useState<'light' | 'dark'>('light');
   const [quoteIdx, setQuoteIdx] = useState<number | null>(null);
   const [proIncludeQr, setProIncludeQr] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'fallback'>('idle');
-  const [posterDataUrl, setPosterDataUrl] = useState<string | null>(null);
-  const [renderingImg, setRenderingImg] = useState(false);
-  const [posterAvailWidth, setPosterAvailWidth] = useState<number>(0);
+  const [posterRender, setPosterRender] = useState<{ sig: string; url: string } | null>(null);
+  const [posterAvailWidth, setPosterAvailWidth] = useState<number>(() =>
+    typeof window !== 'undefined'
+      ? Math.max(260, Math.min(720, Math.round(window.innerWidth * 0.94)) - (window.innerWidth >= 640 ? 48 : 32))
+      : 0
+  );
+  const posterDialogRef = useRef<HTMLDialogElement>(null);
   const posterRef = useRef<HTMLDivElement>(null);
   const posterViewportRef = useRef<HTMLDivElement>(null);
-  const posterSectionRef = useRef<HTMLElement>(null);
 
-  const scrollToPosterStudio = (surface: string) => {
-    analytics.track('poster_jump_click', {
+  const closePosterModal = useCallback(() => {
+    setPosterModalOpen(false);
+  }, []);
+
+  const openPosterModal = (surface: string) => {
+    analytics.track('poster_modal_open', {
       surface,
       lockedForFree: Boolean(report?.lockedForFree),
     });
-    posterSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setPosterModalOpen(true);
   };
 
   const isTouchDevice = useMemo(() => {
@@ -492,6 +501,36 @@ export function HexagonRadarView({
   };
 
   useEffect(() => {
+    const dialog = posterDialogRef.current;
+    if (!dialog) return;
+    if (posterModalOpen && !dialog.open) dialog.showModal();
+    else if (!posterModalOpen && dialog.open) dialog.close();
+  }, [posterModalOpen, Boolean(report)]);
+
+  useEffect(() => {
+    const dialog = posterDialogRef.current;
+    if (!dialog || !posterModalOpen || 'closedBy' in HTMLDialogElement.prototype) return;
+    let pressedOutside = false;
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) closePosterModal();
+    };
+    dialog.addEventListener('pointerdown', onDown);
+    dialog.addEventListener('pointerup', onUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', onDown);
+      dialog.removeEventListener('pointerup', onUp);
+    };
+  }, [posterModalOpen, closePosterModal]);
+
+  useEffect(() => {
+    if (!posterModalOpen) return;
     const el = posterViewportRef.current;
     if (!el) return;
     const updateWidth = () => {
@@ -499,14 +538,21 @@ export function HexagonRadarView({
       if (next > 0) setPosterAvailWidth(next);
     };
     updateWidth();
+    const rafId = window.requestAnimationFrame(updateWidth);
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', updateWidth);
-      return () => window.removeEventListener('resize', updateWidth);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', updateWidth);
+      };
     }
     const ro = new ResizeObserver(() => updateWidth());
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [loading, Boolean(report)]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [posterModalOpen, loading, Boolean(report)]);
 
   const showQrWatermark = report ? (report.lockedForFree ? true : proIncludeQr) : true;
 
@@ -517,39 +563,32 @@ export function HexagonRadarView({
     return `${modeTag}_${posterFormat}_${posterTheme}_${quoteIdx ?? 0}_${province}_${profile.nickname}_${report.overallScore}_${report.overallPercentile}_${report.riderTypeEn}_${dimsSig}`;
   }, [report, proIncludeQr, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
 
-  // Pre-render a real PNG <img> overlay for ALL users (Free QR-watermarked & Pro clean) so mobile/WeChat
+  const posterDataUrl = posterRender?.sig === posterSignature ? posterRender.url : null;
+
+  // Pre-render a real PNG <img> overlay when the poster dialog is open so mobile/WeChat
   // riders can directly long-press the card to save to Photos, and desktop riders can right-click copy!
-  // Uses IndexedDB PNG cache so refreshes don't re-run expensive html-to-image canvas rendering.
+  // Uses IndexedDB PNG cache so reopening doesn't re-run html-to-image canvas rendering.
   useEffect(() => {
-    if (!report || !posterSignature) {
-      setPosterDataUrl(null);
-      return;
-    }
+    if (!posterModalOpen || !report || !posterSignature) return;
     let cancelled = false;
     let timer: number | undefined;
 
     offlineCache.readPosterPng(profile.id, posterSignature).then((cachedPng) => {
       if (cancelled) return;
       if (cachedPng) {
-        setPosterDataUrl(cachedPng);
-        setRenderingImg(false);
+        setPosterRender({ sig: posterSignature, url: cachedPng });
         return;
       }
-      setPosterDataUrl(null);
-      setRenderingImg(true);
       timer = window.setTimeout(() => {
         renderPosterDataUrl()
           .then((url) => {
             if (!cancelled && url) {
-              setPosterDataUrl(url);
+              setPosterRender({ sig: posterSignature, url });
               offlineCache.savePosterPng(profile.id, posterSignature, url);
             }
           })
-          .catch(() => {})
-          .finally(() => {
-            if (!cancelled) setRenderingImg(false);
-          });
-      }, 180);
+          .catch(() => {});
+      }, 120);
     });
 
     return () => {
@@ -557,7 +596,7 @@ export function HexagonRadarView({
       if (timer !== undefined) window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [posterSignature, profile.id]);
+  }, [posterModalOpen, posterSignature, profile.id]);
 
   const handleCopyPoster = async () => {
     analytics.track('poster_copy_click', {
@@ -572,7 +611,7 @@ export function HexagonRadarView({
       const getPngBlob = async (): Promise<Blob> => {
         const url = posterDataUrl || (await renderPosterDataUrl());
         if (!url) throw new Error('无法生成卡片图片');
-        if (!posterDataUrl) setPosterDataUrl(url);
+        if (!posterDataUrl) setPosterRender({ sig: posterSignature, url });
         const resp = await fetch(url);
         return resp.blob();
       };
@@ -607,7 +646,7 @@ export function HexagonRadarView({
     try {
       const dataUrl = posterDataUrl || (await renderPosterDataUrl());
       if (!dataUrl) return;
-      if (!posterDataUrl) setPosterDataUrl(dataUrl);
+      if (!posterDataUrl) setPosterRender({ sig: posterSignature, url: dataUrl });
       const a = document.createElement('a');
       a.href = dataUrl;
       a.download = `CyclingHub_战力成就卡_${posterFormat}_${posterTheme}${showQrWatermark ? '_qr' : ''}.png`;
@@ -819,17 +858,21 @@ export function HexagonRadarView({
           )}
           <button
             type="button"
-            onClick={() => scrollToPosterStudio('radar_top_bar')}
-            className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium touch-manipulation"
+            onClick={() => openPosterModal('radar_top_bar')}
+            className="h-9 px-3.5 rounded-[10px] bg-white hover:bg-[#FAF9F6] border border-[#E7E5DF] text-xs font-medium text-[#18181B] inline-flex items-center gap-1.5 shadow-[0_1px_2px_rgba(17,18,20,0.03)] active:scale-[0.98] transition-all touch-manipulation"
           >
-            战力海报 ↓
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="text-[#D94E1F] shrink-0">
+              <rect x="2.75" y="1.75" width="10.5" height="12.5" rx="2.25" stroke="currentColor" strokeWidth="1.45" />
+              <path d="M8 5L10.35 6.35V9.05L8 10.4L5.65 9.05V6.35L8 5Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+            </svg>
+            <span>生成战力卡</span>
           </button>
           {hasConnectedSource && onSyncYearData && (
             <button
               type="button"
               disabled={syncingReal}
               onClick={onSyncYearData}
-              className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50 touch-manipulation"
+              className="h-9 px-3.5 rounded-[10px] bg-white hover:bg-[#FAF9F6] border border-[#E7E5DF] text-xs font-medium text-[#52525B] hover:text-[#18181B] shadow-[0_1px_2px_rgba(17,18,20,0.03)] active:scale-[0.98] transition-all disabled:opacity-50 touch-manipulation"
             >
               {syncingReal ? '同步中…' : '刷新峰值'}
             </button>
@@ -838,7 +881,7 @@ export function HexagonRadarView({
             <button
               type="button"
               onClick={() => onOpenPro('radar_banner')}
-              className="btn-primary h-9 px-3.5 rounded-[9px] text-xs font-medium touch-manipulation"
+              className="btn-primary h-9 px-3.5 rounded-[10px] text-xs font-medium touch-manipulation"
             >
               Pro 6 维分位
             </button>
@@ -977,133 +1020,532 @@ export function HexagonRadarView({
         </div>
       </div>
 
-      {/* Shareable Card Studio — borderless pure white sheet */}
-      <section
-        ref={posterSectionRef}
-        id="radar-poster-studio"
-        className="scroll-mt-16 bg-white rounded-[20px] p-6 sm:p-8 space-y-5"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center justify-between sm:justify-start gap-3">
-            <h3 className="text-base font-semibold text-[#18181B]">
-              战力成就卡
-            </h3>
-            {isLocked ? (
-              <button
-                type="button"
-                onClick={() => {
-                  analytics.track('poster_watermark_remove_click', {
-                    format: posterFormat,
-                    theme: posterTheme,
-                    lockedForFree: true,
-                  });
-                  onOpenPro('radar_poster_watermark_lock');
-                }}
-                className="text-xs text-[#D94E1F] hover:underline font-medium"
-              >
-                解锁 6 维数值 & 去水印 · Pro
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !proIncludeQr;
-                  analytics.track('poster_watermark_remove_click', {
-                    format: posterFormat,
-                    theme: posterTheme,
-                    lockedForFree: false,
-                    includeQr: next,
-                  });
-                  setProIncludeQr(next);
-                }}
-                className={`px-2.5 py-1 rounded-lg text-[11px] ${
-                  proIncludeQr ? 'chip-selected' : 'chip-selectable'
-                }`}
-              >
-                {proIncludeQr ? '已附分享码' : '纯净无水印'}
-              </button>
-            )}
-          </div>
+      {/* Multi-Period CP & Aerobic Efficiency Progress Comparison */}
+      <ProgressCompareSection
+        userId={profile.id}
+        refreshKey={activityCount}
+        hasConnectedSource={hasConnectedSource}
+        syncingReal={syncingReal}
+        onSyncYearData={onSyncYearData}
+      />
 
-          <div className="flex items-center justify-between sm:justify-end gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
-              <div className="segmented-track inline-flex rounded-[9px] p-[3px] text-xs num-tabular gap-0.5">
-                {(
-                  [
-                    ['xhs', '3:4'],
-                    ['wechat', '1:1'],
-                    ['strava', '16:9'],
-                  ] as const
-                ).map(([k, label]) => (
+      {/* On-Demand Achievement Card Modal (<dialog>) */}
+      <dialog
+        ref={posterDialogRef}
+        aria-labelledby={posterDialogTitleId}
+        {...({ closedby: 'any' } as any)}
+        onCancel={(e) => {
+          e.preventDefault();
+          closePosterModal();
+        }}
+        onClose={() => {
+          if (posterModalOpen) setPosterModalOpen(false);
+        }}
+        className="m-auto w-[min(94vw,45rem)] max-h-[92dvh] rounded-[24px] border-0 bg-white p-0 text-[#18181B] shadow-[0_24px_64px_rgba(17,18,20,0.22)] overflow-hidden"
+      >
+        <div className="flex flex-col max-h-[92dvh]">
+          <div className="px-5 sm:px-6 py-3.5 border-b border-[#F2F2EE] bg-white shrink-0 space-y-2.5 sm:space-y-0 sm:flex sm:items-center sm:justify-between sm:gap-3">
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <h1 id={posterDialogTitleId} className="text-base font-semibold text-[#18181B] tracking-tight shrink-0">
+                  战力成就卡
+                </h1>
+                {isLocked ? (
                   <button
-                    key={k}
                     type="button"
                     onClick={() => {
-                      analytics.track('poster_format_switch', { format: k });
-                      setPosterFormat(k);
+                      analytics.track('poster_watermark_remove_click', {
+                        format: posterFormat,
+                        theme: posterTheme,
+                        lockedForFree: true,
+                      });
+                      closePosterModal();
+                      onOpenPro('radar_poster_watermark_lock');
                     }}
-                    className={`px-2.5 py-1 rounded-[7px] transition-all ${
-                      posterFormat === k
-                        ? 'segmented-btn-active'
-                        : 'text-[#71717A] hover:text-[#18181B]'
+                    className="text-xs text-[#D94E1F] hover:underline font-medium truncate"
+                  >
+                    解锁 6 维数值 & 去水印 · Pro
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !proIncludeQr;
+                      analytics.track('poster_watermark_remove_click', {
+                        format: posterFormat,
+                        theme: posterTheme,
+                        lockedForFree: false,
+                        includeQr: next,
+                      });
+                      setProIncludeQr(next);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] shrink-0 ${
+                      proIncludeQr ? 'chip-selected' : 'chip-selectable'
                     }`}
                   >
-                    {label}
+                    {proIncludeQr ? '已附分享码' : '纯净无水印'}
                   </button>
-                ))}
-              </div>
-
-              <div className="segmented-track inline-flex rounded-[9px] p-[3px] text-xs gap-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    analytics.track('poster_theme_switch', { theme: 'light' });
-                    setPosterTheme('light');
-                  }}
-                  className={`px-2.5 py-1 rounded-[7px] transition-all ${
-                    !isDarkPoster ? 'segmented-btn-active' : 'text-[#71717A]'
-                  }`}
-                >
-                  纸白
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    analytics.track('poster_theme_switch', { theme: 'dark' });
-                    setPosterTheme('dark');
-                  }}
-                  className={`px-2.5 py-1 rounded-[7px] transition-all ${
-                    isDarkPoster ? 'segmented-btn-active' : 'text-[#71717A]'
-                  }`}
-                >
-                  暗夜
-                </button>
+                )}
               </div>
 
               <button
                 type="button"
-                onClick={() => {
-                  const nextIdx = (activeQuoteIdx + 1) % archetypeQuotes.length;
-                  analytics.track('poster_quote_shuffle', {
-                    quoteIdx: nextIdx,
-                    riderTypeEn: report.riderTypeEn,
-                  });
-                  setQuoteIdx(nextIdx);
-                }}
-                className="btn-surface h-8 px-2.5 rounded-[9px] text-xs"
-                title="切换金句"
+                onClick={closePosterModal}
+                aria-label="关闭战力卡弹窗"
+                className="sm:hidden w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors shrink-0"
               >
-                ↻ 金句
+                ✕
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between sm:justify-end gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="segmented-track inline-flex rounded-[9px] p-[3px] text-xs num-tabular gap-0.5">
+                  {(
+                    [
+                      ['xhs', '3:4'],
+                      ['wechat', '1:1'],
+                      ['strava', '16:9'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => {
+                        analytics.track('poster_format_switch', { format: k });
+                        setPosterFormat(k);
+                      }}
+                      className={`px-2.5 py-1 rounded-[7px] transition-all ${
+                        posterFormat === k
+                          ? 'segmented-btn-active'
+                          : 'text-[#71717A] hover:text-[#18181B]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="segmented-track inline-flex rounded-[9px] p-[3px] text-xs gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      analytics.track('poster_theme_switch', { theme: 'light' });
+                      setPosterTheme('light');
+                    }}
+                    className={`px-2.5 py-1 rounded-[7px] transition-all ${
+                      !isDarkPoster ? 'segmented-btn-active' : 'text-[#71717A]'
+                    }`}
+                  >
+                    纸白
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      analytics.track('poster_theme_switch', { theme: 'dark' });
+                      setPosterTheme('dark');
+                    }}
+                    className={`px-2.5 py-1 rounded-[7px] transition-all ${
+                      isDarkPoster ? 'segmented-btn-active' : 'text-[#71717A]'
+                    }`}
+                  >
+                    暗夜
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextIdx = (activeQuoteIdx + 1) % archetypeQuotes.length;
+                    analytics.track('poster_quote_shuffle', {
+                      quoteIdx: nextIdx,
+                      riderTypeEn: report.riderTypeEn,
+                    });
+                    setQuoteIdx(nextIdx);
+                  }}
+                  className="btn-surface h-8 px-2.5 rounded-[9px] text-xs"
+                  title="切换金句"
+                >
+                  ↻ 金句
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={closePosterModal}
+                aria-label="关闭战力卡弹窗"
+                className="hidden sm:inline-flex w-8 h-8 rounded-lg items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors shrink-0"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+
+          <div className="px-4 sm:px-6 py-4 sm:py-5 overflow-y-auto flex-1 bg-[#F7F7F5]">
+            <div ref={posterViewportRef} className="w-full flex flex-col items-center justify-center">
+              <div
+                className="relative shrink-0 overflow-hidden rounded-xl shadow-[0_12px_36px_rgba(17,18,20,0.10)]"
+                style={{ width: `${scaledPosterW}px`, height: `${scaledPosterH}px` }}
+              >
+                <div
+                  style={
+                    posterScale < 1
+                      ? {
+                          width: `${posterSpec.w}px`,
+                          height: `${posterSpec.h}px`,
+                          transform: `scale(${posterScale})`,
+                          transformOrigin: 'top left',
+                        }
+                      : {
+                          width: `${posterSpec.w}px`,
+                          height: `${posterSpec.h}px`,
+                        }
+                  }
+                >
+                  <div
+                    ref={posterRef}
+                    style={{ width: `${posterSpec.w}px`, height: `${posterSpec.h}px` }}
+                    className={`relative rounded-xl border flex flex-col justify-between overflow-hidden ${
+                      posterFormat === 'strava' ? 'px-6 py-[18px]' : 'p-[22px]'
+                    } ${
+                      isDarkPoster
+                        ? 'bg-[#131417] border-[#2A2D33] text-[#F3F4F6]'
+                        : 'bg-[#F8F7F3] border-[#DFDDD4] text-[#111214]'
+                    }`}
+                  >
+                    {/* Subtle Swiss precision corner registration ticks (+) */}
+                    <div
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-2.5 border ${
+                        isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
+                      }`}
+                    >
+                      <span className={`absolute -top-1.5 -left-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
+                      <span className={`absolute -top-1.5 -right-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
+                      <span className={`absolute -bottom-1.5 -left-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
+                      <span className={`absolute -bottom-1.5 -right-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
+                    </div>
+
+                    {/* Header: RPG Rank Stamp + Overall Score + Archetype + National Percentile */}
+                    {posterFormat === 'strava' ? (
+                      <div
+                        className={`relative z-10 pb-2.5 border-b flex items-center justify-between gap-4 ${
+                          isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`px-2 py-0.5 text-[10.5px] font-bold tracking-wider uppercase rounded-xs num-tabular ${
+                                isDarkPoster ? 'bg-[#E85A2A] text-white' : 'bg-[#111214] text-white'
+                              }`}
+                            >
+                              RANK {overallGrade}
+                            </span>
+                            <span className="text-[28px] font-bold leading-none num-tabular tracking-tight">
+                              {Math.round(report.overallScore)}
+                            </span>
+                          </div>
+                          <span
+                            aria-hidden="true"
+                            className={`h-7 w-px shrink-0 ${isDarkPoster ? 'bg-[#252830]' : 'bg-[#E6E4DC]'}`}
+                          />
+                          <div className="min-w-0">
+                            <div
+                              className={`text-[11px] font-medium leading-tight truncate ${
+                                isDarkPoster ? 'text-[#A0A5B1]' : 'text-[#5E626B]'
+                              }`}
+                            >
+                              {profile.nickname}
+                            </div>
+                            <div className="flex items-baseline gap-2 min-w-0 mt-0.5">
+                              <span className="font-editorial text-[15px] font-bold tracking-tight leading-tight truncate">
+                                {report.riderType}
+                              </span>
+                              <span
+                                className={`text-[9.5px] tracking-wider uppercase shrink-0 ${
+                                  isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
+                                }`}
+                              >
+                                {report.riderTypeEn}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className={`text-xs num-tabular shrink-0 ${isDarkPoster ? 'text-[#9CA3AF]' : 'text-[#5E626B]'}`}>
+                          超越{province}{' '}
+                          <strong className={isDarkPoster ? 'text-white font-semibold' : 'text-[#111214] font-semibold'}>
+                            {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
+                          </strong>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        className={`relative z-10 ${
+                          posterFormat === 'wechat' ? 'pb-2.5' : 'pb-3'
+                        } border-b ${isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className={`px-2 py-0.5 text-[11px] font-bold tracking-wider uppercase rounded-xs num-tabular ${
+                                isDarkPoster ? 'bg-[#E85A2A] text-white' : 'bg-[#111214] text-white'
+                              }`}
+                            >
+                              RANK {overallGrade}
+                            </span>
+                            <span
+                              className={`${
+                                posterFormat === 'wechat' ? 'text-[28px]' : 'text-3xl'
+                              } font-bold leading-none num-tabular tracking-tight`}
+                            >
+                              {Math.round(report.overallScore)}
+                            </span>
+                          </div>
+                          <div className={`text-xs num-tabular ${isDarkPoster ? 'text-[#9CA3AF]' : 'text-[#5E626B]'}`}>
+                            超越{province}{' '}
+                            <strong className={isDarkPoster ? 'text-white font-semibold' : 'text-[#111214] font-semibold'}>
+                              {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
+                            </strong>
+                          </div>
+                        </div>
+
+                        <div className="mt-2 space-y-0.5">
+                          <div
+                            className={`text-[12px] font-medium leading-tight truncate ${
+                              isDarkPoster ? 'text-[#A0A5B1]' : 'text-[#5E626B]'
+                            }`}
+                          >
+                            {profile.nickname}
+                          </div>
+                          <div className="flex items-baseline justify-between gap-2">
+                            <div className="font-editorial text-[16px] font-bold tracking-tight leading-snug truncate">
+                              {report.riderType}
+                            </div>
+                            <span
+                              className={`text-[10px] tracking-wider uppercase shrink-0 ${
+                                isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
+                              }`}
+                            >
+                              {report.riderTypeEn}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Body: Deterministic ratio-tailored composition (3:4 portrait stack, 1:1 square split, 16:9 widescreen split) */}
+                    {posterFormat === 'wechat' ? (
+                      <div className="relative z-10 flex-1 grid grid-cols-12 items-center gap-3.5 py-2">
+                        <div className="col-span-6 flex flex-col items-center justify-center gap-2">
+                          <div className="w-[212px] mx-auto">
+                            <EditorialRadarSvg
+                              report={report}
+                              lockedForFree={isLocked}
+                              darkPoster={isDarkPoster}
+                              compactLabels
+                            />
+                          </div>
+                          {renderPosterAchievements('center')}
+                        </div>
+                        <div className="col-span-6">
+                          {renderPosterAttributeBars('stack6')}
+                        </div>
+                      </div>
+                    ) : posterFormat === 'strava' ? (
+                      <div className="relative z-10 flex-1 grid grid-cols-12 items-center gap-5 py-1.5">
+                        <div className="col-span-5">
+                          <div className="w-[214px] mx-auto">
+                            <EditorialRadarSvg
+                              report={report}
+                              lockedForFree={isLocked}
+                              darkPoster={isDarkPoster}
+                              compactLabels
+                            />
+                          </div>
+                        </div>
+                        <div className="col-span-7 space-y-3">
+                          {renderPosterAttributeBars('grid2x3')}
+                          {renderPosterAchievements('start')}
+                          <p
+                            className={`font-editorial text-[12.5px] leading-snug tracking-wide truncate pt-0.5 ${
+                              isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
+                            }`}
+                          >
+                            {activeQuote}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="relative z-10 flex-1 flex flex-col justify-center gap-2.5 py-1.5">
+                        <div className="w-[214px] mx-auto">
+                          <EditorialRadarSvg
+                            report={report}
+                            lockedForFree={isLocked}
+                            darkPoster={isDarkPoster}
+                            compactLabels
+                          />
+                        </div>
+                        {renderPosterAttributeBars('grid2x3')}
+                        <div className="pt-0.5">{renderPosterAchievements('center')}</div>
+                      </div>
+                    )}
+
+                    {/* Emotional Quote + Footer (QR Watermark for Free / Optional Pro, Pure Clean Minimal for Pro) */}
+                    {showQrWatermark ? (
+                      posterFormat === 'strava' ? (
+                        <div
+                          className={`relative z-10 flex items-center justify-between gap-3 pt-2 border-t ${
+                            isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex items-center gap-2 text-[10.5px] truncate">
+                            <span
+                              className={`font-bold tracking-wider uppercase num-tabular shrink-0 ${
+                                isDarkPoster ? 'text-[#ECEEF2]' : 'text-[#111214]'
+                              }`}
+                            >
+                              CYCLINGHUB · 六边形战力实验室
+                            </span>
+                            <span className={isDarkPoster ? 'text-[#4B505C]' : 'text-[#C5C2B8]'}>·</span>
+                            <span className={`truncate ${isDarkPoster ? 'text-[#8C929E]' : 'text-[#5E626B]'}`}>
+                              扫码免费测你的骑行战力与车手画像
+                            </span>
+                            <span className={isDarkPoster ? 'text-[#4B505C]' : 'text-[#C5C2B8]'}>·</span>
+                            <span
+                              className={`font-semibold num-tabular tracking-wide shrink-0 ${
+                                isDarkPoster ? 'text-[#E85A2A]' : 'text-[#D94E1F]'
+                              }`}
+                            >
+                              hub.cycline.top
+                            </span>
+                          </div>
+                          <div
+                            className={`w-[38px] h-[38px] p-0.5 rounded-sm bg-white border shrink-0 shadow-2xs ${
+                              isDarkPoster ? 'border-[#323640]' : 'border-[#DCD9D0]'
+                            }`}
+                          >
+                            <HubQrCodeSvg />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="relative z-10 space-y-2 pt-1">
+                          <p
+                            className={`font-editorial text-center text-[12.5px] leading-snug tracking-wide ${
+                              isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
+                            }`}
+                          >
+                            {activeQuote}
+                          </p>
+
+                          <div
+                            className={`flex items-center justify-between gap-3 pt-2 border-t ${
+                              isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
+                            }`}
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div
+                                className={`text-[10.5px] font-bold tracking-wider uppercase num-tabular ${
+                                  isDarkPoster ? 'text-[#ECEEF2]' : 'text-[#111214]'
+                                }`}
+                              >
+                                CYCLINGHUB · 六边形战力实验室
+                              </div>
+                              <div
+                                className={`text-[10px] leading-tight ${
+                                  isDarkPoster ? 'text-[#8C929E]' : 'text-[#5E626B]'
+                                }`}
+                              >
+                                扫码免费测你的骑行战力与车手画像
+                              </div>
+                              <div
+                                className={`text-[10.5px] font-semibold num-tabular tracking-wide ${
+                                  isDarkPoster ? 'text-[#E85A2A]' : 'text-[#D94E1F]'
+                                }`}
+                              >
+                                hub.cycline.top
+                              </div>
+                            </div>
+
+                            <div
+                              className={`${
+                                posterFormat === 'wechat' ? 'w-[46px] h-[46px]' : 'w-[50px] h-[50px]'
+                              } p-1 rounded-md bg-white border shrink-0 shadow-2xs ${
+                                isDarkPoster ? 'border-[#323640]' : 'border-[#DCD9D0]'
+                              }`}
+                            >
+                              <HubQrCodeSvg />
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    ) : posterFormat === 'strava' ? (
+                      <div
+                        className={`relative z-10 flex items-center justify-between text-[10px] pt-2 border-t num-tabular tracking-wider ${
+                          isDarkPoster
+                            ? 'border-[#252830] text-[#7C818C]'
+                            : 'border-[#E6E4DC] text-[#8C9099]'
+                        }`}
+                      >
+                        <span>CYCLINGHUB · S2026</span>
+                        <span>hub.cycline.top</span>
+                      </div>
+                    ) : (
+                      <div className="relative z-10 space-y-2 pt-1">
+                        <p
+                          className={`font-editorial text-center text-[12.5px] leading-snug tracking-wide ${
+                            isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
+                          }`}
+                        >
+                          {activeQuote}
+                        </p>
+
+                        <div
+                          className={`flex items-center justify-between text-[10px] pt-2 border-t num-tabular tracking-wider ${
+                            isDarkPoster
+                              ? 'border-[#252830] text-[#7C818C]'
+                              : 'border-[#E6E4DC] text-[#8C9099]'
+                          }`}
+                        >
+                          <span>CYCLINGHUB · S2026</span>
+                          <span>hub.cycline.top</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Real PNG <img> overlay outside posterRef: enables native mobile/WeChat long-press save & desktop right-click copy */}
+                {posterDataUrl && (
+                  <img
+                    src={posterDataUrl}
+                    alt={`${profile.nickname} 骑行成就卡`}
+                    draggable={false}
+                    style={{ WebkitTouchCallout: 'default', WebkitUserSelect: 'none' }}
+                    className="absolute inset-0 w-full h-full object-fill rounded-xl z-20"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="px-5 sm:px-6 py-3.5 border-t border-[#F2F2EE] bg-white shrink-0 flex items-center justify-center">
+            <div className="w-full max-w-[405px] flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={handleExportPoster}
+                className="flex-1 h-10 px-4 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-semibold disabled:opacity-50 transition-colors touch-manipulation"
+              >
+                {exporting ? '正在导出高清 PNG…' : '保存高清战力卡 PNG'}
+              </button>
               {!isTouchDevice && (
                 <button
                   type="button"
                   disabled={copyState === 'copying'}
                   onClick={handleCopyPoster}
-                  className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
+                  className="btn-surface h-10 px-4 rounded-xl text-xs font-semibold disabled:opacity-50 shrink-0 touch-manipulation"
                 >
                   {copyState === 'copying'
                     ? '复制中…'
@@ -1114,426 +1556,10 @@ export function HexagonRadarView({
                         : '复制图片'}
                 </button>
               )}
-              <button
-                type="button"
-                disabled={exporting}
-                onClick={handleExportPoster}
-                className={`${isTouchDevice ? 'btn-primary' : 'btn-surface'} h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50`}
-              >
-                {exporting ? '生成中…' : '保存 PNG'}
-              </button>
             </div>
           </div>
         </div>
-
-        <div ref={posterViewportRef} className="w-full flex flex-col items-center py-3 gap-3">
-          <div
-            className="relative shrink-0 overflow-hidden rounded-xl shadow-[0_12px_36px_rgba(17,18,20,0.08)]"
-            style={{ width: `${scaledPosterW}px`, height: `${scaledPosterH}px` }}
-          >
-            <div
-              style={
-                posterScale < 1
-                  ? {
-                      width: `${posterSpec.w}px`,
-                      height: `${posterSpec.h}px`,
-                      transform: `scale(${posterScale})`,
-                      transformOrigin: 'top left',
-                    }
-                  : {
-                      width: `${posterSpec.w}px`,
-                      height: `${posterSpec.h}px`,
-                    }
-              }
-            >
-              <div
-                ref={posterRef}
-                style={{ width: `${posterSpec.w}px`, height: `${posterSpec.h}px` }}
-                className={`relative rounded-xl border flex flex-col justify-between overflow-hidden ${
-                  posterFormat === 'strava' ? 'px-6 py-[18px]' : 'p-[22px]'
-                } ${
-                  isDarkPoster
-                    ? 'bg-[#131417] border-[#2A2D33] text-[#F3F4F6]'
-                    : 'bg-[#F8F7F3] border-[#DFDDD4] text-[#111214]'
-                }`}
-              >
-                {/* Subtle Swiss precision corner registration ticks (+) */}
-                <div
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute inset-2.5 border ${
-                    isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
-                  }`}
-                >
-                  <span className={`absolute -top-1.5 -left-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
-                  <span className={`absolute -top-1.5 -right-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
-                  <span className={`absolute -bottom-1.5 -left-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
-                  <span className={`absolute -bottom-1.5 -right-1 text-[10px] leading-none font-mono ${isDarkPoster ? 'text-[#525660]' : 'text-[#B4B1A6]'}`}>+</span>
-                </div>
-
-                {/* Header: RPG Rank Stamp + Overall Score + Archetype + National Percentile */}
-                {posterFormat === 'strava' ? (
-                  <div
-                    className={`relative z-10 pb-2.5 border-b flex items-center justify-between gap-4 ${
-                      isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span
-                          className={`px-2 py-0.5 text-[10.5px] font-bold tracking-wider uppercase rounded-xs num-tabular ${
-                            isDarkPoster ? 'bg-[#E85A2A] text-white' : 'bg-[#111214] text-white'
-                          }`}
-                        >
-                          RANK {overallGrade}
-                        </span>
-                        <span className="text-[28px] font-bold leading-none num-tabular tracking-tight">
-                          {Math.round(report.overallScore)}
-                        </span>
-                      </div>
-                      <span
-                        aria-hidden="true"
-                        className={`h-7 w-px shrink-0 ${isDarkPoster ? 'bg-[#252830]' : 'bg-[#E6E4DC]'}`}
-                      />
-                      <div className="min-w-0">
-                        <div
-                          className={`text-[11px] font-medium leading-tight truncate ${
-                            isDarkPoster ? 'text-[#A0A5B1]' : 'text-[#5E626B]'
-                          }`}
-                        >
-                          {profile.nickname}
-                        </div>
-                        <div className="flex items-baseline gap-2 min-w-0 mt-0.5">
-                          <span className="font-editorial text-[15px] font-bold tracking-tight leading-tight truncate">
-                            {report.riderType}
-                          </span>
-                          <span
-                            className={`text-[9.5px] tracking-wider uppercase shrink-0 ${
-                              isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
-                            }`}
-                          >
-                            {report.riderTypeEn}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className={`text-xs num-tabular shrink-0 ${isDarkPoster ? 'text-[#9CA3AF]' : 'text-[#5E626B]'}`}>
-                      超越{province}{' '}
-                      <strong className={isDarkPoster ? 'text-white font-semibold' : 'text-[#111214] font-semibold'}>
-                        {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
-                      </strong>
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    className={`relative z-10 ${
-                      posterFormat === 'wechat' ? 'pb-2.5' : 'pb-3'
-                    } border-b ${isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className={`px-2 py-0.5 text-[11px] font-bold tracking-wider uppercase rounded-xs num-tabular ${
-                            isDarkPoster ? 'bg-[#E85A2A] text-white' : 'bg-[#111214] text-white'
-                          }`}
-                        >
-                          RANK {overallGrade}
-                        </span>
-                        <span
-                          className={`${
-                            posterFormat === 'wechat' ? 'text-[28px]' : 'text-3xl'
-                          } font-bold leading-none num-tabular tracking-tight`}
-                        >
-                          {Math.round(report.overallScore)}
-                        </span>
-                      </div>
-                      <div className={`text-xs num-tabular ${isDarkPoster ? 'text-[#9CA3AF]' : 'text-[#5E626B]'}`}>
-                        超越{province}{' '}
-                        <strong className={isDarkPoster ? 'text-white font-semibold' : 'text-[#111214] font-semibold'}>
-                          {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
-                        </strong>
-                      </div>
-                    </div>
-
-                    <div className="mt-2 space-y-0.5">
-                      <div
-                        className={`text-[12px] font-medium leading-tight truncate ${
-                          isDarkPoster ? 'text-[#A0A5B1]' : 'text-[#5E626B]'
-                        }`}
-                      >
-                        {profile.nickname}
-                      </div>
-                      <div className="flex items-baseline justify-between gap-2">
-                        <div className="font-editorial text-[16px] font-bold tracking-tight leading-snug truncate">
-                          {report.riderType}
-                        </div>
-                        <span
-                          className={`text-[10px] tracking-wider uppercase shrink-0 ${
-                            isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
-                          }`}
-                        >
-                          {report.riderTypeEn}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Body: Deterministic ratio-tailored composition (3:4 portrait stack, 1:1 square split, 16:9 widescreen split) */}
-                {posterFormat === 'wechat' ? (
-                  <div className="relative z-10 flex-1 grid grid-cols-12 items-center gap-3.5 py-2">
-                    <div className="col-span-6 flex flex-col items-center justify-center gap-2">
-                      <div className="w-[212px] mx-auto">
-                        <EditorialRadarSvg
-                          report={report}
-                          lockedForFree={isLocked}
-                          darkPoster={isDarkPoster}
-                          compactLabels
-                        />
-                      </div>
-                      {renderPosterAchievements('center')}
-                    </div>
-                    <div className="col-span-6">
-                      {renderPosterAttributeBars('stack6')}
-                    </div>
-                  </div>
-                ) : posterFormat === 'strava' ? (
-                  <div className="relative z-10 flex-1 grid grid-cols-12 items-center gap-5 py-1.5">
-                    <div className="col-span-5">
-                      <div className="w-[214px] mx-auto">
-                        <EditorialRadarSvg
-                          report={report}
-                          lockedForFree={isLocked}
-                          darkPoster={isDarkPoster}
-                          compactLabels
-                        />
-                      </div>
-                    </div>
-                    <div className="col-span-7 space-y-3">
-                      {renderPosterAttributeBars('grid2x3')}
-                      {renderPosterAchievements('start')}
-                      <p
-                        className={`font-editorial text-[12.5px] leading-snug tracking-wide truncate pt-0.5 ${
-                          isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
-                        }`}
-                      >
-                        {activeQuote}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="relative z-10 flex-1 flex flex-col justify-center gap-2.5 py-1.5">
-                    <div className="w-[214px] mx-auto">
-                      <EditorialRadarSvg
-                        report={report}
-                        lockedForFree={isLocked}
-                        darkPoster={isDarkPoster}
-                        compactLabels
-                      />
-                    </div>
-                    {renderPosterAttributeBars('grid2x3')}
-                    <div className="pt-0.5">{renderPosterAchievements('center')}</div>
-                  </div>
-                )}
-
-                {/* Emotional Quote + Footer (QR Watermark for Free / Optional Pro, Pure Clean Minimal for Pro) */}
-                {showQrWatermark ? (
-                  posterFormat === 'strava' ? (
-                    <div
-                      className={`relative z-10 flex items-center justify-between gap-3 pt-2 border-t ${
-                        isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
-                      }`}
-                    >
-                      <div className="min-w-0 flex items-center gap-2 text-[10.5px] truncate">
-                        <span
-                          className={`font-bold tracking-wider uppercase num-tabular shrink-0 ${
-                            isDarkPoster ? 'text-[#ECEEF2]' : 'text-[#111214]'
-                          }`}
-                        >
-                          CYCLINGHUB · 六边形战力实验室
-                        </span>
-                        <span className={isDarkPoster ? 'text-[#4B505C]' : 'text-[#C5C2B8]'}>·</span>
-                        <span className={`truncate ${isDarkPoster ? 'text-[#8C929E]' : 'text-[#5E626B]'}`}>
-                          扫码免费测你的骑行战力与车手画像
-                        </span>
-                        <span className={isDarkPoster ? 'text-[#4B505C]' : 'text-[#C5C2B8]'}>·</span>
-                        <span
-                          className={`font-semibold num-tabular tracking-wide shrink-0 ${
-                            isDarkPoster ? 'text-[#E85A2A]' : 'text-[#D94E1F]'
-                          }`}
-                        >
-                          hub.cycline.top
-                        </span>
-                      </div>
-                      <div
-                        className={`w-[38px] h-[38px] p-0.5 rounded-sm bg-white border shrink-0 shadow-2xs ${
-                          isDarkPoster ? 'border-[#323640]' : 'border-[#DCD9D0]'
-                        }`}
-                      >
-                        <HubQrCodeSvg />
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="relative z-10 space-y-2 pt-1">
-                      <p
-                        className={`font-editorial text-center text-[12.5px] leading-snug tracking-wide ${
-                          isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
-                        }`}
-                      >
-                        {activeQuote}
-                      </p>
-
-                      <div
-                        className={`flex items-center justify-between gap-3 pt-2 border-t ${
-                          isDarkPoster ? 'border-[#252830]' : 'border-[#E6E4DC]'
-                        }`}
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <div
-                            className={`text-[10.5px] font-bold tracking-wider uppercase num-tabular ${
-                              isDarkPoster ? 'text-[#ECEEF2]' : 'text-[#111214]'
-                            }`}
-                          >
-                            CYCLINGHUB · 六边形战力实验室
-                          </div>
-                          <div
-                            className={`text-[10px] leading-tight ${
-                              isDarkPoster ? 'text-[#8C929E]' : 'text-[#5E626B]'
-                            }`}
-                          >
-                            扫码免费测你的骑行战力与车手画像
-                          </div>
-                          <div
-                            className={`text-[10.5px] font-semibold num-tabular tracking-wide ${
-                              isDarkPoster ? 'text-[#E85A2A]' : 'text-[#D94E1F]'
-                            }`}
-                          >
-                            hub.cycline.top
-                          </div>
-                        </div>
-
-                        <div
-                          className={`${
-                            posterFormat === 'wechat' ? 'w-[46px] h-[46px]' : 'w-[50px] h-[50px]'
-                          } p-1 rounded-md bg-white border shrink-0 shadow-2xs ${
-                            isDarkPoster ? 'border-[#323640]' : 'border-[#DCD9D0]'
-                          }`}
-                        >
-                          <HubQrCodeSvg />
-                        </div>
-                      </div>
-                    </div>
-                  )
-                ) : posterFormat === 'strava' ? (
-                  <div
-                    className={`relative z-10 flex items-center justify-between text-[10px] pt-2 border-t num-tabular tracking-wider ${
-                      isDarkPoster
-                        ? 'border-[#252830] text-[#7C818C]'
-                        : 'border-[#E6E4DC] text-[#8C9099]'
-                    }`}
-                  >
-                    <span>CYCLINGHUB · S2026</span>
-                    <span>hub.cycline.top</span>
-                  </div>
-                ) : (
-                  <div className="relative z-10 space-y-2 pt-1">
-                    <p
-                      className={`font-editorial text-center text-[12.5px] leading-snug tracking-wide ${
-                        isDarkPoster ? 'text-[#D1D5DB]' : 'text-[#2B2D33]'
-                      }`}
-                    >
-                      {activeQuote}
-                    </p>
-
-                    <div
-                      className={`flex items-center justify-between text-[10px] pt-2 border-t num-tabular tracking-wider ${
-                        isDarkPoster
-                          ? 'border-[#252830] text-[#7C818C]'
-                          : 'border-[#E6E4DC] text-[#8C9099]'
-                      }`}
-                    >
-                      <span>CYCLINGHUB · S2026</span>
-                      <span>hub.cycline.top</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Real PNG <img> overlay outside posterRef: enables native mobile/WeChat long-press save & desktop right-click copy */}
-            {posterDataUrl && (
-              <img
-                src={posterDataUrl}
-                alt={`${profile.nickname} 骑行成就卡`}
-                draggable={false}
-                style={{ WebkitTouchCallout: 'default', WebkitUserSelect: 'none' }}
-                className="absolute inset-0 w-full h-full object-fill rounded-xl z-20"
-              />
-            )}
-          </div>
-
-          <div
-            className="w-full flex items-center gap-2 pt-1"
-            style={{ maxWidth: `${scaledPosterW}px` }}
-          >
-            <button
-              type="button"
-              disabled={exporting}
-              onClick={handleExportPoster}
-              className="flex-1 py-2.5 px-4 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
-            >
-              {exporting ? '正在导出高清 PNG…' : '保存高清战力卡 PNG'}
-            </button>
-            {!isTouchDevice && (
-              <button
-                type="button"
-                disabled={copyState === 'copying'}
-                onClick={handleCopyPoster}
-                className="btn-surface py-2.5 px-4 rounded-xl text-xs font-semibold disabled:opacity-50 shrink-0"
-              >
-                {copyState === 'copied' ? '已复制 ✓' : '复制图片'}
-              </button>
-            )}
-          </div>
-
-          <div className="text-[11px] text-[#8C9099] text-center">
-            {isTouchDevice
-              ? renderingImg && !posterDataUrl
-                ? '正在生成卡片…'
-                : '长按卡片保存到相册'
-              : '支持直接复制图片粘贴微信'}
-            {isLocked && (
-              <>
-                {' · '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    analytics.track('poster_watermark_remove_click', {
-                      format: posterFormat,
-                      theme: posterTheme,
-                      lockedForFree: true,
-                      surface: 'caption',
-                    });
-                    onOpenPro('radar_poster_watermark_lock');
-                  }}
-                  className="text-[#D94E1F] hover:underline font-medium"
-                >
-                  解锁无水印 + 6 维分位 →
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Multi-Period CP & Aerobic Efficiency Progress Comparison */}
-      <ProgressCompareSection
-        userId={profile.id}
-        refreshKey={activityCount}
-        hasConnectedSource={hasConnectedSource}
-        syncingReal={syncingReal}
-        onSyncYearData={onSyncYearData}
-      />
+      </dialog>
     </div>
   );
 }

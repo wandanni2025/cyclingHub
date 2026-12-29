@@ -208,9 +208,11 @@ export function calculateGoalAwareDailyBudget(params: {
   plannedDay?: PlanDayItem | null;
   extraRideKj?: number;
   extraRideMin?: number;
+  extraWorkLabel?: string;
 }): DailyNutritionBudget {
   const weightKg = Math.max(40, Math.min(120, params.weightKg || 60));
   const gender = params.gender ?? 'F';
+  const hasCompletedRide = params.dayActivities.length > 0;
 
   // Priority 1: actual completed rides on this date; Priority 2: planned workout; Priority 3: rest
   let movingSec = 0;
@@ -218,7 +220,7 @@ export function calculateGoalAwareDailyBudget(params: {
   let isQuality = false;
   let workSource = '当日休息恢复日';
 
-  if (params.dayActivities.length > 0) {
+  if (hasCompletedRide) {
     movingSec = params.dayActivities.reduce((s, a) => s + a.movingSec, 0);
     totalKj = params.dayActivities.reduce((s, a) => s + (a.workKj || Math.round((a.avgWatts * a.movingSec) / 1000)), 0);
     isQuality = params.dayActivities.some((a) => a.countsAsQuality || a.intensityFactor >= 0.85);
@@ -237,7 +239,8 @@ export function calculateGoalAwareDailyBudget(params: {
   if (params.extraRideKj && params.extraRideKj > 0) {
     totalKj += Math.round(params.extraRideKj);
     movingSec += Math.round((params.extraRideMin || 60) * 60);
-    workSource = workSource === '当日休息恢复日' ? '手动补充骑行消耗' : `${workSource} + 手动补充`;
+    const label = params.extraWorkLabel || '手动补充骑行消耗';
+    workSource = workSource === '当日休息恢复日' ? label : `${workSource} + ${label}`;
   }
 
   const avgWatts = movingSec > 0 ? Math.round((totalKj * 1000) / movingSec) : 0;
@@ -309,7 +312,7 @@ export function calculateGoalAwareDailyBudget(params: {
   const carbHighG = carbTargetG + 20;
   const carbGPerKg = Math.round((carbTargetG / weightKg) * 10) / 10;
 
-  // On-bike carbohydrate fuelling
+  // On-bike carbohydrate fuelling (before ride) OR post-ride recovery tip (once ride is completed!)
   const hours = movingSec / 3600;
   let rideFuelCarbLowG = 0;
   let rideFuelCarbHighG = 0;
@@ -318,17 +321,28 @@ export function calculateGoalAwareDailyBudget(params: {
   if (basePlan.dayType === 'quality' || basePlan.dayType === 'long' || movingSec >= 5400) {
     rideFuelCarbLowG = round5(hours * 60);
     rideFuelCarbHighG = round5(hours * 90);
-    rideFuelTip =
-      params.goal === 'fat_loss'
-        ? `骑行中仍建议 60–75 g/h（全程约 ${rideFuelCarbLowG}–${round5(hours * 75)}g，计入全天总碳水）——减脂期要“骑中补足、骑外控口”，避免低血糖掉功率。`
-        : `骑行中建议 60–90 g/h（全程约 ${rideFuelCarbLowG}–${rideFuelCarbHighG}g，计入全天总碳水）；课前 2–3h 吃 60–80g 碳水，课后 1h 内补 60–80g 碳水 + 20–30g 蛋白。`;
+    if (hasCompletedRide) {
+      rideFuelTip =
+        params.goal === 'fat_loss'
+          ? `已完成 ${formatDurationZh(movingSec)} 骑行（${basePlan.trainingKj} kJ）：接下来正餐补足 60–90g 优质碳水 + 30–40g 蛋白回填肌糖原（骑中吃过的胶/运动饮料记得一并记入），其余时段清爽控油即可稳守缺口。`
+          : `已完成 ${formatDurationZh(movingSec)} 骑行（${basePlan.trainingKj} kJ）：接下来正餐优先补回 70–110g 易消化碳水 + 30–40g 优质蛋白加速糖原恢复（骑中吃过的能量胶/饮料记得一并记入）。`;
+    } else {
+      rideFuelTip =
+        params.goal === 'fat_loss'
+          ? `骑行中仍建议 60–75 g/h（全程约 ${rideFuelCarbLowG}–${round5(hours * 75)}g，计入全天总碳水）——减脂期要“骑中补足、骑外控口”，避免低血糖掉功率。`
+          : `骑行中建议 60–90 g/h（全程约 ${rideFuelCarbLowG}–${rideFuelCarbHighG}g，计入全天总碳水）；课前 2–3h 吃 60–80g 碳水，课后 1h 内补 60–80g 碳水 + 20–30g 蛋白。`;
+    }
   } else if (movingSec > 0) {
     rideFuelCarbLowG = round5(hours * 30);
     rideFuelCarbHighG = round5(hours * 45);
-    rideFuelTip =
-      movingSec <= 3600
-        ? '1 小时以内轻松有氧骑行喝水/电解质即可，无需额外高碳补给，骑完正常正餐。'
-        : `轻松有氧约 ${formatDurationZh(movingSec)}，骑行中可按 30–45 g/h（约 ${rideFuelCarbLowG}–${rideFuelCarbHighG}g）轻补给，计入全天碳水。`;
+    if (hasCompletedRide) {
+      rideFuelTip = `已完成 ${formatDurationZh(movingSec)} 轻松骑（${basePlan.trainingKj} kJ），无需额外加餐充碳，按日常正餐补齐优质蛋白与主食蔬菜即可。`;
+    } else {
+      rideFuelTip =
+        movingSec <= 3600
+          ? '1 小时以内轻松有氧骑行喝水/电解质即可，无需额外高碳补给，骑完正常正餐。'
+          : `轻松有氧约 ${formatDurationZh(movingSec)}，骑行中可按 30–45 g/h（约 ${rideFuelCarbLowG}–${rideFuelCarbHighG}g）轻补给，计入全天碳水。`;
+    }
   }
 
   const dayTypeLabelMap: Record<DayType, string> = {

@@ -1683,5 +1683,46 @@ await (async () => {
   assert.equal(proFreshDay.candidates[0].id, 'cat_vo2_60');
 }
 
+// 24. Post-Ride vs Pre-Ride Nutrition Context (never tell a finished rider pre-ride / on-bike boilerplate!)
+{
+  const postRideBudget = calculateGoalAwareDailyBudget({
+    date: '2026-12-29',
+    weightKg: 50,
+    gender: 'F',
+    goal: 'maintain',
+    dayActivities: [
+      {
+        ...sampleActivity,
+        id: 'done_2h',
+        date: '2026-12-29',
+        movingSec: 7200,
+        workKj: 978,
+        countsAsQuality: false,
+      },
+    ],
+  });
+  assert.ok(
+    postRideBudget.rideFuelTip.includes('已完成'),
+    `Completed ride must show post-ride recovery tip, got: ${postRideBudget.rideFuelTip}`
+  );
+  assert.ok(
+    !postRideBudget.rideFuelTip.includes('课前 2–3h'),
+    `Completed ride must NEVER tell rider pre-ride 2-3h advice, got: ${postRideBudget.rideFuelTip}`
+  );
+
+  const preRideBudget = calculateGoalAwareDailyBudget({
+    date: '2026-12-29',
+    weightKg: 50,
+    gender: 'F',
+    goal: 'maintain',
+    dayActivities: [],
+    extraRideKj: 960,
+    extraRideMin: 120,
+    extraWorkLabel: '已排课表「有氧耐力 2h」',
+  });
+  assert.ok(preRideBudget.workSource.includes('已排课表「有氧耐力 2h」'));
+  assert.ok(preRideBudget.rideFuelTip.includes('骑行中建议'));
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 23 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 24 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');

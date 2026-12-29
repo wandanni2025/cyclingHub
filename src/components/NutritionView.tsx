@@ -61,10 +61,16 @@ const CUSTOM_FOOD_PRESETS: Array<Omit<CustomFoodItem, 'id' | 'updatedAt'>> = [
   { name: '水煮蛋', unit: '个', kcal: 78, carbG: 1, proteinG: 6.5, fatG: 5.5 },
 ];
 
-const QUICK_QUESTIONS = [
+const QUICK_QUESTIONS_BEFORE_RIDE = [
   '结合我今天已经吃的，下一顿怎么吃最合适？',
   '减脂期怎么控制缺口才不会掉 FTP？',
-  '今天这趟骑行中应该怎么分配补碳？',
+  '今天计划骑车，课前和骑中怎么分配补碳？',
+];
+
+const QUICK_QUESTIONS_AFTER_RIDE = [
+  '今天骑完了，接下来这顿恢复餐怎么吃？',
+  '白天有些没记全，今晚吃多少合适不伤睡眠？',
+  '减脂期骑完怎么补才不掉功率又不囤脂？',
 ];
 
 function getTodayYmd(): string {
@@ -872,10 +878,12 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
               </div>
             )}
 
-            {/* Quiet Ride Fuelling Line */}
+            {/* Quiet Ride Fuelling / Post-Ride Recovery Line */}
             {(budget.trainingKj > 0 || showExtraRide) && (
               <div className="pt-4 border-t border-[#F2F2EE] text-xs text-[#71717A] leading-relaxed">
-                <strong className="text-[#18181B] font-medium">骑行补碳：</strong>
+                <strong className="text-[#18181B] font-medium">
+                  {dashboard.dayActivities.length > 0 ? '骑后恢复：' : '骑行补碳：'}
+                </strong>
                 {budget.rideFuelTip}
               </div>
             )}
@@ -960,7 +968,10 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
               )}
 
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                {QUICK_QUESTIONS.map((q) => (
+                {(dashboard.dayActivities.length > 0
+                  ? QUICK_QUESTIONS_AFTER_RIDE
+                  : QUICK_QUESTIONS_BEFORE_RIDE
+                ).map((q) => (
                   <button
                     key={q}
                     type="button"

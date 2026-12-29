@@ -1088,19 +1088,20 @@ const server = http.createServer(async (req, res) => {
       const scheduledToday = (st.scheduledWorkouts || []).filter(
         (s) => s && s.date === dateYmd && s.status !== 'skipped'
       );
-      const schedEst =
-        dayActivities.length === 0 && !plannedDay && extraKj === 0 && scheduledToday.length > 0
-          ? scheduledToday.reduce(
-              (acc, item) => {
-                const est = estimateWorkoutTssAndKj(item.workout, st.profile.ftp);
-                return {
-                  kj: acc.kj + est.kj,
-                  min: acc.min + Math.round(est.durationSec / 60),
-                };
-              },
-              { kj: 0, min: 0 }
-            )
-          : { kj: extraKj, min: extraMin };
+      const usingScheduledEstimate =
+        dayActivities.length === 0 && !plannedDay && extraKj === 0 && scheduledToday.length > 0;
+      const schedEst = usingScheduledEstimate
+        ? scheduledToday.reduce(
+            (acc, item) => {
+              const est = estimateWorkoutTssAndKj(item.workout, st.profile.ftp);
+              return {
+                kj: acc.kj + est.kj,
+                min: acc.min + Math.round(est.durationSec / 60),
+              };
+            },
+            { kj: 0, min: 0 }
+          )
+        : { kj: extraKj, min: extraMin };
       const budget = calculateGoalAwareDailyBudget({
         date: dateYmd,
         weightKg: st.profile.weightKg,
@@ -1111,6 +1112,7 @@ const server = http.createServer(async (req, res) => {
         plannedDay,
         extraRideKj: schedEst.kj,
         extraRideMin: schedEst.min,
+        extraWorkLabel: usingScheduledEstimate ? `已排课表「${scheduledToday[0].title}」` : undefined,
       });
       const meals = st.nutritionLogs?.[dateYmd] || [];
       const consumed = {
@@ -1379,17 +1381,44 @@ const server = http.createServer(async (req, res) => {
       }
       const startedAt = Date.now();
       const dashboard = buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0);
+      const [yy, mm, dd] = dateYmd.split('-').map(Number);
+      const nextDayYmd = new Date(Date.UTC(yy || 2026, (mm || 1) - 1, (dd || 1) + 1)).toISOString().slice(0, 10);
+      const appliedPlanForNext = st.activePlan?.appliedToCalendar === true ? st.activePlan : null;
+      const nextPlanned =
+        appliedPlanForNext?.days.find((d) => d.date === nextDayYmd && d.dayType !== 'rest') || null;
+      const nextScheduled = (st.scheduledWorkouts || []).find(
+        (s) => s && s.date === nextDayYmd && s.status !== 'skipped'
+      );
+      const tomorrowWorkoutSummary = nextPlanned
+        ? `「${nextPlanned.title}」（${
+            nextPlanned.dayType === 'quality'
+              ? '质量课'
+              : nextPlanned.dayType === 'long'
+                ? '长距离耐力'
+                : '有氧训练'
+          }，预计 ${nextPlanned.nutrition.trainingKj} kJ）`
+        : nextScheduled
+          ? `「${nextScheduled.title}」（${Math.round(
+              (nextScheduled.workout?.duration_seconds || 3600) / 60
+            )} 分钟，${Math.round((nextScheduled.workout?.normalized_power_pct || 0.7) * 100)}% FTP）`
+          : null;
+
       const advice = await generateNutritionAiAdvice({
         dashboard,
         weightKg: st.profile.weightKg,
         ftp: st.profile.ftp,
         question: body.question,
+        tomorrowWorkoutSummary,
       });
       trackServerEvent('server_ai_nutrition_advice', {
         userId: uid,
         path: pathname,
         durationMs: Date.now() - startedAt,
-        props: { hasQuestion: Boolean(body.question?.trim()) },
+        props: {
+          hasQuestion: Boolean(body.question?.trim()),
+          hasCompletedRide: dashboard.dayActivities.length > 0,
+          live: advice.live,
+        },
       });
       return sendJson(res, 200, { ok: true, advice: advice.text, dashboard }, allowOrigin);
     }

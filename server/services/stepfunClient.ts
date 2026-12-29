@@ -42,6 +42,7 @@ export async function callStepFunChat(params: {
   model?: string;
   maxTokens?: number;
   timeoutMs?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high';
 }): Promise<{ text: string; model: string; live: boolean }> {
   const cfg = getServerConfig();
   const model = params.model || cfg.stepfunModel;
@@ -51,26 +52,44 @@ export async function callStepFunChat(params: {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 30000);
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 22000);
+  const supportsReasoningEffort = /^step-(?:3|5|r)/i.test(model);
+  const basePayload = {
+    model,
+    messages: [
+      { role: 'system', content: params.system },
+      { role: 'user', content: params.user },
+    ],
+    max_tokens: params.maxTokens ?? 2400,
+    temperature: 0.35,
+  };
 
   try {
-    const resp = await fetch(`${cfg.stepfunBaseUrl}/chat/completions`, {
+    let resp = await fetch(`${cfg.stepfunBaseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${cfg.stepfunApiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: params.system },
-          { role: 'user', content: params.user },
-        ],
-        max_tokens: params.maxTokens ?? 3200,
-        temperature: 0.4,
-      }),
+      body: JSON.stringify(
+        supportsReasoningEffort
+          ? { ...basePayload, reasoning_effort: params.reasoningEffort ?? 'low' }
+          : basePayload
+      ),
       signal: controller.signal,
     });
+
+    if (resp.status === 400 && supportsReasoningEffort) {
+      resp = await fetch(`${cfg.stepfunBaseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.stepfunApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(basePayload),
+        signal: controller.signal,
+      });
+    }
 
     if (!resp.ok) {
       return { text: '', model: 'fallback-rule', live: false };
@@ -267,64 +286,169 @@ export async function parseMealWithAi(
 }
 
 /**
- * Flexible AI nutrition coach combining today's ride expenditure, goal (fat_loss / maintain / performance),
- * eaten macros, remaining budget, and optional user question.
+ * Flexible AI nutrition coach combining real-time clock window, whether today's ride is ALREADY completed
+ * vs still planned, goal (fat_loss / maintain / performance), eaten macros, tomorrow's schedule, and user question.
  */
 export async function generateNutritionAiAdvice(params: {
   dashboard: DailyNutritionDashboard;
   weightKg: number;
   ftp: number;
   question?: string;
-}): Promise<{ text: string }> {
-  const { dashboard, weightKg, ftp, question } = params;
+  tomorrowWorkoutSummary?: string | null;
+}): Promise<{ text: string; model: string; live: boolean }> {
+  const { dashboard, weightKg, ftp, question, tomorrowWorkoutSummary } = params;
   const b = dashboard.budget;
+  const safeW = Math.max(40, Math.min(120, Number(weightKg) || 60));
+
+  const nowChina = new Date(Date.now() + 8 * 3600_000);
+  const todayYmd = nowChina.toISOString().slice(0, 10);
+  const hhmm = nowChina.toISOString().slice(11, 16);
+  const hour = nowChina.getUTCHours();
+  const isToday = dashboard.date === todayYmd;
+  const timePeriodZh =
+    hour < 10
+      ? '早晨/上午'
+      : hour < 14
+        ? '午间'
+        : hour < 17
+          ? '下午'
+          : hour < 21
+            ? '晚间晚餐时段'
+            : '夜间临睡前时段';
+
+  const hasCompletedRide = dashboard.dayActivities.length > 0;
+  const rideStatusLine = hasCompletedRide
+    ? `【今日骑行已完成（绝对禁止再讲今天课前吃什么或骑行中每小时补多少碳水！）】已完成 ${dashboard.dayActivities
+        .map(
+          (a) =>
+            `「${a.name}」${Math.round(a.movingSec / 60)}分钟 / 做功 ${a.workKj} kJ${
+              a.npWatts ? ` / NP ${Math.round(a.npWatts)}W` : ''
+            }${a.countsAsQuality ? '（高强度质量刺激）' : '（有氧耐力）'}`
+        )
+        .join('；')}`
+    : dashboard.plannedWorkoutTitle || b.trainingKj > 0
+      ? `【今日尚有待执行骑行（暂未上传完赛记录）】${dashboard.plannedWorkoutTitle || b.workSource}（预计 ${b.trainingKj} kJ）`
+      : '【今日休息恢复日（无骑行消耗）】';
+
   const mealLines =
     dashboard.meals.length > 0
       ? dashboard.meals
           .map(
             (m) =>
-              `${SLOT_ZH[m.slot]}：${m.rawText}（${m.totalKcal} kcal，碳水 ${m.carbG}g / 蛋白 ${m.proteinG}g / 脂肪 ${m.fatG}g）`
+              `- ${SLOT_ZH[m.slot]}：${m.rawText}（${m.totalKcal} kcal｜碳${m.carbG}g 蛋${m.proteinG}g 脂${m.fatG}g）`
           )
           .join('\n')
-      : '今日暂未记录饮食';
+      : '暂未录入餐食';
 
-  const userPrompt = [
-    `日期：${dashboard.date}｜用户体重 ${weightKg}kg，FTP ${ftp}W`,
-    `当前营养目标：${b.goalLabel}（每日热量调节 ${b.deltaKcal > 0 ? `+${b.deltaKcal}` : b.deltaKcal} kcal，策略：${b.deficitExplanation}）`,
-    `今日消耗：${b.dayTypeLabel}，日常估算 ${b.nonTrainingMidKcal} kcal + 骑行做功 ${b.trainingKj} kJ（${b.workSource}）`,
-    `今日目标预算：${b.targetKcal} kcal（碳水 ${b.carbTargetG}g / 蛋白 ${b.proteinTargetG}g / 脂肪 ${b.fatTargetG}g）`,
-    `今日已吃：${dashboard.consumed.kcal} kcal（碳水 ${dashboard.consumed.carbG}g / 蛋白 ${dashboard.consumed.proteinG}g / 脂肪 ${dashboard.consumed.fatG}g）`,
-    `今日剩余：热量 ${dashboard.remaining.kcal} kcal，碳水 ${dashboard.remaining.carbG}g，蛋白 ${dashboard.remaining.proteinG}g，脂肪 ${dashboard.remaining.fatG}g`,
-    `已记录餐食：\n${mealLines}`,
-    question?.trim()
-      ? `用户特别提问：${question.trim()}`
-      : '请结合今日骑行消耗与目标，用 3 条简明中文要点（160–240 字）回答：1) 目前热量与碳蛋脂缺口/进度评价；2) 接下来下一顿具体怎么吃（给落地的中餐/日常食物搭配与份量）；3) 结合减脂或训练恢复给出一条灵活建议。',
+  const customFoodNames = (dashboard.customFoods || [])
+    .slice(0, 8)
+    .map((f) => `${f.name}(${f.kcal}kcal/${f.unit})`)
+    .join('、');
+
+  // Comfortable single-meal ceiling scaled to rider body weight (e.g. 50kg -> ~550-750 kcal dinner, 70kg -> ~700-950 kcal)
+  const dinnerComfortLow = Math.round((safeW * 11) / 50) * 50;
+  const dinnerComfortHigh = Math.round((safeW * 15) / 50) * 50;
+  const dinnerProteinG = Math.round(safeW * 0.7);
+  const dinnerCarbG = Math.round(safeW * 1.6);
+
+  const systemPrompt = [
+    '你是 CyclingHub 随身运动营养师，说话像懂功率训练的真人私教：一针见血、零废话、贴合中国家常餐与外卖场景。',
+    '硬性禁令（违反任何一条即为不合格）：',
+    '1. 【严禁复读面板数字】界面上方已展示目标热量、已吃热量、剩余热量和碳蛋脂余量，绝对不要写“今日已摄入 X kcal，距离目标还剩 Y kcal，其中碳水余 A g、蛋白余 B g”这种抄面板的废话！',
+    '2. 【严禁马后炮】当训练状态标注【今日骑行已完成】时，车手今天已经骑完下车了！绝对禁止再写“课前 2–3h 吃多少碳水”或“骑行中建议 60–90g/h”（除非用户主动追问复盘今天骑中补给）。',
+    '3. 【遵守时间与胃容量常识】若当前已是晚间（17:30 后）且账面剩余缺口很大（> 1000 kcal），大概率是白天正餐或骑中能量胶/运动饮料没记全；即便真吃得少，晚间单餐也绝不能硬塞全天两千大卡缺口（顶胃伤睡眠与 HRV）。应按车手体重给出一顿舒适好消化的恢复餐（如单餐 ' +
+      `${dinnerComfortLow}–${dinnerComfortHigh} kcal），21:30 后则只给 200–350 kcal 轻补或直接早睡。`,
+    '4. 字数控制在 95–155 字，最多分 2–3 个短段，每句都必须是具体结论或可直接照着吃的食物份量，不提及任何模型或厂商名。',
   ].join('\n');
 
+  const userPrompt = [
+    isToday
+      ? `当前北京时间：${dashboard.date} ${hhmm}（${timePeriodZh}）`
+      : `查看日期：${dashboard.date}`,
+    `车手参数：体重 ${safeW}kg，FTP ${ftp}W｜营养目标：${b.goalLabel}（${b.deltaKcal >= 0 ? `+${b.deltaKcal}` : b.deltaKcal} kcal）`,
+    `今日训练状态：${rideStatusLine}`,
+    tomorrowWorkoutSummary
+      ? `明日排课：${tomorrowWorkoutSummary}`
+      : '明日排课：暂无高强度排课（常规恢复/自由安排）',
+    `账面汇总（仅供参考，切勿原样复读）：目标 ${b.targetKcal} kcal（碳${b.carbTargetG}g/蛋${b.proteinTargetG}g/脂${b.fatTargetG}g），已录入 ${dashboard.consumed.kcal} kcal（碳${dashboard.consumed.carbG}g/蛋${dashboard.consumed.proteinG}g/脂${dashboard.consumed.fatG}g），账面差值 ${dashboard.remaining.kcal} kcal（碳${dashboard.remaining.carbG}g/蛋${dashboard.remaining.proteinG}g）`,
+    `已录餐食：\n${mealLines}`,
+    customFoodNames ? `车手常备食物表：${customFoodNames}` : '',
+    question?.trim()
+      ? `车手提问：${question.trim()}\n请直接回答车手问题，并结合当前时段与训练完成状态给出具体食物与份量。`
+      : '请直接给出当下最实用的饮食诊断与下一餐具体吃法（直接说重点和菜品份量，不要复读账面数字，不要讲已过时段的废话）。',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   const res = await callStepFunChat({
-    system:
-      '你是 CyclingHub 资深运动营养师与骑行私教。熟悉骑行减脂期「骑中补足碳水、骑外控缺口、保蛋白护脂肪」原则与长骑按实做功 kJ 补给逻辑。回答专业、温暖、接地气、直接可执行，不提及任何底层模型或厂商名，不编造未提供的数据。',
+    system: systemPrompt,
     user: userPrompt,
-    maxTokens: 3200,
-    timeoutMs: 30000,
+    maxTokens: 1600,
+    timeoutMs: 16000,
+    reasoningEffort: 'low',
   });
 
-  if (res.live && res.text) return { text: res.text };
+  if (res.live && res.text) {
+    return { text: res.text, model: res.model, live: true };
+  }
 
-  // Clean deterministic coaching fallback
+  // Context-aware deterministic fallback (respects completed ride + evening clock + stomach comfort)
   const remKcal = dashboard.remaining.kcal;
-  const remP = dashboard.remaining.proteinG;
-  const remC = dashboard.remaining.carbG;
-  const statusLine =
-    remKcal >= 0
-      ? `1) 当前进度：今日已摄入 ${dashboard.consumed.kcal} kcal，距离「${b.goalLabel}」目标（${b.targetKcal} kcal）还剩 ${remKcal} kcal，其中碳水余 ${remC}g、蛋白余 ${remP}g。`
-      : `1) 当前进度：今日已摄入 ${dashboard.consumed.kcal} kcal，略高于目标 ${Math.abs(remKcal)} kcal；单日小幅波动无需焦虑，明天在非训练时段微调回平衡即可。`;
-  const nextMeal =
-    remKcal >= 250
-      ? `2) 下一顿建议：优先补足 ${Math.max(20, Math.min(45, remP))}g 优质蛋白（如 150g 瘦牛肉/鸡胸/清蒸鱼）+ ${Math.max(30, Math.min(80, remC))}g 主食碳水（约 1 小碗杂粮饭或红薯）+ 充足绿叶菜。`
-      : `2) 下一顿建议：今日热量空间较紧，若仍有饥饿感优先选无糖酸奶、水煮蛋或清汤蔬菜，避免高油夜宵。`;
-  const tip = `3) 训练与恢复上下文：${b.rideFuelTip}`;
-  return { text: `${statusLine}\n${nextMeal}\n${tip}` };
+  const isEvening = isToday && hour >= 18;
+  const isLateNight = isToday && hour >= 21;
+
+  if (hasCompletedRide) {
+    const rideSummary =
+      dashboard.dayActivities.length === 1
+        ? `「${dashboard.dayActivities[0].name}」（${b.trainingKj} kJ）`
+        : `今日 ${dashboard.dayActivities.length} 场骑行（共 ${b.trainingKj} kJ）`;
+    if (isLateNight) {
+      return {
+        text: `${rideSummary}已完成。现在已到夜间临睡前，即便账面还有较大余量（若白天正餐或骑中胶/饮料没录全可忽略），也别在睡前硬补大餐以免拖累睡眠与 HRV。\n若确实饿，喝一杯温牛奶/无糖酸奶（约 15g 蛋白）配半根香蕉即可；明早起床正常吃够碳水与鸡蛋${tomorrowWorkoutSummary ? `，为明日${tomorrowWorkoutSummary}备好糖原` : ''}。`,
+        model: 'rule-nutrition-fallback',
+        live: false,
+      };
+    }
+    if (isEvening && remKcal > 1000) {
+      return {
+        text: `${rideSummary}已完成。今晚账面缺口较大，大概率白天正餐或骑中补给没记全；哪怕真吃得少，晚餐也别硬塞全天缺口顶胃。\n今晚吃一顿舒服的骑后恢复餐即可（约 ${dinnerComfortLow}–${dinnerComfortHigh} kcal）：1 碗米饭或面条（约 ${dinnerCarbG}g 碳水）+ 150g 清蒸鱼虾/鸡胸/瘦牛肉（约 ${dinnerProteinG}g 蛋白）+ 清炒绿叶菜${tomorrowWorkoutSummary ? `；明日有${tomorrowWorkoutSummary}，明早课前记得先垫 30–50g 快碳` : '，吃完早点休息排酸'}。`,
+        model: 'rule-nutrition-fallback',
+        live: false,
+      };
+    }
+    if (remKcal < -150) {
+      return {
+        text: `${rideSummary}已完成，今日能量回填很充分（略超预算 ${Math.abs(remKcal)} kcal 刚好可用于肌糖原超量恢复，完全不必焦虑）。今晚少油少盐、多喝水早睡，明天在非训练餐稍微清爽一点就能自然平衡。`,
+        model: 'rule-nutrition-fallback',
+        live: false,
+      };
+    }
+    return {
+      text: `${rideSummary}已完成，接下来这顿重点做骑后糖原与肌肉修复：主食安排约 ${Math.max(45, Math.min(100, dashboard.remaining.carbG))}g 易消化碳水（1 碗米饭/杂粮面/红薯）+ 约 ${Math.max(25, Math.min(42, dashboard.remaining.proteinG))}g 低脂蛋白（150g 鱼虾/瘦肉/鸡胸）+ 一盘时蔬，少重油以免延缓胃排空。`,
+      model: 'rule-nutrition-fallback',
+      live: false,
+    };
+  }
+
+  if (remKcal < -150) {
+    return {
+      text: `今天摄入已略超目标 ${Math.abs(remKcal)} kcal，单日小波动无需焦虑：接下来只喝水或清汤蔬菜，避免高油零食，明天正常按节奏吃即可稳住体重。`,
+      model: 'rule-nutrition-fallback',
+      live: false,
+    };
+  }
+  if (isEvening && remKcal > 1000) {
+    return {
+      text: `晚间账面余量还比较多（若有未记录的白天餐食可先补录），晚餐不必强凑账面总额，按 ${dinnerComfortLow}–${dinnerComfortHigh} kcal 吃一顿清爽正餐即可：小碗杂粮饭/面 + 150g 鱼虾或瘦肉 + 两拳绿叶菜，保证睡眠轻松。`,
+      model: 'rule-nutrition-fallback',
+      live: false,
+    };
+  }
+  return {
+    text: `下一顿优先把蛋白质吃够（约 ${Math.max(25, Math.min(42, dashboard.remaining.proteinG))}g，如 150g 瘦牛肉/虾仁/去皮鸡腿）+ 约 ${Math.max(40, Math.min(85, dashboard.remaining.carbG))}g 干净主食碳水 + 充足蔬菜${dashboard.plannedWorkoutTitle ? `；若今天还要骑「${dashboard.plannedWorkoutTitle}」，课前 1.5–2h 留出消化时间并避免高油高纤维` : ''}。`,
+    model: 'rule-nutrition-fallback',
+    live: false,
+  };
 }
 
 /**
