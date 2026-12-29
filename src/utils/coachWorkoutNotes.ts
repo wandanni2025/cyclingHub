@@ -569,6 +569,12 @@ export function enrichPlanWithCoachNotes(
     } else if (day.stimulusTag.startsWith('weekday_override_') || day.stimulusTag.startsWith('weekday_rule_')) {
       roleKey = `weekday_anchor_${day.weekday}`;
       roleLabel = day.dayType === 'long' ? '固定长骑主课' : day.dayType === 'quality' ? '固定专项主课' : '固定有氧课';
+    } else if (day.stimulusTag === 'back_to_back_endurance') {
+      roleKey = 'long';
+      roleLabel = '背靠背次日续航';
+    } else if (day.stimulusTag === 'crit_weekend') {
+      roleKey = 'long';
+      roleLabel = '周末绕圈专项拉练';
     } else if (day.dayType === 'long' || day.stimulusTag === 'long_endurance' || day.stimulusTag === 'weekend_hard') {
       roleKey = 'long';
       roleLabel = day.stimulusTag === 'weekend_hard' ? '周末长距质量拉练' : '周末核心长骑';
@@ -650,6 +656,10 @@ export function enrichPlanWithCoachNotes(
             : '';
         middleSentence = `由上周 ${prevPeer.shortTag} ${verb} ${struct.mainSetText}${gpxHook}，${struct.benefitClause}。`;
       }
+    } else if (day.stimulusTag === 'back_to_back_endurance') {
+      middleSentence = `背靠背负荷块次日，在半疲劳态下以 ${struct.mainSetText} 稳住有氧节奏与每小时补碳，专练多日/长程抗衰减（次日务必留出恢复窗口）。`;
+    } else if (day.stimulusTag === 'crit_weekend') {
+      middleSentence = `契合绕圈赛高频拉扯特性，执行 ${struct.mainSetText}，聚焦出弯反复提速与末端冲刺耐力而不盲目堆长慢骑。`;
     } else if (day.stimulusTag === 'post_hard_recovery') {
       middleSentence = `承接前一日高负荷/长距离主课联动安排 ${struct.mainSetText}，${struct.benefitClause}。`;
     } else if (day.stimulusTag === 'pre_long_primer') {
@@ -691,14 +701,61 @@ export function enrichPlanWithCoachNotes(
       /\d+\s*W\b/.test(day.workout.description) &&
       day.workout.description.length >= 65;
 
+    // Guard against legacy or LLM-authored custom workouts whose title claims a duration/power
+    // that contradicts their actual compiled blocks (e.g. title says "120m" or "3×8m @110%" while blocks are 28m / 3×4m @92%)
+    let reconciledTitle = day.title;
+    let reconciledWorkoutName = day.workout.name;
+    if (day.workout.source === 'CyclingHub AI' && day.workout.blocks?.length > 0) {
+      const actualMin = Math.round((day.workout.duration_seconds || 0) / 60);
+      const actualMaxPct = Math.round(struct.maxWorkPow * 100);
+      const actualNpPct = Math.round((day.workout.normalized_power_pct || 0.65) * 100);
+      const strippedInt = reconciledTitle.replace(/\d+\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:m|min|分钟|s|秒)/gi, '');
+      const durM = strippedInt.match(/(?:^|[^\d])(\d{2,3})\s*(?:m|min|分钟)(?!\w)/i);
+      const pctM = reconciledTitle.match(/@\s*(\d{2,3})(?:\s*[–—-]\s*(\d{2,3}))?\s*%/);
+      const intM = reconciledTitle.match(/(\d+)\s*[×xX*]\s*(\d+(?:\.\d+)?)\s*(m|min|分钟)/i);
+      const durConflict =
+        Boolean(durM) &&
+        Math.abs(Number(durM![1]) - actualMin) >= Math.max(10, actualMin * 0.25);
+      const pctConflict =
+        Boolean(pctM) &&
+        Math.min(
+          Math.abs(((Number(pctM![1]) + Number(pctM![2] || pctM![1])) / 2) - actualMaxPct),
+          Math.abs(((Number(pctM![1]) + Number(pctM![2] || pctM![1])) / 2) - actualNpPct)
+        ) >= 12;
+      const intWorkClaim = intM ? Number(intM[1]) * Number(intM[2]) : 0;
+      const actualWorkMin = Math.round(struct.z3Min + struct.z4Min + struct.z5PlusMin);
+      const intConflict =
+        Boolean(intM) &&
+        (intWorkClaim > actualMin || (actualWorkMin > 0 && Math.abs(intWorkClaim - actualWorkMin) >= Math.max(6, intWorkClaim * 0.3)));
+      if (durConflict || pctConflict || intConflict) {
+        const prefix = reconciledTitle
+          .split(/[｜|·]/)[0]
+          .replace(/\d+\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:m|min|分钟|s|秒)/gi, '')
+          .replace(/@\s*\d{2,3}(?:\s*[–—-]\s*\d{2,3})?\s*%/g, '')
+          .replace(/\(\s*\d+\s*W\s*\)/gi, '')
+          .replace(/\d{2,3}\s*(?:m|min|分钟)/gi, '')
+          .trim();
+        const safePrefix = prefix.length >= 2 ? prefix : 'AI 定制课';
+        const durLabel =
+          actualMin >= 90 && actualMin % 30 === 0
+            ? `${(actualMin / 60).toFixed(actualMin % 60 === 0 ? 0 : 1)}h`
+            : `${actualMin}m`;
+        const cadSuffix = struct.dominantCadence ? ` · ${struct.dominantCadence}rpm` : '';
+        reconciledTitle = `${safePrefix}｜${struct.shortTag} (${durLabel}${cadSuffix})`.slice(0, 52);
+        reconciledWorkoutName = reconciledTitle;
+      }
+    }
+
     const nextWorkout: Workout = {
       ...day.workout,
+      name: reconciledWorkoutName,
       description: keepBespokeDesc ? day.workout.description : fullCoachNote,
       hasCoachNote: true,
     };
 
     return {
       ...day,
+      title: reconciledTitle,
       purpose: fullCoachNote,
       workout: nextWorkout,
     };

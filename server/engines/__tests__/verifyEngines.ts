@@ -2704,5 +2704,152 @@ await (async () => {
   assert.ok(d2B?.workout && d2B.workout.duration_seconds <= 2700);
 }
 
+// 34. Goal-Driven Native Differentiation: Climb vs Criterium vs Lake Endurance must diverge in skeleton, duration & intervals!
+{
+  const fullCatalogRaw = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'public', 'data', 'workouts-index.json'), 'utf-8')
+  );
+  const realCatalog: Workout[] = fullCatalogRaw.map((x: any) => ({ ...x, blocks: [], raw_zwo_file: '' }));
+  const commonInput = {
+    goalMode: 'race' as const,
+    startDate: '2026-12-29',
+    raceDate: '2027-02-08',
+    weeklyHours: 8,
+    availableDays: [2, 4, 6, 7],
+    strengthDays: [3],
+    weekendHardRide: false,
+    weightKg: 54,
+    ftp: 210,
+  };
+
+  const climbP = generateRacePlan({
+    input: { ...commonInput, raceName: '西进武岭', raceType: 'climb', distanceKm: 109, elevationM: 2930 },
+    catalog: realCatalog,
+    recentActivities: [],
+    gender: 'F',
+  });
+  const critP = generateRacePlan({
+    input: { ...commonInput, raceName: '城市绕圈赛', raceType: 'criterium', distanceKm: 48, elevationM: 220 },
+    catalog: realCatalog,
+    recentActivities: [],
+    gender: 'F',
+  });
+  const lakeP = generateRacePlan({
+    input: { ...commonInput, raceName: '环太湖耐力赛', raceType: 'lake_endurance', distanceKm: 150, elevationM: 600 },
+    catalog: realCatalog,
+    recentActivities: [],
+    gender: 'F',
+  });
+
+  // Criterium must NEVER schedule a 2.5h–3h flat cruise! Every non-race workout <= 115m (6900s)
+  for (const d of critP.days) {
+    if (d.workout && d.stimulusTag !== 'race_day') {
+      assert.ok(
+        d.workout.duration_seconds <= 6900,
+        `Criterium must never schedule >115m long cruise, found ${Math.round(d.workout.duration_seconds / 60)}m (${d.title}) on ${d.date}`
+      );
+    }
+  }
+  assert.ok(
+    critP.days.some((d) => /30\/15|40\/20|冲刺|绕圈/.test(d.title)),
+    'Criterium plan must contain native crit-specific surge/sprint workouts'
+  );
+  assert.ok(
+    climbP.days.some((d) => /低踏频|爬坡|长坡/.test(d.title)),
+    'Alpine Climb plan must contain native low-cadence/long-climb prescriptions'
+  );
+  assert.ok(
+    lakeP.days.some((d) => /气动|环湖|侧风|低漂移/.test(d.title)),
+    'Lake Endurance plan must contain native aero cruise / echelon prescriptions'
+  );
+
+  // Quality titles across Climb vs Criterium vs Lake Endurance must have ZERO overlap
+  const climbQ = new Set(climbP.days.filter((d) => d.dayType === 'quality').map((d) => d.title));
+  const critQ = new Set(critP.days.filter((d) => d.dayType === 'quality').map((d) => d.title));
+  const lakeQ = new Set(lakeP.days.filter((d) => d.dayType === 'quality').map((d) => d.title));
+  const overlapClimbCrit = Array.from(climbQ).filter((t) => critQ.has(t));
+  const overlapClimbLake = Array.from(climbQ).filter((t) => lakeQ.has(t));
+  assert.equal(overlapClimbCrit.length, 0, `Climb & Criterium quality workouts should be distinct, overlapped: ${overlapClimbCrit.join(', ')}`);
+  assert.equal(overlapClimbLake.length, 0, `Climb & Lake Endurance quality workouts should be distinct, overlapped: ${overlapClimbLake.join(', ')}`);
+}
+
+// 35. Preference-Aware Back-to-Back Support (Weekend Warrior & explicit allowBackToBack -> 2-day block, NEVER 3-day streak, NEVER breaks D-3..D-1)
+{
+  const b2bPlan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      raceName: '格兰芬多周末战士',
+      raceDate: '2027-02-08',
+      startDate: '2026-12-29',
+      raceType: 'gran_fondo',
+      distanceKm: 120,
+      elevationM: 1650,
+      weeklyHours: 8,
+      availableDays: [3, 6, 7],
+      strengthDays: [1],
+      weekendHardRide: false,
+      allowBackToBack: true,
+      coachNotes: '周末两天背靠背连练，周六强度周日疲劳态续航',
+      weightKg: 65,
+      ftp: 250,
+    },
+    catalog: [repeatFixtureWorkout],
+    recentActivities: [],
+    gender: 'M',
+  });
+  // Non-taper weeks should include a Day-2 back-to-back fatigued endurance ride on Sunday following Saturday quality
+  const hasB2BDay2 = b2bPlan.days.some(
+    (d) => d.phase !== 'Taper' && d.weekday === 7 && d.stimulusTag === 'back_to_back_endurance'
+  );
+  assert.equal(hasB2BDay2, true, 'allowBackToBack plan should build 2-day weekend overload block (Sat quality + Sun fatigued endurance)');
+  // Final 72h Taper guard MUST STILL hold even when allowBackToBack is true
+  const b2bD1 = b2bPlan.days.find((d) => d.date === '2027-02-07');
+  assert.equal(b2bD1?.stimulusTag, 'pre_race_openers', 'Back-to-back preference must NEVER override D-1 pre-race openers guard');
+}
+
+// 36. AI Custom Workout Field Aliases + Title-vs-Blocks Truth Reconciler (reproduces real user bug: "3×8m @110%" vs 3×4m @92%, "120m" vs 28m)
+{
+  // Case A: LLM uses standard Zwift-like field aliases (`onDuration`, `onPower`, `duration`, `power`)
+  const aliasedVo2 = sanitizeAiCustomWorkout({
+    name: '短VO2唤醒｜3×8m @110% (305W) · 90rpm',
+    category: 'vo2max',
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.7 } as any,
+      { type: 'IntervalsT', repeat: 3, onDuration: 480, offDuration: 180, onPower: 1.1, offPower: 0.55, cadence: 90 } as any,
+      { type: 'Cooldown', duration: 480, powerLow: 0.6, powerHigh: 0.45 } as any,
+    ],
+  });
+  assert.ok(aliasedVo2, 'Aliased IntervalsT should compile cleanly');
+  assert.equal(aliasedVo2!.duration_seconds, 600 + 3 * (480 + 180) + 480, '3×8m VO2 with aliases must preserve exact 480s work duration (51m), NOT fall back to 4m!');
+  assert.ok(aliasedVo2!.blocks.some((b) => b.duration === 480 && b.power === 1.1), 'Must preserve 480s @ 110%, NOT silently fall back to 240s @ 92%');
+
+  const aliasedLong = sanitizeAiCustomWorkout({
+    name: '降量恢复有氧｜120m @60–65% · 85rpm',
+    category: 'endurance',
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.48, powerHigh: 0.6 } as any,
+      { type: 'SteadyState', duration: 6120, power: 0.63, cadence: 85 } as any,
+      { type: 'Cooldown', duration: 480, powerLow: 0.6, powerHigh: 0.45 } as any,
+    ],
+  });
+  assert.ok(aliasedLong, 'Aliased 120m SteadyState should compile cleanly');
+  assert.equal(aliasedLong!.duration_seconds, 7200, 'Must preserve full 120m (7200s), NOT fall back to 10m (28m total)!');
+
+  // Case B: Even when an LLM writes an explicitly contradicting title ("3×8m @110%" while blocks are actually 3×4m @92%),
+  // the title reconciler MUST rewrite the spec suffix to match the real compiled blocks!
+  const mismatched = sanitizeAiCustomWorkout({
+    name: '短VO2唤醒｜3×8m @110% (305W) · 90rpm',
+    category: 'threshold',
+    blocks: [
+      { type: 'Warmup', durationMin: 10, powerLowPct: 50, powerHighPct: 70 },
+      { type: 'IntervalsT', repeat: 3, onMin: 4, offMin: 3, onPowerPct: 92, offPowerPct: 55, cadence: 90 },
+      { type: 'Cooldown', durationMin: 8, powerLowPct: 60, powerHighPct: 45 },
+    ],
+  });
+  assert.ok(mismatched);
+  assert.ok(!mismatched!.name.includes('3×8m') && !mismatched!.name.includes('110%'), `Mismatched title must be reconciled to actual blocks, got: ${mismatched!.name}`);
+  assert.ok(mismatched!.name.includes('3×4m') && mismatched!.name.includes('39m'), `Reconciled title must accurately reflect 3×4m (39m), got: ${mismatched!.name}`);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 33 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, 3-MODE AI COACH & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 36 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, GOAL DIFFERENTIATION & ANALYTICS ASSERTIONS PASSED!');

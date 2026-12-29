@@ -2122,6 +2122,7 @@ const server = http.createServer(async (req, res) => {
           recentActivities: st.activities,
           gender: st.profile.gender,
           audit: audit90d,
+          coachMemory: st.coachMemory,
         });
         if (rev.dayOps.length > 0) {
           const patchedAfterRegen = applyPlanRevisionOps({
@@ -2261,6 +2262,7 @@ const server = http.createServer(async (req, res) => {
         recentActivities: st.activities,
         gender: st.profile.gender,
         audit: audit90d,
+        coachMemory: st.coachMemory,
       });
 
       if (body.withAiBrief !== false) {

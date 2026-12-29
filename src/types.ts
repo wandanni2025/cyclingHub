@@ -437,6 +437,8 @@ export interface RacePlanInput {
   availableDays: number[]; // 1=Mon ... 7=Sun
   strengthDays: number[];
   weekendHardRide: boolean;
+  /** When true (e.g. Weekend Warrior or deliberate 2-day overload block), allows 2 consecutive hard/long days (never >=3, never violates D-3..D-1 taper) */
+  allowBackToBack?: boolean;
   weightKg: number;
   ftp: number;
   startDate?: string;

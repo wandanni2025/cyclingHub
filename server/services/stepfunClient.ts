@@ -688,8 +688,10 @@ export async function chatForRacePlanIntake(params: {
     '3. 【goalMode="race" · 刷赛段 PR / 赛事备赛】：',
     '   - 若车手尚未上传 GPX（hasGpx=false）：在给出针对性策略的同时，**必须温和推荐车手上传该赛段或比赛的 `.GPX` 路书文件**（说明上传后可自动拆解坡度、预计爬升耗时与低踏频需求，匹配更精准的专项课与 1:1 模拟），并将 `recommendGpxUpload=true`；若车手已说明基本距离/爬升或想直接排，也可将 `readyToGenerate=true` 不强行卡住。',
     '   - 若车手刚上传 GPX（hasGpx=true）：先在步骤 1（`stage="diagnose_and_align", readyToGenerate=false`）拆解路书关键坡段/耗时 + 结合 90 天短板诊断 + 确认冲 PB 还是稳健完赛策略；车手确认策略后进入步骤 2（`stage="blueprint_ready", readyToGenerate=true`）给出阶段课程概括。',
-    '硬性禁令：',
+    '硬性禁令与训练学底线：',
     '- 只要已上传 GPX（hasGpx=true），除非车手明确说“不跑这场/改自由排本周”，否则必须保持 `goalMode="race"`！',
+    '- 不同目标必须有明确差异化训练抓手：长爬坡重低踏频坐姿阈值与爬坡耐力、绕圈赛重 30/15s 与 40/20s 出弯拉扯（绝不建议 3h 慢骑）、格兰芬多/环湖重低漂移耐力与后程抗衰减；减量保锋周严控赛前最后 72h（D-2 休补碳、D-1 仅 40m 开腿）。',
+    '- 背靠背双日训练属于软策略：车手主动提出“周末连练两天 / 背靠背 / 只有六日能骑”时应设为 `allowBackToBack: true` 并说明「Day1 强度 + Day2 疲劳态续航 + 随后留恢复日」；未提且可骑日分散时默认拉开 ≥48h。',
     '- `coachNotes` 只记录车手明确的策略或约束，绝不照抄提问句；严禁编造数据；回复精炼自然（120–240字），少废话降噪音。',
     '严格只输出合法 JSON 对象（不要 markdown 代码块）：',
     '{',
@@ -711,6 +713,7 @@ export async function chatForRacePlanIntake(params: {
     '    "availableDays": [1到7整数数组，可选],',
     '    "strengthDays": [1到7整数数组，可选],',
     '    "weekendHardRide": true或false（可选）,',
+    '    "allowBackToBack": true或false（仅当车手明确要周末背靠背连练或明确拒绝背靠背时设置）,',
     '    "coachNotes": "仅记录策略/时间/伤病约束"',
     '  },',
     '  "patchSummary": ["简短列出本轮更新的参数，无则 []"],',
@@ -824,6 +827,9 @@ export async function chatForRacePlanIntake(params: {
         }
         if (typeof rawPatch.weekendHardRide === 'boolean') {
           patch.weekendHardRide = rawPatch.weekendHardRide;
+        }
+        if (typeof rawPatch.allowBackToBack === 'boolean') {
+          patch.allowBackToBack = rawPatch.allowBackToBack;
         }
         if (
           typeof rawPatch.coachNotes === 'string' &&
@@ -1444,7 +1450,8 @@ export async function reviseTrainingPlanWithAi(params: {
     '1. 【课与课互相影响 · 调整即整体联动编排】周内与跨周每节课的疲劳和刺激都会互相影响！',
     '   - 当车手提出【固定星期几长骑 / 固定星期几具体时长或专项】（如“每周三长骑”、“每周周三固定 3 小时长坡”）、修改工作日时长上限、调整周训练量或改变整体专项倾向时，优先使用 `op: "set_weekday_rule"`（或 `mode: "regenerate_with_patch"` 写入 `inputPatch.weekdayOverrides`）。',
     '   - **严禁在 `set_weekday_rule` 中塞入单一静态 `customWorkout` 让每周复制同一节课**！只传 `weekday`、`durationMin`、`focus`、`label`，由周期引擎为第 1..N 周自动生成随阶段递进（建量→甜区延展→扭矩攻坚→减载吸收→赛前模拟→减量唤醒）的不同课表，并自动联动重排该周前后相邻训练日（长骑前后自动改为轻松激活/主动排酸、高强度质量课自动拉开≥48h间距、周末时长自动平衡）！',
-    '2. 【单日定制也要兼顾同周平衡】当车手只针对某一个具体日期提出特定间歇结构（如“把这周六改成 4×8m 90% 68rpm 低踏频爬坡”）时，使用 `op: "set_custom_workout"` 原创编排 `%FTP` 分段 `blocks`，系统会自动联动平衡同周相邻日期避免连续高强度堆叠。',
+    '2. 【单日定制也要兼顾同周平衡，且标题与 blocks 必须 100% 数值一致】当车手只针对某一个具体日期提出特定间歇结构（如“把这周六改成 4×8m 90% 68rpm 低踏频爬坡”）时，使用 `op: "set_custom_workout"` 原创编排 `%FTP` 分段 `blocks`。严格使用以下字段名：`Warmup`/`Cooldown` 用 `{type, durationMin, powerLowPct, powerHighPct}`，`SteadyState` 用 `{type, durationMin, powerPct, cadence}`，`IntervalsT` 用 `{type, repeat, onMin, offMin, onPowerPct, offPowerPct, cadence}`——**标题里写的总时长、组数、%FTP 必须与 `blocks` 严格一致**！',
+    '   - 若车手明确要求“周六周日背靠背连练”或“周末块状负荷”，设置 `inputPatch.allowBackToBack: true`，系统将放行双日背靠背（严禁连续 3 天高强度及破坏赛前最后 72h 减量保护）。',
     '3. 回复必须实事求是，清晰说明：① 核心修改已如何按跨周递进生效；② 同周前后相邻训练日如何自动联动调整（如前后天改恢复排酸、质量课移至周末拉开恢复窗口、总周量平衡）。所有日期严格使用给定排期里的 YYYY-MM-DD（默认针对当前第 ' +
       focusWeek +
       ' 周）。',
@@ -1613,6 +1620,7 @@ export async function reviseTrainingPlanWithAi(params: {
             ).sort((a, b) => a - b) as number[];
           }
           if (typeof rp.weekendHardRide === 'boolean') patch.weekendHardRide = rp.weekendHardRide;
+          if (typeof rp.allowBackToBack === 'boolean') patch.allowBackToBack = rp.allowBackToBack;
           if (typeof rp.durationWeeks === 'number' && rp.durationWeeks >= 3 && rp.durationWeeks <= 16) {
             patch.durationWeeks = Math.round(rp.durationWeeks);
           }
@@ -1887,8 +1895,8 @@ export async function composeCustomWorkoutsForPlan(
     system: [
       '你是 CyclingHub 功率训练课表编排师。请根据车手的具体目标、GPX 路书地形、90 天短板和个人诉求，为下面 2–3 个核心训练日原创编排专属的原生 `%FTP` 结构化课表（现有参考课仅作时长与结构参考，请完全以车手需求为第一优先）。',
       '要求：',
-      '1. 每节课使用清晰的中文名称（含组数/强度/踏频亮点，如「高山低踏频爬坡甜区｜3×14m @ 88% (70rpm)」或「ITT 气动稳态阈值｜2×20m @ 96%」）；',
-      '2. 每节课 blocks 必须包含 Warmup、主段（SteadyState 或 IntervalsT，标注合理的 cadence 踏频）、Cooldown，总时长严格贴合对应 slot 的目标时长（±10 分钟内）；',
+      '1. 每节课使用清晰的中文名称（含组数/强度/踏频亮点，如「高山低踏频爬坡甜区｜3×14m @ 88% (70rpm)」），且标题中的总时长、组数与 %FTP 必须与下方 blocks 严格一致！',
+      '2. blocks 必须严格使用标准字段名：Warmup/Cooldown 用 `{"type":"Warmup","durationMin":10,"powerLowPct":50,"powerHighPct":70}`，SteadyState 用 `{"type":"SteadyState","durationMin":60,"powerPct":68,"cadence":90}`，IntervalsT 用 `{"type":"IntervalsT","repeat":3,"onMin":12,"offMin":4,"onPowerPct":90,"offPowerPct":56,"cadence":72}`；总时长严格贴合对应 slot 的目标时长（±10 分钟内）；',
       '3. 每节课的 workout.description 必须是车手一眼能看懂的 2–3 句中文教练笔记（严禁英文或空洞套话），格式如：「周期第X天（第W周·阶段名）｜本周质量课 #1（若力量同日需点明 + 力量同日）。主课执行 3×15m @98% (206 W) 持续阈值，共 45 分钟 Z4 推高 FTP 上限。建议第 1 组微控瓦数（若力量同日则提示先骑车、隔 4 小时以上再练力量且下肢留 1–2 次余力不力竭），骑后立刻补碳水与蛋白。」；',
       '4. 严格只输出合法 JSON：{"customDays":[{"date":"YYYY-MM-DD","focusNote":"一句说明为何按车手需求这样编排","workout":{"name":"...","description":"...","category":"sweetspot|threshold|vo2max|endurance|tempo|anaerobic|sprint","blocks":[...]}}]}',
     ].join('\n'),

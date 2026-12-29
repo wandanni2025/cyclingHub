@@ -14,6 +14,7 @@ import {
   getBlockPower,
   type ActivityRecord,
   type AiCustomWorkoutSpec,
+  type CoachMemoryProfile,
   type DayType,
   type GpxClimbSegment,
   type GpxRouteProfile,
@@ -34,6 +35,13 @@ import {
 } from '../../src/types.ts';
 import { calculateDailyNutrition } from './nutrition.ts';
 import {
+  composeGoalSpecificQualityWorkout,
+  composeGoalSpecificWeekendWorkout,
+  detectBackToBackPreference,
+  resolveGoalProfile,
+} from './goalWorkoutComposer.ts';
+import {
+  analyzeWorkoutStructureForNote,
   enrichGpxRecsWithCoachNotes,
   enrichPlanWithCoachNotes,
 } from '../../src/utils/coachWorkoutNotes.ts';
@@ -288,12 +296,11 @@ function matchWorkoutFromCatalog(
   targetDurationSec: number,
   slot: { searchTags: string[]; minNp: number; maxNp: number },
   usedIds: Set<string>,
-  options?: { minDurationSec?: number; maxDurationSec?: number; fallback?: () => Workout }
+  options?: { minDurationSec?: number; maxDurationSec?: number; fallback?: () => Workout; varietySeed?: number }
 ): Workout {
   const minDur = options?.minDurationSec ?? 1800;
   const maxDur = options?.maxDurationSec ?? 21600;
-  let best: Workout | null = null;
-  let bestScore = -Infinity;
+  const scored: Array<{ w: Workout; score: number }> = [];
 
   for (const w of catalog) {
     if (w.duration_seconds < minDur || w.duration_seconds > maxDur) continue;
@@ -306,18 +313,24 @@ function matchWorkoutFromCatalog(
       w.normalized_power_pct >= slot.minNp && w.normalized_power_pct <= slot.maxNp
         ? 30
         : -Math.abs(w.normalized_power_pct - (slot.minNp + slot.maxNp) / 2) * 110;
-    const repeatPenalty = usedIds.has(w.id) ? -22 : 0;
+    const repeatPenalty = usedIds.has(w.id) ? -28 : 0;
     const score = tagHits * 20 + npFit - durDiffMin * 0.55 + repeatPenalty;
 
-    if (score > bestScore) {
-      bestScore = score;
-      best = w;
-    }
+    scored.push({ w, score });
   }
 
-  if (best) {
-    usedIds.add(best.id);
-    return best;
+  if (scored.length > 0) {
+    scored.sort((a, b) => b.score - a.score);
+    // When varietySeed is provided, pick among near-top candidates (within 8 pts of best) so different goals don't clone the exact same easy spin
+    const bestScore = scored[0].score;
+    const topBand = scored.filter((item) => item.score >= bestScore - 8).slice(0, 6);
+    const pickIdx =
+      typeof options?.varietySeed === 'number' && topBand.length > 1
+        ? Math.abs(Math.round(options.varietySeed)) % topBand.length
+        : 0;
+    const chosen = topBand[pickIdx].w;
+    usedIds.add(chosen.id);
+    return chosen;
   }
 
   if (options?.fallback) {
@@ -449,6 +462,123 @@ function normalizeBlockDurationSec(secRaw: unknown, minRaw: unknown, fallbackSec
 }
 
 /**
+ * Resolves flexible duration aliases emitted by LLMs (e.g. `duration`, `durationSeconds`, `durationMinutes`,
+ * `onDuration`, `onDurationSec`, `onDurationMin`, etc.).
+ * Ambiguous bare `duration`/`onDuration`: values <= 25 for interval work/steady blocks that are typically minutes
+ * (when power < 1.35) are interpreted as minutes unless explicitly suffixed with Sec/Seconds.
+ */
+function resolveFlexibleDurationSec(
+  raw: Record<string, any>,
+  opts: {
+    secKeys: string[];
+    minKeys: string[];
+    ambiguousKeys?: string[];
+    fallbackSec: number;
+    minSec: number;
+    maxSec: number;
+    smallThresholdAsMinutes?: number;
+  }
+): number {
+  for (const k of opts.secKeys) {
+    const v = Number(raw[k]);
+    if (Number.isFinite(v) && v > 0) {
+      return Math.round(Math.max(opts.minSec, Math.min(opts.maxSec, v)));
+    }
+  }
+  for (const k of opts.minKeys) {
+    const v = Number(raw[k]);
+    if (Number.isFinite(v) && v > 0) {
+      return Math.round(Math.max(opts.minSec, Math.min(opts.maxSec, v * 60)));
+    }
+  }
+  for (const k of opts.ambiguousKeys || []) {
+    const v = Number(raw[k]);
+    if (Number.isFinite(v) && v > 0) {
+      const asMinCutoff = opts.smallThresholdAsMinutes ?? 0;
+      const secs = asMinCutoff > 0 && v <= asMinCutoff ? v * 60 : v;
+      return Math.round(Math.max(opts.minSec, Math.min(opts.maxSec, secs)));
+    }
+  }
+  return opts.fallbackSec;
+}
+
+/**
+ * Reconciles an AI-authored workout title against its ACTUAL compiled blocks so title specs
+ * (duration, NxM intervals, @XX% FTP, watts) can NEVER contradict the rendered bar chart or coach notes.
+ */
+export function reconcileWorkoutTitleWithBlocks(workout: Workout): string {
+  const rawName = String(workout.name || 'AI 定制课表').trim();
+  const actualMin = Math.round((workout.duration_seconds || 0) / 60);
+  if (actualMin <= 0 || !workout.blocks || workout.blocks.length === 0) return rawName;
+
+  const struct = analyzeWorkoutStructureForNote(workout, 200);
+  const actualMaxPct = Math.round(struct.maxWorkPow * 100);
+  const actualNpPct = Math.round((workout.normalized_power_pct || 0.65) * 100);
+
+  let hasConflict = false;
+
+  // 1. Check explicit total duration claim (e.g. "120m", "2.5h") when not part of NxM interval
+  const strippedIntervals = rawName.replace(/\d+\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:m|min|分钟|s|秒)/gi, '');
+  const durMinMatch = strippedIntervals.match(/(?:^|[^\d])(\d{2,3})\s*(?:m|min|分钟)(?!\w)/i);
+  if (durMinMatch) {
+    const claimedMin = Number(durMinMatch[1]);
+    if (Number.isFinite(claimedMin) && Math.abs(claimedMin - actualMin) >= Math.max(10, actualMin * 0.25)) {
+      hasConflict = true;
+    }
+  }
+  const durHrMatch = strippedIntervals.match(/(\d+(?:\.\d+)?)\s*(?:h|小时)/i);
+  if (durHrMatch) {
+    const claimedMin = Math.round(Number(durHrMatch[1]) * 60);
+    if (Number.isFinite(claimedMin) && Math.abs(claimedMin - actualMin) >= Math.max(15, actualMin * 0.25)) {
+      hasConflict = true;
+    }
+  }
+
+  // 2. Check explicit @XX% FTP claim against actual peak work power / NP
+  const pctMatch = rawName.match(/@\s*(\d{2,3})(?:\s*[–—-]\s*(\d{2,3}))?\s*%/);
+  if (pctMatch) {
+    const claimedLo = Number(pctMatch[1]);
+    const claimedHi = pctMatch[2] ? Number(pctMatch[2]) : claimedLo;
+    const claimedMid = (claimedLo + claimedHi) / 2;
+    const peakDelta = Math.abs(claimedMid - actualMaxPct);
+    const npDelta = Math.abs(claimedMid - actualNpPct);
+    if (Math.min(peakDelta, npDelta) >= 12) {
+      hasConflict = true;
+    }
+  }
+
+  // 3. Check explicit NxM interval claim (e.g. "3×8m" when actual blocks are 3×4m)
+  const intervalMatch = rawName.match(/(\d+)\s*[×xX*]\s*(\d+(?:\.\d+)?)\s*(m|min|分钟)/i);
+  if (intervalMatch) {
+    const claimedReps = Number(intervalMatch[1]);
+    const claimedEachMin = Number(intervalMatch[2]);
+    const claimedWorkMin = claimedReps * claimedEachMin;
+    const actualWorkMin = Math.round(struct.z3Min + struct.z4Min + struct.z5PlusMin);
+    if (claimedWorkMin > actualMin || (actualWorkMin > 0 && Math.abs(claimedWorkMin - actualWorkMin) >= Math.max(6, claimedWorkMin * 0.3))) {
+      hasConflict = true;
+    }
+  }
+
+  if (!hasConflict) return rawName;
+
+  // Keep the descriptive Chinese prefix before separator (｜ / | / ·) and rebuild accurate spec from actual blocks
+  const prefix = rawName
+    .split(/[｜|·]/)[0]
+    .replace(/\d+\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:m|min|分钟|s|秒)/gi, '')
+    .replace(/@\s*\d{2,3}(?:\s*[–—-]\s*\d{2,3})?\s*%/g, '')
+    .replace(/\(\s*\d+\s*W\s*\)/gi, '')
+    .replace(/\d{2,3}\s*(?:m|min|分钟)/gi, '')
+    .trim();
+  const safePrefix = prefix.length >= 2 ? prefix : 'AI 定制课';
+  const durLabel =
+    actualMin >= 90 && actualMin % 30 === 0
+      ? `${(actualMin / 60).toFixed(actualMin % 60 === 0 ? 0 : 1)}h`
+      : `${actualMin}m`;
+  const cadSuffix = struct.dominantCadence ? ` · ${struct.dominantCadence}rpm` : '';
+  return `${safePrefix}｜${struct.shortTag} (${durLabel}${cadSuffix})`.slice(0, 52);
+}
+
+/**
  * Validates and compiles an AI-authored custom %FTP workout specification into a full
  * CyclingHub Workout object ready for WorkoutBarChart, .ZWO/.FIT export, and Intervals.icu sync.
  * Treats the 956-workout library as a reference rather than a rigid constraint.
@@ -462,30 +592,96 @@ export function sanitizeAiCustomWorkout(
   }
 
   const compiled: WorkoutBlock[] = [];
-  for (const raw of spec.blocks.slice(0, 18)) {
-    if (!raw || typeof raw !== 'object') continue;
-    const t = String(raw.type || '').trim();
-    const cadNum = Number(raw.cadence);
+  for (const rawItem of spec.blocks.slice(0, 18)) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const raw = rawItem as Record<string, any>;
+    const tNorm = String(raw.type || '').trim().toLowerCase();
+    const cadNum = Number(raw.cadence ?? raw.targetCadence ?? raw.rpm);
     const cadence =
       Number.isFinite(cadNum) && cadNum >= 45 && cadNum <= 130 ? Math.round(cadNum) : undefined;
     const text = typeof raw.text === 'string' && raw.text.trim() ? raw.text.trim().slice(0, 80) : undefined;
 
-    if (t === 'Warmup') {
-      const duration = normalizeBlockDurationSec(raw.durationSec, raw.durationMin, 600, 180, 1800);
-      const powerLow = normalizePowerFraction(raw.powerLowPct, 0.48, 0.4, 0.85);
-      const powerHigh = normalizePowerFraction(raw.powerHighPct, Math.max(0.68, powerLow + 0.14), powerLow, 0.95);
+    if (tNorm === 'warmup' || tNorm === 'rampup' || tNorm === 'warm_up') {
+      const duration = resolveFlexibleDurationSec(raw, {
+        secKeys: ['durationSec', 'durationSeconds', 'seconds'],
+        minKeys: ['durationMin', 'durationMinutes', 'minutes'],
+        ambiguousKeys: ['duration'],
+        fallbackSec: 600,
+        minSec: 180,
+        maxSec: 1800,
+        smallThresholdAsMinutes: 30,
+      });
+      const powerLow = normalizePowerFraction(
+        raw.powerLowPct ?? raw.powerLow ?? raw.startPowerPct ?? raw.startPower ?? raw.powerStart,
+        0.48,
+        0.4,
+        0.85
+      );
+      const powerHigh = normalizePowerFraction(
+        raw.powerHighPct ?? raw.powerHigh ?? raw.endPowerPct ?? raw.endPower ?? raw.powerEnd,
+        Math.max(0.68, powerLow + 0.14),
+        powerLow,
+        0.95
+      );
       compiled.push({ type: 'Warmup', duration, powerLow, powerHigh, ...(cadence ? { cadence } : {}), ...(text ? { text } : {}) });
-    } else if (t === 'Cooldown') {
-      const duration = normalizeBlockDurationSec(raw.durationSec, raw.durationMin, 480, 180, 1500);
-      const powerLow = normalizePowerFraction(raw.powerLowPct, 0.62, 0.4, 0.85);
-      const powerHigh = normalizePowerFraction(raw.powerHighPct, 0.45, 0.35, powerLow);
+    } else if (tNorm === 'cooldown' || tNorm === 'rampdown' || tNorm === 'cool_down') {
+      const duration = resolveFlexibleDurationSec(raw, {
+        secKeys: ['durationSec', 'durationSeconds', 'seconds'],
+        minKeys: ['durationMin', 'durationMinutes', 'minutes'],
+        ambiguousKeys: ['duration'],
+        fallbackSec: 480,
+        minSec: 180,
+        maxSec: 1500,
+        smallThresholdAsMinutes: 30,
+      });
+      const powerLow = normalizePowerFraction(
+        raw.powerLowPct ?? raw.powerLow ?? raw.startPowerPct ?? raw.startPower ?? raw.powerStart,
+        0.62,
+        0.4,
+        0.85
+      );
+      const powerHigh = normalizePowerFraction(
+        raw.powerHighPct ?? raw.powerHigh ?? raw.endPowerPct ?? raw.endPower ?? raw.powerEnd,
+        0.45,
+        0.35,
+        powerLow
+      );
       compiled.push({ type: 'Cooldown', duration, powerLow, powerHigh, ...(cadence ? { cadence } : {}), ...(text ? { text } : {}) });
-    } else if (t === 'IntervalsT') {
-      const repeat = Math.max(1, Math.min(20, Math.round(Number(raw.repeat) || 3)));
-      const onDuration = normalizeBlockDurationSec(raw.onSec, raw.onMin, 240, 10, 2400);
-      const offDuration = normalizeBlockDurationSec(raw.offSec, raw.offMin, 180, 0, 1200);
-      const onPower = normalizePowerFraction(raw.onPowerPct ?? raw.powerPct, 0.92, 0.55, 2.2);
-      const offPower = normalizePowerFraction(raw.offPowerPct, 0.56, 0.4, 0.88);
+    } else if (tNorm === 'intervalst' || tNorm === 'intervals' || tNorm === 'interval' || tNorm === 'repeat') {
+      const repeat = Math.max(
+        1,
+        Math.min(20, Math.round(Number(raw.repeat ?? raw.reps ?? raw.sets ?? raw.count) || 3))
+      );
+      const onPower = normalizePowerFraction(
+        raw.onPowerPct ?? raw.onPower ?? raw.powerPct ?? raw.power ?? raw.workPowerPct ?? raw.workPower ?? raw.intensity,
+        0.92,
+        0.55,
+        2.2
+      );
+      const offPower = normalizePowerFraction(
+        raw.offPowerPct ?? raw.offPower ?? raw.restPowerPct ?? raw.restPower ?? raw.recoveryPowerPct,
+        0.56,
+        0.4,
+        0.88
+      );
+      const onDuration = resolveFlexibleDurationSec(raw, {
+        secKeys: ['onSec', 'onSeconds', 'onDurationSec', 'workSec'],
+        minKeys: ['onMin', 'onMinutes', 'onDurationMin', 'workMin'],
+        ambiguousKeys: ['onDuration', 'workDuration', 'duration'],
+        fallbackSec: 240,
+        minSec: 10,
+        maxSec: 2400,
+        smallThresholdAsMinutes: onPower >= 1.35 ? 0 : 25,
+      });
+      const offDuration = resolveFlexibleDurationSec(raw, {
+        secKeys: ['offSec', 'offSeconds', 'offDurationSec', 'restSec'],
+        minKeys: ['offMin', 'offMinutes', 'offDurationMin', 'restMin'],
+        ambiguousKeys: ['offDuration', 'restDuration'],
+        fallbackSec: 180,
+        minSec: 0,
+        maxSec: 1200,
+        smallThresholdAsMinutes: 15,
+      });
       // Emit canonical CyclingHub SteadyState pair sharing groupId + repeat (compatible with WorkoutBarChart, ZWO, FIT & ICU)
       const gid = `ai_grp_${compiled.length}_${Math.random().toString(36).slice(2, 6)}`;
       compiled.push({
@@ -505,9 +701,22 @@ export function sanitizeAiCustomWorkout(
           groupId: gid,
         });
       }
-    } else if (t === 'SteadyState') {
-      const duration = normalizeBlockDurationSec(raw.durationSec, raw.durationMin, 600, 30, 14400);
-      const power = normalizePowerFraction(raw.powerPct ?? raw.onPowerPct, 0.72, 0.42, 1.8);
+    } else if (tNorm === 'steadystate' || tNorm === 'steady' || tNorm === 'cruise' || tNorm === 'main' || tNorm === 'recovery') {
+      const duration = resolveFlexibleDurationSec(raw, {
+        secKeys: ['durationSec', 'durationSeconds', 'seconds'],
+        minKeys: ['durationMin', 'durationMinutes', 'minutes'],
+        ambiguousKeys: ['duration'],
+        fallbackSec: 600,
+        minSec: 30,
+        maxSec: 14400,
+        smallThresholdAsMinutes: 240,
+      });
+      const power = normalizePowerFraction(
+        raw.powerPct ?? raw.power ?? raw.onPowerPct ?? raw.onPower ?? raw.ftpPct ?? raw.intensity,
+        0.72,
+        0.42,
+        1.8
+      );
       compiled.push({
         type: 'SteadyState',
         duration,
@@ -570,7 +779,7 @@ export function sanitizeAiCustomWorkout(
   if (!cleanTags.includes(inferredCat)) cleanTags.unshift(inferredCat);
 
   const prefix = options?.idPrefix || 'ai_custom';
-  return {
+  const built: Workout = {
     id: `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     name: rawName,
     description:
@@ -587,6 +796,8 @@ export function sanitizeAiCustomWorkout(
     blocks: compiled,
     raw_zwo_file: '',
   };
+  built.name = reconcileWorkoutTitleWithBlocks(built);
+  return built;
 }
 
 /**
@@ -1732,8 +1943,9 @@ export function generateRacePlan(params: {
   recentActivities?: ActivityRecord[];
   gender?: 'M' | 'F';
   audit?: TrainingAudit30d;
+  coachMemory?: CoachMemoryProfile | null;
 }): TrainingPlan {
-  const { input, catalog, recentActivities = [], gender = 'F', audit } = params;
+  const { input, catalog, recentActivities = [], gender = 'F', audit, coachMemory = null } = params;
   const isWeeklyFree = input.goalMode === 'weekly_free';
   const isImprovement = input.goalMode === 'improvement';
   const weeklyFocus: WeeklyFreeFocus = input.weeklyFocus || 'balanced';
@@ -1819,6 +2031,13 @@ export function generateRacePlan(params: {
     .filter((n) => Number.isInteger(n) && n >= 1 && n <= 7);
   const baseAvail = normalizedInput.availableDays.length >= 2 ? normalizedInput.availableDays : [2, 4, 6, 7];
   const avail = Array.from(new Set([...baseAvail, ...overrideWeekdays])).sort((a, b) => a - b);
+  const goalProfile = resolveGoalProfile({
+    input: normalizedInput,
+    avail,
+    audit,
+    coachMemory,
+  });
+  const archetypeSeed = Array.from(goalProfile.archetype).reduce((s, ch) => s + ch.charCodeAt(0), 0);
   const usedIds = new Set<string>();
   const days: PlanDayItem[] = [];
   const totalDays = Math.min(rawDays + 1, totalWeeks * 7);
@@ -2226,31 +2445,52 @@ export function generateRacePlan(params: {
       Math.min(weekdayCandidates.length, maxWeeklyQuality - anchorQualityCount)
     );
 
+    const wouldCause3DayHardStreak = (cand: number): boolean => {
+      const has = (wd: number) => wd === cand || hardOrLongWeekdays.has(wd);
+      return (
+        (has(cand - 2) && has(cand - 1) && has(cand)) ||
+        (has(cand - 1) && has(cand) && has(cand + 1)) ||
+        (has(cand) && has(cand + 1) && has(cand + 2))
+      );
+    };
+
     const qualityDays: number[] = [];
     const remainingCands = [...weekdayCandidates];
     while (qualityDays.length < qualitySlotsNeeded && remainingCands.length > 0) {
       let bestWd = remainingCands[0];
       let bestScore = -Infinity;
       let bestMinGap = 7;
+      let bestStreak3 = false;
       for (const cand of remainingCands) {
         let minHardGap = 7;
         for (const h of hardOrLongWeekdays) {
           minHardGap = Math.min(minHardGap, Math.abs(cand - h));
         }
+        const streak3 = wouldCause3DayHardStreak(cand);
         const longGap = longDay !== null ? Math.abs(cand - longDay) : 7;
-        // Strongly penalize back-to-back (gap === 1) placement next to a 3h long climb or another quality day
-        const gapScore = minHardGap <= 1 ? -140 : minHardGap >= 3 ? 60 : 35;
-        const longScore = longGap <= 1 ? -10 : 8;
-        const weekendBonus = longOverrideWeekdays.length > 0 && cand >= 6 ? 12 : 0;
+        // Hard guardrail: NEVER 3 consecutive hard days; Soft policy: allow 2-day back-to-back when requested/needed
+        const gapScore = streak3
+          ? -500
+          : minHardGap <= 1
+            ? goalProfile.wantsBackToBack
+              ? 18
+              : -140
+            : minHardGap >= 3
+              ? 60
+              : 35;
+        const longScore = goalProfile.wantsBackToBack && longGap === 1 ? 24 : longGap <= 1 ? -10 : 8;
+        const weekendBonus = (longOverrideWeekdays.length > 0 || goalProfile.wantsBackToBack) && cand >= 6 ? 12 : 0;
         const score = gapScore + longScore + weekendBonus;
         if (score > bestScore) {
           bestScore = score;
           bestWd = cand;
           bestMinGap = minHardGap;
+          bestStreak3 = streak3;
         }
       }
-      // If we already have >=1 hard/long stimulus in the week, never force a back-to-back hard collision
-      if (bestMinGap <= 1 && (hardOrLongWeekdays.size > 0 || qualityDays.length > 0)) {
+      if (bestStreak3) break;
+      // Default spacing guard when user did NOT ask for back-to-back
+      if (!goalProfile.wantsBackToBack && bestMinGap <= 1 && (hardOrLongWeekdays.size > 0 || qualityDays.length > 0)) {
         break;
       }
       qualityDays.push(bestWd);
@@ -2311,154 +2551,77 @@ export function generateRacePlan(params: {
         stimulusTag = 'gpx_route_sim';
         dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
       } else {
-        const shareRatio = overrideWeekdaysList.length > 0 ? 0.44 : 0.38;
+        const shareRatio = overrideWeekdaysList.length > 0 ? Math.min(0.44, goalProfile.weekendShareRatio + 0.05) : goalProfile.weekendShareRatio;
         let rawLongSec = remainingWeekSec * shareRatio;
-        if (gpx && phase !== 'Taper' && longOverrideWeekdays.length === 0) {
+        if (gpx && !isTaperProtected && longOverrideWeekdays.length === 0 && goalProfile.weekendStyle !== 'crit_surges') {
           const gpxTargetSec = gpx.estimatedFinishMin * 60 * (phase === 'Simulation' ? 0.88 : 0.74);
           rawLongSec = Math.min(targetWeekSec * 0.45, Math.max(rawLongSec, gpxTargetSec));
         }
-        const longSec = Math.max(5400, Math.min(18000, Math.round(rawLongSec / 600) * 600));
-        if (normalizedInput.weekendHardRide && phase !== 'Taper') {
-          workout = matchWorkoutFromCatalog(
-            catalog,
-            longSec,
-            { searchTags: ['tempo', 'sweetspot', 'endurance'], minNp: 0.72, maxNp: 0.85 },
-            usedIds,
-            {
-              minDurationSec: Math.max(5400, Math.round(longSec * 0.72)),
-              maxDurationSec: Math.round(longSec * 1.35),
-              fallback: () => {
-                const fb = buildLongEnduranceWorkout(longSec, 'Simulation');
-                fb.name = `周末团练 / 外骑质量拉练｜${(longSec / 3600).toFixed(1)}h`;
-                return fb;
-              },
-            }
-          );
-          purpose = '周末高强度团练 / 长距离质量拉练（已从课表库匹配结构化替代方案，并计入本周第 2 次质量刺激不叠加）';
-          stimulusTag = 'weekend_hard';
-          dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
-        } else {
-          workout = matchWorkoutFromCatalog(
-            catalog,
-            longSec,
-            {
-              searchTags: ['endurance', 'tempo'],
-              minNp: phase === 'Taper' ? 0.56 : 0.62,
-              maxNp: phase === 'Taper' ? 0.68 : 0.75,
-            },
-            usedIds,
-            {
-              minDurationSec: Math.max(5400, Math.round(longSec * 0.72)),
-              maxDurationSec: Math.round(longSec * 1.35),
-              fallback: () => buildLongEnduranceWorkout(longSec, phase),
-            }
-          );
-          purpose =
-            phase === 'Taper'
-              ? '减量周轻量耐力巡航，严控强度不透支'
-              : gpx
-                ? `对标 GPX 路书预计完赛 ${(gpx.estimatedFinishMin / 60).toFixed(1)}h 稳步拉长有氧耐力与补碳胃肠适应`
-                : '有氧长骑打底与抗衰减能力建设';
-          stimulusTag = 'long_endurance';
-          dayType = workout.duration_seconds >= 10800 ? 'long' : 'easy';
-        }
+        const isBackToBackDay2 =
+          goalProfile.wantsBackToBack &&
+          (qualityDays.includes(weekday - 1) || hardOrLongWeekdays.has(weekday - 1));
+        const composedWeekend = composeGoalSpecificWeekendWorkout({
+          profile: goalProfile,
+          phase,
+          weekIndex,
+          totalWeeks,
+          isDeloadWeek,
+          targetDurationSec: rawLongSec,
+          raceName: normalizedInput.raceName,
+          isBackToBackDay2,
+          weekendHardRide: Boolean(normalizedInput.weekendHardRide && !isTaperProtected),
+        });
+        workout = composedWeekend.workout;
+        purpose = composedWeekend.purpose;
+        stimulusTag = composedWeekend.stimulusTag;
+        dayType =
+          workout.duration_seconds >= 10800
+            ? 'long'
+            : normalizedInput.weekendHardRide || goalProfile.weekendStyle === 'crit_surges'
+              ? 'quality'
+              : 'easy';
       }
     } else if (qualityDays.includes(weekday)) {
       const notes = normalizedInput.coachNotes || '';
       const capWeekday60 =
         weekday <= 5 && /工作日.*(?:45|50|60|1\s*小时|一小时)|最多.*(?:60\s*分|1\s*小时|一小时)/i.test(notes);
-      const gentleStart =
-        weekIndex === 0 &&
-        (/恢复|刚复骑|膝盖|伤|温和|别太狠|减脂/i.test(notes) || audit?.statusTag === '近期负荷偏高');
-      const baseRotation = isWeeklyFree
-        ? weeklyFocus === 'climbing'
-          ? LIMITER_ROTATION.climbing
-          : weeklyFocus === 'threshold'
-            ? LIMITER_ROTATION.threshold
-            : weeklyFocus === 'endurance'
-              ? STIMULUS_ROTATION.lake_endurance
-              : LIMITER_ROTATION[resolvedLimiter]
-        : isImprovement
-          ? LIMITER_ROTATION[resolvedLimiter]
-          : STIMULUS_ROTATION[normalizedInput.raceType];
-      const slotList = baseRotation[phase];
       const qIdx = qualityDays.indexOf(weekday);
-      let slot = slotList[(weekIndex + qIdx) % slotList.length];
-
-      // GPX Terrain-Specific Quality Slot Adaptation (matches real detected climb durations & steepness)
-      if (gpx && (phase === 'Specificity' || phase === 'Simulation')) {
-        if (qIdx === 0 && keyGpxClimb && keyGpxClimb.estMinutes >= 15) {
-          slot = {
-            tag: 'gpx_key_climb',
-            label: `路书决胜坡专项 (${keyGpxClimb.lengthKm}km @ ${keyGpxClimb.avgGradePct}%)`,
-            purpose: `精准模拟路书 km ${keyGpxClimb.startKm} 核心坡段（预计约 ${keyGpxClimb.estMinutes} 分钟，目标 ${Math.round(keyGpxClimb.targetPctFtp * 100)}% FTP）${
-              gpx.lowCadenceTorqueNeeded ? `，兼顾最大 ${gpx.maxGradePct}% 陡坡 65rpm 低踏频扭矩耐受` : ''
-            }`,
-            searchTags: keyGpxClimb.estMinutes >= 28 ? ['sweetspot', 'threshold'] : ['threshold'],
-            minNp: 0.79,
-            maxNp: 0.92,
-          };
-        } else if (punchyGpxClimbs.length >= 2 && (qIdx === 1 || !keyGpxClimb || keyGpxClimb.estMinutes < 15)) {
-          slot = {
-            tag: 'gpx_punch_hills',
-            label: `路书多坡拉扯专项 (${punchyGpxClimbs.length} 段起伏陡坡)`,
-            purpose: `针对 GPX 识别的 ${punchyGpxClimbs.length} 段中短陡坡强化 VO2max 反复冲坡与坡顶快速清酸能力`,
-            searchTags: ['vo2max', 'threshold'],
-            minNp: 0.79,
-            maxNp: 0.95,
-          };
-        }
-      } else if (
-        !isImprovement &&
-        phase === 'Capacity' &&
-        (qIdx === 1 || (qualityDays.length === 1 && anchorQualityCount > 0)) &&
-        audit?.abilityProfile?.limiter
-      ) {
-        const limKey = audit.abilityProfile.limiter.key;
-        const limSlot = LIMITER_ROTATION[limKey].Capacity[0];
-        slot = {
-          ...limSlot,
-          purpose: `结合你近 90 天第一短板「${audit.abilityProfile.limiter.shortLabel}」定向补强：${limSlot.purpose}`,
-        };
-      }
-
-      const gpxMinClimbDur =
-        keyGpxClimb && slot.tag === 'gpx_key_climb' && !capWeekday60
-          ? Math.min(5400, Math.max(3300, Math.round(keyGpxClimb.estMinutes * 60 * 1.4)))
-          : 3000;
-      const budgetShareSec = Math.round((remainingWeekSec / Math.max(2, unanchoredCount)) * 1.15);
-      const rawQDur = isTaperProtected
-        ? Math.max(2700, Math.min(3600, Math.round(Math.min(targetWeekSec * 0.25, budgetShareSec) / 300) * 300))
-        : Math.max(
-            gpxMinClimbDur,
-            Math.min(capWeekday60 ? 3600 : 6300, Math.round(Math.min(targetWeekSec * 0.24, budgetShareSec) / 300) * 300)
-          );
-      let safeSlot =
-        isTaperProtected || (daysToRace <= 10 && slot.tag.includes('sim'))
-          ? baseRotation.Taper[0]
-          : slot;
-      if (gentleStart && (safeSlot.tag.includes('vo2') || safeSlot.tag.includes('anaerobic') || safeSlot.tag.includes('microburst'))) {
-        safeSlot = {
-          tag: 'sweetspot_gentle',
-          label: '温和甜区过渡',
-          purpose: '顺应你近期负荷/恢复状态，首周以可控甜区过渡激活、不强上极高强度',
-          searchTags: ['sweetspot', 'tempo'],
-          minNp: 0.72,
-          maxNp: 0.84,
-        };
-      }
+      const budgetShareSec = Math.round((remainingWeekSec / Math.max(2, unanchoredCount)) * 1.12);
+      const maxQualityDurSec = isTaperProtected
+        ? 3600
+        : capWeekday60
+          ? 3600
+          : Math.max(3600, Math.min(5400, Math.round(Math.min(targetWeekSec * 0.25, budgetShareSec) / 300) * 300));
       const longDayHandlesGpxSim = simWeekendAnchorWd !== null;
-      if (gpx && phase === 'Simulation' && !isTaperProtected && qIdx === 0 && !longDayHandlesGpxSim && daysToRace >= 7 && !gentleStart) {
+      if (
+        gpx &&
+        phase === 'Simulation' &&
+        !isTaperProtected &&
+        qIdx === 0 &&
+        !longDayHandlesGpxSim &&
+        daysToRace >= 7 &&
+        !(weekIndex === 0 && goalProfile.isGentleBaseline)
+      ) {
         workout = buildGpxRouteSimulationWorkout(gpx);
         purpose = `GPX 1:1 全程赛道模拟：按 ${gpx.distanceKm}km 完整路书地形与预计完赛耗时预演目标配速与踏频节奏，检验赛前状态`;
         stimulusTag = 'gpx_route_sim';
       } else {
-        workout = matchWorkoutFromCatalog(catalog, rawQDur, safeSlot, usedIds, {
-          minDurationSec: 1800,
-          maxDurationSec: isTaperProtected ? 3900 : capWeekday60 ? 3900 : 7200,
+        const composed = composeGoalSpecificQualityWorkout({
+          profile: goalProfile,
+          phase: isTaperProtected ? 'Taper' : phase,
+          qIdx,
+          weekIndex,
+          totalWeeks,
+          isDeloadWeek,
+          maxDurationSec: maxQualityDurSec,
+          raceName: normalizedInput.raceName,
+          weeklyFocus,
+          keyGpxClimb,
+          gpx,
         });
-        purpose = `${safeSlot.label}：${safeSlot.purpose}`;
-        stimulusTag = safeSlot.tag;
+        workout = composed.workout;
+        purpose = composed.purpose;
+        stimulusTag = composed.stimulusTag;
       }
       dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
     } else {
@@ -2468,6 +2631,7 @@ export function generateRacePlan(params: {
       const isDayAfterLongOrHard = hardOrLongWeekdays.has(weekday - 1) || longAnchorWeekdays.has(weekday - 1);
       const isDayBeforeLong = longAnchorWeekdays.has(weekday + 1);
       const isWeekendAerobicSlot = weekday >= 6 && longOverrideWeekdays.length > 0 && !isDayAfterLongOrHard && !isDayBeforeLong;
+      const easySeed = archetypeSeed + weekIndex * 7 + weekday;
 
       if (isDayAfterLongOrHard) {
         // Day immediately after a 3h long climb or hard quality session -> protected short active recovery
@@ -2480,6 +2644,7 @@ export function generateRacePlan(params: {
           {
             minDurationSec: 2100,
             maxDurationSec: 3300,
+            varietySeed: easySeed,
             fallback: () => buildEasyRecoveryWorkout(recSec),
           }
         );
@@ -2497,6 +2662,7 @@ export function generateRacePlan(params: {
           {
             minDurationSec: 2100,
             maxDurationSec: 3300,
+            varietySeed: easySeed,
             fallback: () => buildEasyRecoveryWorkout(primerSec),
           }
         );
@@ -2517,6 +2683,7 @@ export function generateRacePlan(params: {
           {
             minDurationSec: 3600,
             maxDurationSec: 7200,
+            varietySeed: easySeed,
             fallback: () => buildLongEnduranceWorkout(Math.max(5400, wkndAeroSec), phase),
           }
         );
@@ -2524,7 +2691,7 @@ export function generateRacePlan(params: {
         stimulusTag = 'easy_aerobic';
         dayType = 'easy';
       } else {
-        const maxEasySec = isTaperProtected ? 3600 : capWeekday60 ? 3600 : 4500;
+        const maxEasySec = isTaperProtected ? 3600 : capWeekday60 ? 3600 : 3900;
         const easySec = Math.max(
           2400,
           Math.min(
@@ -2539,7 +2706,8 @@ export function generateRacePlan(params: {
           usedIds,
           {
             minDurationSec: 2100,
-            maxDurationSec: isTaperProtected ? 3900 : capWeekday60 ? 3900 : 5400,
+            maxDurationSec: isTaperProtected ? 3900 : capWeekday60 ? 3900 : 4500,
+            varietySeed: easySeed,
             fallback: () => buildEasyRecoveryWorkout(easySec),
           }
         );
@@ -3075,12 +3243,26 @@ export function applyPlanRevisionOps(params: {
       d.stimulusTag.startsWith('weekday_override_');
 
     // Step 1: Resolve back-to-back collisions next to pinned hard/long days
+    // Respect user's back-to-back preference: if back-to-back is allowed, permit 2-day blocks and ONLY break 3-day streaks!
+    const planAllowsB2B = detectBackToBackPreference({
+      input: nextPlan.input,
+      avail: nextPlan.input.availableDays || [2, 4, 6, 7],
+    });
     const pinnedHardDays = wDays.filter((d) => pinnedDates.has(d.date) && isHardOrLongDay(d));
     for (const anchor of pinnedHardDays) {
       for (const neighbor of wDays) {
         if (isProtectedAnchor(neighbor) || !neighbor.workout || neighbor.dayType === 'rest') continue;
         if (Math.abs(neighbor.weekday - anchor.weekday) !== 1) continue;
         if (!isHardOrLongDay(neighbor)) continue;
+        if (planAllowsB2B) {
+          const hardWds = new Set(wDays.filter(isHardOrLongDay).map((x) => x.weekday));
+          const nw = neighbor.weekday;
+          const forms3Streak =
+            (hardWds.has(nw - 2) && hardWds.has(nw - 1) && hardWds.has(nw)) ||
+            (hardWds.has(nw - 1) && hardWds.has(nw) && hardWds.has(nw + 1)) ||
+            (hardWds.has(nw) && hardWds.has(nw + 1) && hardWds.has(nw + 2));
+          if (!forms3Streak) continue;
+        }
 
         const displacedWasQuality = neighbor.dayType === 'quality';
         const displacedWorkout = neighbor.workout;
