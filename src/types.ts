@@ -9,6 +9,7 @@ export interface WorkoutBlock {
   cadenceHigh?: number;
   repeat?: number; // number of times to repeat this block (default 1)
   groupId?: string; // blocks with same groupId form a repeat group
+  text?: string; // optional coaching cue for the block
 }
 
 /** Compact preview bar tuple: [duration_s, powerLow, powerHigh, isFreeRide(0|1)] */
@@ -94,17 +95,71 @@ export function formatDuration(seconds: number): string {
 }
 
 export function expandBlocks(blocks: WorkoutBlock[]): WorkoutBlock[] {
+  if (!Array.isArray(blocks) || blocks.length === 0) return [];
   const result: WorkoutBlock[] = [];
+
+  const normalizeBlock = (raw: WorkoutBlock): WorkoutBlock[] => {
+    if (!raw || typeof raw !== 'object') return [];
+    const anyB = raw as any;
+    // Self-heal legacy dirty IntervalsT blocks ({ onDuration, offDuration, onPower, offPower })
+    if (anyB.type === 'IntervalsT' || (anyB.onDuration !== undefined && anyB.duration === undefined)) {
+      const rep = Math.max(1, Math.min(30, Math.round(Number(anyB.repeat) || 1)));
+      const onDur = Math.round(Number(anyB.onDuration ?? (anyB.onMin ? Number(anyB.onMin) * 60 : 0)) || 0);
+      const offDur = Math.round(Number(anyB.offDuration ?? (anyB.offMin ? Number(anyB.offMin) * 60 : 0)) || 0);
+      const normP = (v: unknown, fb: number) => {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n <= 0) return fb;
+        return n > 3 ? n / 100 : n;
+      };
+      const onPow = normP(anyB.onPower ?? anyB.onPowerPct ?? anyB.power, 0.9);
+      const offPow = normP(anyB.offPower ?? anyB.offPowerPct, 0.56);
+      const cad = Number.isFinite(Number(anyB.cadence)) ? Math.round(Number(anyB.cadence)) : undefined;
+      const out: WorkoutBlock[] = [];
+      for (let r = 0; r < rep; r++) {
+        if (onDur > 0) {
+          out.push({ type: 'SteadyState', duration: onDur, power: onPow, ...(cad ? { cadence: cad } : {}) });
+        }
+        if (offDur > 0) {
+          out.push({ type: 'SteadyState', duration: offDur, power: offPow });
+        }
+      }
+      return out;
+    }
+
+    const dur = Number(raw.duration);
+    if (!Number.isFinite(dur) || dur <= 0) return [];
+    const { repeat: _r, groupId: _g, ...rest } = raw;
+    if (
+      rest.type !== 'FreeRide' &&
+      rest.power === undefined &&
+      rest.powerLow === undefined &&
+      rest.powerHigh === undefined
+    ) {
+      rest.power = 0.65;
+    }
+    return [{ ...rest, duration: Math.round(dur) }];
+  };
+
   let i = 0;
   while (i < blocks.length) {
-    if (blocks[i].groupId) {
+    const cur = blocks[i];
+    if (!cur || typeof cur !== 'object') {
+      i++;
+      continue;
+    }
+    const anyCur = cur as any;
+    if (anyCur.type === 'IntervalsT' || (anyCur.onDuration !== undefined && anyCur.duration === undefined)) {
+      result.push(...normalizeBlock(cur));
+      i++;
+      continue;
+    }
+    if (cur.groupId) {
       // Group: find all consecutive blocks with same groupId, repeat them as a group
-      const gid = blocks[i].groupId;
-      const repeat = blocks[i].repeat && blocks[i].repeat! > 1 ? blocks[i].repeat! : 1;
+      const gid = cur.groupId;
+      const repeat = cur.repeat && cur.repeat > 1 ? Math.round(cur.repeat) : 1;
       const groupBlocks: WorkoutBlock[] = [];
-      while (i < blocks.length && blocks[i].groupId === gid) {
-        const { repeat: _r, groupId: _g, ...rest } = blocks[i];
-        groupBlocks.push(rest);
+      while (i < blocks.length && blocks[i]?.groupId === gid) {
+        groupBlocks.push(...normalizeBlock(blocks[i]));
         i++;
       }
       for (let r = 0; r < repeat; r++) {
@@ -112,10 +167,10 @@ export function expandBlocks(blocks: WorkoutBlock[]): WorkoutBlock[] {
       }
     } else {
       // Single block: repeat individually
-      const repeat = blocks[i].repeat && blocks[i].repeat! > 1 ? blocks[i].repeat! : 1;
+      const repeat = cur.repeat && cur.repeat > 1 ? Math.round(cur.repeat) : 1;
+      const normalized = normalizeBlock(cur);
       for (let r = 0; r < repeat; r++) {
-        const { repeat: _r, groupId: _g, ...rest } = blocks[i];
-        result.push(rest);
+        result.push(...normalized);
       }
       i++;
     }

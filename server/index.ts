@@ -73,6 +73,7 @@ import {
   applyPlanRevisionOps,
   applySingleDayQuickAction,
   generateRacePlan,
+  healWorkoutObject,
   recommendGpxSpecialtyWorkouts,
 } from './engines/racePlanEngine.ts';
 import { buildLast30DaysAudit } from './engines/trainingAudit.ts';
@@ -151,18 +152,18 @@ function loadServerWorkoutCatalog(): Workout[] {
 }
 
 function hydrateWorkoutServerSide(workout: Workout): Workout {
-  if (workout.blocks && workout.blocks.length > 0) return workout;
-  if (workout.chunk) {
-    const chunkPath = path.join(repoRoot, 'public', 'data', 'chunks', `${workout.chunk}.json`);
+  let hydrated = workout;
+  if ((!hydrated.blocks || hydrated.blocks.length === 0) && hydrated.chunk) {
+    const chunkPath = path.join(repoRoot, 'public', 'data', 'chunks', `${hydrated.chunk}.json`);
     if (fs.existsSync(chunkPath)) {
       const chunkMap = JSON.parse(fs.readFileSync(chunkPath, 'utf-8'));
-      const entry = chunkMap[workout.id];
+      const entry = chunkMap[hydrated.id];
       if (entry?.blocks) {
-        return { ...workout, description: entry.description || workout.description, blocks: entry.blocks };
+        hydrated = { ...hydrated, description: entry.description || hydrated.description, blocks: entry.blocks };
       }
     }
   }
-  return workout;
+  return healWorkoutObject(hydrated).workout;
 }
 
 function getClientIp(req: http.IncomingMessage): string {

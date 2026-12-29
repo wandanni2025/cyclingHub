@@ -9,25 +9,27 @@
  * - Matches real workouts from CyclingHub's 1,396-workout catalog + Shimen Mountain specialty library.
  * - Attaches daily nutrition kJ targets (with >=3h long-ride formula rule).
  */
-import type {
-  ActivityRecord,
-  AiCustomWorkoutSpec,
-  DayType,
-  GpxClimbSegment,
-  GpxRouteProfile,
-  GpxSpecialtyRecommendation,
-  HexagonDimensionKey,
-  PlanDayItem,
-  PlanDayQuickAction,
-  PlanPhase,
-  PlanRevisionOp,
-  RacePlanInput,
-  RaceType,
-  TrainingAudit30d,
-  TrainingPlan,
-  WeekdayTrainingRule,
-  Workout,
-  WorkoutBlock,
+import {
+  expandBlocks,
+  getBlockPower,
+  type ActivityRecord,
+  type AiCustomWorkoutSpec,
+  type DayType,
+  type GpxClimbSegment,
+  type GpxRouteProfile,
+  type GpxSpecialtyRecommendation,
+  type HexagonDimensionKey,
+  type PlanDayItem,
+  type PlanDayQuickAction,
+  type PlanPhase,
+  type PlanRevisionOp,
+  type RacePlanInput,
+  type RaceType,
+  type TrainingAudit30d,
+  type TrainingPlan,
+  type WeekdayTrainingRule,
+  type Workout,
+  type WorkoutBlock,
 } from '../../src/types.ts';
 import { calculateDailyNutrition } from './nutrition.ts';
 
@@ -445,19 +447,28 @@ export function sanitizeAiCustomWorkout(
     } else if (t === 'IntervalsT') {
       const repeat = Math.max(1, Math.min(20, Math.round(Number(raw.repeat) || 3)));
       const onDuration = normalizeBlockDurationSec(raw.onSec, raw.onMin, 240, 10, 2400);
-      const offDuration = normalizeBlockDurationSec(raw.offSec, raw.offMin, 180, 10, 1200);
+      const offDuration = normalizeBlockDurationSec(raw.offSec, raw.offMin, 180, 0, 1200);
       const onPower = normalizePowerFraction(raw.onPowerPct ?? raw.powerPct, 0.92, 0.55, 2.2);
       const offPower = normalizePowerFraction(raw.offPowerPct, 0.56, 0.4, 0.88);
+      // Emit canonical CyclingHub SteadyState pair sharing groupId + repeat (compatible with WorkoutBarChart, ZWO, FIT & ICU)
+      const gid = `ai_grp_${compiled.length}_${Math.random().toString(36).slice(2, 6)}`;
       compiled.push({
-        type: 'IntervalsT',
-        repeat,
-        onDuration,
-        offDuration,
-        onPower,
-        offPower,
+        type: 'SteadyState',
+        duration: onDuration,
+        power: onPower,
         ...(cadence ? { cadence } : {}),
-        ...(text ? { text } : {}),
+        repeat,
+        groupId: gid,
       });
+      if (offDuration > 0) {
+        compiled.push({
+          type: 'SteadyState',
+          duration: offDuration,
+          power: offPower,
+          repeat,
+          groupId: gid,
+        });
+      }
     } else if (t === 'SteadyState') {
       const duration = normalizeBlockDurationSec(raw.durationSec, raw.durationMin, 600, 30, 14400);
       const power = normalizePowerFraction(raw.powerPct ?? raw.onPowerPct, 0.72, 0.42, 1.8);
@@ -466,7 +477,6 @@ export function sanitizeAiCustomWorkout(
         duration,
         power,
         ...(cadence ? { cadence } : {}),
-        ...(text ? { text } : {}),
       });
     }
   }
@@ -482,29 +492,16 @@ export function sanitizeAiCustomWorkout(
     compiled.push({ type: 'Cooldown', duration: 360, powerLow: 0.6, powerHigh: 0.45 });
   }
 
+  const expanded = expandBlocks(compiled);
   let totalSec = 0;
   let weightedPow4 = 0;
   let peakBlockPow = 0;
-  for (const b of compiled) {
-    if (b.type === 'IntervalsT') {
-      const rep = b.repeat || 1;
-      const onD = b.onDuration || 0;
-      const offD = b.offDuration || 0;
-      const onP = b.onPower || 0.85;
-      const offP = b.offPower || 0.55;
-      totalSec += rep * (onD + offD);
-      weightedPow4 += rep * (onD * Math.pow(onP, 4) + offD * Math.pow(offP, 4));
-      peakBlockPow = Math.max(peakBlockPow, onP);
-    } else {
-      const d = b.duration || 0;
-      const p =
-        typeof b.power === 'number'
-          ? b.power
-          : ((b.powerLow ?? 0.55) + (b.powerHigh ?? 0.65)) / 2;
-      totalSec += d;
-      weightedPow4 += d * Math.pow(p, 4);
-      peakBlockPow = Math.max(peakBlockPow, p);
-    }
+  for (const b of expanded) {
+    const d = b.duration || 0;
+    const p = getBlockPower(b);
+    totalSec += d;
+    weightedPow4 += d * Math.pow(p, 4);
+    peakBlockPow = Math.max(peakBlockPow, p);
   }
 
   if (totalSec < 900 || totalSec > 25200) return null;
@@ -693,15 +690,22 @@ export function buildTailoredDurationWorkout(params: {
     const offSec = Math.max(180, Math.min(240, Math.floor((mainSec - reps * onSec) / reps / 30) * 30));
     const used = reps * (onSec + offSec);
     const leftover = mainSec - used;
+    const gid = `vo2_grp_${Math.random().toString(36).slice(2, 6)}`;
     blocks.push({
-      type: 'IntervalsT',
-      repeat: reps,
-      onDuration: onSec,
-      offDuration: offSec,
-      onPower: 1.12,
-      offPower: 0.54,
+      type: 'SteadyState',
+      duration: onSec,
+      power: 1.12,
       cadence: 92,
-      text: '4 分钟 VO2max 攻坚间歇',
+      repeat: reps,
+      groupId: gid,
+    });
+    blocks.push({
+      type: 'SteadyState',
+      duration: offSec,
+      power: 0.54,
+      cadence: 88,
+      repeat: reps,
+      groupId: gid,
     });
     if (leftover >= 60) blocks.push({ type: 'SteadyState', duration: leftover, power: 0.65, cadence: 88 });
     name = name || `定制 VO2max｜${durLabel} (${reps}×4m)`;
@@ -712,20 +716,14 @@ export function buildTailoredDurationWorkout(params: {
 
   blocks.push({ type: 'Cooldown', duration: coolSec, powerLow: 0.6, powerHigh: 0.45 });
 
+  const expandedTailored = expandBlocks(blocks);
   let actualSec = 0;
   let weightedPow4 = 0;
-  for (const b of blocks) {
-    if (b.type === 'IntervalsT') {
-      const r = b.repeat || 1;
-      actualSec += r * ((b.onDuration || 0) + (b.offDuration || 0));
-      weightedPow4 +=
-        r * ((b.onDuration || 0) * Math.pow(b.onPower || 0.9, 4) + (b.offDuration || 0) * Math.pow(b.offPower || 0.55, 4));
-    } else {
-      const d = b.duration || 0;
-      const p = typeof b.power === 'number' ? b.power : ((b.powerLow ?? 0.55) + (b.powerHigh ?? 0.65)) / 2;
-      actualSec += d;
-      weightedPow4 += d * Math.pow(p, 4);
-    }
+  for (const b of expandedTailored) {
+    const d = b.duration || 0;
+    const p = getBlockPower(b);
+    actualSec += d;
+    weightedPow4 += d * Math.pow(p, 4);
   }
   const npPct = Math.round(Math.pow(weightedPow4 / Math.max(1, actualSec), 0.25) * 100) / 100;
 
@@ -742,6 +740,158 @@ export function buildTailoredDurationWorkout(params: {
     normalized_power_pct: npPct,
     blocks,
     raw_zwo_file: '',
+  };
+}
+
+/**
+ * Auto-heals and backfills dirty/legacy Workout objects stored in users-db.json or returned by APIs:
+ * 1) Converts legacy `IntervalsT` blocks ({ onDuration, offDuration, onPower, offPower }) into canonical
+ *    CyclingHub `SteadyState` interval pairs (`groupId` + `repeat`).
+ * 2) Repairs missing/NaN durations or >3 percentage powers.
+ * 3) If blocks are completely empty or truncated (<55% of `duration_seconds`), backfills structured
+ *    native %FTP blocks matching the workout's duration, category, and title so charts & exports NEVER break.
+ */
+export function healWorkoutObject(workout: Workout): { workout: Workout; healed: boolean } {
+  if (!workout || typeof workout !== 'object') return { workout, healed: false };
+  const rawBlocks = Array.isArray(workout.blocks) ? workout.blocks : [];
+
+  let changed = false;
+  const cleaned: WorkoutBlock[] = [];
+
+  for (const b of rawBlocks) {
+    if (!b || typeof b !== 'object') {
+      changed = true;
+      continue;
+    }
+    const anyB = b as any;
+    if (anyB.type === 'IntervalsT' || (anyB.onDuration !== undefined && anyB.duration === undefined)) {
+      changed = true;
+      const rep = Math.max(1, Math.min(25, Math.round(Number(anyB.repeat) || 1)));
+      const onDur = Math.round(Number(anyB.onDuration ?? (anyB.onMin ? Number(anyB.onMin) * 60 : 0)) || 0);
+      const offDur = Math.round(Number(anyB.offDuration ?? (anyB.offMin ? Number(anyB.offMin) * 60 : 0)) || 0);
+      const onPow = normalizePowerFraction(anyB.onPower ?? anyB.onPowerPct ?? anyB.power, 0.88, 0.45, 2.2);
+      const offPow = normalizePowerFraction(anyB.offPower ?? anyB.offPowerPct, 0.58, 0.4, 0.9);
+      const cad = Number.isFinite(Number(anyB.cadence)) ? Math.round(Number(anyB.cadence)) : undefined;
+      const gid = `healed_grp_${cleaned.length}_${Math.random().toString(36).slice(2, 6)}`;
+      if (onDur > 0) {
+        cleaned.push({
+          type: 'SteadyState',
+          duration: onDur,
+          power: onPow,
+          ...(cad ? { cadence: cad } : {}),
+          repeat: rep,
+          groupId: gid,
+        });
+      }
+      if (offDur > 0) {
+        cleaned.push({
+          type: 'SteadyState',
+          duration: offDur,
+          power: offPow,
+          repeat: rep,
+          groupId: gid,
+        });
+      }
+      continue;
+    }
+
+    const dur = Number(b.duration);
+    if (!Number.isFinite(dur) || dur <= 0) {
+      changed = true;
+      continue;
+    }
+
+    const fixed: WorkoutBlock = { ...b, duration: Math.round(dur) };
+    if (fixed.power !== undefined && fixed.power > 3) {
+      fixed.power = normalizePowerFraction(fixed.power, 0.72);
+      changed = true;
+    }
+    if (fixed.powerLow !== undefined && fixed.powerLow > 3) {
+      fixed.powerLow = normalizePowerFraction(fixed.powerLow, 0.5);
+      changed = true;
+    }
+    if (fixed.powerHigh !== undefined && fixed.powerHigh > 3) {
+      fixed.powerHigh = normalizePowerFraction(fixed.powerHigh, 0.68);
+      changed = true;
+    }
+    if (
+      fixed.type !== 'FreeRide' &&
+      fixed.power === undefined &&
+      fixed.powerLow === undefined &&
+      fixed.powerHigh === undefined
+    ) {
+      fixed.power = 0.68;
+      changed = true;
+    }
+    cleaned.push(fixed);
+  }
+
+  const expanded = expandBlocks(cleaned);
+  const blockTotalSec = expanded.reduce((s, b) => s + (b.duration || 0), 0);
+  const declaredSec = Number(workout.duration_seconds) || 0;
+
+  // Backfill if blocks are empty OR badly truncated (<55% of declared duration on a non-lazy workout)
+  const needsBackfill =
+    !workout.chunk &&
+    (cleaned.length === 0 || (declaredSec >= 1500 && blockTotalSec < declaredSec * 0.55));
+
+  if (needsBackfill) {
+    const targetMin = Math.max(30, Math.min(360, Math.round((declaredSec || 3600) / 60)));
+    const nameStr = `${workout.name || ''} ${workout.description || ''}`;
+    const inferredFocus: WeekdayTrainingRule['focus'] =
+      workout.category === 'recovery'
+        ? 'recovery'
+        : /爬坡|长坡|高山|低踏频/.test(nameStr)
+          ? 'climbing'
+          : workout.category === 'vo2max'
+            ? 'vo2max'
+            : workout.category === 'threshold'
+              ? 'threshold'
+              : workout.category === 'sweetspot'
+                ? 'sweetspot'
+                : workout.category === 'tempo'
+                  ? 'tempo'
+                  : 'endurance';
+    const rebuilt = buildTailoredDurationWorkout({
+      durationMin: targetMin,
+      focus: inferredFocus,
+      label: workout.name,
+    });
+    return {
+      workout: {
+        ...workout,
+        blocks: rebuilt.blocks,
+        duration_seconds: rebuilt.duration_seconds,
+        normalized_power_pct: rebuilt.normalized_power_pct,
+        preview_bars: undefined,
+      },
+      healed: true,
+    };
+  }
+
+  if (!changed) {
+    return { workout, healed: false };
+  }
+
+  let totalSec = 0;
+  let weightedPow4 = 0;
+  for (const b of expanded) {
+    const d = b.duration || 0;
+    const p = getBlockPower(b);
+    totalSec += d;
+    weightedPow4 += d * Math.pow(p, 4);
+  }
+  const npPct = totalSec > 0 ? Math.round(Math.pow(weightedPow4 / totalSec, 0.25) * 100) / 100 : workout.normalized_power_pct;
+
+  return {
+    workout: {
+      ...workout,
+      blocks: cleaned,
+      duration_seconds: totalSec || workout.duration_seconds,
+      normalized_power_pct: npPct,
+      preview_bars: undefined,
+    },
+    healed: true,
   };
 }
 

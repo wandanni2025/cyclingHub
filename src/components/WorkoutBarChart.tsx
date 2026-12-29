@@ -81,9 +81,12 @@ export const WorkoutBarChart = memo(function WorkoutBarChart({
   }, []);
 
   // Compute total duration from expanded blocks to ensure consistency
-  const totalDuration = expandedBlocks.reduce((sum, b) => sum + b.duration, 0);
+  const totalDuration = expandedBlocks.reduce(
+    (sum, b) => sum + (Number.isFinite(b.duration) && b.duration > 0 ? b.duration : 0),
+    0
+  );
 
-  if (totalDuration <= 0 || expandedBlocks.length === 0) {
+  if (!Number.isFinite(totalDuration) || totalDuration <= 0 || expandedBlocks.length === 0) {
     return <div className="h-full bg-[#F2F1EC] rounded-lg" />;
   }
 
@@ -145,7 +148,7 @@ export const WorkoutBarChart = memo(function WorkoutBarChart({
 
         return (
           <div
-            key={i}
+            key={`${workout.id}-${i}`}
             className="relative group"
             style={{ width: `${widthPct}%`, height: `${containerHeight}px` }}
             onMouseMove={!compact ? (e) => handleMouseMove(e, block, barHeight, isRamp, powerLow, powerHigh, maxPower, availableHeight, topPadding, containerHeight) : undefined}

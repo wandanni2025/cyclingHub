@@ -36,9 +36,11 @@ import {
   applySingleDayQuickAction,
   buildGpxRouteSimulationWorkout,
   generateRacePlan,
+  healWorkoutObject,
   recommendGpxSpecialtyWorkouts,
   sanitizeAiCustomWorkout,
 } from '../racePlanEngine.ts';
+import { expandBlocks } from '../../../src/types.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
@@ -1968,7 +1970,94 @@ await (async () => {
     10800,
     `Regenerated plan must preserve Wednesday 3h override, got ${w1WedAfterRegen.workout?.duration_seconds}s`
   );
+
+  // 27. Canonical Repeat-Group Emission + Auto-Healing & Backfill of Dirty Legacy Workout Blocks
+  // 27a. sanitizeAiCustomWorkout must NEVER emit raw IntervalsT blocks (breaks WorkoutBarChart)
+  assert.equal(
+    aiCustom!.blocks.some((b) => b.type === 'IntervalsT'),
+    false,
+    'sanitizeAiCustomWorkout must compile IntervalsT into canonical groupId SteadyState pairs'
+  );
+  const aiCustomExpanded = expandBlocks(aiCustom!.blocks);
+  assert.equal(
+    aiCustomExpanded.reduce((s, b) => s + b.duration, 0),
+    aiCustom!.duration_seconds,
+    'Expanded canonical blocks must sum exactly to duration_seconds'
+  );
+  assert.ok(
+    aiCustomExpanded.every((b) => Number.isFinite(b.duration) && b.duration > 0),
+    'Every expanded block must have finite positive duration'
+  );
+
+  // 27b. healWorkoutObject repairs exact production dirty IntervalsT 3h Wednesday workout
+  const dirtyProdWorkout: any = {
+    id: 'ai_rule_w2_dirty',
+    name: '周三长坡耐力｜3h Z2+甜区爬坡',
+    description: '已按你的意见将每周周三固定为 3h 长坡有氧耐力',
+    category: 'sweetspot',
+    source: 'CyclingHub AI',
+    sportType: 'bike',
+    tags: ['sweetspot', 'endurance'],
+    author: 'CyclingHub AI',
+    duration_seconds: 10800,
+    normalized_power_pct: 0.73,
+    blocks: [
+      { type: 'Warmup', duration: 900, powerLow: 0.48, powerHigh: 0.68 },
+      { type: 'SteadyState', duration: 3300, power: 0.68, cadence: 88 },
+      { type: 'IntervalsT', repeat: 3, onDuration: 1200, offDuration: 600, onPower: 0.84, offPower: 0.62, cadence: 72 },
+      { type: 'SteadyState', duration: 600, power: 0.66 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.6, powerHigh: 0.45 },
+    ],
+    raw_zwo_file: '',
+  };
+  // Client-side expandBlocks resilience on raw dirty blocks directly
+  const clientExpandedDirty = expandBlocks(dirtyProdWorkout.blocks);
+  assert.equal(
+    clientExpandedDirty.reduce((s, b) => s + b.duration, 0),
+    10800,
+    'Client-side expandBlocks must self-heal legacy IntervalsT to exact 10800s without NaN'
+  );
+  assert.equal(clientExpandedDirty.filter((b) => b.type === 'IntervalsT').length, 0);
+
+  // Server-side healWorkoutObject (store boot migration & API hydration)
+  const healedDirty = healWorkoutObject(dirtyProdWorkout);
+  assert.equal(healedDirty.healed, true, 'healWorkoutObject must detect & repair dirty IntervalsT workout');
+  assert.equal(healedDirty.workout.blocks.some((b) => b.type === 'IntervalsT'), false);
+  assert.equal(healedDirty.workout.duration_seconds, 10800);
+  assert.equal(
+    expandBlocks(healedDirty.workout.blocks).reduce((s, b) => s + b.duration, 0),
+    10800
+  );
+  // Idempotent: healing an already-clean workout returns healed === false
+  assert.equal(healWorkoutObject(healedDirty.workout).healed, false, 'healWorkoutObject must be idempotent on clean workouts');
+
+  // 27c. healWorkoutObject backfills completely empty OR truncated (<55%) blocks
+  const emptyBlocksWorkout: any = {
+    ...dirtyProdWorkout,
+    id: 'ai_empty_3h',
+    blocks: [],
+  };
+  const backfilledEmpty = healWorkoutObject(emptyBlocksWorkout);
+  assert.equal(backfilledEmpty.healed, true, 'Empty non-lazy workout must be backfilled');
+  assert.equal(backfilledEmpty.workout.duration_seconds, 10800);
+  assert.ok(backfilledEmpty.workout.blocks.length >= 4, 'Backfilled 3h climbing workout must have rich structured blocks');
+  assert.equal(
+    expandBlocks(backfilledEmpty.workout.blocks).reduce((s, b) => s + b.duration, 0),
+    10800
+  );
+
+  const truncatedBlocksWorkout: any = {
+    ...dirtyProdWorkout,
+    id: 'ai_truncated_3h',
+    blocks: [
+      { type: 'Warmup', duration: 900, powerLow: 0.48, powerHigh: 0.68 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.6, powerHigh: 0.45 },
+    ],
+  };
+  const backfilledTrunc = healWorkoutObject(truncatedBlocksWorkout);
+  assert.equal(backfilledTrunc.healed, true, 'Truncated (<55%) workout blocks must be backfilled');
+  assert.equal(backfilledTrunc.workout.duration_seconds, 10800);
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 26 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 27 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');

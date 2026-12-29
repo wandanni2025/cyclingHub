@@ -24,6 +24,7 @@ import type {
   StravaWritebackTemplate,
   TrainingPlan,
 } from '../../src/types.ts';
+import { healWorkoutObject } from '../engines/racePlanEngine.ts';
 import type { BenchmarkSample } from '../engines/hexagonBenchmark.ts';
 import { encryptSecret, decryptSecret } from './tokenVault.ts';
 import {
@@ -302,11 +303,34 @@ export function loadMultiUserDb(): MultiUserDb {
           }
           if (!Array.isArray(user.state.orders)) user.state.orders = [];
           if (!Array.isArray(user.state.writebackLogs)) user.state.writebackLogs = [];
+          // Auto-heal legacy dirty IntervalsT / truncated / empty workout blocks in activePlan & scheduledWorkouts
+          if (user.state.activePlan?.days && Array.isArray(user.state.activePlan.days)) {
+            for (const day of user.state.activePlan.days) {
+              if (day?.workout) {
+                const h = healWorkoutObject(day.workout);
+                if (h.healed) {
+                  day.workout = h.workout;
+                  healedCorruptRecords++;
+                }
+              }
+            }
+          }
+          if (Array.isArray(user.state.scheduledWorkouts)) {
+            for (const item of user.state.scheduledWorkouts) {
+              if (item?.workout) {
+                const h = healWorkoutObject(item.workout);
+                if (h.healed) {
+                  item.workout = h.workout;
+                  healedCorruptRecords++;
+                }
+              }
+            }
+          }
         }
         cachedDb = loaded;
         if (healedCorruptRecords > 0) {
           console.warn(
-            `[CyclingHub Store] Auto-healed ${healedCorruptRecords} corrupted activity record(s) from users-db.json`
+            `[CyclingHub Store] Auto-healed ${healedCorruptRecords} corrupted activity/workout record(s) from users-db.json`
           );
           saveMultiUserDb(cachedDb);
         }
