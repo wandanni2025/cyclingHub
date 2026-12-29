@@ -35,9 +35,14 @@ export function DeviceBrandIcon({
   src: string;
   alt: string;
   regionBadge?: string;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
 }) {
-  const dim = size === 'sm' ? 'w-4 h-4 rounded-[4px]' : 'w-5 h-5 rounded-[5px]';
+  const dim =
+    size === 'sm'
+      ? 'w-6 h-6 rounded-[6px]'
+      : size === 'lg'
+        ? 'w-8 h-8 rounded-[8px]'
+        : 'w-7 h-7 rounded-[7px]';
   return (
     <span className="relative inline-flex items-center justify-center shrink-0">
       <img
@@ -45,10 +50,10 @@ export function DeviceBrandIcon({
         alt={alt}
         loading="lazy"
         decoding="async"
-        className={`${dim} object-cover ring-1 ring-black/10 shadow-[0_1px_2px_rgba(17,18,20,0.08)]`}
+        className={`${dim} object-cover ring-1 ring-black/10 shadow-[0_1px_3px_rgba(17,18,20,0.10)]`}
       />
       {regionBadge && (
-        <span className="absolute -bottom-1 -right-1 px-[3px] py-[0.5px] rounded-[3px] bg-white border border-[#D6D4CC] text-[7px] font-bold leading-none text-[#111214] shadow-2xs">
+        <span className="absolute -bottom-1 -right-1.5 px-1 py-[0.5px] rounded-[4px] bg-white border border-[#D6D4CC] text-[8px] font-bold leading-tight text-[#111214] shadow-2xs whitespace-nowrap">
           {regionBadge}
         </span>
       )}
@@ -222,25 +227,29 @@ export function EcosystemPlatformsGrid({
         </div>
       )}
 
-      {/* 9 Authentic Brand Chips (including Bryton) */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap py-1 -my-1 px-0.5 -mx-0.5">
+      {/* 9 Authentic Brand Icon Tiles (Strava-style minimal icon dock) */}
+      <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar sm:flex-wrap py-1.5 -my-1 px-1 -mx-1">
         {DEVICE_ECOSYSTEMS.map((item) => {
           const isSelected = selectedId === item.id;
           return (
             <button
               key={item.id}
               type="button"
+              title={item.name}
+              aria-label={item.name}
+              aria-pressed={isSelected}
               onClick={() => {
                 const next = isSelected ? null : item.id;
                 setSelectedId(next);
                 if (next) savePreferredEcosystem(next);
               }}
-              className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs shrink-0 ${
-                isSelected ? 'chip-selected' : 'chip-selectable'
+              className={`group relative w-11 h-11 rounded-2xl inline-flex items-center justify-center shrink-0 transition-all duration-150 ${
+                isSelected
+                  ? 'bg-white border border-[#D94E1F] ring-2 ring-[#D94E1F]/16 shadow-[0_3px_10px_rgba(217,78,31,0.14)] -translate-y-0.5'
+                  : 'bg-[#FAF9F6] border border-[#E5E4DF] hover:bg-white hover:border-[#C8C5BC] hover:-translate-y-0.5 hover:shadow-[0_2px_6px_rgba(17,18,20,0.07)] active:scale-95'
               }`}
             >
-              <DeviceBrandIcon src={item.iconSrc} alt={item.name} regionBadge={item.regionBadge} />
-              <span>{item.name}</span>
+              <DeviceBrandIcon src={item.iconSrc} alt={item.name} regionBadge={item.regionBadge} size="lg" />
             </button>
           );
         })}

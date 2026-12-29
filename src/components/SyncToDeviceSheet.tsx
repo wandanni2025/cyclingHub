@@ -610,23 +610,32 @@ export function SyncToDeviceSheet({
               {/* Honest Brand-Specific Delivery Guide */}
               <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#111214]">按你的码表查看投递方式</span>
+                  <span className="text-xs font-semibold text-[#111214]">
+                    投递方式 · <span className="text-[#5E626B] font-medium">{brandSpec.name}</span>
+                  </span>
                   <span className="text-[11px] font-medium text-[#D94E1F]">{brandSpec.shortBadge}</span>
                 </div>
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap py-1 -my-1 px-0.5 -mx-0.5">
-                  {DEVICE_ECOSYSTEMS.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => handleSelectBrand(b.id)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs whitespace-nowrap shrink-0 ${
-                        selectedBrand === b.id ? 'chip-selected' : 'chip-selectable'
-                      }`}
-                    >
-                      <DeviceBrandIcon src={b.iconSrc} alt={b.name} regionBadge={b.regionBadge} size="sm" />
-                      <span>{b.name}</span>
-                    </button>
-                  ))}
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap py-1.5 -my-1 px-1 -mx-1">
+                  {DEVICE_ECOSYSTEMS.map((b) => {
+                    const isSelected = selectedBrand === b.id;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        title={b.name}
+                        aria-label={b.name}
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectBrand(b.id)}
+                        className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 transition-all duration-150 ${
+                          isSelected
+                            ? 'bg-white border border-[#D94E1F] ring-2 ring-[#D94E1F]/16 shadow-[0_2px_8px_rgba(217,78,31,0.14)] -translate-y-0.5'
+                            : 'bg-white/80 border border-[#E5E4DF] hover:bg-white hover:border-[#C8C5BC] hover:-translate-y-0.5 hover:shadow-xs active:scale-95'
+                        }`}
+                      >
+                        <DeviceBrandIcon src={b.iconSrc} alt={b.name} regionBadge={b.regionBadge} size="md" />
+                      </button>
+                    );
+                  })}
                 </div>
                 <p className="text-xs text-[#5E626B] leading-relaxed">{brandSpec.outboundGuide}</p>
               </div>
