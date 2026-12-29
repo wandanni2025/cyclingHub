@@ -12,6 +12,7 @@ import {
   findUserById,
   getUserState,
   readConnectionTokens,
+  resolveAndMergeProviderAccount,
   saveConnectionTokens,
   saveUserState,
   upsertEmpiricalSample,
@@ -244,6 +245,13 @@ export async function exchangeIcuOAuthCode(
     });
     userId = resolved.user.id;
     isNewUser = resolved.isNewUser;
+  } else {
+    userId = resolveAndMergeProviderAccount({
+      existingUserId: userId,
+      provider: 'icu',
+      athleteId,
+      email: fetchedEmail,
+    });
   }
 
   saveConnectionTokens(userId, 'icu', {
@@ -418,7 +426,15 @@ export async function connectIcuWithApiKey(userId: string, apiKey: string, athle
   const weight = Number(profile.icu_weight || profile.weight || 0);
   const sex = String(profile.sex || '').toUpperCase();
 
-  saveConnectionTokens(userId, 'icu', {
+  const athleteEmail = typeof profile.email === 'string' && profile.email.includes('@') ? profile.email : undefined;
+  const targetUserId = resolveAndMergeProviderAccount({
+    existingUserId: userId,
+    provider: 'icu',
+    athleteId: resolvedId,
+    email: athleteEmail,
+  });
+
+  saveConnectionTokens(targetUserId, 'icu', {
     accessToken: cleanKey,
     authType: 'api_key',
     athleteId: resolvedId,
@@ -426,16 +442,16 @@ export async function connectIcuWithApiKey(userId: string, apiKey: string, athle
     scopes: 'API_KEY',
   });
 
-  const st = getUserState(userId);
+  const st = getUserState(targetUserId);
   if (athleteName && athleteName !== 'Intervals 骑友' && (st.profile.nickname === '骑行者' || st.profile.nickname.startsWith('骑友'))) {
     st.profile.nickname = athleteName;
   }
   if (ftp >= 80 && ftp <= 600) st.profile.ftp = ftp;
   if (weight >= 35 && weight <= 150) st.profile.weightKg = Math.round(weight * 10) / 10;
   if (sex === 'M' || sex === 'F') st.profile.gender = sex;
-  saveUserState(userId, st);
+  saveUserState(targetUserId, st);
 
-  return { athleteId: resolvedId, athleteName, ftp: st.profile.ftp, weightKg: st.profile.weightKg };
+  return { userId: targetUserId, athleteId: resolvedId, athleteName, ftp: st.profile.ftp, weightKg: st.profile.weightKg };
 }
 
 function mapIcuOrigin(sourceRaw: string): { origin: OriginProvider; isStrava: boolean } {
@@ -1537,6 +1553,13 @@ export async function exchangeStravaOAuthCode(existingUserId: string | null, cod
     });
     userId = resolved.user.id;
     isNewUser = resolved.isNewUser;
+  } else {
+    userId = resolveAndMergeProviderAccount({
+      existingUserId: userId,
+      provider: 'strava',
+      athleteId,
+      email: athleteEmail,
+    });
   }
 
   saveConnectionTokens(userId, 'strava', {
@@ -1561,6 +1584,9 @@ async function getValidStravaAccessToken(userId: string): Promise<string> {
   if (stored.accessToken && stored.expiresAt > nowSec + 90) {
     return stored.accessToken;
   }
+  if (!stored.refreshToken) {
+    throw new Error('Strava 刷新凭证缺失，请前往「连接与数据」重新授权 Strava');
+  }
 
   const existingLock = stravaRefreshLocks.get(userId);
   if (existingLock) return existingLock;
@@ -1568,23 +1594,86 @@ async function getValidStravaAccessToken(userId: string): Promise<string> {
   const refreshPromise = (async () => {
     try {
       const cfg = getServerConfig();
-      const resp = await relayFetch('https://www.strava.com/oauth/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: cfg.stravaClientId,
-          client_secret: cfg.stravaClientSecret,
-          grant_type: 'refresh_token',
-          refresh_token: stored.refreshToken,
-        }).toString(),
-      });
-      if (!resp.ok) throw new Error(`Strava Token 刷新失败 (${resp.status})`);
+      const formBody = new URLSearchParams({
+        client_id: cfg.stravaClientId,
+        client_secret: cfg.stravaClientSecret,
+        grant_type: 'refresh_token',
+        refresh_token: stored.refreshToken,
+      }).toString();
+
+      let resp: Response | null = null;
+      let lastNetErr: unknown = null;
+      const retryDelaysMs = [0, 700, 1600];
+
+      for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+        if (retryDelaysMs[attempt] > 0) {
+          await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+        }
+        try {
+          resp = await relayFetch(
+            'https://www.strava.com/oauth/token',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: formBody,
+            },
+            15000
+          );
+          if (resp.ok || (resp.status < 500 && resp.status !== 429)) {
+            break;
+          }
+        } catch (err) {
+          lastNetErr = err;
+          resp = null;
+        }
+      }
+
+      if (!resp) {
+        trackServerEvent('server_strava_token_refresh_error', {
+          userId,
+          props: { reason: 'network_timeout', revoked: false, errorCategory: classifyErrorCategory(lastNetErr) },
+        });
+        throw new Error('Strava Token 自动刷新遇跨境网络波动超时，请稍后重试（连接状态已保留）');
+      }
+
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        const isRevokedOrRotated =
+          (resp.status === 400 || resp.status === 401) &&
+          /refresh_token|invalid|revoked|unauthorized/i.test(errText);
+        trackServerEvent('server_strava_token_refresh_error', {
+          userId,
+          props: { httpStatus: resp.status, revoked: isRevokedOrRotated },
+        });
+
+        if (isRevokedOrRotated) {
+          // Mark credentials needing 1-click re-auth WITHOUT deleting existing rides
+          const st = getUserState(userId);
+          st.connections.strava = {
+            ...st.connections.strava,
+            connected: false,
+            encryptedAccessToken: undefined,
+            encryptedRefreshToken: undefined,
+          };
+          saveUserState(userId, st);
+          throw new Error(
+            'Strava 授权凭证已失效或在其他环境被刷新轮换，请在「连接与数据」页重新点击连接 Strava'
+          );
+        }
+
+        throw new Error(`Strava Token 自动刷新暂时失败 (${resp.status})，请稍后重试`);
+      }
+
       const data: any = await resp.json();
       saveConnectionTokens(userId, 'strava', {
         accessToken: data.access_token,
-        refreshToken: data.refresh_token,
-        expiresAt: data.expires_at,
+        refreshToken: data.refresh_token || stored.refreshToken,
+        expiresAt: Number(data.expires_at) || Math.floor(Date.now() / 1000) + 21600,
         athleteId: stored.athleteId,
+      });
+      trackServerEvent('server_strava_token_refresh', {
+        userId,
+        props: { ok: true },
       });
       return String(data.access_token);
     } finally {

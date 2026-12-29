@@ -1971,7 +1971,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/icu/connect-key') {
       const { apiKey, athleteId } = await readJsonBody<{ apiKey?: string; athleteId?: string }>(req);
       const info = await connectIcuWithApiKey(uid, apiKey || '', athleteId);
-      triggerBackgroundSync(uid, 'icu', 365);
+      triggerBackgroundSync(info.userId || uid, 'icu', 365);
       return sendJson(res, 200, { ok: true, ...info, sync: { background: true, fetched: 0, streamFetched: 0 } }, allowOrigin);
     }
 

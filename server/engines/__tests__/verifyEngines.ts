@@ -62,12 +62,19 @@ import { classifyErrorCategory } from '../../services/analytics.ts';
 import { classifyClientError } from '../../../src/services/analytics.ts';
 import {
   addScheduledWorkout,
+  createSessionForUser,
   createUserAccount,
   deleteScheduledWorkout,
+  findOrCreateOAuthUser,
   getSafeClientState,
+  getUserState,
   loadMultiUserDb,
   resetMultiUserDbCache,
+  resolveAndMergeProviderAccount,
+  resolveSessionUser,
   sanitizeActivityRecord,
+  saveConnectionTokens,
+  saveUserState,
   updateScheduledWorkout,
   upsertRealActivities,
 } from '../../services/store.ts';
@@ -1303,5 +1310,73 @@ await (async () => {
   }
 }
 
+// 21. Cross-Provider Split Account Lossless Merge (Strava Pro account + ICU free account -> unified Pro + dual connections + session re-pointing)
+{
+  const prevDir = process.env.DATA_DIR;
+  const mergeDir = path.join(tmpDir, 'merge-store');
+  process.env.DATA_DIR = mergeDir;
+  resetMultiUserDbCache();
+  try {
+    // User originally logged in via Strava (no email returned by Strava) and redeemed Pro
+    const { user: stravaAcc } = findOrCreateOAuthUser({
+      provider: 'strava',
+      athleteId: '88812345',
+      nickname: '骑友甲',
+    });
+    saveConnectionTokens(stravaAcc.id, 'strava', {
+      accessToken: 'strava_acc_tok',
+      refreshToken: 'strava_ref_tok',
+      expiresAt: Math.floor(Date.now() / 1000) + 7200,
+      athleteId: '88812345',
+      athleteName: '骑友甲',
+    });
+    const stA = getUserState(stravaAcc.id);
+    stA.profile.membership = 'pro';
+    stA.profile.proExpiresAt = '2027-12-28T00:00:00.000Z';
+    stA.usedRedeemCodes = ['CHY-ABCD-EFGH'];
+    stA.activities = [{ ...sampleActivity, id: 'strava_9001', date: '2026-12-20' }];
+    saveUserState(stravaAcc.id, stA);
+
+    // Later on another device, user logged in via Intervals.icu (creating a second account without Pro or Strava)
+    const { user: icuAcc } = findOrCreateOAuthUser({
+      provider: 'icu',
+      athleteId: 'i999111',
+      email: 'riderA@example.com',
+      nickname: 'RiderA',
+    });
+    assert.notEqual(icuAcc.id, stravaAcc.id);
+    saveConnectionTokens(icuAcc.id, 'icu', {
+      accessToken: 'icu_acc_tok',
+      athleteId: 'i999111',
+      athleteName: 'RiderA',
+    });
+    const icuSessionTok = createSessionForUser(icuAcc.id);
+    upsertRealActivities(icuAcc.id, [{ ...sampleActivity, id: 'icu_7001', date: '2026-12-25' }]);
+
+    // When user binds Strava while logged into icuAcc, resolveAndMergeProviderAccount MUST merge both accounts!
+    const mergedId = resolveAndMergeProviderAccount({
+      existingUserId: icuAcc.id,
+      provider: 'strava',
+      athleteId: '88812345',
+    });
+    assert.equal(mergedId, stravaAcc.id, 'Pro account must survive as canonical userId');
+    const unified = getSafeClientState(mergedId);
+    assert.equal(unified.profile.membership, 'pro', 'Pro membership must be recovered after merge');
+    assert.equal(unified.profile.proExpiresAt, '2027-12-28T00:00:00.000Z');
+    assert.equal(unified.connections.icu.connected, true, 'ICU connection must be preserved');
+    assert.equal(unified.connections.strava.connected, true, 'Strava connection must be preserved');
+    assert.equal(unified.activities.length, 2, 'Rides from both accounts must be merged without loss');
+    assert.equal(
+      resolveSessionUser(icuSessionTok)?.id,
+      mergedId,
+      'Existing browser session cookie on absorbed account must seamlessly resolve to merged Pro account'
+    );
+  } finally {
+    if (prevDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir;
+    resetMultiUserDbCache();
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 20 TRAINING SCIENCE, FIT V2 ENCODER, ZIP EXTRACTOR, CALENDAR ENGINE, SELF-HEALING STORE & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 21 TRAINING SCIENCE, FIT V2 ENCODER, ZIP EXTRACTOR, CALENDAR ENGINE, ACCOUNT MERGE & ANALYTICS ASSERTIONS PASSED!');

@@ -623,12 +623,14 @@ export function saveConnectionTokens(
     authType?: 'oauth' | 'api_key';
   }
 ) {
+  const db = loadMultiUserDb();
   const state = getUserState(userId);
+  const resolvedAthleteId = tokens.athleteId || state.connections[provider]?.athleteId;
   state.connections[provider] = {
     provider,
     connected: true,
     authType: tokens.authType || state.connections[provider]?.authType || 'oauth',
-    athleteId: tokens.athleteId || state.connections[provider]?.athleteId,
+    athleteId: resolvedAthleteId,
     athleteName: tokens.athleteName || state.connections[provider]?.athleteName,
     scopes: tokens.scopes || state.connections[provider]?.scopes,
     encryptedAccessToken: encryptSecret(tokens.accessToken),
@@ -641,7 +643,187 @@ export function saveConnectionTokens(
     skippedStravaStubs: state.connections[provider]?.skippedStravaStubs,
     lastFetchedCount: state.connections[provider]?.lastFetchedCount,
   };
+  if (resolvedAthleteId && resolvedAthleteId !== '0') {
+    db.accountIndex[`${provider}:${resolvedAthleteId}`] = userId;
+  }
   saveUserState(userId, state);
+}
+
+const MEMBERSHIP_TIER_RANK: Record<AthleteProfile['membership'], number> = {
+  free: 0,
+  pro_race: 1,
+  pro: 2,
+};
+
+/**
+ * Losslessly merges two split user accounts (e.g. when a rider initially signed in via Strava
+ * and redeemed Pro, later signed in via Intervals.icu creating a second account, and then
+ * linked Strava or ICU). Preserves highest Pro tier & latest expiry, tokens, orders, rides,
+ * plans, nutrition logs, and re-points all active sessions so neither connection nor Pro is ever lost.
+ */
+export function mergeUserAccounts(userIdA: string, userIdB: string): StoredUserAccount {
+  const db = loadMultiUserDb();
+  const uA = db.users[userIdA];
+  const uB = db.users[userIdB];
+  if (!uA && !uB) throw new Error('待合并账号不存在');
+  if (!uB || userIdA === userIdB) return uA!;
+  if (!uA) return uB;
+
+  // Prefer keeping the account with higher Pro tier (or earlier creation time on tie) as survivor
+  const rankA = MEMBERSHIP_TIER_RANK[uA.state.profile.membership] ?? 0;
+  const rankB = MEMBERSHIP_TIER_RANK[uB.state.profile.membership] ?? 0;
+  const aIsSurvivor =
+    rankA > rankB ||
+    (rankA === rankB && (Date.parse(uA.createdAt) || 0) <= (Date.parse(uB.createdAt) || 0));
+  const survivor = aIsSurvivor ? uA : uB;
+  const absorbed = aIsSurvivor ? uB : uA;
+
+  // 1) Membership, Pro expiry, Orders & Redeemed Codes
+  const survRank = MEMBERSHIP_TIER_RANK[survivor.state.profile.membership] ?? 0;
+  const absRank = MEMBERSHIP_TIER_RANK[absorbed.state.profile.membership] ?? 0;
+  if (absRank > survRank) {
+    survivor.state.profile.membership = absorbed.state.profile.membership;
+  }
+  const expA = survivor.state.profile.proExpiresAt ? Date.parse(survivor.state.profile.proExpiresAt) : 0;
+  const expB = absorbed.state.profile.proExpiresAt ? Date.parse(absorbed.state.profile.proExpiresAt) : 0;
+  if (expB > expA && Number.isFinite(expB)) {
+    survivor.state.profile.proExpiresAt = absorbed.state.profile.proExpiresAt;
+  }
+
+  const seenOrders = new Set((survivor.state.orders || []).map((o) => o.orderNo));
+  for (const ord of absorbed.state.orders || []) {
+    if (ord?.orderNo && !seenOrders.has(ord.orderNo)) {
+      survivor.state.orders.push(ord);
+      seenOrders.add(ord.orderNo);
+    }
+  }
+  survivor.state.usedRedeemCodes = Array.from(
+    new Set([...(survivor.state.usedRedeemCodes || []), ...(absorbed.state.usedRedeemCodes || [])])
+  );
+
+  // 2) Email, Password & Profile fields
+  if (!survivor.email && absorbed.email) {
+    survivor.email = absorbed.email;
+    if (survivor.account.startsWith('icu:') || survivor.account.startsWith('strava:')) {
+      survivor.account = absorbed.email;
+      survivor.accountKind = 'email';
+    }
+  }
+  if (!survivor.passwordHash && absorbed.passwordHash) {
+    survivor.passwordHash = absorbed.passwordHash;
+  }
+  if (
+    (survivor.state.profile.nickname === '骑行者' || survivor.state.profile.nickname.startsWith('骑友')) &&
+    absorbed.state.profile.nickname &&
+    absorbed.state.profile.nickname !== '骑行者'
+  ) {
+    survivor.state.profile.nickname = absorbed.state.profile.nickname;
+  }
+
+  // 3) Provider Connections (preserve connected tokens from either side)
+  for (const p of ['icu', 'strava'] as const) {
+    const sConn = survivor.state.connections[p];
+    const aConn = absorbed.state.connections[p];
+    if ((!sConn?.connected || !sConn.encryptedAccessToken) && aConn?.connected && aConn.encryptedAccessToken) {
+      survivor.state.connections[p] = { ...aConn };
+    }
+  }
+
+  // 4) Plans, Scheduled Workouts, Custom Foods, Nutrition Logs & Writeback Logs
+  if (!survivor.state.activePlan && absorbed.state.activePlan) {
+    survivor.state.activePlan = absorbed.state.activePlan;
+  }
+  const seenSched = new Set((survivor.state.scheduledWorkouts || []).map((w) => w.id));
+  if (!Array.isArray(survivor.state.scheduledWorkouts)) survivor.state.scheduledWorkouts = [];
+  for (const item of absorbed.state.scheduledWorkouts || []) {
+    if (item?.id && !seenSched.has(item.id)) {
+      survivor.state.scheduledWorkouts.push(item);
+      seenSched.add(item.id);
+    }
+  }
+  if (!Array.isArray(survivor.state.customFoods)) survivor.state.customFoods = [];
+  const seenFoodNames = new Set(survivor.state.customFoods.map((f) => f.name.trim().toLowerCase()));
+  for (const f of absorbed.state.customFoods || []) {
+    if (f?.name && !seenFoodNames.has(f.name.trim().toLowerCase())) {
+      survivor.state.customFoods.push(f);
+      seenFoodNames.add(f.name.trim().toLowerCase());
+    }
+  }
+  if (!survivor.state.nutritionLogs) survivor.state.nutritionLogs = {};
+  for (const [dateKey, entries] of Object.entries(absorbed.state.nutritionLogs || {})) {
+    const cur = survivor.state.nutritionLogs[dateKey] || [];
+    const seenMeals = new Set(cur.map((m) => m.id));
+    for (const m of entries || []) {
+      if (m?.id && !seenMeals.has(m.id)) {
+        cur.push(m);
+        seenMeals.add(m.id);
+      }
+    }
+    if (cur.length > 0) survivor.state.nutritionLogs[dateKey] = cur;
+  }
+  const seenWb = new Set((survivor.state.writebackLogs || []).map((w) => w.id));
+  for (const w of absorbed.state.writebackLogs || []) {
+    if (w?.id && !seenWb.has(w.id)) {
+      survivor.state.writebackLogs.push(w);
+      seenWb.add(w.id);
+    }
+  }
+  survivor.state.writebackLogs = (survivor.state.writebackLogs || [])
+    .sort((x, y) => String(y.timestamp || '').localeCompare(String(x.timestamp || '')))
+    .slice(0, 30);
+
+  // 5) Re-point all accountIndex keys & active browser sessions from absorbed -> survivor
+  for (const [k, uid] of Object.entries(db.accountIndex)) {
+    if (uid === absorbed.id) db.accountIndex[k] = survivor.id;
+  }
+  if (survivor.email) db.accountIndex[survivor.email] = survivor.id;
+  for (const p of ['icu', 'strava'] as const) {
+    const athId = survivor.state.connections[p]?.athleteId;
+    if (athId && athId !== '0') db.accountIndex[`${p}:${athId}`] = survivor.id;
+  }
+  for (const sess of Object.values(db.sessions)) {
+    if (sess.userId === absorbed.id) sess.userId = survivor.id;
+  }
+
+  const absorbedActivities = Array.isArray(absorbed.state.activities) ? absorbed.state.activities : [];
+  delete db.users[absorbed.id];
+  saveMultiUserDb(db);
+
+  if (absorbedActivities.length > 0) {
+    upsertRealActivities(survivor.id, absorbedActivities);
+  }
+  return db.users[survivor.id];
+}
+
+/**
+ * When an already-authenticated user binds Strava or Intervals.icu, checks if that
+ * provider athleteId (or email) was previously registered on a split account and merges them
+ * automatically so the user never loses Pro membership or connected platforms.
+ */
+export function resolveAndMergeProviderAccount(params: {
+  existingUserId: string;
+  provider: 'icu' | 'strava';
+  athleteId?: string;
+  email?: string;
+}): string {
+  let currentId = params.existingUserId;
+  if (params.athleteId && params.athleteId !== '0') {
+    const byProvider = findUserByProviderAthleteId(params.provider, params.athleteId);
+    if (byProvider && byProvider.id !== currentId) {
+      currentId = mergeUserAccounts(currentId, byProvider.id).id;
+    }
+  }
+  const cleanEmail =
+    params.email && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(params.email.trim().toLowerCase())
+      ? params.email.trim().toLowerCase()
+      : undefined;
+  if (cleanEmail) {
+    const byEmail = findUserByAccount(cleanEmail);
+    if (byEmail && byEmail.id !== currentId) {
+      currentId = mergeUserAccounts(currentId, byEmail.id).id;
+    }
+  }
+  return currentId;
 }
 
 export function readConnectionTokens(
@@ -851,7 +1033,12 @@ export function deleteScheduledWorkout(userId: string, itemId: string): boolean 
 }
 
 export function disconnectProvider(userId: string, provider: 'icu' | 'strava') {
+  const db = loadMultiUserDb();
   const state = getUserState(userId);
+  const oldAthleteId = state.connections[provider]?.athleteId;
+  if (oldAthleteId && db.accountIndex[`${provider}:${oldAthleteId}`] === userId) {
+    delete db.accountIndex[`${provider}:${oldAthleteId}`];
+  }
   state.connections[provider] = { provider, connected: false };
   if (provider === 'strava') {
     // Comply with Strava API agreement: remove cached Strava-derived activities on disconnect/deauth
