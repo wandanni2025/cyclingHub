@@ -149,14 +149,14 @@ function AuthGateCard({
         <button
           type="button"
           onClick={onLogin}
-          className="px-5 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+          className="btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold"
         >
           登录 / 注册
         </button>
         <button
           type="button"
           onClick={onBrowseLibrary}
-          className="px-4 py-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors"
+          className="btn-surface px-4 py-2.5 rounded-xl text-xs font-medium"
         >
           浏览课表库
         </button>
@@ -698,7 +698,7 @@ function App() {
 
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] text-[#5E626B]">性别（用于营养与同组对比）</span>
-                        <div className="flex items-center gap-1">
+                        <div className="segmented-track inline-flex p-0.5 rounded-lg">
                           {(
                             [
                               ['F', '女'],
@@ -709,10 +709,10 @@ function App() {
                               key={val}
                               type="button"
                               onClick={() => setGenderInput(val)}
-                              className={`px-3 py-1 rounded-lg border text-xs transition-colors ${
+                              className={`px-3 py-1 rounded-md text-xs transition-all ${
                                 genderInput === val
-                                  ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                                  : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B]'
+                                  ? 'segmented-btn-active'
+                                  : 'text-[#5E626B] hover:text-[#111214]'
                               }`}
                             >
                               {label}
@@ -725,7 +725,7 @@ function App() {
                         <button
                           type="submit"
                           disabled={savingMetrics}
-                          className="flex-1 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white font-medium disabled:opacity-50"
+                          className="btn-primary flex-1 py-2 rounded-xl font-semibold disabled:opacity-50"
                         >
                           {savingMetrics ? '保存中…' : '保存修改'}
                         </button>
@@ -762,7 +762,7 @@ function App() {
                     }}
                     className="flex items-center gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs font-medium text-[#111214]"
                   >
-                    <span className="w-5 h-5 sm:w-4 sm:h-4 rounded-full bg-[#111214] text-white text-[10px] flex items-center justify-center shrink-0">
+                    <span className="w-5 h-5 sm:w-4 sm:h-4 rounded-full bg-[#ECEAE3] border border-[#D4D1C7] text-[#2C2F36] text-[10px] font-semibold flex items-center justify-center shrink-0">
                       {(profile.nickname || '骑').slice(0, 1).toUpperCase()}
                     </span>
                     <span className="hidden sm:inline max-w-[84px] truncate">{profile.nickname}</span>
@@ -811,7 +811,7 @@ function App() {
               <button
                 type="button"
                 onClick={() => openAuthModal('header')}
-                className="px-3.5 py-1.5 rounded-full bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+                className="btn-primary px-3.5 py-1.5 rounded-full text-xs font-semibold"
               >
                 登录
               </button>
@@ -905,7 +905,7 @@ function App() {
                   setShowCustomForm(true);
                   setCopiedWorkout(null);
                 }}
-                className="px-3.5 py-2 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-xl transition-colors shrink-0"
+                className="btn-surface px-3.5 py-2 text-xs font-semibold rounded-xl shrink-0"
               >
                 + 自建
               </button>

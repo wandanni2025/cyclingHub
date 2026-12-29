@@ -26,68 +26,34 @@ export interface BatchFitProgress {
   items: BatchFitItemOutcome[];
 }
 
-function BrandIcon({ id, color }: { id: EcosystemId; color: string }) {
-  switch (id) {
-    case 'garmin_global':
-      return (
-        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-          <path d="M12 4.5L20 18.5H4L12 4.5Z" fill={color} />
-        </svg>
-      );
-    case 'garmin_cn':
-      return (
-        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-          <path d="M12 4.5L20 18.5H4L12 4.5Z" stroke={color} strokeWidth="2.1" strokeLinejoin="round" />
-          <circle cx="12" cy="14" r="2" fill="#D94E1F" />
-        </svg>
-      );
-    case 'coros':
-      return (
-        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-          <circle cx="12" cy="12" r="7.5" stroke={color} strokeWidth="2.1" strokeDasharray="34 14" strokeLinecap="round" />
-          <path d="M8.5 14.5L11.5 9.5L14 13L16 10.5" stroke={color} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'zwift':
-      return (
-        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-          <path d="M6 6.5H18L9.5 17.5H18" stroke={color} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'wahoo':
-      return (
-        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-          <path d="M4.5 7.5L8 16.5L12 9.5L16 16.5L19.5 7.5" stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'magene':
-      return (
-        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-          <path d="M5 17V7L12 13L19 7V17" stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'igpsport':
-      return (
-        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-          <circle cx="12" cy="12" r="7" stroke={color} strokeWidth="2" />
-          <path d="M12 5V8M12 16V19M5 12H8M16 12H19" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
-          <circle cx="12" cy="12" r="2.2" fill={color} />
-        </svg>
-      );
-    case 'bryton':
-      return (
-        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-          <path d="M7.5 6h5.2a3.3 3.3 0 0 1 0 6.6H7.5V6Zm0 6.6h6a3.4 3.4 0 0 1 0 6.8H7.5v-6.8Z" stroke={color} strokeWidth="2" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'xingzhe':
-      return (
-        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-          <path d="M12 20C12 20 18 14.5 18 9.8C18 6.6 15.3 4 12 4C8.7 4 6 6.6 6 9.8C6 14.5 12 20 12 20Z" stroke={color} strokeWidth="2" />
-          <circle cx="12" cy="9.8" r="2.2" fill={color} />
-        </svg>
-      );
-  }
+export function DeviceBrandIcon({
+  src,
+  alt,
+  regionBadge,
+  size = 'md',
+}: {
+  src: string;
+  alt: string;
+  regionBadge?: string;
+  size?: 'sm' | 'md';
+}) {
+  const dim = size === 'sm' ? 'w-4 h-4 rounded-[4px]' : 'w-5 h-5 rounded-[5px]';
+  return (
+    <span className="relative inline-flex items-center justify-center shrink-0">
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        className={`${dim} object-cover ring-1 ring-black/10 shadow-[0_1px_2px_rgba(17,18,20,0.08)]`}
+      />
+      {regionBadge && (
+        <span className="absolute -bottom-1 -right-1 px-[3px] py-[0.5px] rounded-[3px] bg-white border border-[#D6D4CC] text-[7px] font-bold leading-none text-[#111214] shadow-2xs">
+          {regionBadge}
+        </span>
+      )}
+    </span>
+  );
 }
 
 interface EcosystemPlatformsGridProps {
@@ -148,7 +114,10 @@ export function EcosystemPlatformsGrid({
           </p>
         </div>
 
-        <label className="px-4 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium cursor-pointer shrink-0 text-center transition-colors">
+        <label className="btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0">
+          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+            <path d="M8 10.5V3m0 0L5.2 5.8M8 3l2.8 2.8M2.5 10.5v1.8A1.2 1.2 0 0 0 3.7 13.5h8.6a1.2 1.2 0 0 0 1.2-1.2v-1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
           {uploadingFit
             ? batchProgress && batchProgress.total > 1
               ? `批量解析中 (${batchProgress.done}/${batchProgress.total})…`
@@ -206,7 +175,7 @@ export function EcosystemPlatformsGrid({
           <div className="h-1.5 rounded-full bg-[#E5E4DF] overflow-hidden">
             <div
               className={`h-full transition-all duration-200 ${
-                batchProgress.running ? 'bg-[#D94E1F]' : 'bg-[#111214]'
+                batchProgress.running ? 'bg-[#D94E1F]' : 'bg-[#16A34A]'
               }`}
               style={{ width: `${Math.max(4, pct)}%` }}
             />
@@ -253,8 +222,8 @@ export function EcosystemPlatformsGrid({
         </div>
       )}
 
-      {/* 9 Brand Chips (including Bryton) */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5">
+      {/* 9 Authentic Brand Chips (including Bryton) */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap py-1 -my-1 px-0.5 -mx-0.5">
         {DEVICE_ECOSYSTEMS.map((item) => {
           const isSelected = selectedId === item.id;
           return (
@@ -266,19 +235,11 @@ export function EcosystemPlatformsGrid({
                 setSelectedId(next);
                 if (next) savePreferredEcosystem(next);
               }}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs shrink-0 transition-all ${
-                isSelected
-                  ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                  : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#111214] hover:border-[#B8B6AE]'
+              className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs shrink-0 ${
+                isSelected ? 'chip-selected' : 'chip-selectable'
               }`}
             >
-              <span
-                className={`w-5 h-5 rounded-md ${
-                  isSelected ? 'bg-white/95' : item.accentBg
-                } flex items-center justify-center shrink-0`}
-              >
-                <BrandIcon id={item.id} color={item.accentColor} />
-              </span>
+              <DeviceBrandIcon src={item.iconSrc} alt={item.name} regionBadge={item.regionBadge} />
               <span>{item.name}</span>
             </button>
           );
@@ -301,7 +262,7 @@ export function EcosystemPlatformsGrid({
               <button
                 type="button"
                 onClick={onGoLibrary}
-                className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-[11px] font-medium"
+                className="btn-surface px-2.5 py-1 rounded-lg text-[11px] font-medium"
               >
                 前往课表库导出 .ZWO / .FIT →
               </button>

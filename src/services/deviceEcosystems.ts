@@ -13,6 +13,8 @@ export interface EcosystemSpec {
   id: EcosystemId;
   name: string;
   shortBadge: string;
+  iconSrc: string;
+  regionBadge?: string;
   accentBg: string;
   accentColor: string;
   supportsZwo?: boolean;
@@ -27,6 +29,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'igpsport',
     name: 'iGPSPORT 迹驰',
     shortBadge: '速记卡 / 批量 .FIT',
+    iconSrc: '/brand/devices/igpsport.png',
     accentBg: 'bg-[#DC2626]/10',
     accentColor: '#DC2626',
     supportsUsbFit: true,
@@ -39,8 +42,9 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'magene',
     name: '迈金 / 顽鹿',
     shortBadge: 'OnelapFit 直连 ICU',
-    accentBg: 'bg-[#111214]/8',
-    accentColor: '#111214',
+    iconSrc: '/brand/devices/magene.png',
+    accentBg: 'bg-[#0066FF]/10',
+    accentColor: '#0066FF',
     supportsZwo: true,
     supportsIcuBridge: true,
     inboundGuide:
@@ -52,8 +56,10 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'garmin_cn',
     name: 'Garmin 国行',
     shortBadge: 'USB NewFiles',
-    accentBg: 'bg-[#111214]/8',
-    accentColor: '#111214',
+    iconSrc: '/brand/devices/garmin.png',
+    regionBadge: 'CN',
+    accentBg: 'bg-[#007CC3]/10',
+    accentColor: '#007CC3',
     supportsUsbFit: true,
     inboundGuide:
       '登录 connect.garmin.cn 活动详情 → 导出原始文件 (.fit)，支持多选或打包 .zip 批量上传，无损解析 1Hz 功率流。',
@@ -64,6 +70,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'garmin_global',
     name: 'Garmin 国际',
     shortBadge: 'ICU 自动同步',
+    iconSrc: '/brand/devices/garmin.png',
     accentBg: 'bg-[#007CC3]/10',
     accentColor: '#007CC3',
     supportsIcuBridge: true,
@@ -77,6 +84,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'coros',
     name: 'COROS 高驰',
     shortBadge: 'DURA / ICU 双向',
+    iconSrc: '/brand/devices/coros.png',
     accentBg: 'bg-[#D94E1F]/10',
     accentColor: '#D94E1F',
     supportsIcuBridge: true,
@@ -89,8 +97,9 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'xingzhe',
     name: '行者 / 黑鸟',
     shortBadge: '批量 .FIT / 速记卡',
-    accentBg: 'bg-[#15803D]/10',
-    accentColor: '#15803D',
+    iconSrc: '/brand/devices/xingzhe.png',
+    accentBg: 'bg-[#0284C7]/10',
+    accentColor: '#0284C7',
     inboundGuide:
       'App 骑行详情导出或通过行者小G / 辰系列 USB 拷出原始 .fit，支持多选 / .zip 批量上传，自动识别爬坡做功块。',
     outboundGuide:
@@ -100,6 +109,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'bryton',
     name: '百锐腾 Bryton',
     shortBadge: 'App / Dropbox .FIT',
+    iconSrc: '/brand/devices/bryton.png',
     accentBg: 'bg-[#0F766E]/10',
     accentColor: '#0F766E',
     inboundGuide:
@@ -111,6 +121,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'wahoo',
     name: 'Wahoo',
     shortBadge: 'ICU 云同步',
+    iconSrc: '/brand/devices/wahoo.png',
     accentBg: 'bg-[#0090DA]/10',
     accentColor: '#0090DA',
     supportsIcuBridge: true,
@@ -123,6 +134,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'zwift',
     name: 'Zwift / 骑行台',
     shortBadge: '.ZWO / .MRC',
+    iconSrc: '/brand/devices/zwift.png',
     accentBg: 'bg-[#FC6719]/10',
     accentColor: '#FC6719',
     supportsZwo: true,

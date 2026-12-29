@@ -202,10 +202,17 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             type="button"
             disabled={busy}
             onClick={handleIcuOAuthLogin}
-            className="w-full h-12 px-4 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-semibold flex items-center justify-between transition-colors disabled:opacity-50"
+            className="btn-surface w-full h-12 px-4 rounded-xl text-xs font-semibold flex items-center justify-between disabled:opacity-50"
           >
-            <span>Intervals.icu 一键登录</span>
-            <span className="text-[10px] font-normal opacity-75">推荐 · Garmin/高驰/Wahoo</span>
+            <span className="inline-flex items-center gap-2.5 text-[#111214]">
+              <img
+                src="/brand/devices/intervals.png"
+                alt="Intervals.icu"
+                className="w-5 h-5 rounded-[5px] object-cover ring-1 ring-black/10 shrink-0"
+              />
+              <span>Intervals.icu 一键登录</span>
+            </span>
+            <span className="text-[10px] font-medium text-[#5E626B]">推荐 · Garmin/高驰/Wahoo</span>
           </button>
 
           <ConnectWithStravaButton
@@ -267,7 +274,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
                 <button
                   type="submit"
                   disabled={busy || !icuApiKey.trim()}
-                  className="px-3.5 py-2 rounded-lg bg-[#111214] text-white font-medium shrink-0 disabled:opacity-50"
+                  className="btn-primary px-3.5 py-2 rounded-lg font-semibold shrink-0 disabled:opacity-50"
                 >
                   验证登录
                 </button>

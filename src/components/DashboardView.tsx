@@ -135,14 +135,14 @@ export function DashboardView({
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="px-5 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+                className="btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold"
               >
                 登录同步骑行数据
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('library')}
-                className="px-4 py-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium transition-colors num-tabular"
+                className="btn-surface px-4 py-2.5 rounded-xl text-xs font-medium num-tabular"
               >
                 浏览 {totalCatalogCount.toLocaleString()} 节课表 →
               </button>
@@ -365,7 +365,7 @@ export function DashboardView({
                     type="button"
                     disabled={syncingReal}
                     onClick={onQuickSyncConnected}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50"
+                    className="btn-surface px-2.5 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50"
                   >
                     {syncingReal ? '同步中…' : '同步'}
                   </button>
@@ -408,7 +408,7 @@ export function DashboardView({
                     <button
                       type="button"
                       onClick={() => onNavigate('connections')}
-                      className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
+                      className="btn-surface px-4 py-2 rounded-xl text-xs font-semibold"
                     >
                       连接数据源 / 导入 .FIT
                     </button>
@@ -550,14 +550,14 @@ export function DashboardView({
                 <button
                   type="button"
                   onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
-                  className="flex-1 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors"
+                  className="btn-tint flex-1 py-2 rounded-xl text-xs font-semibold"
                 >
                   课表详情 / 同步
                 </button>
                 <button
                   type="button"
                   onClick={() => onNavigate('library')}
-                  className="px-3 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium num-tabular"
+                  className="btn-surface px-3 py-2 rounded-xl text-xs font-medium num-tabular"
                 >
                   {totalCatalogCount} 节 →
                 </button>

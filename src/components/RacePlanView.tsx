@@ -419,13 +419,13 @@ export function RacePlanView({
       </section>
 
       {/* Mobile Segmented Switcher: Params Direct Generate vs AI Chat Intake */}
-      <div className="grid grid-cols-2 p-1 rounded-xl bg-white border border-[#E5E4DF] gap-1 lg:hidden">
+      <div className="segmented-track grid grid-cols-2 p-1 rounded-xl gap-1 lg:hidden">
         <button
           type="button"
           onClick={() => setMobileStudioTab('params')}
-          className={`py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 ${
+          className={`py-2 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5 ${
             mobileStudioTab === 'params'
-              ? 'bg-[#111214] text-white font-semibold'
+              ? 'segmented-btn-active'
               : 'text-[#5E626B] hover:text-[#111214]'
           }`}
         >
@@ -437,9 +437,9 @@ export function RacePlanView({
         <button
           type="button"
           onClick={() => setMobileStudioTab('chat')}
-          className={`py-2 rounded-lg text-xs transition-colors ${
+          className={`py-2 rounded-lg text-xs transition-all ${
             mobileStudioTab === 'chat'
-              ? 'bg-[#111214] text-white font-semibold'
+              ? 'segmented-btn-active'
               : 'text-[#5E626B] hover:text-[#111214]'
           }`}
         >
@@ -569,7 +569,7 @@ export function RacePlanView({
             <button
               type="submit"
               disabled={chatBusy || !chatInput.trim()}
-              className="px-4 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium shrink-0 disabled:opacity-40"
+              className="btn-primary px-4 py-2.5 rounded-xl text-xs font-semibold shrink-0 disabled:opacity-40"
             >
               发送
             </button>
@@ -599,10 +599,8 @@ export function RacePlanView({
                   key={p.type}
                   type="button"
                   onClick={() => applyPreset(p)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
-                    raceType === p.type
-                      ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                      : 'bg-white border-[#E5E4DF] text-[#5E626B] hover:border-[#BDBAB0]'
+                  className={`px-2.5 py-1 rounded-full text-[11px] ${
+                    raceType === p.type ? 'chip-selected' : 'chip-selectable'
                   }`}
                 >
                   {p.label}
@@ -671,10 +669,8 @@ export function RacePlanView({
                     key={num}
                     type="button"
                     onClick={() => toggleDay(availableDays, setAvailableDays, num)}
-                    className={`px-2 py-1 rounded-md border text-[11px] transition-colors ${
-                      availableDays.includes(num)
-                        ? 'bg-[#111214] border-[#111214] text-white'
-                        : 'bg-white border-[#E5E4DF] text-[#8C9099]'
+                    className={`px-2 py-1 rounded-md text-[11px] ${
+                      availableDays.includes(num) ? 'chip-selected' : 'chip-selectable'
                     }`}
                   >
                     {label}
@@ -705,7 +701,7 @@ export function RacePlanView({
                   type="checkbox"
                   checked={weekendHardRide}
                   onChange={(e) => setWeekendHardRide(e.target.checked)}
-                  className="accent-[#111214]"
+                  className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
                 />
                 周末高强度团练自动替换周中质量课（不叠加）
               </label>
@@ -766,7 +762,7 @@ export function RacePlanView({
               <button
                 type="button"
                 onClick={handleApplyReplacement}
-                className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium shrink-0"
+                className="btn-tint px-4 py-2 rounded-xl text-xs font-semibold shrink-0"
               >
                 应用替换（不叠加）
               </button>
@@ -813,7 +809,7 @@ export function RacePlanView({
           </div>
 
           {/* Week Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          <div className="flex items-center gap-1.5 overflow-x-auto py-1">
             {weeks.map(([weekNum, wDays]) => {
               const phase = wDays[0]?.phase;
               const locked = !isPro && weekNum > 1;
@@ -822,10 +818,8 @@ export function RacePlanView({
                   key={weekNum}
                   type="button"
                   onClick={() => setSelectedWeek(weekNum)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs border shrink-0 transition-colors num-tabular ${
-                    selectedWeek === weekNum
-                      ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                      : 'bg-white border-[#E5E4DF] text-[#5E626B] hover:border-[#BDBAB0]'
+                  className={`px-3.5 py-1.5 rounded-full text-xs shrink-0 num-tabular ${
+                    selectedWeek === weekNum ? 'chip-selected' : 'chip-selectable'
                   }`}
                 >
                   第 {weekNum} 周 · {phase} {locked ? '· PRO' : ''}
@@ -940,7 +934,7 @@ export function RacePlanView({
                         <button
                           type="button"
                           onClick={() => setSyncDaySheet({ day, tab: 'export' })}
-                          className="px-3 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white font-medium"
+                          className="btn-tint px-3 py-1.5 rounded-lg font-semibold"
                         >
                           {icuConnected ? '同步码表 / ICU' : '同步到码表'}
                         </button>

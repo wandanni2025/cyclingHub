@@ -249,7 +249,7 @@ export function WorkoutModal({
               type="button"
               disabled={loadingDetail}
               onClick={() => setSyncSheetTab('export')}
-              className="px-3 py-1.5 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
+              className="btn-primary px-3 py-1.5 text-xs font-semibold rounded-lg disabled:opacity-50"
             >
               同步到码表
             </button>
@@ -257,7 +257,7 @@ export function WorkoutModal({
               type="button"
               disabled={loadingDetail}
               onClick={() => setSyncSheetTab('cheat')}
-              className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
+              className="btn-surface px-2.5 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
             >
               速记卡
             </button>
@@ -266,7 +266,7 @@ export function WorkoutModal({
                 type="button"
                 disabled={loadingDetail}
                 onClick={() => onCopyAndEdit(hydrated)}
-                className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs rounded-lg transition-colors"
+                className="btn-surface px-2.5 py-1.5 text-xs rounded-lg"
               >
                 编辑
               </button>

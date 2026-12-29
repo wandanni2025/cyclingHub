@@ -668,7 +668,7 @@ export function HexagonRadarView({
           <button
             type="button"
             onClick={() => scrollToPosterStudio('radar_top_bar')}
-            className="min-h-10 sm:min-h-9 px-3.5 py-1.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium transition-colors touch-manipulation"
+            className="btn-tint min-h-10 sm:min-h-9 px-3.5 py-1.5 rounded-xl text-xs font-semibold touch-manipulation"
           >
             战力海报 ↓
           </button>
@@ -825,7 +825,7 @@ export function HexagonRadarView({
                 type="button"
                 disabled={loadingAi}
                 onClick={handleAskAiDiagnosis}
-                className="px-3.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50 shrink-0"
+                className="btn-tint px-3.5 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50 shrink-0"
               >
                 {loadingAi ? '生成中…' : isLocked ? 'Pro 解锁' : aiAdvice ? '重新生成' : '生成方案'}
               </button>
@@ -878,10 +878,8 @@ export function HexagonRadarView({
                   });
                   setProIncludeQr(next);
                 }}
-                className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
-                  proIncludeQr
-                    ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                    : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B]'
+                className={`px-2.5 py-1 rounded-full text-[11px] ${
+                  proIncludeQr ? 'chip-selected' : 'chip-selectable'
                 }`}
               >
                 {proIncludeQr ? '已附分享码' : '纯净无水印 ✓'}
@@ -892,7 +890,7 @@ export function HexagonRadarView({
           {/* Single-row style controls + export CTA */}
           <div className="flex items-center justify-between sm:justify-end gap-1.5 flex-wrap">
             <div className="flex items-center gap-1.5">
-              <div className="inline-flex rounded-lg border border-[#E5E4DF] p-0.5 bg-[#FAF9F6] text-xs num-tabular">
+              <div className="segmented-track inline-flex rounded-lg p-0.5 text-xs num-tabular">
                 {(
                   [
                     ['xhs', '3:4'],
@@ -907,9 +905,9 @@ export function HexagonRadarView({
                       analytics.track('poster_format_switch', { format: k });
                       setPosterFormat(k);
                     }}
-                    className={`px-2 py-1 rounded-md transition-colors ${
+                    className={`px-2 py-1 rounded-md transition-all ${
                       posterFormat === k
-                        ? 'bg-[#111214] text-white font-medium'
+                        ? 'segmented-btn-active'
                         : 'text-[#5E626B] hover:text-[#111214]'
                     }`}
                   >
@@ -1261,7 +1259,7 @@ export function HexagonRadarView({
                 type="button"
                 disabled={copyState === 'copying'}
                 onClick={handleCopyPoster}
-                className="py-2.5 px-4 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50 transition-colors shrink-0"
+                className="btn-surface py-2.5 px-4 rounded-xl text-xs font-semibold disabled:opacity-50 shrink-0"
               >
                 {copyState === 'copied' ? '已复制 ✓' : '复制图片'}
               </button>

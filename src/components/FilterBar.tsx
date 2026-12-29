@@ -115,7 +115,7 @@ export const FilterBar = memo(function FilterBar({
 
   const pillCls = (active: boolean) =>
     active
-      ? 'bg-[#111214] border-[#111214] text-white font-medium shadow-2xs'
+      ? 'bg-[#FFF5F0] border-[#D94E1F] text-[#BF3E13] font-semibold shadow-[0_0_0_2px_rgba(217,78,31,0.09)]'
       : 'bg-[#FAF9F6] sm:bg-white border-[#E5E4DF] text-[#5E626B] hover:border-[#BDBAB0] hover:text-[#111214] active:bg-[#F1F0EB]';
 
   const hiddenMobileTagCount = Math.max(0, allTagKeys.length - MOBILE_PRIMARY_TAG_LIMIT);
@@ -142,7 +142,7 @@ export const FilterBar = memo(function FilterBar({
           </svg>
           {activeFilterCount > 0 ? (
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="px-2 py-0.5 rounded-full bg-[#111214] text-white text-[11px] font-semibold num-tabular shrink-0">
+              <span className="px-2 py-0.5 rounded-full bg-[#FFF0EA] border border-[#F1C9B9] text-[#BF3E13] text-[11px] font-semibold num-tabular shrink-0">
                 已选 {activeFilterCount}
               </span>
               <span className="text-xs text-[#111214] font-medium truncate">
@@ -322,9 +322,9 @@ export const FilterBar = memo(function FilterBar({
             aria-expanded={showAdvanced}
             onClick={() => setShowAdvanced((v) => !v)}
             title="按 %FTP 范围过滤"
-            className={`min-h-9 px-2.5 py-1.5 text-xs rounded-lg border num-tabular transition-colors ${
+            className={`min-h-9 px-2.5 py-1.5 text-xs rounded-lg border num-tabular transition-all ${
               showAdvanced || hasRange
-                ? 'bg-[#111214] border-[#111214] text-white font-medium'
+                ? 'chip-selected'
                 : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B] hover:text-[#111214]'
             }`}
           >
@@ -353,7 +353,7 @@ export const FilterBar = memo(function FilterBar({
               )}`}
             >
               <span>{label}</span>
-              <span className={`ml-1.5 text-[11px] num-tabular ${active ? 'text-white/75' : 'text-[#8C9099]'}`}>
+              <span className={`ml-1.5 text-[11px] num-tabular ${active ? 'text-[#D94E1F]/80' : 'text-[#8C9099]'}`}>
                 {count}
               </span>
             </button>
@@ -390,9 +390,9 @@ export const FilterBar = memo(function FilterBar({
             type="button"
             aria-expanded={showAdvanced}
             onClick={() => setShowAdvanced((v) => !v)}
-            className={`min-h-10 px-3 py-1.5 text-xs rounded-xl border num-tabular transition-colors touch-manipulation shrink-0 ${
+            className={`min-h-10 px-3 py-1.5 text-xs rounded-xl border num-tabular transition-all touch-manipulation shrink-0 ${
               showAdvanced || hasRange
-                ? 'bg-[#111214] border-[#111214] text-white font-medium'
+                ? 'chip-selected'
                 : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B]'
             }`}
           >
@@ -403,7 +403,7 @@ export const FilterBar = memo(function FilterBar({
         <button
           type="button"
           onClick={() => toggleMobileCollapsed(true)}
-          className="min-h-10 px-3.5 py-1.5 rounded-xl bg-[#111214] active:bg-[#2A2C30] text-white text-xs font-medium num-tabular shrink-0 inline-flex items-center gap-1 touch-manipulation"
+          className="btn-primary min-h-10 px-3.5 py-1.5 rounded-xl text-xs font-semibold num-tabular shrink-0 inline-flex items-center gap-1 touch-manipulation"
         >
           <span>查看 {totalFiltered} 节</span>
           <svg

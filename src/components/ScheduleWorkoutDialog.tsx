@@ -152,16 +152,14 @@ export function ScheduleWorkoutDialog({
             placeholder="搜索甜区、阈值、VO2max、爬坡、Z2、恢复…"
             className="w-full px-3.5 py-2 rounded-xl bg-white border border-[#E5E4DF] text-xs text-[#111214] placeholder-[#8C9099] focus:outline-none focus:border-[#111214]"
           />
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
             {CATEGORY_PILLS.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => setCat(p.id)}
-                className={`px-2.5 py-1 rounded-full text-[11px] border whitespace-nowrap shrink-0 transition-colors ${
-                  cat === p.id
-                    ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                    : 'bg-white border-[#E5E4DF] text-[#5E626B] hover:border-[#BDBAB0]'
+                className={`px-2.5 py-1 rounded-full text-[11px] whitespace-nowrap shrink-0 ${
+                  cat === p.id ? 'chip-selected' : 'chip-selectable'
                 }`}
               >
                 {p.label}
@@ -211,7 +209,7 @@ export function ScheduleWorkoutDialog({
                         setPickingId(null);
                       }
                     }}
-                    className="w-full py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50"
+                    className="btn-tint w-full py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50"
                   >
                     {isPicking ? '排入中…' : `排入 ${dateInput.slice(5)}`}
                   </button>

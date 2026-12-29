@@ -24,6 +24,7 @@ import {
   savePreferredEcosystem,
   type EcosystemId,
 } from '../services/deviceEcosystems';
+import { DeviceBrandIcon } from './EcosystemPlatformsGrid';
 import { hydrateWorkoutDetail } from '../services/workoutCatalog';
 import { syncToIntervals } from '../services/intervalsSync';
 import { analytics } from '../services/analytics';
@@ -295,25 +296,30 @@ export function SyncToDeviceSheet({
     <div
       className={`p-3.5 rounded-xl border space-y-2.5 ${
         icuConnected
-          ? 'bg-[#111214] border-[#111214] text-white'
+          ? 'bg-gradient-to-b from-[#FFF9F6] to-white border-[#F1C9B9] text-[#111214] shadow-[0_1px_4px_rgba(217,78,31,0.06)]'
           : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#111214]'
       }`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center gap-2 flex-wrap text-xs font-semibold">
+            <img
+              src="/brand/devices/intervals.png"
+              alt="Intervals.icu"
+              className="w-4 h-4 rounded-[4px] object-cover ring-1 ring-black/10 shrink-0"
+            />
             <span>云端自动下发 · Intervals.icu（原生 %FTP）</span>
             <span
-              className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                 icuConnected
-                  ? 'bg-[#16A34A] text-white'
+                  ? 'bg-[#ECFDF3] border border-[#ABEFC6] text-[#067647]'
                   : 'bg-white border border-[#E5E4DF] text-[#5E626B]'
               }`}
             >
               {icuConnected ? '已连接 · 推荐' : '未连接'}
             </span>
           </div>
-          <p className={`text-[11px] leading-relaxed ${icuConnected ? 'text-white/75' : 'text-[#5E626B]'}`}>
+          <p className="text-[11px] leading-relaxed text-[#5E626B]">
             同步至 Garmin 国际 / COROS DURA / Wahoo / 迈金 OnelapFit（C506·C606）/ Zwift 时自动匹配设备 FTP
           </p>
         </div>
@@ -324,14 +330,14 @@ export function SyncToDeviceSheet({
               type="date"
               value={syncDate}
               onChange={(e) => setSyncDate(e.target.value)}
-              className="px-2 py-1.5 rounded-lg bg-white/10 border border-white/20 text-white text-xs num-tabular focus:outline-none"
+              className="px-2 py-1.5 rounded-lg bg-white border border-[#D6D4CC] text-[#111214] text-xs num-tabular focus:outline-none focus:border-[#D94E1F]"
             />
             {!confirmingIcu ? (
               <button
                 type="button"
                 disabled={loadingDetail || pushingIcu}
                 onClick={() => setConfirmingIcu(true)}
-                className="px-3.5 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold shrink-0 disabled:opacity-50"
               >
                 推送 ICU
               </button>
@@ -340,7 +346,7 @@ export function SyncToDeviceSheet({
                 type="button"
                 disabled={pushingIcu}
                 onClick={handlePushIcu}
-                className="px-3.5 py-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                className="px-3.5 py-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold shrink-0 disabled:opacity-50 shadow-xs"
               >
                 {pushingIcu ? '写入中…' : '确认写入 ✓'}
               </button>
@@ -353,7 +359,7 @@ export function SyncToDeviceSheet({
               dialogRef.current?.close();
               onGoConnect?.();
             }}
-            className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F1F0EB] border border-[#D0CEC7] text-[#111214] text-xs font-medium shrink-0 self-start sm:self-center"
+            className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 self-start sm:self-center"
           >
             去绑定 ICU →
           </button>
@@ -361,14 +367,14 @@ export function SyncToDeviceSheet({
       </div>
 
       {confirmingIcu && icuConnected && (
-        <div className="px-3 py-2 rounded-lg bg-white/10 flex items-center justify-between gap-2 text-[11px]">
-          <span className="text-white/90">
-            确认写入 <strong className="num-tabular">{syncDate}</strong> Intervals.icu 日历（不改动已有营养 NOTE）？
+        <div className="px-3 py-2 rounded-lg bg-[#FFF4EF] border border-[#F1C9B9] flex items-center justify-between gap-2 text-[11px]">
+          <span className="text-[#111214]">
+            确认写入 <strong className="num-tabular text-[#BF3E13]">{syncDate}</strong> Intervals.icu 日历（不改动已有营养 NOTE）？
           </span>
           <button
             type="button"
             onClick={() => setConfirmingIcu(false)}
-            className="text-white/70 hover:text-white shrink-0"
+            className="text-[#5E626B] hover:text-[#111214] shrink-0"
           >
             取消
           </button>
@@ -380,7 +386,7 @@ export function SyncToDeviceSheet({
   const fitSection = (
     <div
       className={`p-4 rounded-xl bg-white border space-y-3 ${
-        !icuConnected ? 'border-[#111214] ring-1 ring-[#111214]/10' : 'border-[#E5E4DF]'
+        !icuConnected ? 'border-[#D94E1F]/50 ring-2 ring-[#D94E1F]/8' : 'border-[#E5E4DF]'
       }`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -392,12 +398,12 @@ export function SyncToDeviceSheet({
         </div>
 
         {/* Decision #2: Default %FTP adaptive with instant toggle to Absolute Watts */}
-        <div className="inline-flex p-0.5 rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] text-xs shrink-0 self-start sm:self-center">
+        <div className="segmented-track inline-flex p-0.5 rounded-lg text-xs shrink-0 self-start sm:self-center">
           <button
             type="button"
             onClick={() => setPowerMode('pct_ftp')}
-            className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-              powerMode === 'pct_ftp' ? 'bg-[#111214] text-white' : 'text-[#5E626B] hover:text-[#111214]'
+            className={`px-2.5 py-1 rounded-md transition-all ${
+              powerMode === 'pct_ftp' ? 'segmented-btn-active' : 'text-[#5E626B] hover:text-[#111214] font-medium'
             }`}
           >
             %FTP 自适应
@@ -405,8 +411,8 @@ export function SyncToDeviceSheet({
           <button
             type="button"
             onClick={() => setPowerMode('watts')}
-            className={`px-2.5 py-1 rounded-md font-medium transition-colors num-tabular ${
-              powerMode === 'watts' ? 'bg-[#111214] text-white' : 'text-[#5E626B] hover:text-[#111214]'
+            className={`px-2.5 py-1 rounded-md transition-all num-tabular ${
+              powerMode === 'watts' ? 'segmented-btn-active' : 'text-[#5E626B] hover:text-[#111214] font-medium'
             }`}
           >
             绝对瓦数 ({ftp}W)
@@ -415,30 +421,30 @@ export function SyncToDeviceSheet({
       </div>
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#5E626B]">
-        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
           <input
             type="checkbox"
             checked={foldRepeats}
             onChange={(e) => setFoldRepeats(e.target.checked)}
-            className="accent-[#111214]"
+            className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
           />
           <span>折叠重复组（防超 50 步上限）</span>
         </label>
-        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
           <input
             type="checkbox"
             checked={splitRamps}
             onChange={(e) => setSplitRamps(e.target.checked)}
-            className="accent-[#111214]"
+            className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
           />
           <span>斜坡阶梯化（户外兼容）</span>
         </label>
-        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
           <input
             type="checkbox"
             checked={asciiNameOnly}
             onChange={(e) => setAsciiNameOnly(e.target.checked)}
-            className="accent-[#111214]"
+            className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
           />
           <span>纯英文名（老固件防乱码）</span>
         </label>
@@ -462,7 +468,7 @@ export function SyncToDeviceSheet({
               type="button"
               disabled={loadingDetail}
               onClick={() => handleFitAction(true)}
-              className="flex-1 sm:flex-none px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-semibold transition-colors disabled:opacity-50"
+              className="btn-primary flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
             >
               分享 / 发送 .FIT
             </button>
@@ -470,7 +476,7 @@ export function SyncToDeviceSheet({
               type="button"
               disabled={loadingDetail}
               onClick={() => handleFitAction(false)}
-              className="px-3 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50"
+              className="btn-surface px-3 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
             >
               直接下载 .FIT
             </button>
@@ -480,7 +486,7 @@ export function SyncToDeviceSheet({
             type="button"
             disabled={loadingDetail}
             onClick={() => handleFitAction(false)}
-            className="flex-1 sm:flex-none px-4 py-2 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-semibold transition-colors disabled:opacity-50"
+            className="btn-primary flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
           >
             下载 .FIT 课表
           </button>
@@ -489,7 +495,7 @@ export function SyncToDeviceSheet({
           type="button"
           disabled={loadingDetail}
           onClick={() => handleAltFormat('zwo')}
-          className="px-3 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#111214] font-medium disabled:opacity-50"
+          className="btn-surface px-3 py-2 rounded-xl text-xs font-medium disabled:opacity-50"
         >
           .ZWO
         </button>
@@ -607,19 +613,18 @@ export function SyncToDeviceSheet({
                   <span className="text-xs font-semibold text-[#111214]">按你的码表查看投递方式</span>
                   <span className="text-[11px] font-medium text-[#D94E1F]">{brandSpec.shortBadge}</span>
                 </div>
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap py-1 -my-1 px-0.5 -mx-0.5">
                   {DEVICE_ECOSYSTEMS.map((b) => (
                     <button
                       key={b.id}
                       type="button"
                       onClick={() => handleSelectBrand(b.id)}
-                      className={`px-2.5 py-1 rounded-lg border text-xs whitespace-nowrap shrink-0 transition-colors ${
-                        selectedBrand === b.id
-                          ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                          : 'bg-white border-[#E5E4DF] text-[#5E626B] hover:border-[#BDBAB0]'
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs whitespace-nowrap shrink-0 ${
+                        selectedBrand === b.id ? 'chip-selected' : 'chip-selectable'
                       }`}
                     >
-                      {b.name}
+                      <DeviceBrandIcon src={b.iconSrc} alt={b.name} regionBadge={b.regionBadge} size="sm" />
+                      <span>{b.name}</span>
                     </button>
                   ))}
                 </div>
@@ -633,14 +638,14 @@ export function SyncToDeviceSheet({
                 ref={cheatCardRef}
                 className="rounded-2xl border border-[#E5E4DF] bg-white p-4 space-y-3"
               >
-                <div className="p-3.5 rounded-xl bg-[#111214] text-white space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-white/75 num-tabular">
-                    <span className="font-semibold text-white truncate">{cheatCard.title}</span>
+                <div className="p-3.5 rounded-xl bg-gradient-to-br from-[#FAF9F6] to-[#FFF6F2] border border-[#EED7CE] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-[#5E626B] num-tabular">
+                    <span className="font-bold text-[#111214] truncate">{cheatCard.title}</span>
                     <span className="shrink-0">
                       FTP {cheatCard.ftp}W · {formatDuration(cheatCard.durationSec)} · ~{cheatCard.estimatedTss} TSS
                     </span>
                   </div>
-                  <div className="text-xs sm:text-sm font-semibold num-tabular leading-relaxed">
+                  <div className="text-xs sm:text-sm font-bold text-[#BF3E13] num-tabular leading-relaxed">
                     {cheatCard.oneLiner}
                   </div>
                 </div>

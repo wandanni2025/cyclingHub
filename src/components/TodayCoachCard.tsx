@@ -191,10 +191,8 @@ export function TodayCoachCard({
             setMemDraft({ ...DEFAULT_MEM, ...(coachMemory || {}) });
             setShowMemory((v) => !v);
           }}
-          className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors shrink-0 ${
-            showMemory
-              ? 'bg-[#111214] border-[#111214] text-white'
-              : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border-[#E5E4DF] text-[#5E626B]'
+          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
+            showMemory ? 'chip-selected' : 'btn-surface text-[#5E626B]'
           }`}
         >
           {showMemory ? '收起偏好' : '训练偏好'}
@@ -269,10 +267,8 @@ export function TodayCoachCard({
                   key={num}
                   type="button"
                   onClick={() => toggleStrengthDay(num)}
-                  className={`px-2 py-1 rounded-md border text-[11px] ${
-                    memDraft.strengthDays.includes(num)
-                      ? 'bg-[#111214] border-[#111214] text-white'
-                      : 'bg-white border-[#E5E4DF] text-[#5E626B]'
+                  className={`px-2 py-1 rounded-md text-[11px] ${
+                    memDraft.strengthDays.includes(num) ? 'chip-selected' : 'chip-selectable'
                   }`}
                 >
                   {label}
@@ -302,7 +298,7 @@ export function TodayCoachCard({
                 onChange={(e) =>
                   setMemDraft((p) => ({ ...p, allowTwoRidesPerDay: e.target.checked }))
                 }
-                className="accent-[#111214]"
+                className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
               />
               <span>支持一天两骑拆时长</span>
             </label>
@@ -314,7 +310,7 @@ export function TodayCoachCard({
                 onChange={(e) =>
                   setMemDraft((p) => ({ ...p, cycleSensitive: e.target.checked }))
                 }
-                className="accent-[#111214]"
+                className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
               />
               <span>关注生理期 / 黄体期体感</span>
             </label>
@@ -332,7 +328,7 @@ export function TodayCoachCard({
               type="button"
               disabled={savingMem}
               onClick={handleSaveMemory}
-              className="px-4 py-2 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white font-medium shrink-0 disabled:opacity-50"
+              className="btn-primary px-4 py-2 rounded-lg font-semibold shrink-0 disabled:opacity-50"
             >
               {savingMem ? '保存中…' : '保存记忆'}
             </button>
@@ -349,10 +345,8 @@ export function TodayCoachCard({
               key={chip}
               type="button"
               onClick={() => toggleTag(chip)}
-              className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors shrink-0 ${
-                active
-                  ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                  : 'bg-[#FAF9F6] hover:bg-[#F1F0EB] border-[#E5E4DF] text-[#5E626B]'
+              className={`px-2.5 py-1 rounded-full text-[11px] shrink-0 ${
+                active ? 'chip-selected' : 'chip-selectable'
               }`}
             >
               {chip}
@@ -467,7 +461,7 @@ export function TodayCoachCard({
                       type="button"
                       disabled={schedulingId === w.id}
                       onClick={() => handleScheduleToday(w)}
-                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-[11px] font-medium disabled:opacity-50"
+                      className="btn-primary flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-semibold disabled:opacity-50"
                     >
                       {schedulingId === w.id
                         ? '排入中…'
@@ -476,7 +470,7 @@ export function TodayCoachCard({
                     <button
                       type="button"
                       onClick={() => setSyncWorkout({ workout: w, tab: 'export' })}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-[11px] font-medium"
+                      className="btn-surface px-2.5 py-1.5 rounded-lg text-[11px] font-semibold"
                     >
                       同步码表
                     </button>

@@ -391,7 +391,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
     <div className="space-y-4 sm:space-y-5">
       {/* Compact Top Control Bar: Goal Segmented Switcher + Date Nav */}
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="inline-grid grid-cols-3 p-1 rounded-xl bg-white border border-[#E5E4DF] gap-1">
+        <div className="segmented-track inline-grid grid-cols-3 p-1 rounded-xl gap-1">
           {GOALS.map((g) => {
             const active = (budget?.goal || 'maintain') === g.id;
             return (
@@ -399,14 +399,14 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                 key={g.id}
                 type="button"
                 onClick={() => handleGoalChange(g.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5 ${
                   active
-                    ? 'bg-[#111214] text-white font-semibold'
+                    ? 'segmented-btn-active'
                     : 'text-[#5E626B] hover:text-[#111214]'
                 }`}
               >
                 <span>{g.label}</span>
-                <span className={`hidden md:inline text-[10px] num-tabular ${active ? 'text-white/75' : 'text-[#8C9099]'}`}>
+                <span className={`hidden md:inline text-[10px] num-tabular ${active ? 'text-[#D94E1F]' : 'text-[#8C9099]'}`}>
                   {g.shortDelta}
                 </span>
               </button>
@@ -443,7 +443,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
             <button
               type="button"
               onClick={() => setSelectedDate(getTodayYmd())}
-              className="px-2.5 h-8 rounded-lg bg-[#111214] text-white text-xs font-medium shrink-0"
+              className="btn-tint px-2.5 h-8 rounded-lg text-xs font-semibold shrink-0"
             >
               今天
             </button>
@@ -453,16 +453,14 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
 
       {/* Recent Ride Days Quick Chips */}
       {recentRideDates.length > 0 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px]">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px] py-0.5">
           {recentRideDates.map((r) => (
             <button
               key={r.date}
               type="button"
               onClick={() => setSelectedDate(r.date)}
-              className={`px-2.5 py-1 rounded-full border shrink-0 transition-colors num-tabular ${
-                selectedDate === r.date
-                  ? 'bg-[#111214] border-[#111214] text-white'
-                  : 'bg-white border-[#E5E4DF] text-[#5E626B] hover:border-[#B8B6AE]'
+              className={`px-2.5 py-1 rounded-full shrink-0 num-tabular ${
+                selectedDate === r.date ? 'chip-selected' : 'chip-selectable'
               }`}
             >
               ⚡ {r.date.slice(5)} · {r.kj} kJ
@@ -623,16 +621,14 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
             {/* Instant Meal Logger — Elevated to Screen 1 */}
             <div className="pt-3 border-t border-[#F1F0EB] space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
                   {MEAL_SLOTS.map((s) => (
                     <button
                       key={s.id}
                       type="button"
                       onClick={() => setSlot(s.id)}
-                      className={`px-2.5 py-1 rounded-full text-xs border shrink-0 transition-colors ${
-                        slot === s.id
-                          ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                          : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B] hover:border-[#B8B6AE]'
+                      className={`px-2.5 py-1 rounded-full text-xs shrink-0 ${
+                        slot === s.id ? 'chip-selected' : 'chip-selectable'
                       }`}
                     >
                       {s.label}
@@ -643,10 +639,8 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                 <button
                   type="button"
                   onClick={() => setShowCustomFoods((v) => !v)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] border shrink-0 transition-colors num-tabular ${
-                    showCustomFoods
-                      ? 'bg-[#111214] border-[#111214] text-white font-medium'
-                      : 'bg-[#FAF9F6] border-[#D0CEC7] text-[#111214] hover:border-[#111214]'
+                  className={`px-2.5 py-1 rounded-full text-[11px] shrink-0 num-tabular ${
+                    showCustomFoods ? 'chip-selected' : 'btn-surface'
                   }`}
                 >
                   食物表 ({customFoods.length})
@@ -905,7 +899,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                   type="button"
                   disabled={loadingGapFill}
                   onClick={handleLoadGapFill}
-                  className="px-3 py-1.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium shrink-0 disabled:opacity-50"
+                  className="btn-surface px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 disabled:opacity-50"
                 >
                   {loadingGapFill ? '计算中…' : gapFill ? '重新凑餐' : '一键凑餐'}
                 </button>
@@ -952,7 +946,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm font-bold text-[#111214]">AI 灵活营养师</h2>
-                  <span className="px-1.5 py-0.5 rounded bg-[#111214] text-white text-[10px] font-semibold">
+                  <span className="px-1.5 py-0.5 rounded bg-[#FFF0EA] border border-[#F1C9B9] text-[#BF3E13] text-[10px] font-semibold">
                     PRO
                   </span>
                 </div>
@@ -960,9 +954,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                   type="button"
                   disabled={askingAi}
                   onClick={() => handleAskAi()}
-                  className={`px-3 py-1.5 rounded-xl text-white text-xs font-medium shrink-0 disabled:opacity-50 ${
-                    isPro ? 'bg-[#111214] hover:bg-[#2A2C30]' : 'bg-[#D94E1F] hover:bg-[#BF4117]'
-                  }`}
+                  className={`${isPro ? 'btn-tint' : 'btn-primary'} px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 disabled:opacity-50`}
                 >
                   {askingAi ? '分析中…' : isPro ? '点评今日饮食' : 'Pro 解锁'}
                 </button>

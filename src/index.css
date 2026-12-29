@@ -22,10 +22,126 @@ body {
   font-family: var(--font-sans);
   background-color: var(--bg-canvas);
   color: var(--ink);
+  accent-color: var(--accent);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Tactile focus ring with WCAG >= 3:1 contrast on light canvas */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Brand-consistent form fallback when accent-color is unavailable */
+@supports not (accent-color: #D94E1F) {
+  input[type="checkbox"]:checked {
+    background-color: var(--accent);
+    border-color: var(--accent);
+  }
+}
+
+/* ── Tactile Swiss Editorial Control System ────────────────────────── */
+.btn-primary {
+  background: linear-gradient(180deg, #E35829 0%, #D14718 100%);
+  color: #FFFFFF;
+  border: 1px solid #C23E13;
+  box-shadow: 0 1px 2px rgba(217, 78, 31, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  transition: background 150ms ease-out, box-shadow 150ms ease-out, transform 120ms ease-out, border-color 150ms ease-out, opacity 150ms ease-out;
+}
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #EB5F30 0%, #D94E1F 100%);
+  box-shadow: 0 3px 10px rgba(217, 78, 31, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+  box-shadow: 0 1px 2px rgba(217, 78, 31, 0.18), inset 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.btn-surface {
+  background: linear-gradient(180deg, #FFFFFF 0%, #FAF9F6 100%);
+  color: #181A1E;
+  border: 1px solid #D6D4CC;
+  box-shadow: 0 1px 2px rgba(17, 18, 20, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  transition: background 150ms ease-out, box-shadow 150ms ease-out, transform 120ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+}
+.btn-surface:hover:not(:disabled) {
+  background: #FFFFFF;
+  border-color: #B9B6AC;
+  box-shadow: 0 2px 6px rgba(17, 18, 20, 0.08), inset 0 1px 0 #FFFFFF;
+}
+.btn-surface:active:not(:disabled) {
+  transform: scale(0.98);
+  background: #F4F3EE;
+  box-shadow: inset 0 1px 2px rgba(17, 18, 20, 0.06);
+}
+
+.btn-tint {
+  background: linear-gradient(180deg, #FFF7F4 0%, #FFEEE7 100%);
+  color: #BF3E13;
+  border: 1px solid #F1C9B9;
+  box-shadow: 0 1px 2px rgba(217, 78, 31, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  transition: background 150ms ease-out, box-shadow 150ms ease-out, transform 120ms ease-out, border-color 150ms ease-out;
+}
+.btn-tint:hover:not(:disabled) {
+  background: linear-gradient(180deg, #FFF3EE 0%, #FFE5DA 100%);
+  border-color: #E5AC95;
+  box-shadow: 0 2px 6px rgba(217, 78, 31, 0.12);
+}
+.btn-tint:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.segmented-track {
+  background: #EFEEE9;
+  border: 1px solid rgba(17, 18, 20, 0.06);
+  box-shadow: inset 0 1px 2px rgba(17, 18, 20, 0.05);
+}
+.segmented-btn-active {
+  background: #FFFFFF;
+  color: #111214;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(17, 18, 20, 0.09), 0 0 0 1px rgba(17, 18, 20, 0.04);
+}
+
+.chip-selectable {
+  background: #FAF9F6;
+  color: #464A52;
+  border: 1px solid #E5E4DF;
+  transition: background 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out, color 140ms ease-out, transform 120ms ease-out;
+}
+.chip-selectable:hover {
+  background: #FFFFFF;
+  border-color: #C8C5BC;
+  color: #111214;
+  box-shadow: 0 1px 3px rgba(17, 18, 20, 0.05);
+}
+.chip-selected {
+  background: #FFFFFF;
+  color: #111214;
+  border: 1px solid #D94E1F;
+  font-weight: 600;
+  box-shadow: 0 0 0 3px rgba(217, 78, 31, 0.10), 0 1px 3px rgba(17, 18, 20, 0.06);
+}
+
+.card-selectable {
+  background: #FAF9F6;
+  border: 1px solid #E5E4DF;
+  color: #5E626B;
+  transition: background 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out, transform 120ms ease-out;
+}
+.card-selectable:hover {
+  background: #FFFFFF;
+  border-color: #C9C6BD;
+  box-shadow: 0 2px 6px rgba(17, 18, 20, 0.05);
+}
+.card-selected {
+  background: linear-gradient(180deg, #FFFFFF 0%, #FFF9F6 100%);
+  border: 1px solid #D94E1F;
+  color: #111214;
+  box-shadow: 0 0 0 3px rgba(217, 78, 31, 0.09), 0 2px 8px rgba(217, 78, 31, 0.08);
 }
 
 /* Editorial Chinese Serif headings (Rapha Mondial / Kinfolk magazine aesthetic) */

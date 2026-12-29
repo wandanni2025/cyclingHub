@@ -699,6 +699,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         <div className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
+              <img
+                src="/brand/devices/intervals.png"
+                alt="Intervals.icu"
+                className="w-6 h-6 rounded-[6px] object-cover ring-1 ring-black/10 shadow-[0_1px_2px_rgba(17,18,20,0.08)] shrink-0"
+              />
               <h2 className="text-base font-bold text-[#111214] tracking-tight">Intervals.icu</h2>
               <span className="px-2 py-0.5 text-[10px] rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
                 双向同步 · 推荐
@@ -710,8 +715,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   type="button"
                   disabled={syncingIcu}
                   onClick={handleSyncIcu}
-                  className="px-3 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium disabled:opacity-50"
+                  className="btn-surface inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
+                  <svg viewBox="0 0 16 16" className={`w-3.5 h-3.5 text-[#D94E1F] ${syncingIcu ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                    <path d="M13.2 8a5.2 5.2 0 0 1-9.1 3.4M2.8 8a5.2 5.2 0 0 1 9.1-3.4M12 2.5v2.2H9.8M4 13.5v-2.2h2.2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
                   {syncingIcu ? '同步中…' : '同步骑行'}
                 </button>
                 <button
@@ -721,7 +729,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     await icuOauth.disconnect();
                     onStateRefresh();
                   }}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B]"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#5E626B] transition-colors"
                 >
                   断开
                 </button>
@@ -734,7 +742,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     if (!showApiKeyBox) analytics.track('auth_click_icu_key', { surface: 'connections', action: 'toggle' });
                     setShowApiKeyBox((v) => !v);
                   }}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-xs text-[#111214] font-medium"
+                  className="btn-surface px-2.5 py-1.5 rounded-lg text-xs font-medium"
                 >
                   API Key
                 </button>
@@ -744,7 +752,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     analytics.trackImmediate('auth_click_icu', { surface: 'connections' });
                     icuOauth.connect();
                   }}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium"
+                  className="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold"
                 >
                   OAuth 连接
                 </button>
@@ -774,7 +782,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   type="button"
                   disabled={syncingIcu || !icuApiKeyInput.trim()}
                   onClick={handleConnectIcuKey}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#111214] text-white font-medium disabled:opacity-50"
+                  className="btn-primary px-3.5 py-1.5 rounded-lg font-semibold disabled:opacity-50"
                 >
                   {syncingIcu ? '验证中…' : '连接'}
                 </button>
@@ -812,7 +820,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   type="button"
                   disabled={syncingStrava}
                   onClick={handleSyncStrava}
-                  className="px-3 py-1.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium disabled:opacity-50"
+                  className="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
                   {syncingStrava ? '同步中…' : '同步骑行'}
                 </button>
@@ -890,14 +898,14 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       <section className="bg-white border border-[#E5E4DF] rounded-2xl p-4 sm:p-6 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-2 pb-3 border-b border-[#F1F0EB]">
           <h3 className="text-sm sm:text-base font-bold text-[#111214] tracking-tight">Strava 简介自动战报</h3>
-          <label className="inline-flex items-center gap-2 text-xs text-[#111214] font-medium cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-xs text-[#111214] font-medium cursor-pointer select-none">
             <input
               type="checkbox"
               checked={settings.enabled}
               onChange={(e) => saveWritebackSetting({ enabled: e.target.checked })}
-              className="accent-[#111214]"
+              className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
             />
-            骑行后自动写入（保留手写原文）
+            <span>骑行后自动写入（保留手写原文）</span>
           </label>
         </div>
 
@@ -911,43 +919,55 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   { id: 'climb_blocks', title: '爬坡战报', desc: '爬升与分段保持' },
                   { id: 'social_minimal', title: '轻社交打卡', desc: '距离爬升 + 消耗' },
                 ] as const
-              ).map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => saveWritebackSetting({ template: tpl.id })}
-                  className={`py-2 px-3 rounded-xl border text-left transition-colors ${
-                    settings.template === tpl.id
-                      ? 'bg-[#111214] border-[#111214] text-white'
-                      : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B] hover:border-[#D0CEC7]'
-                  }`}
-                >
-                  <div className="font-semibold">{tpl.title}</div>
-                  <div className="text-[10px] opacity-75 mt-0.5">{tpl.desc}</div>
-                </button>
-              ))}
+              ).map((tpl) => {
+                const active = settings.template === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => saveWritebackSetting({ template: tpl.id })}
+                    className={`relative py-2.5 px-3 rounded-xl text-left ${
+                      active ? 'card-selected' : 'card-selectable'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className={`font-semibold ${active ? 'text-[#111214]' : 'text-[#2C2F36]'}`}>
+                        {tpl.title}
+                      </span>
+                      {active && (
+                        <span className="w-4 h-4 rounded-full bg-[#D94E1F] text-white text-[9px] font-bold flex items-center justify-center shrink-0">
+                          ✓
+                        </span>
+                      )}
+                    </div>
+                    <div className={`text-[10px] mt-0.5 ${active ? 'text-[#5E626B]' : 'text-[#8C9099]'}`}>
+                      {tpl.desc}
+                    </div>
+                  </button>
+                );
+              })}
 
               <button
                 type="button"
                 onClick={() => saveWritebackSetting({ template: 'custom', customTemplate: customTemplateDraft })}
-                className={`col-span-2 py-2 px-3 rounded-xl border text-left transition-colors flex items-center justify-between gap-2 ${
-                  settings.template === 'custom'
-                    ? 'bg-[#111214] border-[#111214] text-white'
-                    : 'bg-[#FAF9F6] border-[#E5E4DF] text-[#5E626B] hover:border-[#D0CEC7]'
+                className={`col-span-2 py-2.5 px-3 rounded-xl text-left flex items-center justify-between gap-2 ${
+                  settings.template === 'custom' ? 'card-selected' : 'card-selectable'
                 }`}
               >
                 <div>
-                  <div className="font-semibold">自定义模板</div>
-                  <div className="text-[10px] opacity-75 mt-0.5">自由编排文案、Emoji 与 {'{变量}'} 指标占位符</div>
+                  <div className={`font-semibold ${settings.template === 'custom' ? 'text-[#111214]' : 'text-[#2C2F36]'}`}>
+                    自定义模板
+                  </div>
+                  <div className="text-[10px] text-[#8C9099] mt-0.5">自由编排文案、Emoji 与 {'{变量}'} 指标占位符</div>
                 </div>
                 <span
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-medium shrink-0 ${
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${
                     settings.template === 'custom'
-                      ? 'bg-white/15 text-white'
-                      : 'bg-white border border-[#E5E4DF] text-[#111214]'
+                      ? 'bg-[#FFF0EA] border border-[#F1C9B9] text-[#BF3E13]'
+                      : 'bg-white border border-[#E5E4DF] text-[#5E626B]'
                   }`}
                 >
-                  {settings.template === 'custom' ? '编辑中' : '自定义'}
+                  {settings.template === 'custom' ? '编辑中 ✓' : '自定义'}
                 </span>
               </button>
             </div>
@@ -1001,7 +1021,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                         type="button"
                         onClick={() => insertCustomToken(item.token)}
                         title={item.token}
-                        className="px-2 py-0.5 rounded-md bg-white hover:bg-[#111214] hover:text-white border border-[#E5E4DF] text-[10px] text-[#111214] transition-colors"
+                        className="btn-surface px-2 py-0.5 rounded-md text-[10px] hover:border-[#D94E1F] hover:text-[#BF3E13]"
                       >
                         +{item.label}
                       </button>
@@ -1012,7 +1032,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             )}
 
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="inline-flex p-0.5 rounded-lg bg-[#FAF9F6] border border-[#E5E4DF]">
+              <div className="segmented-track inline-flex p-0.5 rounded-lg">
                 {(
                   [
                     ['append', '原文下方'],
@@ -1023,8 +1043,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     key={pos}
                     type="button"
                     onClick={() => saveWritebackSetting({ position: pos })}
-                    className={`px-2.5 py-1 rounded-md text-[11px] transition-colors ${
-                      settings.position === pos ? 'bg-[#111214] text-white font-medium' : 'text-[#5E626B]'
+                    className={`px-2.5 py-1 rounded-md text-[11px] transition-all ${
+                      settings.position === pos ? 'segmented-btn-active' : 'text-[#5E626B] hover:text-[#111214]'
                     }`}
                   >
                     {label}
@@ -1032,7 +1052,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 ))}
               </div>
 
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#5E626B] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#5E626B] cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={settings.includeSignature}
@@ -1043,9 +1063,9 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     }
                     saveWritebackSetting({ includeSignature: e.target.checked });
                   }}
-                  className="accent-[#111214]"
+                  className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
                 />
-                附 CyclingHub 署名
+                <span>附 CyclingHub 署名</span>
               </label>
             </div>
 
@@ -1234,7 +1254,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           <button
             type="submit"
             disabled={savingAccount || (!bindEmailInput.trim() && bindPasswordInput.length < 6)}
-            className="px-4 py-2 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white font-medium shrink-0 disabled:opacity-45"
+            className="btn-surface px-4 py-2 rounded-xl font-semibold shrink-0 disabled:opacity-45"
           >
             {savingAccount ? '保存中…' : '保存'}
           </button>

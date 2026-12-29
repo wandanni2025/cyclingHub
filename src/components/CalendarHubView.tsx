@@ -207,7 +207,7 @@ function DraggablePlannedCard({
           <button
             type="button"
             onClick={() => onSync(entry, 'export')}
-            className="w-full py-1.5 px-2 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-[11px] font-medium transition-colors"
+            className="btn-tint w-full py-1.5 px-2 rounded-lg text-[11px] font-semibold"
           >
             {icuConnected ? '同步码表 (ICU)' : '同步到码表'}
           </button>
@@ -215,7 +215,7 @@ function DraggablePlannedCard({
             <button
               type="button"
               onClick={() => onSync(entry, 'cheat')}
-              className="flex-1 py-1 px-1.5 rounded-lg bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#111214] font-medium"
+              className="btn-surface flex-1 py-1 px-1.5 rounded-lg text-[11px] font-medium"
             >
               速记卡
             </button>
@@ -525,16 +525,16 @@ export function CalendarHubView({
           <div
             role="tablist"
             aria-label="日历与备赛工坊切换"
-            className="inline-flex p-0.5 rounded-xl bg-white border border-[#E5E4DF]"
+            className="segmented-track inline-flex p-0.5 rounded-xl"
           >
             <button
               type="button"
               role="tab"
               aria-selected={subtab === 'calendar'}
               onClick={() => setSubtab('calendar')}
-              className={`px-3 py-1.5 rounded-lg text-xs transition-colors ${
+              className={`px-3 py-1.5 rounded-lg text-xs transition-all ${
                 subtab === 'calendar'
-                  ? 'bg-[#111214] text-white font-semibold'
+                  ? 'segmented-btn-active'
                   : 'text-[#5E626B] hover:text-[#111214] font-medium'
               }`}
             >
@@ -545,9 +545,9 @@ export function CalendarHubView({
               role="tab"
               aria-selected={subtab === 'studio'}
               onClick={() => setSubtab('studio')}
-              className={`px-3 py-1.5 rounded-lg text-xs transition-colors ${
+              className={`px-3 py-1.5 rounded-lg text-xs transition-all ${
                 subtab === 'studio'
-                  ? 'bg-[#111214] text-white font-semibold'
+                  ? 'segmented-btn-active'
                   : 'text-[#5E626B] hover:text-[#111214] font-medium'
               }`}
             >
@@ -591,12 +591,12 @@ export function CalendarHubView({
               今天
             </button>
 
-            <div className="hidden md:inline-flex p-0.5 rounded-xl bg-white border border-[#E5E4DF] text-xs">
+            <div className="segmented-track hidden md:inline-flex p-0.5 rounded-xl text-xs">
               <button
                 type="button"
                 onClick={() => setCalMode('week')}
-                className={`px-3 py-1 rounded-lg transition-colors ${
-                  calMode === 'week' ? 'bg-[#111214] text-white font-semibold' : 'text-[#5E626B] hover:text-[#111214]'
+                className={`px-3 py-1 rounded-lg transition-all ${
+                  calMode === 'week' ? 'segmented-btn-active' : 'text-[#5E626B] hover:text-[#111214]'
                 }`}
               >
                 周历
@@ -604,8 +604,8 @@ export function CalendarHubView({
               <button
                 type="button"
                 onClick={() => setCalMode('month')}
-                className={`px-3 py-1 rounded-lg transition-colors ${
-                  calMode === 'month' ? 'bg-[#111214] text-white font-semibold' : 'text-[#5E626B] hover:text-[#111214]'
+                className={`px-3 py-1 rounded-lg transition-all ${
+                  calMode === 'month' ? 'segmented-btn-active' : 'text-[#5E626B] hover:text-[#111214]'
                 }`}
               >
                 月历
@@ -615,7 +615,7 @@ export function CalendarHubView({
             <button
               type="button"
               onClick={() => setScheduleDate(mobileDay || today)}
-              className="px-3.5 py-1.5 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium transition-colors"
+              className="btn-primary px-3.5 py-1.5 rounded-xl text-xs font-semibold"
             >
               + 排入课表
             </button>
@@ -672,7 +672,7 @@ export function CalendarHubView({
                 type="button"
                 disabled={applyingDynamic}
                 onClick={handleApplyDynamicAdjustment}
-                className="px-3 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white font-medium shrink-0 disabled:opacity-50"
+                className="btn-tint px-3 py-1.5 rounded-lg font-semibold shrink-0 disabled:opacity-50"
               >
                 {applyingDynamic ? '应用中…' : '一键替换（不叠加）'}
               </button>
@@ -768,11 +768,13 @@ export function CalendarHubView({
                         key={ymd}
                         type="button"
                         onClick={() => setMobileDay(ymd)}
-                        className={`py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-colors ${
-                          active ? 'bg-[#111214] text-white' : 'text-[#5E626B] active:bg-[#FAF9F6]'
+                        className={`py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all ${
+                          active
+                            ? 'bg-[#FFF5F0] text-[#BF3E13] ring-1 ring-[#D94E1F]/60 shadow-2xs'
+                            : 'text-[#5E626B] active:bg-[#FAF9F6]'
                         }`}
                       >
-                        <span className={`text-[10px] ${active ? 'text-white/75' : 'text-[#8C9099]'}`}>
+                        <span className={`text-[10px] ${active ? 'text-[#D94E1F] font-medium' : 'text-[#8C9099]'}`}>
                           {WEEKDAY_ZH[idx].replace('周', '')}
                         </span>
                         <span className="text-xs font-bold num-tabular">{ymd.slice(8)}</span>
@@ -882,14 +884,14 @@ export function CalendarHubView({
                               <button
                                 type="button"
                                 onClick={() => setSyncSheetState({ entry, tab: 'export' })}
-                                className="py-2.5 rounded-xl bg-[#111214] text-white text-xs font-semibold"
+                                className="btn-primary py-2.5 rounded-xl text-xs font-semibold"
                               >
                                 {icuConnected ? '同步码表 (ICU)' : '同步到码表'}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setSyncSheetState({ entry, tab: 'cheat' })}
-                                className="py-2.5 rounded-xl bg-[#FAF9F6] border border-[#D0CEC7] text-[#111214] text-xs font-semibold"
+                                className="btn-surface py-2.5 rounded-xl text-xs font-semibold"
                               >
                                 大字速记卡
                               </button>
@@ -927,7 +929,7 @@ export function CalendarHubView({
                     <button
                       type="button"
                       onClick={() => setScheduleDate(mobileDay)}
-                      className="px-4 py-2 rounded-xl bg-[#111214] text-white text-xs font-medium"
+                      className="btn-primary px-4 py-2 rounded-xl text-xs font-semibold"
                     >
                       + 排入课表
                     </button>
