@@ -320,6 +320,8 @@ export function RacePlanView({
   const analyzedGpxKeyRef = useRef<string | null>(null);
 
   const [generating, setGenerating] = useState(false);
+  const [briefLoading, setBriefLoading] = useState(false);
+  const [briefError, setBriefError] = useState<string | null>(null);
   const [selectedWeek, setSelectedWeek] = useState(1);
   const [pendingPushDay, setPendingPushDay] = useState<{
     day: PlanDayItem;
@@ -332,6 +334,28 @@ export function RacePlanView({
   const [unapplyingPlan, setUnapplyingPlan] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const planPreviewRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const activePlanIdRef = useRef<string | null>(activePlan?.id || null);
+  const briefInFlightPlanIdRef = useRef<string | null>(null);
+  const pendingGenerateRef = useRef<{
+    attemptId: number;
+    startedAtMs: number;
+    prevPlanId: string | null;
+    goalMode: CoachGoalMode;
+    raceType: RaceType;
+  } | null>(null);
+  const recoveringRef = useRef(false);
+
+  useEffect(() => {
+    activePlanIdRef.current = activePlan?.id || null;
+  }, [activePlan?.id]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -735,8 +759,111 @@ export function RacePlanView({
     }
   };
 
+  const fetchBriefForPlan = async (planId: string, force = false) => {
+    if (!planId) return;
+    if (!force && briefInFlightPlanIdRef.current === planId) return;
+    briefInFlightPlanIdRef.current = planId;
+    setBriefLoading(true);
+    setBriefError(null);
+    try {
+      const res = await apiClient.generatePlanBrief(planId, force);
+      if (!mountedRef.current) return;
+      if (res.plan && !res.stale && (!activePlanIdRef.current || activePlanIdRef.current === res.plan.id)) {
+        onPlanUpdated(res.plan);
+      }
+    } catch {
+      if (mountedRef.current && activePlanIdRef.current === planId) {
+        setBriefError('教练策略总评暂未加载完成，可稍后重试');
+      }
+    } finally {
+      if (briefInFlightPlanIdRef.current === planId) {
+        briefInFlightPlanIdRef.current = null;
+      }
+      if (mountedRef.current) {
+        setBriefLoading(false);
+      }
+    }
+  };
+
+  const tryRecoverPendingPlan = async (attemptId?: number): Promise<boolean> => {
+    const pending = pendingGenerateRef.current;
+    if (!pending) return false;
+    if (attemptId !== undefined && pending.attemptId !== attemptId) return false;
+    if (recoveringRef.current) return false;
+    recoveringRef.current = true;
+    try {
+      const env = await apiClient.getState();
+      const latest = env.authenticated ? env.state?.activePlan : null;
+      if (!latest) return false;
+      const createdMs = Date.parse(latest.createdAt || '');
+      const isFresh =
+        latest.id !== pending.prevPlanId ||
+        (Number.isFinite(createdMs) && createdMs >= pending.startedAtMs - 5000);
+      if (!isFresh) return false;
+      if (pendingGenerateRef.current?.attemptId !== pending.attemptId) return false;
+      pendingGenerateRef.current = null;
+      if (!mountedRef.current) return true;
+      activePlanIdRef.current = latest.id;
+      analytics.track('plan_generate', {
+        goalMode: pending.goalMode,
+        raceType: pending.raceType,
+        totalWeeks: latest.totalWeeks,
+        ok: true,
+        recovered: true,
+      });
+      onPlanUpdated(latest);
+      setSelectedWeek(1);
+      setMobileStudioTab('plan');
+      setGenerating(false);
+      setToast({
+        type: 'ok',
+        text: `已恢复刚才生成的 ${latest.totalWeeks} 周计划预览 · 请审阅后点击「应用到训练日历」`,
+      });
+      if (!latest.aiCoachBrief) {
+        void fetchBriefForPlan(latest.id);
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      recoveringRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && pendingGenerateRef.current) {
+        void tryRecoverPendingPlan();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const isTransientDisconnectError = (err: unknown): boolean => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    const name = String((err as any)?.name || '');
+    const msg = String((err as any)?.message || err || '');
+    return (
+      name === 'AbortError' ||
+      name === 'TypeError' ||
+      /failed to fetch|load failed|network|abort|timeout|fetch|socket/i.test(msg)
+    );
+  };
+
   const handleGenerate = async () => {
+    const attemptId = Date.now() + Math.floor(Math.random() * 1000);
+    const pendingMeta = {
+      attemptId,
+      startedAtMs: Date.now(),
+      prevPlanId: activePlan?.id || null,
+      goalMode,
+      raceType,
+    };
+    pendingGenerateRef.current = pendingMeta;
     setGenerating(true);
+    setBriefError(null);
     setToast(null);
     try {
       const effectiveRaceDate =
@@ -779,7 +906,11 @@ export function RacePlanView({
         coachNotes: coachNotes.trim() || undefined,
         gpxProfile: goalMode === 'race' ? gpxProfile : null,
       };
-      const res = await apiClient.generatePlan(input, true);
+      // Phase 1: fast deterministic schedule generation (<1s); Phase 2 fetches AI coach brief async
+      const res = await apiClient.generatePlan(input, false);
+      if (pendingGenerateRef.current?.attemptId !== attemptId) return;
+      pendingGenerateRef.current = null;
+      activePlanIdRef.current = res.plan.id;
       analytics.track('plan_generate', {
         goalMode: input.goalMode,
         weeklyFocus: input.weeklyFocus,
@@ -792,11 +923,13 @@ export function RacePlanView({
         dayCount: input.availableDays.length,
         weekendHardRide: input.weekendHardRide,
         totalWeeks: res.plan.totalWeeks,
+        twoPhase: true,
         ok: true,
       });
       onPlanUpdated(res.plan);
       setSelectedWeek(1);
       setMobileStudioTab('plan');
+      setGenerating(false);
       setToast({
         type: 'ok',
         text:
@@ -811,10 +944,31 @@ export function RacePlanView({
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
       }, 90);
+      if (!res.plan.aiCoachBrief) {
+        void fetchBriefForPlan(res.plan.id);
+      }
     } catch (e: any) {
-      analytics.track('plan_generate', { goalMode, raceType, ok: false });
-      setToast({ type: 'err', text: e.message });
-    } finally {
+      if (pendingGenerateRef.current?.attemptId !== attemptId) return;
+      if (isTransientDisconnectError(e)) {
+        const recoveredNow = await tryRecoverPendingPlan(attemptId);
+        if (recoveredNow) return;
+        if (document.visibilityState === 'hidden') {
+          // Wait for visibilitychange to visible before recovering or surfacing failure
+          return;
+        }
+        await new Promise((r) => window.setTimeout(r, 700));
+        if (pendingGenerateRef.current?.attemptId !== attemptId) return;
+        const recoveredRetry = await tryRecoverPendingPlan(attemptId);
+        if (recoveredRetry) return;
+      }
+      pendingGenerateRef.current = null;
+      analytics.track('plan_generate', {
+        goalMode,
+        raceType,
+        ok: false,
+        reason: analytics.classifyError(e),
+      });
+      setToast({ type: 'err', text: e?.message || '生成计划失败，请稍后重试' });
       setGenerating(false);
     }
   };
@@ -2027,12 +2181,33 @@ export function RacePlanView({
             {isSingleWeekPlan ? (
               activePlan.aiCoachBrief ? (
                 <p className="text-xs text-[#52525B] leading-relaxed">{activePlan.aiCoachBrief}</p>
-              ) : null
+              ) : briefLoading ? (
+                <div className="flex items-center gap-2 text-xs text-[#71717A]">
+                  <span className="inline-block w-3.5 h-3.5 border-2 border-[#E5E5E0] border-t-[#18181B] rounded-full animate-spin shrink-0" />
+                  <span>本周课表已就绪，正在异步生成教练策略总评…</span>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 text-xs text-[#71717A]">
+                  <span>{briefError || '尚未生成教练策略总评，课表可直接审阅与应用'}</span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchBriefForPlan(activePlan.id, true)}
+                    className="text-[#D94E1F] font-medium shrink-0"
+                  >
+                    {briefError ? '重试' : '生成总评'}
+                  </button>
+                </div>
+              )
             ) : (
               <details className="group rounded-xl bg-[#F7F7F5] px-3.5 py-2.5">
                 <summary className="list-none flex items-center justify-between gap-2 text-xs font-medium text-[#18181B] cursor-pointer select-none">
                   <span>
                     阶段规划（{activePlan.phases.map((p) => p.label).join(' → ')}）与教练策略
+                    {briefLoading && !activePlan.aiCoachBrief && (
+                      <span className="ml-1.5 text-[11px] font-normal text-[#A1A1AA]">
+                        · 总评生成中…
+                      </span>
+                    )}
                   </span>
                   <span className="text-[11px] text-[#A1A1AA] group-open:hidden shrink-0">
                     展开 ▾
@@ -2055,10 +2230,26 @@ export function RacePlanView({
                       </div>
                     ))}
                   </div>
-                  {activePlan.aiCoachBrief && (
+                  {activePlan.aiCoachBrief ? (
                     <p className="text-xs text-[#52525B] leading-relaxed whitespace-pre-line pt-2.5 border-t border-[#EAEAE4]">
                       {activePlan.aiCoachBrief}
                     </p>
+                  ) : briefLoading ? (
+                    <div className="pt-2.5 border-t border-[#EAEAE4] flex items-center gap-2 text-xs text-[#71717A]">
+                      <span className="inline-block w-3.5 h-3.5 border-2 border-[#E5E5E0] border-t-[#18181B] rounded-full animate-spin shrink-0" />
+                      <span>周期课表已就绪，正在结合近 90 天训练量异步生成教练策略总评…</span>
+                    </div>
+                  ) : (
+                    <div className="pt-2.5 border-t border-[#EAEAE4] flex items-center justify-between gap-2 text-xs text-[#71717A]">
+                      <span>{briefError || '尚未生成教练综合策略总评，课表可直接审阅与应用'}</span>
+                      <button
+                        type="button"
+                        onClick={() => void fetchBriefForPlan(activePlan.id, true)}
+                        className="text-[#D94E1F] font-medium shrink-0"
+                      >
+                        {briefError ? '重试' : '生成总评'}
+                      </button>
+                    </div>
                   )}
                 </div>
               </details>

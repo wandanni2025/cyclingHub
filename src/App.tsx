@@ -23,7 +23,7 @@ import { WorkoutModal } from './components/WorkoutModal';
 import { FilterBar } from './components/FilterBar';
 import { OAuthCallback } from './components/OAuthCallback';
 import { DashboardView } from './components/DashboardView';
-import { ProUpgradeDialog } from './components/ProUpgradeDialog';
+import { ProUpgradeDialog, resolveDefaultProSku } from './components/ProUpgradeDialog';
 import { AuthModal } from './components/AuthModal';
 import { PrivacyView } from './components/PrivacyView';
 import { PoweredByStravaBadge } from './components/StravaBrand';
@@ -258,6 +258,7 @@ function App() {
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [copiedWorkout, setCopiedWorkout] = useState<Workout | null>(null);
   const [showProDialog, setShowProDialog] = useState(false);
+  const [proTrigger, setProTrigger] = useState<string>('unknown');
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showFtpEstimator, setShowFtpEstimator] = useState(false);
@@ -324,10 +325,20 @@ function App() {
     setShowAuthModal(true);
   }, []);
 
-  const openProDialog = useCallback((trigger: string) => {
-    analytics.track('pro_dialog_open', { trigger });
-    setShowProDialog(true);
-  }, []);
+  const openProDialog = useCallback(
+    (trigger: string) => {
+      const membership = appState?.profile?.membership || 'free';
+      const defaultSku = resolveDefaultProSku(membership, trigger);
+      analytics.track('pro_dialog_open', {
+        trigger,
+        defaultSku,
+        membership,
+      });
+      setProTrigger(trigger);
+      setShowProDialog(true);
+    },
+    [appState?.profile?.membership]
+  );
 
   const openFtpEstimator = useCallback((trigger: string) => {
     analytics.track('ftp_estimator_open', { trigger });
@@ -1565,6 +1576,7 @@ function App() {
         <ProUpgradeDialog
           open={showProDialog}
           profile={profile}
+          trigger={proTrigger}
           membershipConfig={health?.membership}
           onClose={() => setShowProDialog(false)}
           onProfileUpdated={handleProfileUpdated}

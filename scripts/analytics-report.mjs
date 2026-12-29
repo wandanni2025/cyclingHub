@@ -75,6 +75,7 @@ const deviceCounts = { mobile: 0, desktop: 0, unknown: 0 };
 const deviceActors = { mobile: new Set(), desktop: new Set() };
 const authTriggers = new Map();
 const proTriggers = new Map();
+const proDefaultSkus = new Map();
 const errorCounts = new Map();
 const pageDurations = new Map();
 const stravaStubEvents = [];
@@ -115,6 +116,10 @@ for (const e of events) {
   if (e.event === 'pro_dialog_open') {
     const trig = String(e.props?.trigger || 'unknown');
     proTriggers.set(trig, (proTriggers.get(trig) || 0) + 1);
+    if (e.props?.defaultSku) {
+      const ds = String(e.props.defaultSku);
+      proDefaultSkus.set(ds, (proDefaultSkus.get(ds) || 0) + 1);
+    }
   }
 
   if (
@@ -193,8 +198,10 @@ const funnelSteps = [
     ),
   },
   {
-    label: '成就卡复制 / 下载',
-    count: actorsMatching((e) => ['poster_copy_click', 'poster_download_click'].includes(e.event)),
+    label: '成就卡导出 (复制/下载/长按)',
+    count: actorsMatching((e) =>
+      ['poster_copy_click', 'poster_download_click', 'poster_longpress_save'].includes(e.event)
+    ),
   },
   {
     label: '打卡营养板块 (记录/目标)',
@@ -253,6 +260,7 @@ const summary = {
     .map(([key, count]) => ({ event: key, count })),
   authTriggers: Array.from(authTriggers.entries()).sort((a, b) => b[1] - a[1]),
   proTriggers: Array.from(proTriggers.entries()).sort((a, b) => b[1] - a[1]),
+  proDefaultSkus: Array.from(proDefaultSkus.entries()).sort((a, b) => b[1] - a[1]),
   errors: Array.from(errorCounts.entries()).sort((a, b) => b[1] - a[1]),
   pageStaySec: Array.from(pageDurations.entries()).map(([route, arr]) => {
     const sorted = [...arr].sort((a, b) => a - b);
@@ -369,6 +377,12 @@ if (summary.proTriggers.length > 0) {
   console.log('【7. Pro 弹窗触发来源】');
   for (const [k, v] of summary.proTriggers) {
     console.log(`  ${String(v).padStart(5)}  ${k}`);
+  }
+  if (summary.proDefaultSkus.length > 0) {
+    console.log('  默认选中档位 (defaultSku):');
+    for (const [k, v] of summary.proDefaultSkus) {
+      console.log(`    ${String(v).padStart(5)}  ${k}`);
+    }
   }
   console.log('');
 }

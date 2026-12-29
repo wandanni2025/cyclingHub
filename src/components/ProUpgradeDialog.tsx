@@ -7,12 +7,28 @@ import { encodeQrMatrix, qrMatrixToSvgPath, renderQrPngDataUrl } from '../utils/
 interface ProUpgradeDialogProps {
   open: boolean;
   profile: AthleteProfile;
+  trigger?: string;
   membershipConfig?: MembershipRuntimeConfig;
   onClose: () => void;
   onProfileUpdated: (p: AthleteProfile) => void;
 }
 
-type PlanSku = 'pro_race' | 'pro_month' | 'pro_quarter' | 'pro_year';
+export type PlanSku = 'pro_race' | 'pro_month' | 'pro_quarter' | 'pro_year';
+
+export function resolveDefaultProSku(
+  membership?: AthleteProfile['membership'] | null,
+  trigger?: string
+): PlanSku {
+  const t = String(trigger || '').toLowerCase();
+  if (membership === 'pro_race') {
+    return /year|annual/.test(t) ? 'pro_year' : 'pro_quarter';
+  }
+  if (membership === 'pro') {
+    return 'pro_year';
+  }
+  // Free users: default to low-threshold ¥9.9 7-day trial/single-race icebreaker
+  return 'pro_race';
+}
 
 const PLANS: Array<{
   sku: PlanSku;
@@ -27,8 +43,8 @@ const PLANS: Array<{
     name: 'Pro 7天体验卡',
     price: 9.9,
     unit: '/7天',
-    badge: '尝鲜体验',
-    desc: '7 天全功能全开 · 含骑行分析/六边形/备赛/营养',
+    badge: '破冰首选',
+    desc: '单次备赛包 · 7 天完整 Pro',
   },
   {
     sku: 'pro_month',
@@ -59,19 +75,26 @@ const PLANS: Array<{
 export function ProUpgradeDialog({
   open,
   profile,
+  trigger,
   membershipConfig,
   onClose,
   onProfileUpdated,
 }: ProUpgradeDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const redeemFormRef = useRef<HTMLFormElement>(null);
+  const redeemInputRef = useRef<HTMLInputElement>(null);
+  const wasOpenRef = useRef(false);
   const titleId = useId();
   const redeemInputId = useId();
-  const [selectedSku, setSelectedSku] = useState<PlanSku>('pro_year');
+  const [selectedSku, setSelectedSku] = useState<PlanSku>(() =>
+    resolveDefaultProSku(profile.membership, trigger)
+  );
   const [redeemInput, setRedeemInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [copiedWechat, setCopiedWechat] = useState(false);
   const [copiedNote, setCopiedNote] = useState(false);
   const [copiedMbdLink, setCopiedMbdLink] = useState(false);
+  const [awaitingRedeemHint, setAwaitingRedeemHint] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const isWechatBrowser = useMemo(
@@ -86,7 +109,16 @@ export function ProUpgradeDialog({
     else if (!open && dialog.open) dialog.close();
   }, [open]);
 
-  const activePlan = PLANS.find((p) => p.sku === selectedSku) || PLANS[3];
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setSelectedSku(resolveDefaultProSku(profile.membership, trigger));
+      setAwaitingRedeemHint(false);
+      setMsg(null);
+    }
+    wasOpenRef.current = open;
+  }, [open, profile.membership, trigger]);
+
+  const activePlan = PLANS.find((p) => p.sku === selectedSku) || PLANS[0];
   const directMbdUrl = membershipConfig?.mbdUrls?.[selectedSku] || '';
   const fallbackStoreUrl = membershipConfig?.mbdStoreUrl || '';
   const mbdBuyUrl = directMbdUrl || fallbackStoreUrl;
@@ -111,6 +143,11 @@ export function ProUpgradeDialog({
       targetType: directMbdUrl ? 'sku' : 'store',
       via,
     });
+    setAwaitingRedeemHint(true);
+    window.setTimeout(() => {
+      redeemFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      redeemInputRef.current?.focus({ preventScroll: true });
+    }, 180);
   };
 
   const handleCopyMbdLink = async () => {
@@ -303,41 +340,48 @@ export function ProUpgradeDialog({
         </div>
 
         {/* Plan Selector */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          {PLANS.map((p) => {
-            const active = selectedSku === p.sku;
-            return (
-              <button
-                key={p.sku}
-                type="button"
-                onClick={() => {
-                  analytics.track('pro_sku_select', { sku: p.sku });
-                  setSelectedSku(p.sku);
-                }}
-                className={`text-left p-4 rounded-2xl transition-all relative ${
-                  active
-                    ? 'bg-white ring-1.5 ring-[#D94E1F]'
-                    : 'bg-white/75 hover:bg-white'
-                }`}
-              >
-                {p.badge && (
-                  <span
-                    className={`absolute -top-2 right-2.5 px-1.5 py-0.5 text-[10px] font-medium rounded ${
-                      active ? 'bg-[#D94E1F] text-white' : 'bg-[#EFEFED] text-[#52525B]'
-                    }`}
-                  >
-                    {p.badge}
-                  </span>
-                )}
-                <div className="text-xs font-semibold text-[#18181B]">{p.name}</div>
-                <div className="mt-2 flex items-baseline gap-0.5">
-                  <span className="text-xl font-bold text-[#18181B] num-tabular">¥{p.price}</span>
-                  <span className="text-[11px] text-[#A1A1AA]">{p.unit}</span>
-                </div>
-                <div className="mt-1.5 text-[11px] text-[#71717A] leading-snug">{p.desc}</div>
-              </button>
-            );
-          })}
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {PLANS.map((p) => {
+              const active = selectedSku === p.sku;
+              return (
+                <button
+                  key={p.sku}
+                  type="button"
+                  onClick={() => {
+                    analytics.track('pro_sku_select', { sku: p.sku });
+                    setSelectedSku(p.sku);
+                  }}
+                  className={`text-left p-4 rounded-2xl transition-all relative ${
+                    active
+                      ? 'bg-white ring-1.5 ring-[#D94E1F]'
+                      : 'bg-white/75 hover:bg-white'
+                  }`}
+                >
+                  {p.badge && (
+                    <span
+                      className={`absolute -top-2 right-2.5 px-1.5 py-0.5 text-[10px] font-medium rounded ${
+                        active ? 'bg-[#D94E1F] text-white' : 'bg-[#EFEFED] text-[#52525B]'
+                      }`}
+                    >
+                      {p.badge}
+                    </span>
+                  )}
+                  <div className="text-xs font-semibold text-[#18181B]">{p.name}</div>
+                  <div className="mt-2 flex items-baseline gap-0.5">
+                    <span className="text-xl font-bold text-[#18181B] num-tabular">¥{p.price}</span>
+                    <span className="text-[11px] text-[#A1A1AA]">{p.unit}</span>
+                  </div>
+                  <div className="mt-1.5 text-[11px] text-[#71717A] leading-snug">{p.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+          {!isPro && (
+            <p className="text-[11px] text-[#71717A] px-1">
+              首次开通推荐先试 <strong className="text-[#D94E1F] font-semibold">¥9.9 体验 7 天完整 Pro</strong> · 随时可叠加升级季/年卡（自动顺延天数）
+            </p>
+          )}
         </div>
 
         {/* Step 1: WeChat QR Scan Purchase (Mianbaoduo) */}
@@ -411,6 +455,16 @@ export function ProUpgradeDialog({
                   </ol>
 
                   <div className="pt-1 flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+                    <a
+                      href={mbdBuyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => handleMbdClick('web_link')}
+                      className="btn-primary px-3 py-1.5 rounded-lg text-[11px] font-medium inline-flex items-center gap-1"
+                    >
+                      <span>前往面包多购买</span>
+                      <span aria-hidden="true">↗</span>
+                    </a>
                     <button
                       type="button"
                       onClick={handleCopyMbdLink}
@@ -418,15 +472,6 @@ export function ProUpgradeDialog({
                     >
                       {copiedMbdLink ? '链接已复制（可发到微信打开）✓' : '复制链接到微信打开'}
                     </button>
-                    <a
-                      href={mbdBuyUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => handleMbdClick('web_link')}
-                      className="px-2 py-1.5 text-[11px] text-[#71717A] hover:text-[#18181B] underline"
-                    >
-                      浏览器网页打开 ↗
-                    </a>
                   </div>
                 </div>
               </div>
@@ -478,20 +523,33 @@ export function ProUpgradeDialog({
 
         {/* Step 2: Redeem code activation */}
         <form
+          ref={redeemFormRef}
           onSubmit={handleRedeem}
-          className="p-5 rounded-2xl bg-white space-y-2.5"
+          className={`p-5 rounded-2xl space-y-2.5 transition-all ${
+            awaitingRedeemHint ? 'bg-[#FFFBF9] ring-1.5 ring-[#D94E1F]/40' : 'bg-white'
+          }`}
         >
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <label htmlFor={redeemInputId} className="flex items-center gap-2 text-xs font-semibold text-[#18181B]">
-              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#EFEFED] text-[#18181B] text-[11px] font-semibold num-tabular">
+              <span
+                className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[11px] font-semibold num-tabular ${
+                  awaitingRedeemHint ? 'bg-[#D94E1F] text-white' : 'bg-[#EFEFED] text-[#18181B]'
+                }`}
+              >
                 2
               </span>
               <span>粘贴兑换码，秒开 / 顺延 Pro</span>
             </label>
             <span className="text-[11px] text-[#A1A1AA]">忽略大小写与空格</span>
           </div>
+          {awaitingRedeemHint && (
+            <p className="text-[11px] text-[#D94E1F] leading-relaxed bg-[#FFF4F0] px-3 py-2 rounded-xl">
+              付款后请复制面包多页面的 <span className="font-display font-semibold">CHY-...</span> 兑换码粘贴至此，点击「立即激活」秒开 Pro（也可在微信「面包多」公众号消息中查看）。
+            </p>
+          )}
           <div className="flex gap-2">
             <input
+              ref={redeemInputRef}
               id={redeemInputId}
               type="text"
               value={redeemInput}

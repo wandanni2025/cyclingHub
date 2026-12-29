@@ -2310,6 +2310,79 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { plan }, allowOrigin);
     }
 
+    if (req.method === 'POST' && pathname === '/api/plan/brief') {
+      const startedAt = Date.now();
+      const body = await readJsonBody<{ planId?: string; force?: boolean }>(req);
+      const st = getUserState(uid);
+      if (!st.activePlan) {
+        return sendJson(res, 404, { error: '当前暂无训练计划' }, allowOrigin);
+      }
+      if (body.planId && st.activePlan.id !== body.planId) {
+        return sendJson(
+          res,
+          409,
+          { ok: false, stale: true, error: '当前计划已更新，请重新打开最新计划' },
+          allowOrigin
+        );
+      }
+      if (st.activePlan.aiCoachBrief && !body.force) {
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            plan: st.activePlan,
+            aiCoachBrief: st.activePlan.aiCoachBrief,
+            aiModelUsed: st.activePlan.aiModelUsed,
+            cached: true,
+          },
+          allowOrigin
+        );
+      }
+
+      const planSnapshot = st.activePlan;
+      const audit90d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
+        profile: st.profile,
+        empiricalPool: getEmpiricalPool(),
+      });
+      const brief = await generateRaceCoachBrief(planSnapshot, audit90d);
+
+      // Re-read state after async LLM call so concurrent edits/regenerations are never clobbered
+      const latestSt = getUserState(uid);
+      let stale = false;
+      if (latestSt.activePlan && latestSt.activePlan.id === planSnapshot.id) {
+        latestSt.activePlan.aiCoachBrief = brief.text;
+        latestSt.activePlan.aiModelUsed = brief.model;
+        saveUserState(uid, latestSt);
+      } else {
+        stale = true;
+      }
+
+      trackServerEvent('server_ai_plan_brief', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: {
+          raceType: planSnapshot.input.raceType,
+          totalWeeks: planSnapshot.totalWeeks,
+          live: brief.live,
+          stale,
+        },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          stale,
+          plan: latestSt.activePlan || planSnapshot,
+          aiCoachBrief: brief.text,
+          aiModelUsed: brief.model,
+        },
+        allowOrigin
+      );
+    }
+
     if (req.method === 'POST' && pathname === '/api/plan/apply-to-calendar') {
       const body = await readJsonBody<{ pushFirstWeekToIcu?: boolean }>(req);
       const st = getUserState(uid);

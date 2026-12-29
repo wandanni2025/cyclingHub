@@ -421,6 +421,19 @@ export const apiClient = {
       body: JSON.stringify({ input, withAiBrief }),
     }),
 
+  generatePlanBrief: (planId?: string, force = false) =>
+    apiFetch<{
+      ok: boolean;
+      plan: TrainingPlan;
+      aiCoachBrief: string;
+      aiModelUsed?: string;
+      cached?: boolean;
+      stale?: boolean;
+    }>('/api/plan/brief', {
+      method: 'POST',
+      body: JSON.stringify({ planId, force }),
+    }),
+
   getGpxRecommendations: (gpxProfile: GpxRouteProfile) =>
     apiFetch<{ ok: boolean; recommendations: GpxSpecialtyRecommendation[] }>(
       '/api/plan/gpx-recommendations',

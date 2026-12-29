@@ -407,6 +407,7 @@ export function HexagonRadarView({
   const posterDialogRef = useRef<HTMLDialogElement>(null);
   const posterRef = useRef<HTMLDivElement>(null);
   const posterViewportRef = useRef<HTMLDivElement>(null);
+  const lastLongPressTrackRef = useRef<{ sig: string; at: number } | null>(null);
 
   const closePosterModal = useCallback(() => {
     setPosterModalOpen(false);
@@ -622,6 +623,19 @@ export function HexagonRadarView({
       await handleExportPoster();
       window.setTimeout(() => setCopyState('idle'), 3000);
     }
+  };
+
+  const handlePosterLongPressSave = () => {
+    const now = Date.now();
+    const prev = lastLongPressTrackRef.current;
+    if (prev && prev.sig === posterSignature && now - prev.at < 2500) return;
+    lastLongPressTrackRef.current = { sig: posterSignature, at: now };
+    analytics.track('poster_longpress_save', {
+      format: posterFormat,
+      theme: posterTheme,
+      lockedForFree: Boolean(report?.lockedForFree),
+      watermarked: showQrWatermark,
+    });
   };
 
   const handleExportPoster = async () => {
@@ -1511,6 +1525,7 @@ export function HexagonRadarView({
                     src={posterDataUrl}
                     alt={`${profile.nickname} 骑行成就卡`}
                     draggable={false}
+                    onContextMenu={handlePosterLongPressSave}
                     style={{ WebkitTouchCallout: 'default', WebkitUserSelect: 'none' }}
                     className="absolute inset-0 w-full h-full object-fill rounded-xl z-20"
                   />
