@@ -3,7 +3,6 @@ import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { ConfirmDialog } from './ConfirmDialog';
-import { SyncToDeviceSheet } from './SyncToDeviceSheet';
 import type {
   AthleteProfile,
   PlanChatMessage,
@@ -22,6 +21,7 @@ interface RacePlanViewProps {
   icuConnected: boolean;
   onPlanUpdated: (plan: TrainingPlan) => void;
   onEditWorkoutInCustomForm: (workout: Workout) => void;
+  onSelectWorkout?: (workout: Workout, defaultDate?: string) => void;
   onOpenPro: (trigger?: string) => void;
   onGoConnect: () => void;
 }
@@ -75,6 +75,7 @@ export function RacePlanView({
   icuConnected,
   onPlanUpdated,
   onEditWorkoutInCustomForm,
+  onSelectWorkout,
   onOpenPro,
   onGoConnect,
 }: RacePlanViewProps) {
@@ -120,7 +121,6 @@ export function RacePlanView({
   const [generating, setGenerating] = useState(false);
   const [selectedWeek, setSelectedWeek] = useState(1);
   const [pendingPushDay, setPendingPushDay] = useState<{ day: PlanDayItem; kind: 'workout' | 'note' } | null>(null);
-  const [syncDaySheet, setSyncDaySheet] = useState<{ day: PlanDayItem; tab: 'export' | 'cheat' } | null>(null);
   const [pushing, setPushing] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -920,31 +920,33 @@ export function RacePlanView({
                         <button
                           type="button"
                           onClick={() => onEditWorkoutInCustomForm(day.workout!)}
-                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-[#5E626B] hover:text-[#111214]"
+                          className="px-2.5 py-1.5 rounded-lg text-[#71717A] hover:text-[#18181B] transition-colors"
                         >
                           微调
                         </button>
                         <button
                           type="button"
-                          onClick={() => setSyncDaySheet({ day, tab: 'cheat' })}
-                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] font-medium"
+                          onClick={() => onSelectWorkout?.(day.workout!, day.date)}
+                          className="btn-surface px-3 py-1.5 rounded-lg font-medium"
                         >
-                          速记卡
+                          查看 / 导出
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setSyncDaySheet({ day, tab: 'export' })}
-                          className="btn-tint px-3 py-1.5 rounded-lg font-semibold"
-                        >
-                          {icuConnected ? '同步码表 / ICU' : '同步到码表'}
-                        </button>
+                        {icuConnected && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingPushDay({ day, kind: 'workout' })}
+                            className="btn-surface px-2.5 py-1.5 rounded-lg font-medium"
+                          >
+                            推 ICU
+                          </button>
+                        )}
                       </>
                     )}
                     {icuConnected && (
                       <button
                         type="button"
                         onClick={() => setPendingPushDay({ day, kind: 'note' })}
-                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214]"
+                        className="px-2.5 py-1.5 rounded-lg text-[#71717A] hover:text-[#18181B]"
                       >
                         营养 NOTE
                       </button>
@@ -956,17 +958,6 @@ export function RacePlanView({
           )}
         </div>
       )}
-
-      <SyncToDeviceSheet
-        open={syncDaySheet !== null}
-        workout={syncDaySheet?.day.workout || null}
-        ftp={profile.ftp}
-        defaultDate={syncDaySheet?.day.date}
-        initialTab={syncDaySheet?.tab || 'export'}
-        icuConnected={icuConnected}
-        onClose={() => setSyncDaySheet(null)}
-        onGoConnect={onGoConnect}
-      />
 
       <ConfirmDialog
         open={pendingPushDay !== null}

@@ -15,7 +15,6 @@ import { buildCheatCardSummary } from '../services/workoutExport';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { RacePlanView } from './RacePlanView';
 import { ScheduleWorkoutDialog } from './ScheduleWorkoutDialog';
-import { SyncToDeviceSheet } from './SyncToDeviceSheet';
 import {
   formatDuration,
   type ActivityRecord,
@@ -95,21 +94,19 @@ function listDates(from: string, to: string): string[] {
 function DraggablePlannedCard({
   entry,
   ftp,
-  icuConnected,
-  onSync,
+  onOpenDetail,
+  onCopyCheat,
   onMoveDate,
   onDelete,
   onOpenPro,
-  onOpenDetail,
 }: {
   entry: CalendarPlannedEntry;
   ftp: number;
-  icuConnected: boolean;
-  onSync: (entry: CalendarPlannedEntry, tab: 'export' | 'cheat') => void;
+  onOpenDetail: (workout: Workout, date: string) => void;
+  onCopyCheat: (entry: CalendarPlannedEntry) => void;
   onMoveDate: (entry: CalendarPlannedEntry, nextDate: string) => void;
   onDelete: (entry: CalendarPlannedEntry) => void;
   onOpenPro: (trigger: string) => void;
-  onOpenDetail?: (workout: Workout) => void;
 }) {
   const canDrag = entry.origin === 'scheduled' && entry.status !== 'completed';
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
@@ -121,18 +118,18 @@ function DraggablePlannedCard({
 
   if (entry.lockedForFree) {
     return (
-      <div className="p-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-1.5">
-        <div className="flex items-center justify-between gap-1 text-[10px] text-[#8C9099]">
+      <div className="space-y-2 py-1">
+        <div className="flex items-center justify-between gap-1 text-[11px] text-[#A1A1AA]">
           <span>{entry.sourceLabel}</span>
-          <span className="px-1.5 py-0.5 rounded bg-[#D94E1F]/10 text-[#D94E1F] font-semibold">PRO</span>
+          <span className="text-[#D94E1F] font-medium">PRO</span>
         </div>
-        <div className="text-xs font-semibold text-[#5E626B] line-clamp-1">{entry.title}</div>
+        <div className="text-[13px] font-medium text-[#71717A] line-clamp-2">{entry.title}</div>
         <button
           type="button"
           onClick={() => onOpenPro('calendar_plan_lock')}
-          className="w-full py-1 rounded-lg bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#D94E1F] font-medium"
+          className="text-xs font-medium text-[#D94E1F] hover:underline"
         >
-          解锁全周期备赛
+          解锁全周期备赛 →
         </button>
       </div>
     );
@@ -140,13 +137,10 @@ function DraggablePlannedCard({
 
   if (entry.status === 'completed') {
     return (
-      <div className="p-2 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-0.5 opacity-85">
-        <div className="flex items-center justify-between gap-1 text-[11px]">
-          <span className="text-[#5E626B] truncate">原计划：{entry.title}</span>
-          <span className="text-[#067647] font-semibold shrink-0">✓</span>
-        </div>
-        <div className="text-[10px] text-[#8C9099] num-tabular">
-          {formatDuration(entry.durationSec)} · ~{entry.estimatedTss} TSS
+      <div className="pt-3.5 mt-3.5 border-t border-[#F2F2EE] text-[11px] text-[#A1A1AA] space-y-0.5 leading-relaxed">
+        <div className="truncate">✓ 原计划已完成</div>
+        <div className="truncate num-tabular">
+          {entry.title} · ~{entry.estimatedTss} TSS
         </div>
       </div>
     );
@@ -158,69 +152,69 @@ function DraggablePlannedCard({
     <div
       ref={setNodeRef}
       style={style}
-      className={`p-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2 transition-shadow ${
-        isDragging ? 'shadow-xl ring-1 ring-[#D94E1F]' : ''
+      className={`space-y-3 transition-opacity ${
+        isDragging ? 'bg-white rounded-xl p-3 shadow-lg opacity-95' : ''
       }`}
     >
-      <div className="flex items-center justify-between gap-1">
+      <div className="flex items-center justify-between gap-1 text-[11px] text-[#A1A1AA]">
         <span
           {...(canDrag ? { ...attributes, ...listeners } : {})}
           title={canDrag ? '拖动此标签可改期到其他日期' : undefined}
-          className={`px-1.5 py-0.5 rounded text-[10px] truncate ${
-            canDrag ? 'cursor-grab active:cursor-grabbing' : ''
-          } bg-white text-[#5E626B] border border-[#E5E4DF] font-medium`}
+          className={`truncate ${canDrag ? 'cursor-grab active:cursor-grabbing text-[#71717A]' : ''}`}
         >
           {canDrag ? '⋮⋮ ' : ''}
           {entry.longRideRuleApplied ? '≥3h 长骑' : entry.sourceLabel}
         </span>
-        <span className="text-[10px] text-[#5E626B] num-tabular font-semibold shrink-0">
-          {entry.estimatedTss} TSS
-        </span>
+        <span className="num-tabular shrink-0">{entry.estimatedTss} TSS</span>
       </div>
 
       <button
         type="button"
-        onClick={() => entry.workout && onOpenDetail?.(entry.workout)}
-        className="text-left text-xs font-bold text-[#111214] hover:text-[#D94E1F] leading-snug line-clamp-2 w-full"
+        onClick={() => entry.workout && onOpenDetail(entry.workout, entry.date)}
+        className="text-left text-[13.5px] font-semibold text-[#18181B] hover:text-[#D94E1F] leading-[1.45] line-clamp-2 min-h-[38px] w-full transition-colors"
       >
         {entry.title}
       </button>
 
-      {entry.workout && <WorkoutBarChart workout={entry.workout} compact variant="editorial" ftp={ftp} />}
+      {entry.workout && (
+        <button
+          type="button"
+          onClick={() => onOpenDetail(entry.workout!, entry.date)}
+          className="block w-full text-left focus:outline-none"
+          aria-label={`查看 ${entry.title} 详情`}
+        >
+          <WorkoutBarChart workout={entry.workout} compact height={52} ftp={ftp} />
+        </button>
+      )}
 
-      <div className="text-[11px] text-[#5E626B] num-tabular flex items-center justify-between gap-1">
-        <span>{formatDuration(entry.durationSec)}</span>
-        {entry.workout && (
-          <span>
-            NP {Math.round(entry.workout.normalized_power_pct * 100)}% (
-            {Math.round(entry.workout.normalized_power_pct * ftp)}W)
-          </span>
-        )}
+      <div className="text-xs text-[#71717A] num-tabular">
+        {formatDuration(entry.durationSec)}
+        {entry.workout ? ` · NP ${Math.round(entry.workout.normalized_power_pct * 100)}%` : ''}
       </div>
 
       {entry.workout && (
-        <div className="pt-1 border-t border-[#ECEAE4] flex items-center gap-1">
+        <div className="flex items-center gap-3.5 pt-0.5 text-xs">
           <button
             type="button"
-            onClick={() => onSync(entry, 'export')}
-            className="btn-surface flex-1 py-1 px-2 rounded-lg text-[11px] font-medium truncate"
+            onClick={() => onOpenDetail(entry.workout!, entry.date)}
+            className="font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
           >
-            {icuConnected ? '同步码表' : '同步码表'}
+            同步码表
           </button>
           <button
             type="button"
-            onClick={() => onSync(entry, 'cheat')}
-            className="py-1 px-2 rounded-lg text-[11px] text-[#5E626B] hover:text-[#111214] hover:bg-white transition-colors shrink-0"
+            onClick={() => onCopyCheat(entry)}
+            className="text-[#A1A1AA] hover:text-[#18181B] transition-colors"
           >
             速记
           </button>
           {entry.origin === 'scheduled' && (
-            <>
+            <span className="ml-auto inline-flex items-center gap-2 text-[#A1A1AA]">
               <button
                 type="button"
                 onClick={() => onMoveDate(entry, nextDay)}
                 title={`顺延至 ${nextDay.slice(5)}`}
-                className="py-1 px-1.5 rounded-lg text-[11px] text-[#8C9099] hover:text-[#111214] hover:bg-white transition-colors shrink-0"
+                className="hover:text-[#18181B] transition-colors"
               >
                 →
               </button>
@@ -229,11 +223,11 @@ function DraggablePlannedCard({
                 onClick={() => onDelete(entry)}
                 title="移出日历"
                 aria-label="移出日历"
-                className="py-1 px-1 rounded-lg text-[11px] text-[#8C9099] hover:text-[#B42318] transition-colors shrink-0"
+                className="hover:text-[#D94E1F] transition-colors"
               >
                 ✕
               </button>
-            </>
+            </span>
           )}
         </div>
       )}
@@ -258,12 +252,8 @@ function DroppableDayColumn({
       ref={setNodeRef}
       data-day={ymd}
       aria-label={`${weekdayLabel} ${ymd}`}
-      className={`rounded-2xl border p-3 flex flex-col justify-between gap-2.5 min-h-[248px] transition-all ${
-        isOver
-          ? 'border-[#D94E1F] bg-[#FFF9F6] ring-2 ring-[#D94E1F]/20'
-          : isToday
-            ? 'border-[#BDB9AF] bg-white shadow-[0_2px_10px_rgba(17,18,20,0.05)]'
-            : 'border-[#E5E4DF] bg-white'
+      className={`px-4 py-5 border-r border-b xl:border-b-0 border-[#F2F2EE] last:border-r-0 flex flex-col justify-between min-h-[348px] transition-colors ${
+        isOver ? 'bg-[#FFF7F4]' : isToday ? 'bg-[#FCFCFA]' : 'bg-white'
       }`}
     >
       {children}
@@ -282,7 +272,7 @@ interface CalendarHubViewProps {
   onPlanUpdated: (plan: TrainingPlan) => void;
   onEditWorkoutInCustomForm: (workout: Workout) => void;
   onSelectActivity: (activity: ActivityRecord) => void;
-  onSelectWorkout: (workout: Workout) => void;
+  onSelectWorkout: (workout: Workout, defaultDate?: string) => void;
   onOpenNutritionDate: (dateYmd: string) => void;
   onOpenPro: (trigger?: string) => void;
   onGoConnect: () => void;
@@ -317,15 +307,8 @@ export function CalendarHubView({
   const [toast, setToast] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [applyingDynamic, setApplyingDynamic] = useState(false);
 
-  // Schedule library picker state
   const [scheduleDate, setScheduleDate] = useState<string | null>(null);
   const [mutating, setMutating] = useState(false);
-
-  // Unified SyncToDeviceSheet state
-  const [syncSheetState, setSyncSheetState] = useState<{
-    entry: CalendarPlannedEntry;
-    tab: 'export' | 'cheat';
-  } | null>(null);
 
   useEffect(() => {
     setSubtab(initialSubtab);
@@ -371,7 +354,6 @@ export function CalendarHubView({
     return Array.from({ length: 7 }, (_, i) => addDays(mon, i));
   }, [anchorDate]);
 
-  // Keep mobileDay inside visible week when switching weeks
   useEffect(() => {
     if (!weekDates.includes(mobileDay)) {
       setMobileDay(weekDates.includes(today) ? today : weekDates[0]);
@@ -471,6 +453,18 @@ export function CalendarHubView({
     }
   };
 
+  const handleCopyCheat = async (entry: CalendarPlannedEntry) => {
+    if (!entry.workout) return;
+    const summary = buildCheatCardSummary(entry.workout, profile.ftp);
+    try {
+      await navigator.clipboard.writeText(summary.plainText);
+      analytics.track('workout_cheat_copy', { workoutId: entry.workout.id, surface: 'calendar' });
+      setToast({ tone: 'ok', text: `已复制「${entry.title}」速记步骤：${summary.oneLiner}` });
+    } catch {
+      setToast({ tone: 'ok', text: `速记：${summary.oneLiner}` });
+    }
+  };
+
   const handleDragEnd = (e: DragEndEvent) => {
     const targetYmd = e.over?.id ? String(e.over.id) : null;
     const entry = e.active.data.current?.entry as CalendarPlannedEntry | undefined;
@@ -509,40 +503,36 @@ export function CalendarHubView({
   const mobileNut = payload?.nutritionByDate?.[mobileDay];
 
   return (
-    <div className="space-y-4">
-      {/* Unified Header + Scheme A Segmented Switch (训练日历 | AI 备赛工坊) */}
+    <div className="space-y-5">
+      {/* Minimal Toolbar — borderless editorial heading + underline text tabs + flat controls */}
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3 flex-wrap">
-          <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#111214]">
+        <div className="flex items-baseline gap-6 flex-wrap">
+          <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">
             {subtab === 'calendar' ? '训练日历' : 'AI 周期化备赛'}
           </h1>
-          <div
-            role="tablist"
-            aria-label="日历与备赛工坊切换"
-            className="segmented-track inline-flex p-0.5 rounded-xl"
-          >
+          <div role="tablist" aria-label="日历与备赛工坊切换" className="inline-flex items-center gap-4.5">
             <button
               type="button"
               role="tab"
               aria-selected={subtab === 'calendar'}
               onClick={() => setSubtab('calendar')}
-              className={`px-3 py-1.5 rounded-lg text-xs transition-all ${
+              className={`text-[13px] pb-1 transition-colors ${
                 subtab === 'calendar'
-                  ? 'segmented-btn-active'
-                  : 'text-[#5E626B] hover:text-[#111214] font-medium'
+                  ? 'text-[#18181B] font-semibold border-b-[1.5px] border-[#18181B]'
+                  : 'text-[#8A8A93] hover:text-[#18181B]'
               }`}
             >
-              训练日历
+              周 / 月日历
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={subtab === 'studio'}
               onClick={() => setSubtab('studio')}
-              className={`px-3 py-1.5 rounded-lg text-xs transition-all ${
+              className={`text-[13px] pb-1 transition-colors ${
                 subtab === 'studio'
-                  ? 'segmented-btn-active'
-                  : 'text-[#5E626B] hover:text-[#111214] font-medium'
+                  ? 'text-[#18181B] font-semibold border-b-[1.5px] border-[#18181B]'
+                  : 'text-[#8A8A93] hover:text-[#18181B]'
               }`}
             >
               AI 备赛工坊
@@ -551,24 +541,22 @@ export function CalendarHubView({
         </div>
 
         {subtab === 'calendar' && (
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex items-center bg-white border border-[#E5E4DF] rounded-xl overflow-hidden text-xs">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="inline-flex items-center gap-2.5 px-3 h-8.5 rounded-[9px] bg-white text-[13px]">
               <button
                 type="button"
                 onClick={() => shiftRange(-1)}
                 aria-label="上一周期"
-                className="px-2.5 py-1.5 hover:bg-[#FAF9F6] text-[#5E626B]"
+                className="text-[#A1A1AA] hover:text-[#18181B] px-0.5"
               >
                 ‹
               </button>
-              <span className="px-2.5 py-1.5 font-semibold text-[#111214] num-tabular border-x border-[#F1F0EB]">
-                {rangeInfo.label}
-              </span>
+              <span className="font-medium text-[#18181B] num-tabular">{rangeInfo.label}</span>
               <button
                 type="button"
                 onClick={() => shiftRange(1)}
                 aria-label="下一周期"
-                className="px-2.5 py-1.5 hover:bg-[#FAF9F6] text-[#5E626B]"
+                className="text-[#A1A1AA] hover:text-[#18181B] px-0.5"
               >
                 ›
               </button>
@@ -580,36 +568,36 @@ export function CalendarHubView({
                 setAnchorDate(today);
                 setMobileDay(today);
               }}
-              className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#5E626B] font-medium"
+              className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium"
             >
               今天
             </button>
 
-            <div className="segmented-track hidden md:inline-flex p-0.5 rounded-xl text-xs">
+            <div className="segmented-track hidden md:inline-flex p-[3px] rounded-[9px] text-xs gap-0.5">
               <button
                 type="button"
                 onClick={() => setCalMode('week')}
-                className={`px-3 py-1 rounded-lg transition-all ${
-                  calMode === 'week' ? 'segmented-btn-active' : 'text-[#5E626B] hover:text-[#111214]'
+                className={`px-3 py-1 rounded-[7px] transition-all ${
+                  calMode === 'week' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
-                周历
+                周
               </button>
               <button
                 type="button"
                 onClick={() => setCalMode('month')}
-                className={`px-3 py-1 rounded-lg transition-all ${
-                  calMode === 'month' ? 'segmented-btn-active' : 'text-[#5E626B] hover:text-[#111214]'
+                className={`px-3 py-1 rounded-[7px] transition-all ${
+                  calMode === 'month' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
-                月历
+                月
               </button>
             </div>
 
             <button
               type="button"
               onClick={() => setScheduleDate(mobileDay || today)}
-              className="btn-primary px-3.5 py-1.5 rounded-xl text-xs font-semibold"
+              className="btn-primary h-8.5 px-4 rounded-[9px] text-xs font-medium"
             >
               + 排入课表
             </button>
@@ -627,24 +615,25 @@ export function CalendarHubView({
             setSubtab('calendar');
           }}
           onEditWorkoutInCustomForm={onEditWorkoutInCustomForm}
+          onSelectWorkout={onSelectWorkout}
           onOpenPro={onOpenPro}
           onGoConnect={onGoConnect}
         />
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-5">
           {toast && (
             <div
-              className={`px-3.5 py-2.5 rounded-xl text-xs border flex items-center justify-between gap-2 ${
+              className={`px-4 py-3 rounded-[14px] text-xs flex items-center justify-between gap-2 ${
                 toast.tone === 'ok'
-                  ? 'bg-white border-[#D0CEC7] text-[#111214]'
-                  : 'bg-[#FEF2F0] border-[#F5C2B3] text-[#B42318]'
+                  ? 'bg-white text-[#18181B]'
+                  : 'bg-[#FEF2F0] text-[#B42318]'
               }`}
             >
               <span>{toast.text}</span>
               <button
                 type="button"
                 onClick={() => setToast(null)}
-                className="text-[#8C9099] hover:text-[#111214] px-1"
+                className="text-[#A1A1AA] hover:text-[#18181B] px-1 shrink-0"
                 aria-label="关闭提示"
               >
                 ✕
@@ -652,13 +641,13 @@ export function CalendarHubView({
             </div>
           )}
 
-          {/* Dynamic Adjustment Alert from Active Race Plan */}
+          {/* Whisper-quiet borderless white alert strip */}
           {activePlan?.dynamicAdjustmentAlert && (
-            <div className="bg-white border border-[#E5E4DF] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+            <div className="bg-white rounded-[14px] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
               <div className="flex items-start sm:items-center gap-2.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 sm:mt-0 shrink-0" />
-                <span className="text-[#5E626B] leading-relaxed">
-                  <strong className="text-[#111214]">动态调课建议：</strong>
+                <span className="text-[#52525B] leading-relaxed">
+                  <strong className="text-[#18181B] font-semibold">动态调课建议：</strong>
                   {activePlan.dynamicAdjustmentAlert.suggestedAction}
                 </span>
               </div>
@@ -666,114 +655,66 @@ export function CalendarHubView({
                 type="button"
                 disabled={applyingDynamic}
                 onClick={handleApplyDynamicAdjustment}
-                className="btn-surface px-3 py-1.5 rounded-lg font-medium shrink-0 disabled:opacity-50"
+                className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50"
               >
-                {applyingDynamic ? '应用中…' : '一键替换（不叠加）'}
+                {applyingDynamic ? '应用中…' : '一键替换'}
               </button>
             </div>
           )}
 
-          {/* Xert-Inspired Weekly Plan-vs-Actual Telemetry Bar */}
-          {activeWeekSummary && (
-            <section className="bg-white border border-[#E5E4DF] rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-5 flex-1">
-                <div>
-                  <div className="text-[11px] text-[#8C9099]">周时长（实骑 / 计划）</div>
-                  <div className="text-base sm:text-lg font-bold text-[#111214] num-tabular mt-0.5">
-                    {(activeWeekSummary.actualSec / 3600).toFixed(1)}h{' '}
-                    <span className="text-xs font-normal text-[#8C9099]">
-                      / {(activeWeekSummary.plannedSec / 3600).toFixed(1)}h
-                    </span>
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[#8C9099]">周负荷 TSS</div>
-                  <div className="text-base sm:text-lg font-bold text-[#111214] num-tabular mt-0.5">
-                    {activeWeekSummary.actualTss}{' '}
-                    <span className="text-xs font-normal text-[#8C9099]">/ {activeWeekSummary.plannedTss}</span>
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[#8C9099]">累计做功 kJ</div>
-                  <div className="text-base sm:text-lg font-bold text-[#111214] num-tabular mt-0.5">
-                    {activeWeekSummary.actualKj.toLocaleString()}{' '}
-                    <span className="text-xs font-normal text-[#8C9099]">
-                      / {activeWeekSummary.plannedKj.toLocaleString()}
-                    </span>
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[#8C9099]">质量课 · 完成度</div>
-                  <div className="text-base sm:text-lg font-bold text-[#111214] num-tabular mt-0.5">
-                    {activeWeekSummary.actualQualityCount} / {Math.max(activeWeekSummary.plannedQualityCount, activeWeekSummary.actualQualityCount)}
-                    <span className="text-[11px] font-medium text-[#5E626B] ml-1.5">
-                      {activeWeekSummary.totalPlanCount > 0
-                        ? `${activeWeekSummary.completedPlanCount}/${activeWeekSummary.totalPlanCount} 课`
-                        : '自由周'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* 3-Band Strain Composition Bar (Calm Editorial Scale) */}
-              <div className="lg:w-60 shrink-0 space-y-1.5 border-t lg:border-t-0 lg:border-l border-[#F1F0EB] pt-3 lg:pt-0 lg:pl-4">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-[#5E626B] font-medium">刺激构成（耐力 · 阈值 · 高强）</span>
-                  {payload?.planName && (
-                    <span className="text-[#5E626B] font-medium truncate max-w-[96px]">{payload.planName}</span>
-                  )}
-                </div>
-                <div className="h-1.5 rounded-full bg-[#EFEEE9] overflow-hidden flex gap-0.5">
-                  <div
-                    className="bg-[#C0C6D0] h-full transition-all"
-                    style={{ width: `${activeWeekSummary.strainSplit.lowPct}%` }}
-                  />
-                  <div
-                    className="bg-[#646B78] h-full transition-all"
-                    style={{ width: `${activeWeekSummary.strainSplit.thresholdPct}%` }}
-                  />
-                  <div
-                    className="bg-[#D94E1F] h-full transition-all"
-                    style={{ width: `${activeWeekSummary.strainSplit.highPct}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-[#8C9099] num-tabular">
-                  <span>耐力 {activeWeekSummary.strainSplit.lowPct}%</span>
-                  <span>阈值 {activeWeekSummary.strainSplit.thresholdPct}%</span>
-                  <span>高强 {activeWeekSummary.strainSplit.highPct}%</span>
-                </div>
-              </div>
-            </section>
-          )}
-
           {loading && !payload ? (
-            <div className="py-16 text-center text-xs text-[#8C9099]">正在加载训练日历…</div>
+            <div className="py-16 text-center text-xs text-[#A1A1AA]">正在加载训练日历…</div>
           ) : (
             <>
-              {/* ── MOBILE (< md): 7-Day Thumb Strip + Focused Single-Day Card ── */}
-              <div className="md:hidden space-y-3">
-                <div className="grid grid-cols-7 gap-1 bg-white border border-[#E5E4DF] rounded-2xl p-1.5">
+              {/* ── MOBILE (< md): Clean Borderless 7-Day Strip + Single Day View ── */}
+              <div className="md:hidden space-y-4">
+                {activeWeekSummary && (
+                  <div className="bg-white rounded-2xl p-4 grid grid-cols-2 gap-3 num-tabular">
+                    <div>
+                      <div className="text-[11px] text-[#A1A1AA]">周时长</div>
+                      <div className="text-base font-bold text-[#18181B] mt-0.5">
+                        {(activeWeekSummary.actualSec / 3600).toFixed(1)}h
+                        <span className="text-xs font-normal text-[#A1A1AA] ml-1">
+                          / {(activeWeekSummary.plannedSec / 3600).toFixed(1)}h
+                        </span>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[#A1A1AA]">周负荷 TSS</div>
+                      <div className="text-base font-bold text-[#18181B] mt-0.5">
+                        {activeWeekSummary.actualTss}
+                        <span className="text-xs font-normal text-[#A1A1AA] ml-1">
+                          / {activeWeekSummary.plannedTss}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-7 gap-1 bg-white rounded-2xl p-2">
                   {weekDates.map((ymd, idx) => {
                     const active = ymd === mobileDay;
                     const hasAct = (actsByDate.get(ymd) || []).length > 0;
-                    const hasPlan = (plansByDate.get(ymd) || []).some((p) => p.status !== 'completed' && p.status !== 'skipped');
+                    const hasPlan = (plansByDate.get(ymd) || []).some(
+                      (p) => p.status !== 'completed' && p.status !== 'skipped'
+                    );
                     return (
                       <button
                         key={ymd}
                         type="button"
                         onClick={() => setMobileDay(ymd)}
-                        className={`py-1.5 rounded-xl flex flex-col items-center gap-0.5 transition-all ${
-                          active
-                            ? 'bg-[#FFF5F0] text-[#BF3E13] ring-1 ring-[#D94E1F]/60 shadow-2xs'
-                            : 'text-[#5E626B] active:bg-[#FAF9F6]'
+                        className={`py-2 rounded-xl flex flex-col items-center gap-0.5 transition-colors ${
+                          active ? 'bg-[#F2F2EE] text-[#18181B]' : 'text-[#71717A]'
                         }`}
                       >
-                        <span className={`text-[10px] ${active ? 'text-[#D94E1F] font-medium' : 'text-[#8C9099]'}`}>
+                        <span className={`text-[10px] ${ymd === today ? 'text-[#D94E1F] font-semibold' : 'text-[#A1A1AA]'}`}>
                           {WEEKDAY_ZH[idx].replace('周', '')}
                         </span>
-                        <span className="text-xs font-bold num-tabular">{ymd.slice(8)}</span>
+                        <span className={`text-xs font-bold num-tabular ${ymd === today ? 'text-[#D94E1F]' : ''}`}>
+                          {ymd.slice(8)}
+                        </span>
                         <span className="flex items-center gap-0.5 h-1.5">
-                          {hasAct && <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />}
+                          {hasAct && <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />}
                           {hasPlan && <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />}
                         </span>
                       </button>
@@ -781,150 +722,118 @@ export function CalendarHubView({
                   })}
                 </div>
 
-                {/* Focused Day Actual Rides */}
                 {mobileActs.map((act) => (
                   <button
                     key={act.id}
                     type="button"
                     onClick={() => onSelectActivity(act)}
-                    className="w-full text-left bg-white border border-[#E2E5E2] rounded-2xl p-3.5 space-y-2"
+                    className="w-full text-left bg-white rounded-2xl p-4 space-y-2.5"
                   >
                     <div className="flex items-center justify-between text-xs">
-                      <span className="inline-flex items-center gap-1.5 text-[#181A1E] font-semibold">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
-                        已完成骑行
+                      <span className="inline-flex items-center gap-1.5 text-[#18181B] font-semibold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                        已实骑
                       </span>
-                      <span className="text-[11px] text-[#8C9099]">{ORIGIN_MINI[act.originProvider] || '.FIT'}</span>
+                      <span className="text-[11px] text-[#A1A1AA]">{ORIGIN_MINI[act.originProvider] || '.FIT'}</span>
                     </div>
-                    <div className="font-bold text-sm text-[#111214]">{act.name}</div>
-                    <div className="grid grid-cols-3 gap-2 pt-1 text-center bg-[#FAF9F6] rounded-xl p-2 num-tabular">
-                      <div>
-                        <div className="text-[10px] text-[#8C9099]">NP</div>
-                        <div className="text-xs font-bold text-[#111214]">{Math.round(act.npWatts)}W</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[#8C9099]">TSS</div>
-                        <div className="text-xs font-bold text-[#111214]">{Math.round(act.tss)}</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[#8C9099]">做功</div>
-                        <div className="text-xs font-bold text-[#111214]">{Math.round(act.workKj)} kJ</div>
-                      </div>
+                    <div className="font-semibold text-sm text-[#18181B]">{act.name}</div>
+                    <div className="text-xs text-[#71717A] num-tabular">
+                      {formatDuration(act.movingSec)} · {Math.round(act.npWatts)}W NP · {Math.round(act.tss)} TSS · {Math.round(act.workKj)} kJ
                     </div>
                   </button>
                 ))}
 
-                {/* Focused Day Planned Workouts */}
-                {mobilePlans.map((entry) => {
-                  const cheatOneLiner =
-                    entry.workout && entry.workout.blocks?.length
-                      ? buildCheatCardSummary(entry.workout, profile.ftp).oneLiner
-                      : null;
-                  return (
-                    <div
-                      key={entry.id}
-                      className={`bg-white border rounded-2xl p-3.5 space-y-3 ${
-                        mobileDay === today ? 'border-[#BDB9AF] shadow-[0_2px_8px_rgba(17,18,20,0.04)]' : 'border-[#E5E4DF]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="px-2 py-0.5 rounded-md bg-[#FAF9F6] border border-[#E5E4DF] text-[#5E626B] font-medium">
-                          {entry.sourceLabel}
-                        </span>
-                        <span className="text-[#5E626B] num-tabular font-semibold">
-                          {formatDuration(entry.durationSec)} · ~{entry.estimatedTss} TSS
-                        </span>
-                      </div>
+                {mobilePlans.map((entry) => (
+                  <div key={entry.id} className="bg-white rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#A1A1AA]">
+                      <span>{entry.sourceLabel}</span>
+                      <span className="num-tabular">{formatDuration(entry.durationSec)} · ~{entry.estimatedTss} TSS</span>
+                    </div>
 
-                      {entry.lockedForFree ? (
-                        <div className="space-y-2">
-                          <h3 className="font-editorial text-base font-bold text-[#5E626B]">{entry.title}</h3>
+                    {entry.lockedForFree ? (
+                      <div className="space-y-2.5">
+                        <h3 className="text-sm font-semibold text-[#71717A]">{entry.title}</h3>
+                        <button
+                          type="button"
+                          onClick={() => onOpenPro('calendar_mobile_plan_lock')}
+                          className="btn-primary w-full py-2.5 rounded-xl text-xs font-medium"
+                        >
+                          升级 Pro 解锁备赛第 {entry.weekIndex} 周
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div>
                           <button
                             type="button"
-                            onClick={() => onOpenPro('calendar_mobile_plan_lock')}
-                            className="w-full py-2.5 rounded-xl bg-[#D94E1F] text-white text-xs font-semibold"
+                            onClick={() => entry.workout && onSelectWorkout(entry.workout, entry.date)}
+                            className="text-left text-base font-semibold text-[#18181B]"
                           >
-                            升级 Pro 解锁备赛第 {entry.weekIndex} 周
+                            {entry.title}
                           </button>
+                          {entry.workout && (
+                            <div className="text-xs text-[#71717A] mt-0.5 num-tabular">
+                              目标 NP {Math.round(entry.workout.normalized_power_pct * 100)}% (
+                              {Math.round(entry.workout.normalized_power_pct * profile.ftp)}W)
+                            </div>
+                          )}
                         </div>
-                      ) : (
-                        <>
-                          <div>
+
+                        {entry.workout && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectWorkout(entry.workout!, entry.date)}
+                            className="block w-full"
+                          >
+                            <WorkoutBarChart workout={entry.workout} compact height={64} ftp={profile.ftp} />
+                          </button>
+                        )}
+
+                        {entry.workout && (
+                          <div className="flex items-center gap-2 pt-1">
                             <button
                               type="button"
-                              onClick={() => entry.workout && onSelectWorkout(entry.workout)}
-                              className="text-left font-editorial text-base font-bold text-[#111214]"
+                              onClick={() => onSelectWorkout(entry.workout!, entry.date)}
+                              className="btn-surface flex-1 py-2 rounded-xl text-xs font-medium"
                             >
-                              {entry.title}
+                              查看 / 导出
                             </button>
-                            {entry.workout && (
-                              <div className="text-xs text-[#5E626B] mt-0.5 num-tabular">
-                                目标 NP {Math.round(entry.workout.normalized_power_pct * 100)}% (
-                                {Math.round(entry.workout.normalized_power_pct * profile.ftp)}W) · 预计 {entry.estimatedKj} kJ
-                              </div>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCheat(entry)}
+                              className="px-3 py-2 rounded-xl text-xs text-[#71717A]"
+                            >
+                              复制速记
+                            </button>
                           </div>
+                        )}
 
-                          {entry.workout && <WorkoutBarChart workout={entry.workout} compact variant="editorial" ftp={profile.ftp} />}
-
-                          {cheatOneLiner && (
-                            <div className="p-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs text-[#5E626B] num-tabular leading-relaxed">
-                              <strong className="text-[#111214]">速记：</strong>
-                              {cheatOneLiner}
-                            </div>
-                          )}
-
-                          {entry.workout && (
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setSyncSheetState({ entry, tab: 'export' })}
-                                className="btn-primary py-2.5 rounded-xl text-xs font-semibold"
-                              >
-                                {icuConnected ? '同步码表 (ICU)' : '同步到码表'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setSyncSheetState({ entry, tab: 'cheat' })}
-                                className="btn-surface py-2.5 rounded-xl text-xs font-semibold"
-                              >
-                                大字速记卡
-                              </button>
-                            </div>
-                          )}
-
-                          {entry.origin === 'scheduled' && (
-                            <div className="flex items-center justify-end gap-2 text-xs pt-1 border-t border-[#F1F0EB]">
-                              <button
-                                type="button"
-                                onClick={() => handleMoveEntry(entry, addDays(entry.date, 1))}
-                                className="px-2.5 py-1 rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] text-[#5E626B]"
-                              >
-                                顺延明天
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteEntry(entry)}
-                                className="px-2.5 py-1 rounded-lg bg-[#FEF2F0] border border-[#F5C2B3] text-[#B42318]"
-                              >
-                                移出日历
-                              </button>
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
+                        {entry.origin === 'scheduled' && (
+                          <div className="flex items-center justify-end gap-4 text-xs pt-2 border-t border-[#F2F2EE] text-[#71717A]">
+                            <button type="button" onClick={() => handleMoveEntry(entry, addDays(entry.date, 1))}>
+                              顺延明天
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteEntry(entry)}
+                              className="text-[#D94E1F]"
+                            >
+                              移出日历
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                ))}
 
                 {mobileActs.length === 0 && mobilePlans.length === 0 && (
-                  <div className="bg-white border border-dashed border-[#D0CEC7] rounded-2xl p-6 text-center space-y-2.5">
-                    <div className="text-sm font-semibold text-[#111214] num-tabular">{mobileDay} · 休息 / 自由日</div>
-                    <div className="text-xs text-[#8C9099]">随时可从 956 节课表库挑一节排入今天</div>
+                  <div className="bg-white rounded-2xl p-6 text-center space-y-2.5">
+                    <div className="text-sm font-medium text-[#18181B] num-tabular">{mobileDay} · 休息日</div>
                     <button
                       type="button"
                       onClick={() => setScheduleDate(mobileDay)}
-                      className="btn-primary px-4 py-2 rounded-xl text-xs font-semibold"
+                      className="btn-surface px-4 py-2 rounded-xl text-xs font-medium"
                     >
                       + 排入课表
                     </button>
@@ -935,287 +844,338 @@ export function CalendarHubView({
                   <button
                     type="button"
                     onClick={() => onOpenNutritionDate(mobileDay)}
-                    className="w-full text-left bg-white border border-[#E5E4DF] rounded-2xl p-3.5 flex items-center justify-between gap-2 text-xs"
+                    className="w-full text-left bg-white rounded-2xl p-4 flex items-center justify-between gap-2 text-xs"
                   >
                     <div>
-                      <div className="font-semibold text-[#111214] num-tabular">
-                        当日营养目标 · {mobileNut.kcal} kcal
+                      <div className="font-semibold text-[#18181B] num-tabular">
+                        营养目标 · {mobileNut.kcal} kcal
                       </div>
-                      <div className="text-[#5E626B] mt-0.5 num-tabular">
+                      <div className="text-[#71717A] mt-0.5 num-tabular">
                         碳水 {mobileNut.carbLowG}–{mobileNut.carbHighG}g
-                        {mobileNut.longRideRuleApplied ? ' · ≥3h 按实做功补碳' : ''}
                       </div>
                     </div>
-                    <span className="text-[#D94E1F] font-medium shrink-0">记餐 →</span>
+                    <span className="text-[#71717A] shrink-0">去记餐 →</span>
                   </button>
                 )}
               </div>
 
-              {/* ── DESKTOP (>= md): 7-Col Draggable Week Grid OR 8-Col Month Grid ── */}
-              {calMode === 'week' ? (
-                <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
-                  <div className="hidden md:grid md:grid-cols-2 xl:grid-cols-7 gap-3">
-                    {weekDates.map((ymd, idx) => {
-                      const isToday = ymd === today;
-                      const dayActs = actsByDate.get(ymd) || [];
-                      const dayPlans = plansByDate.get(ymd) || [];
-                      const nut = payload?.nutritionByDate?.[ymd];
+              {/* ── DESKTOP (md+): Unified Architectural Pure-White Calendar Sheet ── */}
+              <section className="hidden md:block bg-white rounded-[20px] overflow-hidden">
+                {/* Telemetry Strip integrated at top of sheet */}
+                {activeWeekSummary && (
+                  <div className="px-7 py-5.5 border-b border-[#EFEFED] flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                    <div className="flex items-center gap-10 lg:gap-14 flex-wrap">
+                      <div>
+                        <div className="text-[11px] text-[#A1A1AA]">周时长</div>
+                        <div className="text-xl font-bold text-[#18181B] num-tabular mt-1">
+                          {(activeWeekSummary.actualSec / 3600).toFixed(1)}h
+                          <span className="text-[13px] font-normal text-[#A1A1AA] ml-1">
+                            / {(activeWeekSummary.plannedSec / 3600).toFixed(1)}h
+                          </span>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-[#A1A1AA]">周负荷 TSS</div>
+                        <div className="text-xl font-bold text-[#18181B] num-tabular mt-1">
+                          {activeWeekSummary.actualTss}
+                          <span className="text-[13px] font-normal text-[#A1A1AA] ml-1">
+                            / {activeWeekSummary.plannedTss}
+                          </span>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-[#A1A1AA]">累计做功 kJ</div>
+                        <div className="text-xl font-bold text-[#18181B] num-tabular mt-1">
+                          {activeWeekSummary.actualKj.toLocaleString()}
+                          <span className="text-[13px] font-normal text-[#A1A1AA] ml-1">
+                            / {activeWeekSummary.plannedKj.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-[#A1A1AA]">完成度</div>
+                        <div className="text-xl font-bold text-[#18181B] num-tabular mt-1">
+                          {activeWeekSummary.completedPlanCount}
+                          <span className="text-[13px] font-normal text-[#A1A1AA] ml-1">
+                            / {activeWeekSummary.totalPlanCount > 0 ? `${activeWeekSummary.totalPlanCount} 课` : '自由周'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
 
-                      return (
-                        <DroppableDayColumn key={ymd} ymd={ymd} weekdayLabel={WEEKDAY_ZH[idx]} isToday={isToday}>
-                          <div className="space-y-2.5">
-                            <div className="flex items-center justify-between gap-1 pb-2 border-b border-[#F1F0EB]">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span
-                                  className={`text-xs font-semibold ${
-                                    isToday ? 'text-[#D94E1F]' : 'text-[#111214]'
-                                  }`}
-                                >
-                                  {WEEKDAY_ZH[idx]}
-                                </span>
-                                <span className="text-xs text-[#8C9099] num-tabular">{ymd.slice(5).replace('-', '/')}</span>
-                                {isToday && (
-                                  <span className="px-1.5 py-0.5 rounded-md bg-[#FFF4EF] text-[#D94E1F] text-[10px] font-semibold">
-                                    今日
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => setScheduleDate(ymd)}
-                                title={`向 ${ymd} 排入课表`}
-                                aria-label={`向 ${ymd} 排入课表`}
-                                className="w-6 h-6 rounded-md hover:bg-[#F1F0EB] text-[#8C9099] hover:text-[#111214] text-sm flex items-center justify-center shrink-0"
-                              >
-                                +
-                              </button>
-                            </div>
+                    <div className="w-full lg:w-60 shrink-0 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] text-[#71717A]">
+                        <span>刺激构成</span>
+                        {payload?.planName && (
+                          <span className="text-[#18181B] font-medium truncate max-w-[120px]">{payload.planName}</span>
+                        )}
+                      </div>
+                      <div className="h-1 rounded-full bg-[#F1F1ED] overflow-hidden flex gap-0.5">
+                        <div
+                          className="bg-[#D2D3CE] h-full transition-all"
+                          style={{ width: `${activeWeekSummary.strainSplit.lowPct}%` }}
+                        />
+                        <div
+                          className="bg-[#52555E] h-full transition-all"
+                          style={{ width: `${activeWeekSummary.strainSplit.thresholdPct}%` }}
+                        />
+                        <div
+                          className="bg-[#D94E1F] h-full transition-all"
+                          style={{ width: `${activeWeekSummary.strainSplit.highPct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-[#A1A1AA] num-tabular">
+                        <span>耐力 {activeWeekSummary.strainSplit.lowPct}%</span>
+                        <span>阈值 {activeWeekSummary.strainSplit.thresholdPct}%</span>
+                        <span>高强 {activeWeekSummary.strainSplit.highPct}%</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
-                            {dayActs.map((act) => (
-                              <button
-                                key={act.id}
-                                type="button"
-                                onClick={() => onSelectActivity(act)}
-                                className="w-full text-left p-2.5 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E2E5E2] space-y-1 transition-colors"
-                              >
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-[#2E3A33]">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
-                                    已实骑
+                {calMode === 'week' ? (
+                  <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
+                    <div className="grid md:grid-cols-2 xl:grid-cols-7">
+                      {weekDates.map((ymd, idx) => {
+                        const isToday = ymd === today;
+                        const dayActs = actsByDate.get(ymd) || [];
+                        const dayPlans = plansByDate.get(ymd) || [];
+                        const nut = payload?.nutritionByDate?.[ymd];
+
+                        return (
+                          <DroppableDayColumn key={ymd} ymd={ymd} weekdayLabel={WEEKDAY_ZH[idx]} isToday={isToday}>
+                            <div>
+                              {/* Clean Day Header */}
+                              <div className="flex items-baseline justify-between mb-5">
+                                <div className="flex items-baseline gap-1.5">
+                                  <span
+                                    className={`text-xs font-medium ${
+                                      isToday ? 'text-[#D94E1F] font-semibold' : 'text-[#8A8A93]'
+                                    }`}
+                                  >
+                                    {WEEKDAY_ZH[idx]}
+                                    {isToday ? ' · 今日' : ''}
                                   </span>
-                                  <span className="text-[10px] text-[#5E626B] num-tabular font-semibold">
-                                    {Math.round(act.tss)} TSS
+                                  <span
+                                    className={`text-[15px] font-semibold num-tabular ${
+                                      isToday ? 'text-[#D94E1F]' : 'text-[#18181B]'
+                                    }`}
+                                  >
+                                    {ymd.slice(8)}
                                   </span>
                                 </div>
-                                <div className="text-xs font-semibold text-[#111214] leading-snug line-clamp-2">
-                                  {act.name}
-                                </div>
-                                <div className="text-[11px] text-[#5E626B] num-tabular">
-                                  {formatDuration(act.movingSec)} · {Math.round(act.npWatts)}W NP
-                                </div>
-                                <div className="flex items-center justify-between text-[10px] text-[#8C9099] pt-0.5">
-                                  <span className="px-1.5 py-0.5 rounded bg-[#F6F6F3] border border-[#E5E4DF] text-[#5E626B]">
-                                    {ORIGIN_MINI[act.originProvider] || '.FIT'}
-                                  </span>
-                                  <span className="num-tabular">{Math.round(act.workKj)} kJ</span>
-                                </div>
-                              </button>
-                            ))}
-
-                            {dayPlans.map((entry) => (
-                              <DraggablePlannedCard
-                                key={entry.id}
-                                entry={entry}
-                                ftp={profile.ftp}
-                                icuConnected={icuConnected}
-                                onSync={(e, tab) => setSyncSheetState({ entry: e, tab })}
-                                onMoveDate={handleMoveEntry}
-                                onDelete={handleDeleteEntry}
-                                onOpenPro={onOpenPro}
-                                onOpenDetail={onSelectWorkout}
-                              />
-                            ))}
-
-                            {dayActs.length === 0 && dayPlans.length === 0 && (
-                              <div className="py-6 text-center space-y-2 border border-dashed border-[#E5E4DF] rounded-xl bg-[#FAF9F6]/60">
-                                <div className="text-[11px] text-[#8C9099]">休息 / 自由日</div>
                                 <button
                                   type="button"
                                   onClick={() => setScheduleDate(ymd)}
-                                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#111214] font-medium"
+                                  title={`向 ${ymd} 排入课表`}
+                                  aria-label={`向 ${ymd} 排入课表`}
+                                  className="text-[#D4D4D8] hover:text-[#18181B] text-base leading-none px-1 transition-colors"
                                 >
-                                  + 排入课表
+                                  +
                                 </button>
                               </div>
-                            )}
-                          </div>
 
-                          {nut && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenNutritionDate(ymd)}
-                              className="pt-2 border-t border-[#F1F0EB] text-left hover:opacity-80 transition-opacity space-y-0.5"
-                            >
-                              <div className="flex items-center justify-between text-[10px] num-tabular">
-                                <span className="text-[#8C9099]">营养目标</span>
-                                <span className="font-semibold text-[#111214]">{nut.kcal} kcal</span>
-                              </div>
-                              <div className="text-[10px] text-[#5E626B] num-tabular truncate">
-                                碳水 {nut.carbLowG}–{nut.carbHighG}g
-                              </div>
-                            </button>
-                          )}
-                        </DroppableDayColumn>
-                      );
-                    })}
-                  </div>
-                </DndContext>
-              ) : (
-                <div className="hidden md:block bg-white border border-[#E5E4DF] rounded-2xl overflow-x-auto">
-                  <div className="min-w-[780px]">
-                    <div className="grid grid-cols-8 border-b border-[#E5E4DF] bg-[#FAF9F6] text-xs font-medium text-[#5E626B]">
-                      {WEEKDAY_ZH.map((w) => (
-                        <div key={w} className="px-3 py-2">
-                          {w}
-                        </div>
-                      ))}
-                      <div className="px-3 py-2 text-[#111214] font-semibold bg-[#F1F0EB]/70">周汇总</div>
-                    </div>
+                              {/* Completed Rides — pure calm typography + 6px sage dot */}
+                              <div className="space-y-4">
+                                {dayActs.map((act) => (
+                                  <button
+                                    key={act.id}
+                                    type="button"
+                                    onClick={() => onSelectActivity(act)}
+                                    className="w-full text-left space-y-2 group"
+                                  >
+                                    <div className="flex items-center justify-between text-[11px]">
+                                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#18181B]">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                                        已实骑
+                                      </span>
+                                      <span className="text-[#A1A1AA] num-tabular">{Math.round(act.tss)} TSS</span>
+                                    </div>
+                                    <div className="text-[13.5px] font-semibold text-[#18181B] group-hover:text-[#D94E1F] leading-[1.45] line-clamp-2 transition-colors">
+                                      {act.name}
+                                    </div>
+                                    <div className="text-xs text-[#71717A] num-tabular leading-relaxed">
+                                      {formatDuration(act.movingSec)} · {Math.round(act.npWatts)}W NP · {Math.round(act.workKj)} kJ
+                                    </div>
+                                    <div className="text-[11px] text-[#A1A1AA]">
+                                      {ORIGIN_MINI[act.originProvider] || '.FIT'}
+                                    </div>
+                                  </button>
+                                ))}
 
-                    <div className="grid grid-cols-8 divide-x divide-y divide-[#F1F0EB]">
-                      {monthRows.map((row) => {
-                        const wkSum = payload?.weekSummaries?.find((w) => w.weekStart === row.weekStart);
-                        const compPct =
-                          wkSum && wkSum.plannedTss > 0
-                            ? Math.min(100, Math.round((wkSum.actualTss / wkSum.plannedTss) * 100))
-                            : wkSum && wkSum.actualTss > 0
-                              ? 100
-                              : 0;
-                        const isCurWeek = row.dates.includes(today);
+                                {dayPlans.map((entry) => (
+                                  <DraggablePlannedCard
+                                    key={entry.id}
+                                    entry={entry}
+                                    ftp={profile.ftp}
+                                    onOpenDetail={(w, d) => onSelectWorkout(w, d)}
+                                    onCopyCheat={handleCopyCheat}
+                                    onMoveDate={handleMoveEntry}
+                                    onDelete={handleDeleteEntry}
+                                    onOpenPro={onOpenPro}
+                                  />
+                                ))}
 
-                        return (
-                          <div key={row.weekStart} className="contents">
-                            {row.dates.map((ymd) => {
-                              const isToday = ymd === today;
-                              const inMonth = Number(ymd.slice(5, 7)) === rangeInfo.monthNum;
-                              const dayActs = actsByDate.get(ymd) || [];
-                              const dayPlans = plansByDate.get(ymd) || [];
-                              const nut = payload?.nutritionByDate?.[ymd];
-
-                              return (
-                                <div
-                                  key={ymd}
-                                  className={`min-h-[104px] p-2 space-y-1.5 ${
-                                    isToday
-                                      ? 'bg-[#FFF9F7] ring-1 ring-inset ring-[#D94E1F]/35'
-                                      : inMonth
-                                        ? 'bg-white'
-                                        : 'bg-[#FAF9F6]/60'
-                                  }`}
-                                >
-                                  <div className="flex items-center justify-between text-xs num-tabular">
-                                    <span
-                                      className={
-                                        isToday
-                                          ? 'px-1.5 py-0.5 rounded bg-[#D94E1F] text-white font-semibold text-[11px]'
-                                          : inMonth
-                                            ? 'text-[#111214] font-medium'
-                                            : 'text-[#8C9099]'
-                                      }
+                                {dayActs.length === 0 && dayPlans.length === 0 && (
+                                  <div className="py-10 text-center space-y-2">
+                                    <div className="text-xs text-[#D4D4D8]">休息日</div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setScheduleDate(ymd)}
+                                      className="text-[11px] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
                                     >
-                                      {ymd.endsWith('-01') ? ymd.slice(5).replace('-', '/') : Number(ymd.slice(8))}
-                                    </span>
-                                    <div className="flex items-center gap-1">
-                                      {nut && <span className="text-[10px] text-[#8C9099]">{nut.kcal}</span>}
+                                      + 排入课表
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {nut && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenNutritionDate(ymd)}
+                                className="mt-6 pt-3 border-t border-[#F5F5F2] text-left hover:opacity-75 transition-opacity space-y-0.5 text-[11px] text-[#A1A1AA] num-tabular"
+                              >
+                                <div>
+                                  营养目标 <strong className="text-[#52525B] font-semibold">{nut.kcal.toLocaleString()} kcal</strong>
+                                </div>
+                                <div className="truncate">
+                                  碳水 {nut.carbLowG}–{nut.carbHighG}g
+                                </div>
+                              </button>
+                            )}
+                          </DroppableDayColumn>
+                        );
+                      })}
+                    </div>
+                  </DndContext>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <div className="min-w-[780px]">
+                      <div className="grid grid-cols-8 border-b border-[#EFEFED] text-xs font-medium text-[#8A8A93]">
+                        {WEEKDAY_ZH.map((w) => (
+                          <div key={w} className="px-4 py-2.5">
+                            {w}
+                          </div>
+                        ))}
+                        <div className="px-4 py-2.5 text-[#18181B] bg-[#FAFAFA]">周汇总</div>
+                      </div>
+
+                      <div className="grid grid-cols-8 divide-x divide-y divide-[#F2F2EE]">
+                        {monthRows.map((row) => {
+                          const wkSum = payload?.weekSummaries?.find((w) => w.weekStart === row.weekStart);
+                          const compPct =
+                            wkSum && wkSum.plannedTss > 0
+                              ? Math.min(100, Math.round((wkSum.actualTss / wkSum.plannedTss) * 100))
+                              : wkSum && wkSum.actualTss > 0
+                                ? 100
+                                : 0;
+                          const isCurWeek = row.dates.includes(today);
+
+                          return (
+                            <div key={row.weekStart} className="contents">
+                              {row.dates.map((ymd) => {
+                                const isToday = ymd === today;
+                                const inMonth = Number(ymd.slice(5, 7)) === rangeInfo.monthNum;
+                                const dayActs = actsByDate.get(ymd) || [];
+                                const dayPlans = plansByDate.get(ymd) || [];
+
+                                return (
+                                  <div
+                                    key={ymd}
+                                    className={`min-h-[108px] p-3 space-y-2 ${
+                                      isToday ? 'bg-[#FCFCFA]' : inMonth ? 'bg-white' : 'bg-[#FAFAFA]/70'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between text-xs num-tabular">
+                                      <span
+                                        className={
+                                          isToday
+                                            ? 'text-[#D94E1F] font-bold'
+                                            : inMonth
+                                              ? 'text-[#18181B] font-medium'
+                                              : 'text-[#D4D4D8]'
+                                        }
+                                      >
+                                        {ymd.endsWith('-01') ? ymd.slice(5).replace('-', '/') : Number(ymd.slice(8))}
+                                      </span>
                                       <button
                                         type="button"
                                         onClick={() => setScheduleDate(ymd)}
                                         aria-label={`排入 ${ymd}`}
-                                        className="w-5 h-5 rounded hover:bg-[#F1F0EB] text-[#8C9099] hover:text-[#111214] flex items-center justify-center text-xs"
+                                        className="text-[#D4D4D8] hover:text-[#18181B] text-sm leading-none"
                                       >
                                         +
                                       </button>
                                     </div>
-                                  </div>
 
-                                  <div className="space-y-1">
-                                    {dayActs.slice(0, 2).map((act) => (
-                                      <button
-                                        key={act.id}
-                                        type="button"
-                                        onClick={() => onSelectActivity(act)}
-                                        className="w-full text-left px-1.5 py-1 rounded bg-white border border-[#DDE3DE] text-[11px] text-[#181A1E] truncate font-medium flex items-center gap-1"
-                                      >
-                                        <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A] shrink-0" />
-                                        <span className="truncate">{act.name}</span>
-                                      </button>
-                                    ))}
-                                    {dayPlans
-                                      .filter((p) => p.status !== 'completed')
-                                      .slice(0, 2)
-                                      .map((p) => (
+                                    <div className="space-y-1.5">
+                                      {dayActs.slice(0, 2).map((act) => (
                                         <button
-                                          key={p.id}
+                                          key={act.id}
                                           type="button"
-                                          onClick={() =>
-                                            p.lockedForFree
-                                              ? onOpenPro('calendar_month_lock')
-                                              : p.workout && setSyncSheetState({ entry: p, tab: 'export' })
-                                          }
-                                          className="w-full text-left px-1.5 py-1 rounded bg-[#FAF9F6] border border-[#E5E4DF] hover:border-[#B8B5AC] text-[11px] text-[#3F434B] truncate font-medium"
+                                          onClick={() => onSelectActivity(act)}
+                                          className="w-full text-left text-[11px] text-[#18181B] hover:text-[#D94E1F] truncate font-medium flex items-center gap-1.5"
                                         >
-                                          {p.title}
+                                          <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
+                                          <span className="truncate">{act.name}</span>
                                         </button>
                                       ))}
+                                      {dayPlans
+                                        .filter((p) => p.status !== 'completed')
+                                        .slice(0, 2)
+                                        .map((p) => (
+                                          <button
+                                            key={p.id}
+                                            type="button"
+                                            onClick={() =>
+                                              p.lockedForFree
+                                                ? onOpenPro('calendar_month_lock')
+                                                : p.workout && onSelectWorkout(p.workout, p.date)
+                                            }
+                                            className="w-full text-left px-2 py-1 rounded-md bg-[#F7F7F5] hover:bg-[#EFEFED] text-[11px] text-[#52525B] truncate"
+                                          >
+                                            {p.title}
+                                          </button>
+                                        ))}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+
+                              <div className="min-h-[108px] p-3 bg-[#FAFAFA] flex flex-col justify-between">
+                                <div className="space-y-0.5 num-tabular">
+                                  <div
+                                    className={`text-[11px] font-semibold ${
+                                      isCurWeek ? 'text-[#D94E1F]' : 'text-[#71717A]'
+                                    }`}
+                                  >
+                                    {isCurWeek ? '本周汇总' : `${row.weekStart.slice(5)} 周`}
+                                  </div>
+                                  <div className="text-xs font-bold text-[#18181B]">
+                                    {((wkSum?.actualSec || 0) / 3600).toFixed(1)} /{' '}
+                                    {((wkSum?.plannedSec || 0) / 3600).toFixed(1)}h
+                                  </div>
+                                  <div className="text-[11px] text-[#71717A]">
+                                    {wkSum?.actualTss || 0} / {wkSum?.plannedTss || 0} TSS
                                   </div>
                                 </div>
-                              );
-                            })}
-
-                            {/* 8th Column: Weekly Summary */}
-                            <div
-                              className={`min-h-[104px] p-2.5 flex flex-col justify-between ${
-                                isCurWeek ? 'bg-[#FFF9F7]' : 'bg-[#FAF9F6]'
-                              }`}
-                            >
-                              <div className="space-y-0.5 num-tabular">
-                                <div
-                                  className={`text-[11px] font-semibold ${
-                                    isCurWeek ? 'text-[#D94E1F]' : 'text-[#111214]'
-                                  }`}
-                                >
-                                  {isCurWeek ? '本周汇总' : `${row.weekStart.slice(5)} 周`}
+                                <div className="h-1 rounded-full bg-[#E7E7E2] overflow-hidden mt-2">
+                                  <div
+                                    className={`h-full ${isCurWeek ? 'bg-[#D94E1F]' : 'bg-[#52555E]'}`}
+                                    style={{ width: `${compPct}%` }}
+                                  />
                                 </div>
-                                <div className="text-xs font-bold text-[#111214]">
-                                  {((wkSum?.actualSec || 0) / 3600).toFixed(1)} /{' '}
-                                  {((wkSum?.plannedSec || 0) / 3600).toFixed(1)}h
-                                </div>
-                                <div className="text-[11px] text-[#5E626B]">
-                                  {wkSum?.actualTss || 0} / {wkSum?.plannedTss || 0} TSS
-                                </div>
-                                <div className="text-[10px] text-[#8C9099]">
-                                  {(wkSum?.actualKj || 0).toLocaleString()} kJ
-                                </div>
-                              </div>
-                              <div className="h-1.5 rounded-full bg-[#E5E4DF] overflow-hidden mt-2">
-                                <div
-                                  className={`h-full ${isCurWeek ? 'bg-[#D94E1F]' : 'bg-[#6F7684]'}`}
-                                  style={{ width: `${compPct}%` }}
-                                />
                               </div>
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
-
-              <div className="hidden md:flex items-center justify-between text-[11px] text-[#8C9099] px-1">
-                <span>提示：桌面端可拖动独立排课卡片左上角 ⋮⋮ 改期到任意日期；点击营养目标可直达当日记餐。</span>
-                <span>未连 ICU 亦可直接用 .FIT V2 / 码表速记卡</span>
-              </div>
+                )}
+              </section>
             </>
           )}
         </div>
@@ -1225,38 +1185,12 @@ export function CalendarHubView({
       <ScheduleWorkoutDialog
         open={scheduleDate !== null}
         targetDate={scheduleDate || today}
-        ftp={profile.ftp}
         workouts={workouts}
+        ftp={profile.ftp}
         isFavorite={isFavorite}
         busy={mutating}
         onClose={() => setScheduleDate(null)}
         onPickWorkout={handleSchedulePick}
-      />
-
-      {/* Unified SyncToDeviceSheet + Cheat Card */}
-      <SyncToDeviceSheet
-        open={syncSheetState !== null}
-        workout={syncSheetState?.entry.workout || null}
-        ftp={profile.ftp}
-        defaultDate={syncSheetState?.entry.date}
-        initialTab={syncSheetState?.tab || 'export'}
-        icuConnected={icuConnected}
-        onClose={() => setSyncSheetState(null)}
-        onGoConnect={onGoConnect}
-        onIcuSynced={async (dateYmd, eventId) => {
-          if (syncSheetState?.entry.origin === 'scheduled' && eventId) {
-            await apiClient
-              .updateCalendarItem(syncSheetState.entry.id, { icuSyncedWorkoutId: eventId })
-              .catch(() => {});
-          }
-          setToast({ tone: 'ok', text: `已写入 ${dateYmd} Intervals.icu 日历` });
-          void loadCalendar();
-        }}
-        onExported={(format) => {
-          if (syncSheetState?.entry.origin === 'scheduled') {
-            void apiClient.updateCalendarItem(syncSheetState.entry.id, { lastExportedFormat: format }).catch(() => {});
-          }
-        }}
       />
     </div>
   );

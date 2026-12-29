@@ -6,8 +6,12 @@ import { syncToIntervals } from '../services/intervalsSync';
 import { hydrateWorkoutDetail } from '../services/workoutCatalog';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import {
+  buildCheatCardSummary,
+  downloadWorkoutFit,
+  downloadWorkoutZwo,
+} from '../services/workoutExport';
 import { ConfirmDialog } from './ConfirmDialog';
-import { SyncToDeviceSheet } from './SyncToDeviceSheet';
 
 function toLocalDateString(d: Date): string {
   const year = d.getFullYear();
@@ -19,6 +23,7 @@ function toLocalDateString(d: Date): string {
 interface WorkoutModalProps {
   workout: Workout;
   ftp: number;
+  defaultDate?: string;
   authenticated?: boolean;
   icuConnected?: boolean;
   onClose: () => void;
@@ -34,13 +39,13 @@ interface WorkoutModalProps {
 export function WorkoutModal({
   workout,
   ftp,
+  defaultDate,
   authenticated = false,
   icuConnected = false,
   onClose,
   isFavorite,
   onToggleFavorite,
   onCopyAndEdit,
-  onGoConnect,
   onGoCalendar,
   onRequireAuth,
   onScheduled,
@@ -49,10 +54,13 @@ export function WorkoutModal({
   const [loadingDetail, setLoadingDetail] = useState(workout.blocks.length === 0);
   const [syncing, setSyncing] = useState(false);
   const [scheduling, setScheduling] = useState(false);
-  const [syncDate, setSyncDate] = useState(toLocalDateString(new Date()));
+  const [syncDate, setSyncDate] = useState(defaultDate || toLocalDateString(new Date()));
   const [confirmDate, setConfirmDate] = useState<string | null>(null);
-  const [syncSheetTab, setSyncSheetTab] = useState<'export' | 'cheat' | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error'; details?: string[]; showCalendarCta?: boolean } | null>(null);
+
+  useEffect(() => {
+    if (defaultDate) setSyncDate(defaultDate);
+  }, [defaultDate]);
 
   useEffect(() => {
     let active = true;
@@ -145,6 +153,37 @@ export function WorkoutModal({
       setToast({ message: `排课失败: ${err?.message || '请稍后重试'}`, type: 'error' });
     } finally {
       setScheduling(false);
+    }
+  };
+
+  const handleExportFit = () => {
+    try {
+      downloadWorkoutFit(hydrated, ftp, {
+        powerMode: 'pct_ftp',
+        foldRepeats: true,
+        splitRamps: true,
+      });
+      analytics.track('workout_export_fit', { workoutId: hydrated.id, surface: 'workout_modal' });
+      setToast({ message: '已导出 .FIT 课表文件（默认 %FTP，兼容主流码表）', type: 'success' });
+    } catch (err: any) {
+      setToast({ message: `导出 .FIT 失败：${err?.message || '请重试'}`, type: 'error' });
+    }
+  };
+
+  const handleExportZwo = () => {
+    downloadWorkoutZwo(hydrated);
+    analytics.track('workout_export_zwo', { workoutId: hydrated.id, surface: 'workout_modal' });
+    setToast({ message: '已导出 .ZWO 课表文件（适用于 Zwift / 顽鹿竞技）', type: 'success' });
+  };
+
+  const handleCopyCheat = async () => {
+    const summary = buildCheatCardSummary(hydrated, ftp);
+    try {
+      await navigator.clipboard.writeText(summary.plainText);
+      analytics.track('workout_cheat_copy', { workoutId: hydrated.id, surface: 'workout_modal' });
+      setToast({ message: '已复制课表速记，可直接粘贴或在码表 App 照抄建课', type: 'success' });
+    } catch {
+      setToast({ message: summary.oneLiner, type: 'success' });
     }
   };
 
@@ -242,36 +281,44 @@ export function WorkoutModal({
           )}
         </div>
 
-        {/* Footer */}
-        <div className="px-4 sm:px-6 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-4 border-t border-[#E5E4DF] bg-[#FAF9F6] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        {/* Footer — unified, flat, zero jargon */}
+        <div className="px-4 sm:px-6 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-4 border-t border-[#EFEFED] bg-[#FAFAFA] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
               disabled={loadingDetail}
-              onClick={() => setSyncSheetTab('export')}
-              className="btn-primary px-3 py-1.5 text-xs font-semibold rounded-lg disabled:opacity-50"
+              onClick={handleExportFit}
+              className="btn-surface px-3 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
             >
-              同步到码表
+              导出 .FIT
             </button>
             <button
               type="button"
               disabled={loadingDetail}
-              onClick={() => setSyncSheetTab('cheat')}
-              className="btn-surface px-2.5 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
+              onClick={handleExportZwo}
+              className="btn-surface px-3 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
             >
-              速记卡
+              导出 .ZWO
+            </button>
+            <button
+              type="button"
+              disabled={loadingDetail}
+              onClick={handleCopyCheat}
+              className="px-2.5 py-1.5 text-xs text-[#71717A] hover:text-[#18181B] rounded-lg transition-colors disabled:opacity-50"
+            >
+              复制速记
             </button>
             {onCopyAndEdit && (
               <button
                 type="button"
                 disabled={loadingDetail}
                 onClick={() => onCopyAndEdit(hydrated)}
-                className="btn-surface px-2.5 py-1.5 text-xs rounded-lg"
+                className="px-2.5 py-1.5 text-xs text-[#71717A] hover:text-[#18181B] rounded-lg transition-colors"
               >
                 编辑
               </button>
             )}
-            <span className="text-[11px] text-[#8C9099] ml-1 num-tabular">{expandedBlocks.length} 段</span>
+            <span className="text-[11px] text-[#A1A1AA] ml-1 num-tabular">{expandedBlocks.length} 段</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -279,13 +326,13 @@ export function WorkoutModal({
               type="date"
               value={syncDate}
               onChange={(e) => setSyncDate(e.target.value)}
-              className="px-2.5 py-1.5 bg-white border border-[#E5E4DF] text-[#111214] text-xs rounded-lg focus:outline-none focus:border-[#111214] num-tabular"
+              className="px-2.5 py-1.5 bg-white border border-[#E5E5E0] text-[#18181B] text-xs rounded-lg focus:outline-none focus:border-[#18181B] num-tabular"
             />
             <button
               type="button"
               disabled={loadingDetail || scheduling}
               onClick={handleScheduleToCalendar}
-              className="flex-1 sm:flex-none px-3.5 py-1.5 bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
+              className="btn-primary flex-1 sm:flex-none px-3.5 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
             >
               {scheduling ? '排入中…' : '排入日历'}
             </button>
@@ -294,7 +341,7 @@ export function WorkoutModal({
                 type="button"
                 disabled={loadingDetail || syncing}
                 onClick={() => setConfirmDate(syncDate)}
-                className="hidden sm:inline-flex px-3 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#D0CEC7] text-[#111214] text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
+                className="btn-surface hidden sm:inline-flex px-3 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50"
               >
                 推 ICU
               </button>
@@ -302,21 +349,6 @@ export function WorkoutModal({
           </div>
         </div>
       </div>
-
-      <SyncToDeviceSheet
-        open={syncSheetTab !== null}
-        workout={hydrated}
-        ftp={ftp}
-        defaultDate={syncDate}
-        initialTab={syncSheetTab || 'export'}
-        icuConnected={icuConnected}
-        onClose={() => setSyncSheetTab(null)}
-        onGoConnect={() => {
-          setSyncSheetTab(null);
-          onClose();
-          onGoConnect?.();
-        }}
-      />
 
       <ConfirmDialog
         open={confirmDate !== null}

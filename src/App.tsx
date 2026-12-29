@@ -185,6 +185,7 @@ function App() {
   const [savingMetrics, setSavingMetrics] = useState(false);
 
   const [selectedWorkout, setSelectedWorkout] = useState<Workout | null>(null);
+  const [selectedWorkoutDate, setSelectedWorkoutDate] = useState<string | undefined>(undefined);
   const [selectedActivity, setSelectedActivity] = useState<ActivityRecord | null>(null);
   const [search, setSearch] = useState('');
   const [showCustomForm, setShowCustomForm] = useState(false);
@@ -220,7 +221,7 @@ function App() {
     setShowFtpEstimator(true);
   }, []);
 
-  const openWorkout = useCallback((w: Workout, surface: string) => {
+  const openWorkout = useCallback((w: Workout, surface: string, defaultDate?: string) => {
     analytics.track('workout_open', {
       workoutId: w.id,
       category: w.category,
@@ -228,6 +229,7 @@ function App() {
       durationSec: w.duration_seconds,
       surface,
     });
+    setSelectedWorkoutDate(defaultDate);
     setSelectedWorkout(w);
   }, []);
 
@@ -562,9 +564,9 @@ function App() {
   const isPro = Boolean(profile && (profile.membership === 'pro' || profile.membership === 'pro_race'));
 
   return (
-    <div className="min-h-screen bg-[#F6F6F3] text-[#111214] overflow-x-clip pb-16 md:pb-0">
-      {/* Swiss Editorial Light Single-Row Sticky Top Bar (compact <8% viewport height) */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E5E4DF]">
+    <div className="min-h-screen bg-[#F7F7F5] text-[#18181B] overflow-x-clip pb-16 md:pb-0">
+      {/* Swiss Editorial Light Single-Row Sticky Top Bar */}
+      <header className="sticky top-0 z-40 bg-white border-b border-[#EFEFED]">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-5 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
@@ -1037,7 +1039,7 @@ function App() {
                 onPlanUpdated={handlePlanUpdated}
                 onEditWorkoutInCustomForm={handleCopyAndEdit}
                 onSelectActivity={openActivity}
-                onSelectWorkout={(w) => openWorkout(w, 'calendar')}
+                onSelectWorkout={(w, date) => openWorkout(w, 'calendar', date)}
                 onOpenNutritionDate={(dateYmd) => {
                   setNutritionDate(dateYmd);
                   navigate('nutrition', 'calendar_nutrition');
@@ -1153,9 +1155,13 @@ function App() {
         <WorkoutModal
           workout={selectedWorkout}
           ftp={activeFtp}
+          defaultDate={selectedWorkoutDate}
           authenticated={isAuthenticated}
           icuConnected={isAuthenticated && (oauth.connected || Boolean(appState?.connections.icu.connected))}
-          onClose={() => setSelectedWorkout(null)}
+          onClose={() => {
+            setSelectedWorkout(null);
+            setSelectedWorkoutDate(undefined);
+          }}
           isFavorite={isFavorite(selectedWorkout.id)}
           onToggleFavorite={toggleFavorite}
           onCopyAndEdit={handleCopyAndEdit}

@@ -9,7 +9,6 @@ import type {
 } from '../types';
 import { formatDuration } from '../types';
 import { WorkoutBarChart } from './WorkoutBarChart';
-import { SyncToDeviceSheet } from './SyncToDeviceSheet';
 
 interface TodayCoachCardProps {
   profile: AthleteProfile;
@@ -56,10 +55,8 @@ const DEFAULT_MEM: CoachMemoryProfile = {
 export function TodayCoachCard({
   profile,
   coachMemory,
-  icuConnected,
   onSelectWorkout,
   onMemoryUpdated,
-  onGoConnect,
   onGoCalendar,
   onCalendarChanged,
 }: TodayCoachCardProps) {
@@ -70,10 +67,9 @@ export function TodayCoachCard({
   const [error, setError] = useState<string | null>(null);
   const [rec, setRec] = useState<TodayCoachRecommendation | null>(null);
 
-  // Schedule to native calendar & SyncToDeviceSheet state
+  // Schedule to native calendar state
   const [schedulingId, setSchedulingId] = useState<string | null>(null);
   const [scheduledNotice, setScheduledNotice] = useState<Record<string, string>>({});
-  const [syncWorkout, setSyncWorkout] = useState<{ workout: Workout; tab: 'export' | 'cheat' } | null>(null);
 
   // Persistent Coach Memory drawer
   const [showMemory, setShowMemory] = useState(false);
@@ -467,18 +463,11 @@ export function TodayCoachCard({
                         ? '排入中…'
                         : scheduledNotice[w.id] || '排入今日日历'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setSyncWorkout({ workout: w, tab: 'export' })}
-                      className="btn-surface px-2.5 py-1.5 rounded-lg text-[11px] font-semibold"
-                    >
-                      同步码表
-                    </button>
                     {scheduledNotice[w.id] && onGoCalendar ? (
                       <button
                         type="button"
                         onClick={onGoCalendar}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#D94E1F] font-medium"
+                        className="btn-surface px-2.5 py-1.5 rounded-lg text-[11px] font-medium"
                       >
                         看日历 →
                       </button>
@@ -486,9 +475,9 @@ export function TodayCoachCard({
                       <button
                         type="button"
                         onClick={() => onSelectWorkout(w)}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#111214]"
+                        className="btn-surface px-2.5 py-1.5 rounded-lg text-[11px] font-medium"
                       >
-                        详情
+                        查看 / 导出
                       </button>
                     ) : null}
                   </div>
@@ -498,17 +487,6 @@ export function TodayCoachCard({
           )}
         </div>
       )}
-
-      <SyncToDeviceSheet
-        open={syncWorkout !== null}
-        workout={syncWorkout?.workout || null}
-        ftp={profile.ftp}
-        defaultDate={rec?.date}
-        initialTab={syncWorkout?.tab || 'export'}
-        icuConnected={icuConnected}
-        onClose={() => setSyncWorkout(null)}
-        onGoConnect={onGoConnect}
-      />
     </section>
   );
 }

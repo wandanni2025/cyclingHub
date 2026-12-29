@@ -26,41 +26,6 @@ export interface BatchFitProgress {
   items: BatchFitItemOutcome[];
 }
 
-export function DeviceBrandIcon({
-  src,
-  alt,
-  regionBadge,
-  size = 'md',
-}: {
-  src: string;
-  alt: string;
-  regionBadge?: string;
-  size?: 'sm' | 'md' | 'lg';
-}) {
-  const dim =
-    size === 'sm'
-      ? 'w-6 h-6 rounded-[6px]'
-      : size === 'lg'
-        ? 'w-8 h-8 rounded-[8px]'
-        : 'w-7 h-7 rounded-[7px]';
-  return (
-    <span className="relative inline-flex items-center justify-center shrink-0">
-      <img
-        src={src}
-        alt={alt}
-        loading="lazy"
-        decoding="async"
-        className={`${dim} object-cover ring-1 ring-black/10 shadow-[0_1px_3px_rgba(17,18,20,0.10)]`}
-      />
-      {regionBadge && (
-        <span className="absolute -bottom-1 -right-1.5 px-1 py-[0.5px] rounded-[4px] bg-white border border-[#D6D4CC] text-[8px] font-bold leading-tight text-[#111214] shadow-2xs whitespace-nowrap">
-          {regionBadge}
-        </span>
-      )}
-    </span>
-  );
-}
-
 interface EcosystemPlatformsGridProps {
   uploadingFit: boolean;
   batchProgress?: BatchFitProgress | null;
@@ -100,34 +65,27 @@ export function EcosystemPlatformsGrid({
           onUploadFiles(e.dataTransfer.files);
         }
       }}
-      className={`bg-white border rounded-2xl p-4 sm:p-5 transition-colors space-y-3.5 ${
-        dragging ? 'border-[#D94E1F] bg-[#FFF9F7]' : 'border-[#E5E4DF]'
+      className={`rounded-[20px] p-5 sm:p-8 transition-colors ${
+        dragging ? 'bg-[#FFF9F6] ring-1 ring-[#D94E1F]/40' : 'bg-white'
       }`}
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Header Row — clean title, quiet subtitle, single flat matte CTA */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-sm sm:text-base font-bold text-[#111214] tracking-tight">
-              .FIT / .ZIP 批量原文件直传
-            </h3>
-            <span className="px-2 py-0.5 rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[10px] text-[#5E626B] num-tabular">
-              1Hz 功率流 · UTC+8 校准 · 自动去重
-            </span>
-          </div>
-          <p className="text-xs text-[#8C9099] mt-0.5">
-            支持多选 .fit 或拖入整个 .zip 历史压缩包一次性补全（点选下方 9 大品牌查看同步路径）
+          <h3 className="text-[15px] sm:text-base font-semibold text-[#18181B] tracking-tight">
+            .FIT / .ZIP 批量原文件直传
+          </h3>
+          <p className="text-xs sm:text-[13px] text-[#8A8A93] mt-1.5 leading-relaxed">
+            多选 .fit 或拖入 .zip 历史压缩包 · 1Hz 功率流无损解析 · UTC+8 校准去重
           </p>
         </div>
 
-        <label className="btn-surface inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0">
-          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-            <path d="M8 10.5V3m0 0L5.2 5.8M8 3l2.8 2.8M2.5 10.5v1.8A1.2 1.2 0 0 0 3.7 13.5h8.6a1.2 1.2 0 0 0 1.2-1.2v-1.8" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+        <label className="btn-primary h-9 px-4.5 rounded-[10px] text-[13px] font-medium cursor-pointer shrink-0 inline-flex items-center justify-center">
           {uploadingFit
             ? batchProgress && batchProgress.total > 1
               ? `批量解析中 (${batchProgress.done}/${batchProgress.total})…`
               : '正在解析功率流…'
-            : '多选 .FIT / 导入 .ZIP'}
+            : '导入 .FIT / .ZIP'}
           <input
             ref={fileInputRef}
             type="file"
@@ -147,28 +105,28 @@ export function EcosystemPlatformsGrid({
 
       {/* Live Batch Import Progress & Deduplication Summary */}
       {batchProgress && batchProgress.total > 0 && (
-        <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2.5 text-xs">
+        <div className="mt-5 p-4 rounded-2xl bg-[#F7F7F5] space-y-2.5 text-xs">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  batchProgress.running ? 'bg-[#D94E1F] animate-pulse' : 'bg-[#16A34A]'
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  batchProgress.running ? 'bg-[#D94E1F] animate-pulse' : 'bg-[#22C55E]'
                 }`}
               />
-              <span className="font-semibold text-[#111214]">
+              <span className="font-semibold text-[#18181B]">
                 {batchProgress.running
                   ? `正在并发解析历史记录（${batchProgress.done} / ${batchProgress.total}）…`
                   : `批量导入完成（共处理 ${batchProgress.total} 个 .FIT）`}
               </span>
             </div>
-            <span className="text-[11px] text-[#5E626B] num-tabular">
-              新增 <strong className="text-[#067647]">{batchProgress.added}</strong>
+            <span className="text-[11px] text-[#71717A] num-tabular">
+              新增 <strong className="text-[#18181B]">{batchProgress.added}</strong>
               {batchProgress.updated > 0 ? (
                 <>
-                  {' '}· 更新 <strong className="text-[#111214]">{batchProgress.updated}</strong>
+                  {' '}· 更新 <strong className="text-[#18181B]">{batchProgress.updated}</strong>
                 </>
               ) : null}
-              {' '}· 去重跳过 <strong className="text-[#111214]">{batchProgress.duplicates}</strong>
+              {' '}· 去重跳过 <strong className="text-[#18181B]">{batchProgress.duplicates}</strong>
               {batchProgress.errors > 0 ? (
                 <>
                   {' '}· 跳过/失败 <strong className="text-[#D94E1F]">{batchProgress.errors}</strong>
@@ -177,17 +135,17 @@ export function EcosystemPlatformsGrid({
             </span>
           </div>
 
-          <div className="h-1.5 rounded-full bg-[#E5E4DF] overflow-hidden">
+          <div className="h-1 rounded-full bg-[#E7E7E2] overflow-hidden">
             <div
               className={`h-full transition-all duration-200 ${
-                batchProgress.running ? 'bg-[#D94E1F]' : 'bg-[#16A34A]'
+                batchProgress.running ? 'bg-[#D94E1F]' : 'bg-[#22C55E]'
               }`}
               style={{ width: `${Math.max(4, pct)}%` }}
             />
           </div>
 
           {batchProgress.zipExtractedInfo && (
-            <div className="text-[11px] text-[#5E626B]">{batchProgress.zipExtractedInfo}</div>
+            <div className="text-[11px] text-[#71717A]">{batchProgress.zipExtractedInfo}</div>
           )}
 
           {batchProgress.items.length > 0 && (
@@ -195,25 +153,25 @@ export function EcosystemPlatformsGrid({
               <button
                 type="button"
                 onClick={() => setShowBatchDetails((v) => !v)}
-                className="text-[11px] font-medium text-[#5E626B] hover:text-[#111214] underline underline-offset-2"
+                className="text-[11px] text-[#71717A] hover:text-[#18181B] underline underline-offset-2"
               >
                 {showBatchDetails ? '收起文件明细' : `查看 ${batchProgress.items.length} 条文件处理明细`}
               </button>
               {showBatchDetails && (
-                <div className="mt-2 max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                <div className="mt-2.5 max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   {batchProgress.items.map((it, idx) => (
                     <div
                       key={`${it.name}_${idx}`}
-                      className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E4DF] flex items-center justify-between gap-2 text-[11px]"
+                      className="px-3 py-1.5 rounded-lg bg-white flex items-center justify-between gap-2 text-[11px]"
                     >
-                      <span className="truncate text-[#111214]">{it.name}</span>
+                      <span className="truncate text-[#18181B]">{it.name}</span>
                       <span
-                        className={`px-1.5 py-0.5 rounded shrink-0 font-medium ${
+                        className={`shrink-0 font-medium ${
                           it.status === 'added' || it.status === 'updated'
-                            ? 'bg-[#ECFDF3] text-[#067647]'
+                            ? 'text-[#15803D]'
                             : it.status === 'duplicate'
-                              ? 'bg-[#F1F0EB] text-[#5E626B]'
-                              : 'bg-[#FEF2F0] text-[#B42318]'
+                              ? 'text-[#71717A]'
+                              : 'text-[#D94E1F]'
                         }`}
                       >
                         {it.detail}
@@ -227,8 +185,8 @@ export function EcosystemPlatformsGrid({
         </div>
       )}
 
-      {/* 9 Authentic Brand Icon Tiles (Strava-style minimal icon dock) */}
-      <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar sm:flex-wrap py-1.5 -my-1 px-1 -mx-1">
+      {/* Spacious Naked Brand Icon Dock — ZERO boxes around icons, generous breathing room */}
+      <div className="mt-6 sm:mt-7 pb-5 sm:pb-6 border-b border-[#F2F2EE] flex items-start gap-5 sm:gap-7 overflow-x-auto no-scrollbar sm:flex-wrap pt-1">
         {DEVICE_ECOSYSTEMS.map((item) => {
           const isSelected = selectedId === item.id;
           return (
@@ -243,35 +201,57 @@ export function EcosystemPlatformsGrid({
                 setSelectedId(next);
                 if (next) savePreferredEcosystem(next);
               }}
-              className={`group relative w-11 h-11 rounded-2xl inline-flex items-center justify-center shrink-0 transition-all duration-150 ${
-                isSelected
-                  ? 'bg-white border border-[#6E727B] ring-2 ring-[#111214]/10 shadow-[0_3px_10px_rgba(17,18,20,0.09)] -translate-y-0.5'
-                  : 'bg-[#FAF9F6] border border-[#E5E4DF] hover:bg-white hover:border-[#C8C5BC] hover:-translate-y-0.5 hover:shadow-[0_2px_6px_rgba(17,18,20,0.06)] active:scale-95'
-              }`}
+              className="group flex flex-col items-center gap-2 shrink-0 focus:outline-none"
             >
-              <DeviceBrandIcon src={item.iconSrc} alt={item.name} regionBadge={item.regionBadge} size="lg" />
+              <img
+                src={item.iconSrc}
+                alt={item.name}
+                loading="lazy"
+                decoding="async"
+                className={`w-9 h-9 sm:w-[38px] sm:h-[38px] rounded-[10px] object-cover transition-all duration-150 ${
+                  isSelected
+                    ? 'opacity-100 -translate-y-0.5'
+                    : 'opacity-55 group-hover:opacity-90 group-hover:-translate-y-0.5'
+                }`}
+              />
+              {item.regionBadge && (
+                <span
+                  className={`text-[10px] leading-none transition-colors ${
+                    isSelected ? 'text-[#18181B] font-semibold' : 'text-[#A1A1AA]'
+                  }`}
+                >
+                  {item.regionBadge}
+                </span>
+              )}
+              <span
+                aria-hidden="true"
+                className={`w-3.5 h-[2px] rounded-full transition-opacity ${
+                  isSelected ? 'bg-[#18181B] opacity-100' : 'opacity-0'
+                }`}
+              />
             </button>
           );
         })}
       </div>
 
+      {/* Borderless 2-Column Sync Guide directly on the pure white sheet */}
       {selected && (
-        <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-          <div className="space-y-1">
-            <div className="font-semibold text-[#111214]">① 历史骑行导入（{selected.name}）</div>
-            <p className="text-[#5E626B] leading-relaxed">{selected.inboundGuide}</p>
+        <div className="pt-5 sm:pt-6 grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-12 text-[13px]">
+          <div className="space-y-2">
+            <h4 className="font-semibold text-[#18181B]">历史骑行导入 · {selected.name}</h4>
+            <p className="text-[#71717A] leading-[1.7]">{selected.inboundGuide}</p>
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[#111214]">② 结构化课表下发</span>
-              <span className="text-[11px] font-medium text-[#D94E1F]">{selected.shortBadge}</span>
+              <h4 className="font-semibold text-[#18181B]">结构化课表下发</h4>
+              <span className="text-[11px] font-medium text-[#A1A1AA]">{selected.shortBadge}</span>
             </div>
-            <p className="text-[#5E626B] leading-relaxed">{selected.outboundGuide}</p>
+            <p className="text-[#71717A] leading-[1.7]">{selected.outboundGuide}</p>
             {selected.supportsZwo && onGoLibrary && (
               <button
                 type="button"
                 onClick={onGoLibrary}
-                className="btn-surface px-2.5 py-1 rounded-lg text-[11px] font-medium"
+                className="pt-1 text-xs font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
               >
                 前往课表库导出 .ZWO / .FIT →
               </button>

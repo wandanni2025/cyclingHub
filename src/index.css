@@ -2,16 +2,16 @@
 
 :root {
   color-scheme: light;
-  --bg-canvas: #F6F6F3;
+  --bg-canvas: #F7F7F5;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F1F0EB;
-  --border-hairline: #E5E4DF;
-  --border-strong: #D0CEC7;
-  --ink: #111214;
-  --ink-secondary: #5E626B;
-  --ink-muted: #8C9099;
+  --bg-subtle: #F2F2EE;
+  --border-hairline: #EFEFED;
+  --border-strong: #DCDCD6;
+  --ink: #18181B;
+  --ink-secondary: #71717A;
+  --ink-muted: #A1A1AA;
   --accent: #D94E1F;
-  --accent-hover: #BF4117;
+  --accent-hover: #C24116;
   --accent-soft: rgba(217, 78, 31, 0.08);
   --font-sans: 'Inter', 'MiSans', 'PingFang SC', 'HarmonyOS Sans SC', 'Hiragino Sans GB', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-serif-zh: 'Noto Serif SC', 'Songti SC', 'STSong', 'Source Han Serif SC', serif;
@@ -43,105 +43,93 @@ body {
   }
 }
 
-/* ── Tactile Swiss Editorial Control System ────────────────────────── */
+/* ── Flat Minimal Swiss Editorial Controls (Zero Gradients, Zero Border Clutter) ── */
 .btn-primary {
-  background: linear-gradient(180deg, #E35829 0%, #D14718 100%);
+  background-color: #D94E1F;
   color: #FFFFFF;
-  border: 1px solid #C23E13;
-  box-shadow: 0 1px 2px rgba(217, 78, 31, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  transition: background 150ms ease-out, box-shadow 150ms ease-out, transform 120ms ease-out, border-color 150ms ease-out, opacity 150ms ease-out;
+  border: none;
+  box-shadow: none;
+  transition: background-color 140ms ease-out, transform 120ms ease-out, opacity 140ms ease-out;
 }
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #EB5F30 0%, #D94E1F 100%);
-  box-shadow: 0 3px 10px rgba(217, 78, 31, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  background-color: #C24116;
 }
 .btn-primary:active:not(:disabled) {
   transform: scale(0.98);
-  box-shadow: 0 1px 2px rgba(217, 78, 31, 0.18), inset 0 1px 2px rgba(0, 0, 0, 0.14);
 }
 
 .btn-surface {
-  background: linear-gradient(180deg, #FFFFFF 0%, #FAF9F6 100%);
-  color: #181A1E;
-  border: 1px solid #D6D4CC;
-  box-shadow: 0 1px 2px rgba(17, 18, 20, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  transition: background 150ms ease-out, box-shadow 150ms ease-out, transform 120ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+  background-color: #F2F2EE;
+  color: #18181B;
+  border: none;
+  box-shadow: none;
+  transition: background-color 140ms ease-out, transform 120ms ease-out, color 140ms ease-out;
 }
 .btn-surface:hover:not(:disabled) {
-  background: #FFFFFF;
-  border-color: #B9B6AC;
-  box-shadow: 0 2px 6px rgba(17, 18, 20, 0.08), inset 0 1px 0 #FFFFFF;
+  background-color: #E7E7E1;
 }
 .btn-surface:active:not(:disabled) {
   transform: scale(0.98);
-  background: #F4F3EE;
-  box-shadow: inset 0 1px 2px rgba(17, 18, 20, 0.06);
 }
 
 .btn-tint {
-  background: linear-gradient(180deg, #FFF7F4 0%, #FFEEE7 100%);
-  color: #BF3E13;
-  border: 1px solid #F1C9B9;
-  box-shadow: 0 1px 2px rgba(217, 78, 31, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  transition: background 150ms ease-out, box-shadow 150ms ease-out, transform 120ms ease-out, border-color 150ms ease-out;
+  background-color: #F2F2EE;
+  color: #18181B;
+  border: none;
+  box-shadow: none;
+  transition: background-color 140ms ease-out, transform 120ms ease-out;
 }
 .btn-tint:hover:not(:disabled) {
-  background: linear-gradient(180deg, #FFF3EE 0%, #FFE5DA 100%);
-  border-color: #E5AC95;
-  box-shadow: 0 2px 6px rgba(217, 78, 31, 0.12);
+  background-color: #E7E7E1;
 }
 .btn-tint:active:not(:disabled) {
   transform: scale(0.98);
 }
 
 .segmented-track {
-  background: #EFEEE9;
-  border: 1px solid rgba(17, 18, 20, 0.06);
-  box-shadow: inset 0 1px 2px rgba(17, 18, 20, 0.05);
+  background-color: #EFEFED;
+  border: none;
+  box-shadow: none;
 }
 .segmented-btn-active {
-  background: #FFFFFF;
-  color: #111214;
+  background-color: #FFFFFF;
+  color: #18181B;
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(17, 18, 20, 0.09), 0 0 0 1px rgba(17, 18, 20, 0.04);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
 
 .chip-selectable {
-  background: #FAF9F6;
-  color: #464A52;
-  border: 1px solid #E5E4DF;
-  transition: background 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out, color 140ms ease-out, transform 120ms ease-out;
+  background-color: #F4F4F0;
+  color: #52525B;
+  border: none;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
 }
 .chip-selectable:hover {
-  background: #FFFFFF;
-  border-color: #C8C5BC;
-  color: #111214;
-  box-shadow: 0 1px 3px rgba(17, 18, 20, 0.05);
+  background-color: #EAEAE4;
+  color: #18181B;
 }
 .chip-selected {
-  background: #FFFFFF;
-  color: #111214;
-  border: 1px solid #6E727B;
+  background-color: #FFFFFF;
+  color: #18181B;
   font-weight: 600;
-  box-shadow: 0 0 0 3px rgba(17, 18, 20, 0.06), 0 1px 3px rgba(17, 18, 20, 0.07);
+  border: none;
+  box-shadow: inset 0 0 0 1.5px #18181B;
 }
 
 .card-selectable {
-  background: #FAF9F6;
-  border: 1px solid #E5E4DF;
-  color: #5E626B;
-  transition: background 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out, transform 120ms ease-out;
+  background-color: #F7F7F5;
+  border: none;
+  color: #71717A;
+  transition: background-color 140ms ease-out, box-shadow 140ms ease-out;
 }
 .card-selectable:hover {
-  background: #FFFFFF;
-  border-color: #C9C6BD;
-  box-shadow: 0 2px 6px rgba(17, 18, 20, 0.05);
+  background-color: #F0F0EC;
 }
 .card-selected {
-  background: #FFFFFF;
-  border: 1px solid #6E727B;
-  color: #111214;
-  box-shadow: 0 0 0 3px rgba(17, 18, 20, 0.06), 0 2px 8px rgba(17, 18, 20, 0.07);
+  background-color: #FFFFFF;
+  border: none;
+  color: #18181B;
+  box-shadow: inset 0 0 0 1.5px #18181B;
 }
 
 /* Editorial Chinese Serif headings (Rapha Mondial / Kinfolk magazine aesthetic) */
