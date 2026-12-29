@@ -16,6 +16,7 @@ import { formatDuration } from '../types';
 interface NutritionViewProps {
   profile: AthleteProfile;
   activities: ActivityRecord[];
+  initialDate?: string;
   onOpenPro: (trigger?: string) => void;
 }
 
@@ -81,10 +82,15 @@ function formatCustomFoodChip(f: CustomFoodItem): string {
   return /^\d/.test(f.unit.trim()) ? `${f.unit.trim()}${f.name}` : `1${f.unit.trim()}${f.name}`;
 }
 
-export function NutritionView({ profile, activities, onOpenPro }: NutritionViewProps) {
+export function NutritionView({ profile, activities, initialDate, onOpenPro }: NutritionViewProps) {
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
 
-  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayYmd());
+  const [selectedDate, setSelectedDate] = useState<string>(() => initialDate || getTodayYmd());
+  useEffect(() => {
+    if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
+      setSelectedDate(initialDate);
+    }
+  }, [initialDate]);
   const [dashboard, setDashboard] = useState<DailyNutritionDashboard | null>(null);
   const [loading, setLoading] = useState(true);
 

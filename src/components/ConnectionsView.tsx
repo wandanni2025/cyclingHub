@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { apiClient, type ClientAppState } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import type { StravaWritebackSettings } from '../types';
-import { EcosystemPlatformsGrid } from './EcosystemPlatformsGrid';
+import { EcosystemPlatformsGrid, type BatchFitProgress } from './EcosystemPlatformsGrid';
+import { extractFitFilesFromZip } from '../utils/zipExtract';
 import { ConnectWithStravaButton, PoweredByStravaBadge } from './StravaBrand';
 import { StravaStubNoticeCard, StravaStubPartialNoticeBar, shouldShowPartialStravaStubNotice } from './StravaStubNoticeCard';
 
@@ -127,6 +128,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const [writingStrava, setWritingStrava] = useState(false);
   const [writebackToast, setWritebackToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [uploadingFit, setUploadingFit] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchFitProgress | null>(null);
   const [syncingIcu, setSyncingIcu] = useState(false);
   const [syncingStrava, setSyncingStrava] = useState(false);
   const [syncingLocal, setSyncingLocal] = useState(false);
@@ -400,34 +402,149 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     window.location.href = `https://www.strava.com/oauth/authorize?${params.toString()}`;
   };
 
-  const handleFitUpload = async (file: File | undefined) => {
-    if (!file) return;
+  const handleBatchFitUpload = async (inputFiles: FileList | File[]) => {
+    const rawFiles = Array.from(inputFiles || []);
+    if (rawFiles.length === 0) return;
+
     const startedAt = Date.now();
-    analytics.track('fit_upload_start', { sizeBytes: file.size, surface: 'connections' });
     setUploadingFit(true);
     setStatusMsg(null);
+
     try {
-      const res = await apiClient.uploadFitFile(file);
+      const queue: Array<File | { name: string; bytes: Uint8Array }> = [];
+      const preErrors: Array<{ name: string; detail: string }> = [];
+      let zipCount = 0;
+      let zipFitCount = 0;
+
+      for (const f of rawFiles) {
+        if (/\.zip$/i.test(f.name)) {
+          zipCount++;
+          try {
+            const ab = await f.arrayBuffer();
+            const extracted = await extractFitFilesFromZip(ab);
+            zipFitCount += extracted.files.length;
+            for (const entry of extracted.files) {
+              queue.push(entry);
+            }
+            for (const errMsg of extracted.skippedErrors) {
+              preErrors.push({ name: f.name, detail: errMsg });
+            }
+            if (extracted.files.length === 0) {
+              preErrors.push({ name: f.name, detail: '压缩包内未找到 .fit 文件' });
+            }
+          } catch (err: any) {
+            preErrors.push({ name: f.name, detail: err?.message || 'ZIP 解压失败' });
+          }
+        } else if (/\.fit$/i.test(f.name)) {
+          queue.push(f);
+        } else {
+          preErrors.push({ name: f.name, detail: '仅支持 .fit 或 .zip 格式' });
+        }
+      }
+
+      if (queue.length === 0) {
+        setStatusMsg({
+          type: 'err',
+          text: preErrors[0]?.detail || '未检测到可解析的 .fit 文件，请重新选择 .fit 或包含 .fit 的 .zip 压缩包',
+        });
+        return;
+      }
+
+      analytics.track('fit_upload_start', {
+        fileCount: queue.length,
+        zipCount,
+        surface: 'connections',
+      });
+
+      const progress: BatchFitProgress = {
+        running: true,
+        total: queue.length,
+        done: 0,
+        added: 0,
+        updated: 0,
+        duplicates: 0,
+        errors: preErrors.length,
+        zipExtractedInfo:
+          zipCount > 0 ? `已从 ${zipCount} 个 .zip 压缩包提取 ${zipFitCount} 个 .fit 历史记录（本地解压，并发解析）` : undefined,
+        items: preErrors.map((e) => ({ name: e.name, status: 'error' as const, detail: e.detail })),
+      };
+      setBatchProgress({ ...progress, items: [...progress.items] });
+
+      const isBatch = queue.length > 1;
+      const concurrency = isBatch ? 3 : 1;
+      let nextIdx = 0;
+
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+          while (nextIdx < queue.length) {
+            const cur = queue[nextIdx++];
+            try {
+              const res = await apiClient.uploadFitFile(cur, { skipBenchmark: isBatch });
+              if (res.duplicate) {
+                progress.duplicates++;
+                progress.items.push({ name: cur.name, status: 'duplicate', detail: '已存在 · SHA 去重' });
+              } else if ((res.added || 0) > 0) {
+                progress.added++;
+                progress.items.push({
+                  name: cur.name,
+                  status: 'added',
+                  detail: `新增 · ${Math.round(res.activity.npWatts)}W NP`,
+                });
+              } else {
+                progress.updated++;
+                progress.items.push({
+                  name: cur.name,
+                  status: 'updated',
+                  detail: `更新 · ${Math.round(res.activity.npWatts)}W NP`,
+                });
+              }
+            } catch (err: any) {
+              progress.errors++;
+              const shortErr = String(err?.message || '解析失败').replace(/^FIT 解析失败:\s*/, '').slice(0, 26);
+              progress.items.push({ name: cur.name, status: 'error', detail: shortErr });
+            } finally {
+              progress.done++;
+              setBatchProgress({ ...progress, items: [...progress.items] });
+            }
+          }
+        })
+      );
+
+      if (isBatch && (progress.added > 0 || progress.updated > 0)) {
+        await apiClient.refreshEmpiricalBenchmark().catch(() => {});
+      }
+
+      progress.running = false;
+      setBatchProgress({ ...progress, items: [...progress.items] });
       analytics.track(
         'fit_upload_success',
         {
-          workBlocks: res.activity.workBlocks.length,
-          hasPower: res.activity.npWatts > 0,
+          total: progress.total,
+          added: progress.added,
+          updated: progress.updated,
+          duplicates: progress.duplicates,
+          errors: progress.errors,
         },
         Date.now() - startedAt
       );
       onStateRefresh();
-      setStatusMsg({
-        type: 'ok',
-        text: `FIT 解析完成：「${res.activity.name}」· NP ${Math.round(res.activity.npWatts)}W · 识别 ${res.activity.workBlocks.length} 个做功块（非 Strava 合规源，已同步更新六边形与全国基准）`,
-      });
-    } catch (e: any) {
-      analytics.track(
-        'fit_upload_error',
-        { errorCategory: analytics.classifyError(e) },
-        Date.now() - startedAt
-      );
-      setStatusMsg({ type: 'err', text: e.message });
+
+      if (progress.added + progress.updated > 0) {
+        setStatusMsg({
+          type: 'ok',
+          text: `批量解析完成：新增 ${progress.added} 场${progress.updated ? `、更新 ${progress.updated} 场` : ''}${progress.duplicates ? `、去重跳过 ${progress.duplicates} 场` : ''}${progress.errors ? `、跳过异常 ${progress.errors} 场` : ''}（已校准 UTC+8 日期并同步更新能力雷达）`,
+        });
+      } else if (progress.duplicates > 0) {
+        setStatusMsg({
+          type: 'ok',
+          text: `全部 ${progress.duplicates} 个 .FIT 文件已在你的历史记录中（已自动按文件指纹去重，无需重复导入）。`,
+        });
+      } else {
+        setStatusMsg({
+          type: 'err',
+          text: progress.items.find((x) => x.status === 'error')?.detail || '所有文件均未包含有效功率数据或解析失败。',
+        });
+      }
     } finally {
       setUploadingFit(false);
     }
@@ -760,10 +877,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         )
       )}
 
-      {/* Unified .FIT Upload & Device Ecosystem Card */}
+      {/* Unified Batch .FIT / .ZIP Upload & 9-Brand Device Ecosystem Card */}
       <EcosystemPlatformsGrid
         uploadingFit={uploadingFit}
-        onUploadFit={handleFitUpload}
+        batchProgress={batchProgress}
+        onUploadFiles={handleBatchFitUpload}
         onGoLibrary={onGoLibrary}
         fileInputRef={fitFileInputRef}
       />

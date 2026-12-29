@@ -1,9 +1,12 @@
 /**
- * Real binary .fit activity parser (Garmin CN/Global, COROS, Wahoo, Zwift, 迈金/顽鹿, iGPSPORT).
+ * Real binary .fit activity parser (Garmin CN/Global, COROS, Wahoo, Zwift, 迈金/顽鹿, iGPSPORT, Bryton, 行者).
  * Extracts 1Hz streams and runs continuous-window CP + outdoor work-block analysis.
- * Uploaded .fit files are tagged `originProvider: 'fit_upload'`, `isStravaDerived: false`,
- * making them 100% compliant for the national empirical benchmark pool.
+ * - Uses UTC+8 (or client-provided east timezone offset) so early-morning rides never shift to the previous calendar day.
+ * - Computes deterministic SHA-256 file fingerprint (`fitSha256`) & `startEpochSec` for idempotent bulk .FIT/.ZIP dedup.
+ * - Uploaded .fit files are tagged `originProvider: 'fit_upload'`, `isStravaDerived: false`,
+ *   making them 100% compliant for the national empirical benchmark pool.
  */
+import crypto from 'node:crypto';
 import FitParserModule from 'fit-file-parser';
 import { computeCpCurve } from '../engines/cpWindows.ts';
 import { analyzeOutdoorWorkBlocks, buildStreamSummary } from '../engines/outdoorBlocks.ts';
@@ -11,12 +14,27 @@ import type { ActivityRecord } from '../../src/types.ts';
 
 const FitParser = (FitParserModule as any).default || FitParserModule;
 
+/**
+ * Format a Date into YYYY-MM-DD in the user's local timezone (defaults to UTC+8 Beijing time).
+ * Fixes the classic UTC bug where a 06:30 CST ride (22:30 UTC previous day) landed on yesterday.
+ */
+export function formatLocalYmd(dateObj: Date, tzOffsetEastMin = 480): string {
+  const safeOffset = Number.isFinite(tzOffsetEastMin)
+    ? Math.max(-720, Math.min(840, Math.round(tzOffsetEastMin)))
+    : 480;
+  const shifted = new Date(dateObj.getTime() + safeOffset * 60_000);
+  return shifted.toISOString().slice(0, 10);
+}
+
 export async function parseFitActivityBuffer(
   buffer: Buffer,
-  options?: { filename?: string; ftp?: number }
+  options?: { filename?: string; ftp?: number; tzOffsetEastMin?: number }
 ): Promise<ActivityRecord> {
   const safeFilename = String(options?.filename || 'upload.fit').trim() || 'upload.fit';
   const safeFtp = Math.max(80, Number(options?.ftp) || 200);
+  const tzOffsetEastMin = options?.tzOffsetEastMin ?? 480;
+
+  const fitSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
 
   const parser = new FitParser({
     force: true,
@@ -85,8 +103,9 @@ export async function parseFitActivityBuffer(
         ? records[0].timestamp
         : new Date();
   const startDateObj = Number.isNaN(rawStartDate.getTime()) ? new Date() : rawStartDate;
-  const dateYmd = startDateObj.toISOString().slice(0, 10);
-  const actId = `fit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const dateYmd = formatLocalYmd(startDateObj, tzOffsetEastMin);
+  const startEpochSec = Math.round(startDateObj.getTime() / 1000);
+  const actId = `fit_${fitSha256.slice(0, 16)}`;
   const cleanName = safeFilename.replace(/\.fit$/i, '') || `FIT 骑行记录 (${dateYmd})`;
 
   const cpWindows = computeCpCurve([{ id: actId, date: dateYmd, name: cleanName, time, watts }]);
@@ -120,6 +139,8 @@ export async function parseFitActivityBuffer(
     sportType: session.sub_sport === 'virtual_activity' ? 'VirtualRide' : 'Ride',
     originProvider: 'fit_upload',
     isStravaDerived: false,
+    fitSha256,
+    startEpochSec,
     movingSec: outdoor.rideDurationSec,
     distanceKm,
     elevationM,

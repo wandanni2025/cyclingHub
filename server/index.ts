@@ -27,12 +27,14 @@ import {
   type RawClientAnalyticsEvent,
 } from './services/analytics.ts';
 import {
+  addScheduledWorkout,
   bindEmailAndPassword,
   checkRedeemRateLimit,
   computeStackedMembership,
   consumeRedeemCode,
   createSessionForUser,
   createUserAccount,
+  deleteScheduledWorkout,
   deleteSessionByToken,
   disconnectProvider,
   findUserByAccount,
@@ -50,12 +52,18 @@ import {
   resolveDomesticPayPolicy,
   resolveSessionUser,
   saveUserState,
+  updateScheduledWorkout,
   upsertRealActivities,
   verifySmsOtp,
   type RedeemSku,
   type StoredUserAccount,
 } from './services/store.ts';
 import { parseFitActivityBuffer } from './services/fitParser.ts';
+import {
+  addDaysYmd,
+  buildCalendarRangePayload,
+  getMondayOfWeekYmd,
+} from './engines/calendarEngine.ts';
 import {
   buildHexagonReport,
   type CohortFilter,
@@ -106,6 +114,7 @@ import type {
   MealSlot,
   NutritionGoal,
   RacePlanInput,
+  ScheduledWorkoutSource,
   Workout,
 } from '../src/types.ts';
 
@@ -164,7 +173,7 @@ function sendJson(
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name, X-Timezone-Offset-East',
     ...(extraHeaders || {}),
   });
   res.end(JSON.stringify(payload));
@@ -241,7 +250,7 @@ const server = http.createServer(async (req, res) => {
       'Access-Control-Allow-Origin': allowOrigin,
       'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name, X-Timezone-Offset-East',
     });
     res.end();
     return;
@@ -1389,7 +1398,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, plan }, allowOrigin);
     }
 
-    // ── .FIT File Upload & Continuous-Window Analysis ─────
+    // ── .FIT File Upload (Single & Batch Queue) + UTC+8 Calibration & SHA-256 Dedup ─
     if (req.method === 'POST' && pathname === '/api/activities/upload-fit') {
       const startedAt = Date.now();
       let buf: Buffer;
@@ -1420,10 +1429,15 @@ const server = http.createServer(async (req, res) => {
       } catch {
         filename = rawFileName.trim() || 'upload.fit';
       }
+      const rawTzHeader = req.headers['x-timezone-offset-east'];
+      const parsedTz = rawTzHeader !== undefined ? Number(Array.isArray(rawTzHeader) ? rawTzHeader[0] : rawTzHeader) : 480;
+      const tzOffsetEastMin = Number.isFinite(parsedTz) ? parsedTz : 480;
+      const skipBenchmark = parsedUrl.searchParams.get('skipBenchmark') === '1';
+
       const st = getUserState(uid);
       let activity;
       try {
-        activity = await parseFitActivityBuffer(buf, { filename, ftp: st.profile.ftp });
+        activity = await parseFitActivityBuffer(buf, { filename, ftp: st.profile.ftp, tzOffsetEastMin });
       } catch (err: any) {
         trackServerEvent('server_fit_upload_error', {
           userId: uid,
@@ -1442,7 +1456,10 @@ const server = http.createServer(async (req, res) => {
         );
       }
       const mergeStats = upsertRealActivities(uid, [activity]);
-      refreshEmpiricalBenchmarkForUser(uid);
+      if (!skipBenchmark) {
+        refreshEmpiricalBenchmarkForUser(uid);
+      }
+      const duplicate = mergeStats.skippedDuplicates > 0 && mergeStats.added === 0 && mergeStats.updated === 0;
       trackServerEvent('server_fit_upload_success', {
         userId: uid,
         path: pathname,
@@ -1454,9 +1471,131 @@ const server = http.createServer(async (req, res) => {
           movingSec: activity.movingSec,
           added: mergeStats.added,
           updated: mergeStats.updated,
+          duplicate,
         },
       });
-      return sendJson(res, 200, { ok: true, activity, ...mergeStats }, allowOrigin);
+      return sendJson(res, 200, { ok: true, activity, duplicate, ...mergeStats }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/activities/refresh-benchmark') {
+      refreshEmpiricalBenchmarkForUser(uid);
+      return sendJson(res, 200, { ok: true }, allowOrigin);
+    }
+
+    // ── Native Training Calendar API (Unified Activities + RacePlan + ScheduledWorkouts + Nutrition) ─
+    if (req.method === 'GET' && pathname === '/api/calendar') {
+      const st = getUserState(uid);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const defaultFrom = getMondayOfWeekYmd(todayYmd);
+      const defaultTo = addDaysYmd(defaultFrom, 6);
+      const fromParam = parsedUrl.searchParams.get('from') || defaultFrom;
+      const toParam = parsedUrl.searchParams.get('to') || defaultTo;
+      const validYmd = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
+      const from = validYmd(fromParam) ? fromParam : defaultFrom;
+      const to = validYmd(toParam) && toParam >= from ? toParam : addDaysYmd(from, 6);
+
+      const payload = buildCalendarRangePayload({
+        profile: st.profile,
+        activities: st.activities,
+        activePlan: st.activePlan,
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        nutritionGoal: st.nutritionGoal || 'maintain',
+        customDeficitKcal: st.customDeficitKcal ?? null,
+        from,
+        to,
+        today: todayYmd,
+      });
+      return sendJson(res, 200, { ok: true, calendar: payload }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/calendar/items') {
+      const body = await readJsonBody<{
+        date?: string;
+        source?: ScheduledWorkoutSource;
+        workout?: Workout;
+        workoutId?: string;
+        title?: string;
+        notes?: string;
+      }>(req);
+      const dateYmd = String(body.date || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) {
+        return sendJson(res, 400, { error: '请选择有效的排课日期 (YYYY-MM-DD)' }, allowOrigin);
+      }
+
+      let resolvedWorkout: Workout | null = body.workout || null;
+      if (!resolvedWorkout && body.workoutId) {
+        const found = loadServerWorkoutCatalog().find((w) => w.id === body.workoutId);
+        if (found) resolvedWorkout = found;
+      }
+      if (!resolvedWorkout) {
+        return sendJson(res, 400, { error: '缺少要排入的课表数据' }, allowOrigin);
+      }
+      const hydrated = hydrateWorkoutServerSide(resolvedWorkout);
+      const validSources: ScheduledWorkoutSource[] = ['library', 'custom', 'today_coach', 'plan_override'];
+      const source: ScheduledWorkoutSource = validSources.includes(body.source as ScheduledWorkoutSource)
+        ? (body.source as ScheduledWorkoutSource)
+        : 'library';
+
+      const item = addScheduledWorkout(uid, {
+        date: dateYmd,
+        source,
+        workoutId: hydrated.id,
+        workout: hydrated,
+        title: String(body.title || hydrated.name || '结构化训练').slice(0, 80),
+        notes: body.notes ? String(body.notes).slice(0, 240) : undefined,
+      });
+      trackServerEvent('server_calendar_item_add', {
+        userId: uid,
+        path: pathname,
+        props: { date: dateYmd, source, workoutId: hydrated.id },
+      });
+      return sendJson(res, 200, { ok: true, item, scheduledWorkouts: getUserState(uid).scheduledWorkouts }, allowOrigin);
+    }
+
+    if (req.method === 'PATCH' && pathname.startsWith('/api/calendar/items/')) {
+      const itemId = decodeURIComponent(pathname.slice('/api/calendar/items/'.length));
+      const body = await readJsonBody<{
+        date?: string;
+        title?: string;
+        notes?: string;
+        status?: 'planned' | 'completed' | 'skipped';
+        completedActivityId?: string | null;
+        icuSyncedWorkoutId?: string;
+        lastExportedFormat?: 'fit' | 'zwo' | 'mrc' | 'erg';
+      }>(req);
+      if (body.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(body.date)) {
+        return sendJson(res, 400, { error: '无效的改期日期格式' }, allowOrigin);
+      }
+      const updated = updateScheduledWorkout(uid, itemId, {
+        ...(body.date !== undefined ? { date: body.date } : {}),
+        ...(body.title !== undefined ? { title: String(body.title).slice(0, 80) } : {}),
+        ...(body.notes !== undefined ? { notes: String(body.notes).slice(0, 240) } : {}),
+        ...(body.status !== undefined ? { status: body.status } : {}),
+        ...(body.completedActivityId !== undefined ? { completedActivityId: body.completedActivityId } : {}),
+        ...(body.icuSyncedWorkoutId !== undefined
+          ? { icuSyncedWorkoutId: body.icuSyncedWorkoutId, lastSyncedAt: new Date().toISOString() }
+          : {}),
+        ...(body.lastExportedFormat !== undefined ? { lastExportedFormat: body.lastExportedFormat } : {}),
+      });
+      if (!updated) {
+        return sendJson(res, 404, { error: '未找到该排课记录' }, allowOrigin);
+      }
+      trackServerEvent('server_calendar_item_update', {
+        userId: uid,
+        path: '/api/calendar/items/:id',
+        props: { movedDate: Boolean(body.date), status: body.status || 'unchanged' },
+      });
+      return sendJson(res, 200, { ok: true, item: updated, scheduledWorkouts: getUserState(uid).scheduledWorkouts }, allowOrigin);
+    }
+
+    if (req.method === 'DELETE' && pathname.startsWith('/api/calendar/items/')) {
+      const itemId = decodeURIComponent(pathname.slice('/api/calendar/items/'.length));
+      const removed = deleteScheduledWorkout(uid, itemId);
+      if (!removed) {
+        return sendJson(res, 404, { error: '未找到该排课记录' }, allowOrigin);
+      }
+      trackServerEvent('server_calendar_item_delete', { userId: uid, path: '/api/calendar/items/:id' });
+      return sendJson(res, 200, { ok: true, scheduledWorkouts: getUserState(uid).scheduledWorkouts }, allowOrigin);
     }
 
     // ── Single-Ride Deep Detail (On-Demand Stream) & AI Review ──

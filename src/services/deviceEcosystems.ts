@@ -1,0 +1,155 @@
+export type EcosystemId =
+  | 'igpsport'
+  | 'magene'
+  | 'garmin_cn'
+  | 'garmin_global'
+  | 'coros'
+  | 'xingzhe'
+  | 'bryton'
+  | 'wahoo'
+  | 'zwift';
+
+export interface EcosystemSpec {
+  id: EcosystemId;
+  name: string;
+  shortBadge: string;
+  accentBg: string;
+  accentColor: string;
+  supportsZwo?: boolean;
+  supportsIcuBridge?: boolean;
+  supportsUsbFit?: boolean;
+  inboundGuide: string;
+  outboundGuide: string;
+}
+
+export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
+  {
+    id: 'igpsport',
+    name: 'iGPSPORT 迹驰',
+    shortBadge: '速记卡 / 批量 .FIT',
+    accentBg: 'bg-[#DC2626]/10',
+    accentColor: '#DC2626',
+    supportsUsbFit: true,
+    inboundGuide:
+      'iGPSPORT App 活动详情导出 .fit（可多选或打包 .zip 批量上传，自动校准 UTC+8 与去重）；国际版 iGPSPORT Ride App 支持直连 Intervals.icu。',
+    outboundGuide:
+      '官方 App 手机端暂不支持直接打开导入本地 .fit 课表。推荐使用「码表速记卡」一键复制步骤在 App 课程编辑器 30 秒建课；iGS630/iGS800/BSC300 亦可尝试导出 FIT V2 经 USB 拷入 Workouts/，或通过 TrainingPeaks 桥接。',
+  },
+  {
+    id: 'magene',
+    name: '迈金 / 顽鹿',
+    shortBadge: 'OnelapFit 直连 ICU',
+    accentBg: 'bg-[#111214]/8',
+    accentColor: '#111214',
+    supportsZwo: true,
+    supportsIcuBridge: true,
+    inboundGuide:
+      '新版 OnelapFit（顽鹿运动）App 已上线 Intervals.icu 官方双向绑定！未连 ICU 亦可导出 .fit / .zip 批量直传分析。',
+    outboundGuide:
+      '最优路径：在 OnelapFit 绑定 Intervals.icu，本平台推送的 Ride 课表可自动同步到 C506 / C506SE / C606 码表；顽鹿竞技骑行台可直接导入导出的 .ZWO 课表，户外无 ICU 时用速记卡。',
+  },
+  {
+    id: 'garmin_cn',
+    name: 'Garmin 国行',
+    shortBadge: 'USB NewFiles',
+    accentBg: 'bg-[#111214]/8',
+    accentColor: '#111214',
+    supportsUsbFit: true,
+    inboundGuide:
+      '登录 connect.garmin.cn 活动详情 → 导出原始文件 (.fit)，支持多选或打包 .zip 批量上传，无损解析 1Hz 功率流。',
+    outboundGuide:
+      '国行最强无云端路径：下载本页 FIT V2（默认 %FTP），数据线连接电脑直接拷入码表/手表的 Garmin/NewFiles 目录即可原生识别（Mac 新款表使用 MTP 协议，可用 OpenMTP 拷贝）。无电脑时用速记卡。',
+  },
+  {
+    id: 'garmin_global',
+    name: 'Garmin 国际',
+    shortBadge: 'ICU 自动同步',
+    accentBg: 'bg-[#007CC3]/10',
+    accentColor: '#007CC3',
+    supportsIcuBridge: true,
+    supportsUsbFit: true,
+    inboundGuide:
+      '推荐在 Intervals.icu 绑定 Garmin Connect 国际区，自动拉取无损 1Hz 数据（绕开 Strava 空占位）；亦支持批量上传 .fit / .zip。',
+    outboundGuide:
+      '连接 Intervals.icu 后点击「推送 ICU (%FTP)」，自动同步至 Garmin Connect 日历与 Edge 码表；也可导出 .FIT 放入 Garmin/NewFiles。',
+  },
+  {
+    id: 'coros',
+    name: 'COROS 高驰',
+    shortBadge: 'DURA / ICU 双向',
+    accentBg: 'bg-[#D94E1F]/10',
+    accentColor: '#D94E1F',
+    supportsIcuBridge: true,
+    inboundGuide:
+      '高驰已支持与 Intervals.icu 官方双向直连；亦可从 Training Hub 网页导出历史 .fit 或 .zip 一次性批量上传。',
+    outboundGuide:
+      '推荐经 Intervals.icu 自动推送未来 7–14 天课表至 Training Hub 与 DURA 码表。（提示：Training Hub 网页「导入数据」仅支持历史骑行，不支持导入课表 .fit；未连 ICU 时请用速记卡。）',
+  },
+  {
+    id: 'xingzhe',
+    name: '行者 / 黑鸟',
+    shortBadge: '批量 .FIT / 速记卡',
+    accentBg: 'bg-[#15803D]/10',
+    accentColor: '#15803D',
+    inboundGuide:
+      'App 骑行详情导出或通过行者小G / 辰系列 USB 拷出原始 .fit，支持多选 / .zip 批量上传，自动识别爬坡做功块。',
+    outboundGuide:
+      '行者生态以路书与轨迹为主，结构化功率间歇训练推荐使用「码表速记卡」配合码表功率页执行，或导出 .ZWO/.MRC 在骑行台软件跟练。',
+  },
+  {
+    id: 'bryton',
+    name: '百锐腾 Bryton',
+    shortBadge: 'App / Dropbox .FIT',
+    accentBg: 'bg-[#0F766E]/10',
+    accentColor: '#0F766E',
+    inboundGuide:
+      '从 Bryton Active App 导出 .fit，或将其同步至 Dropbox 文件夹后打包 .zip 一次性批量上传至 CyclingHub。',
+    outboundGuide:
+      'S500 / S800 不支持通过 USB 直接拷入 .fit 课表；推荐使用「码表速记卡」在 Bryton Active 快速建课下发，或经 TrainingPeaks 自动同步。',
+  },
+  {
+    id: 'wahoo',
+    name: 'Wahoo',
+    shortBadge: 'ICU 云同步',
+    accentBg: 'bg-[#0090DA]/10',
+    accentColor: '#0090DA',
+    supportsIcuBridge: true,
+    inboundGuide:
+      '推荐通过 Intervals.icu 原生 Wahoo Cloud 自动拉取历史与新增 .fit；亦可从 ELEMNT App 分享导出 .fit 上传。',
+    outboundGuide:
+      '连接 Intervals.icu 后未来 7 天课表将通过 Wi-Fi 自动同步至 ELEMNT / BOLT / ROAM（Mac 接 Wahoo 为 MTP 协议，优先走云端同步）。',
+  },
+  {
+    id: 'zwift',
+    name: 'Zwift / 骑行台',
+    shortBadge: '.ZWO / .MRC',
+    accentBg: 'bg-[#FC6719]/10',
+    accentColor: '#FC6719',
+    supportsZwo: true,
+    supportsIcuBridge: true,
+    inboundGuide:
+      '上传文档目录 Zwift/Activities 下的 .fit（支持多选/.zip 批量导入）或通过 Intervals.icu 自动同步。',
+    outboundGuide:
+      '导出 .ZWO 放入 Documents/Zwift/Workouts/<ID>/ 目录，或导出 .MRC / .ERG 用于 MyWhoosh、Rouvy、GoldenCheetah 与各类智能骑行台。',
+  },
+];
+
+const PREF_KEY = 'chub_preferred_device_v1';
+
+export function readPreferredEcosystem(): EcosystemId {
+  try {
+    const saved = localStorage.getItem(PREF_KEY) as EcosystemId | null;
+    if (saved && DEVICE_ECOSYSTEMS.some((e) => e.id === saved)) return saved;
+  } catch {
+    // ignore storage failures
+  }
+  return 'igpsport';
+}
+
+export function savePreferredEcosystem(id: EcosystemId) {
+  try {
+    localStorage.setItem(PREF_KEY, id);
+  } catch {
+    // ignore
+  }
+}

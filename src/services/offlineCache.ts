@@ -170,6 +170,7 @@ export function sanitizeClientAppState(state: ClientAppState | null | undefined)
       strava: state.connections?.strava || { connected: false },
     },
     activities: cleanActivities,
+    scheduledWorkouts: Array.isArray(state.scheduledWorkouts) ? state.scheduledWorkouts : [],
     writebackLogs: Array.isArray(state.writebackLogs) ? state.writebackLogs : [],
     orders: Array.isArray(state.orders) ? state.orders : [],
   };

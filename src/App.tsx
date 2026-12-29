@@ -26,8 +26,8 @@ const CustomWorkoutForm = lazyWithRetry(() =>
 const HexagonRadarView = lazyWithRetry(() =>
   import('./components/HexagonRadarView').then((m) => ({ default: m.HexagonRadarView }))
 );
-const RacePlanView = lazyWithRetry(() =>
-  import('./components/RacePlanView').then((m) => ({ default: m.RacePlanView }))
+const CalendarHubView = lazyWithRetry(() =>
+  import('./components/CalendarHubView').then((m) => ({ default: m.CalendarHubView }))
 );
 const ConnectionsView = lazyWithRetry(() =>
   import('./components/ConnectionsView').then((m) => ({ default: m.ConnectionsView }))
@@ -45,18 +45,20 @@ const FtpEstimatorModal = lazyWithRetry(() =>
 const ROUTE_TO_PATH: Record<AppRoute, string> = {
   dashboard: '/',
   library: '/library',
-  nutrition: '/nutrition',
   radar: '/radar',
+  calendar: '/calendar',
   plan: '/plan',
+  nutrition: '/nutrition',
   connections: '/connections',
   privacy: '/privacy',
 };
 
 function pathToRoute(pathname: string): AppRoute {
   if (pathname.startsWith('/library')) return 'library';
-  if (pathname.startsWith('/nutrition')) return 'nutrition';
   if (pathname.startsWith('/radar')) return 'radar';
+  if (pathname.startsWith('/calendar')) return 'calendar';
   if (pathname.startsWith('/plan')) return 'plan';
+  if (pathname.startsWith('/nutrition')) return 'nutrition';
   if (pathname.startsWith('/connections')) return 'connections';
   if (pathname.startsWith('/privacy')) return 'privacy';
   return 'dashboard';
@@ -66,7 +68,7 @@ const NAV_ITEMS: Array<{ route: AppRoute; label: string; shortLabel: string }> =
   { route: 'dashboard', label: '总览', shortLabel: '总览' },
   { route: 'library', label: '课表库', shortLabel: '课表' },
   { route: 'radar', label: '能力雷达', shortLabel: '雷达' },
-  { route: 'plan', label: 'AI 备赛', shortLabel: '备赛' },
+  { route: 'calendar', label: '日历', shortLabel: '日历' },
   { route: 'nutrition', label: '营养', shortLabel: '营养' },
   { route: 'connections', label: '连接中心', shortLabel: '连接' },
 ];
@@ -96,6 +98,7 @@ function NavTabIcon({ route, active }: { route: AppRoute; active: boolean }) {
           <circle cx="10" cy="10" r="1.4" fill={stroke} stroke="none" />
         </svg>
       );
+    case 'calendar':
     case 'plan':
       return (
         <svg viewBox="0 0 20 20" className="w-[18px] h-[18px]" fill="none" stroke={stroke} strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -190,6 +193,7 @@ function App() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showFtpEstimator, setShowFtpEstimator] = useState(false);
+  const [nutritionDate, setNutritionDate] = useState<string | undefined>(undefined);
 
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -323,7 +327,7 @@ function App() {
   const catalogLoadedRef = useRef(false);
   useEffect(() => {
     if (isOAuthCallback || catalogLoadedRef.current) return;
-    if (route === 'library' || route === 'dashboard' || route === 'plan') {
+    if (route === 'library' || route === 'dashboard' || route === 'calendar' || route === 'plan') {
       catalogLoadedRef.current = true;
       loadWorkoutCatalogIndex()
         .then((list) => setCatalogWorkouts(list))
@@ -572,7 +576,7 @@ function App() {
 
           <nav className="hidden md:flex items-center gap-5 lg:gap-6 h-full" aria-label="主导航">
             {NAV_ITEMS.map((item) => {
-              const active = route === item.route;
+              const active = route === item.route || (item.route === 'calendar' && route === 'plan');
               return (
                 <button
                   key={item.route}
@@ -866,6 +870,7 @@ function App() {
             totalCatalogCount={catalogWorkouts.length}
             onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}
             onQuickSyncLocalDev={handleQuickSyncLocalDev}
+            onCalendarChanged={refreshBackendState}
             syncingReal={syncingReal || isBackgroundSyncing}
           />
         )}
@@ -980,6 +985,7 @@ function App() {
               <NutritionView
                 profile={profile}
                 activities={appState?.activities || []}
+                initialDate={nutritionDate}
                 onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
               />
             ) : (
@@ -1016,24 +1022,35 @@ function App() {
               />
             ))}
 
-          {route === 'plan' &&
+          {(route === 'calendar' || route === 'plan') &&
             (authLoading ? (
               <PageAuthLoading />
             ) : isAuthenticated && profile ? (
-              <RacePlanView
+              <CalendarHubView
                 profile={profile}
                 activePlan={appState?.activePlan || null}
+                activitiesVersion={radarDataVersion}
                 icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
+                workouts={workouts}
+                isFavorite={isFavorite}
+                initialSubtab={route === 'plan' ? 'studio' : 'calendar'}
                 onPlanUpdated={handlePlanUpdated}
                 onEditWorkoutInCustomForm={handleCopyAndEdit}
-                onOpenPro={(trigger = 'plan') => openProDialog(trigger)}
-                onGoConnect={() => navigate('connections', 'plan_cta')}
+                onSelectActivity={openActivity}
+                onSelectWorkout={(w) => openWorkout(w, 'calendar')}
+                onOpenNutritionDate={(dateYmd) => {
+                  setNutritionDate(dateYmd);
+                  navigate('nutrition', 'calendar_nutrition');
+                }}
+                onOpenPro={(trigger = 'calendar') => openProDialog(trigger)}
+                onGoConnect={() => navigate('connections', 'calendar_cta')}
+                onStateRefresh={refreshBackendState}
               />
             ) : (
               <AuthGateCard
-                title="AI 周期备赛计划"
-                description="输入赛事日期与每周可练时间，自动编排周期课表并同步码表。"
-                onLogin={() => openAuthModal('auth_gate_plan')}
+                title="训练日历与 AI 备赛"
+                description="统一查看真实骑行、课表排期与周期备赛计划，支持无 ICU 一键导出码表 .FIT 与速记卡。"
+                onLogin={() => openAuthModal('auth_gate_calendar')}
                 onBrowseLibrary={() => navigate('library', 'auth_gate')}
               />
             ))}
@@ -1089,7 +1106,7 @@ function App() {
       >
         <div className="grid grid-cols-6 h-13 px-1">
           {NAV_ITEMS.map((item) => {
-            const active = route === item.route;
+            const active = route === item.route || (item.route === 'calendar' && route === 'plan');
             return (
               <button
                 key={item.route}
@@ -1136,12 +1153,16 @@ function App() {
         <WorkoutModal
           workout={selectedWorkout}
           ftp={activeFtp}
+          authenticated={isAuthenticated}
           icuConnected={isAuthenticated && (oauth.connected || Boolean(appState?.connections.icu.connected))}
           onClose={() => setSelectedWorkout(null)}
           isFavorite={isFavorite(selectedWorkout.id)}
           onToggleFavorite={toggleFavorite}
           onCopyAndEdit={handleCopyAndEdit}
           onGoConnect={() => (isAuthenticated ? navigate('connections', 'workout_modal') : openAuthModal('workout_modal'))}
+          onGoCalendar={() => navigate('calendar', 'workout_modal')}
+          onRequireAuth={() => openAuthModal('workout_modal_schedule')}
+          onScheduled={refreshBackendState}
         />
       )}
 

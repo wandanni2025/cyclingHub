@@ -1,6 +1,7 @@
 import type {
   ActivityRecord,
   AthleteProfile,
+  CalendarRangePayload,
   CoachMemoryProfile,
   CustomFoodItem,
   DailyNutritionDashboard,
@@ -16,6 +17,8 @@ import type {
   ProgressCompareReport,
   RaceCarbLoadPlan,
   RacePlanInput,
+  ScheduledWorkoutItem,
+  ScheduledWorkoutSource,
   StravaWritebackSettings,
   StravaWritebackTemplate,
   TodayCoachRecommendation,
@@ -94,6 +97,7 @@ export interface ClientAppState {
   }>;
   activities: ActivityRecord[];
   activePlan: TrainingPlan | null;
+  scheduledWorkouts?: ScheduledWorkoutItem[];
   coachMemory?: CoachMemoryProfile;
   syncStatus?: {
     running: boolean;
@@ -260,18 +264,87 @@ export const apiClient = {
       method: 'POST',
     }),
 
-  // ── Activities, Radar & Race Plans ────────────────────
-  uploadFitFile: async (file: File) => {
-    const buf = await file.arrayBuffer();
-    return apiFetch<{ ok: boolean; activity: ActivityRecord }>('/api/activities/upload-fit', {
+  // ── Activities, Calendar, Radar & Race Plans ──────────
+  uploadFitFile: async (
+    file: File | { name: string; bytes: Uint8Array },
+    opts?: { skipBenchmark?: boolean }
+  ) => {
+    const body = file instanceof File ? await file.arrayBuffer() : (file.bytes.buffer.slice(file.bytes.byteOffset, file.bytes.byteOffset + file.bytes.byteLength) as ArrayBuffer);
+    const tzEastMin = -new Date().getTimezoneOffset();
+    const qs = opts?.skipBenchmark ? '?skipBenchmark=1' : '';
+    return apiFetch<{
+      ok: boolean;
+      activity: ActivityRecord;
+      duplicate?: boolean;
+      added?: number;
+      updated?: number;
+      skippedDuplicates?: number;
+      totalReal?: number;
+    }>(`/api/activities/upload-fit${qs}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
         'X-File-Name': encodeURIComponent(file.name),
+        'X-Timezone-Offset-East': String(Number.isFinite(tzEastMin) ? tzEastMin : 480),
       },
-      body: buf,
+      body,
     });
   },
+
+  refreshEmpiricalBenchmark: () =>
+    apiFetch<{ ok: boolean }>('/api/activities/refresh-benchmark', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  getCalendarRange: (from: string, to: string) =>
+    apiFetch<{ ok: boolean; calendar: CalendarRangePayload }>(
+      `/api/calendar?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    ),
+
+  scheduleCalendarItem: (payload: {
+    date: string;
+    source?: ScheduledWorkoutSource;
+    workout?: Workout;
+    workoutId?: string;
+    title?: string;
+    notes?: string;
+  }) =>
+    apiFetch<{ ok: boolean; item: ScheduledWorkoutItem; scheduledWorkouts: ScheduledWorkoutItem[] }>(
+      '/api/calendar/items',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateCalendarItem: (
+    itemId: string,
+    patch: {
+      date?: string;
+      title?: string;
+      notes?: string;
+      status?: 'planned' | 'completed' | 'skipped';
+      completedActivityId?: string | null;
+      icuSyncedWorkoutId?: string;
+      lastExportedFormat?: 'fit' | 'zwo' | 'mrc' | 'erg';
+    }
+  ) =>
+    apiFetch<{ ok: boolean; item: ScheduledWorkoutItem; scheduledWorkouts: ScheduledWorkoutItem[] }>(
+      `/api/calendar/items/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    ),
+
+  deleteCalendarItem: (itemId: string) =>
+    apiFetch<{ ok: boolean; scheduledWorkouts: ScheduledWorkoutItem[] }>(
+      `/api/calendar/items/${encodeURIComponent(itemId)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 
   getActivityDetail: (activityId: string, forceRefresh = false) =>
     apiFetch<{ ok: boolean; activity: ActivityRecord; fetchedFromProvider: boolean }>('/api/activities/detail', {

@@ -18,6 +18,7 @@ import type {
   MealLogEntry,
   NutritionGoal,
   OriginProvider,
+  ScheduledWorkoutItem,
   StimulusClass,
   StravaWritebackSettings,
   StravaWritebackTemplate,
@@ -92,6 +93,7 @@ export interface UserTenantState {
   writebackLogs: WritebackLogEntry[];
   activities: ActivityRecord[];
   activePlan: TrainingPlan | null;
+  scheduledWorkouts: ScheduledWorkoutItem[];
   nutritionGoal: NutritionGoal;
   customDeficitKcal?: number | null;
   nutritionLogs: Record<string, MealLogEntry[]>;
@@ -171,6 +173,7 @@ function defaultUserTenantState(
     writebackLogs: [],
     activities: [], // Clean empty state until the user connects a real data source or uploads .FIT
     activePlan: null,
+    scheduledWorkouts: [],
     nutritionGoal: 'maintain',
     customDeficitKcal: null,
     nutritionLogs: {},
@@ -570,6 +573,7 @@ export function getUserState(userId: string): UserTenantState {
   // Backfill newly added fields & guard against corrupted activity entries seamlessly
   if (!user.state.nutritionGoal) user.state.nutritionGoal = 'maintain';
   if (!user.state.nutritionLogs) user.state.nutritionLogs = {};
+  if (!Array.isArray(user.state.scheduledWorkouts)) user.state.scheduledWorkouts = [];
   if (!Array.isArray(user.state.activities)) {
     user.state.activities = [];
   } else if (
@@ -664,14 +668,18 @@ export function readConnectionTokens(
 
 /**
  * Merge newly synced real activities into this user's isolated store:
- * - Deduplicates overlapping rides across ICU & Strava by (date + movingSec ±8% + distanceKm ±6%),
- *   always prioritizing non-Strava source (icu or fit_upload) for benchmark eligibility while
- *   keeping stravaActivityId attached for Riduck auto-summary!
+ * - Priority 1: Exact `fitSha256` match -> idempotent skip (bulk .FIT / .ZIP safe).
+ * - Priority 2: Exact `id` match -> update if richer streams arrived.
+ * - Priority 3: `startEpochSec` within 90s + movingSec ±8% -> cross-provider merge.
+ * - Priority 4: Fallback (date + movingSec ±8% + distanceKm ±6%), with avgWatts ±10% guard
+ *   for VirtualRide / zero-distance trainer sessions so two same-day rides don't collide.
+ * Always prioritizes non-Strava source (icu or fit_upload) for benchmark eligibility while
+ * keeping stravaActivityId attached for Riduck auto-summary.
  */
 export function upsertRealActivities(
   userId: string,
   incoming: ActivityRecord[]
-): { added: number; updated: number; totalReal: number } {
+): { added: number; updated: number; skippedDuplicates: number; totalReal: number } {
   const state = getUserState(userId);
   const existingReal = state.activities
     .map((a) => sanitizeActivityRecord(a))
@@ -681,14 +689,30 @@ export function upsertRealActivities(
     .filter((a): a is ActivityRecord => a !== null);
   let added = 0;
   let updated = 0;
+  let skippedDuplicates = 0;
 
   for (const act of validIncoming) {
+    // 1) Exact .FIT file SHA-256 fingerprint match -> instant idempotent duplicate skip
+    if (act.fitSha256) {
+      const shaIdx = existingReal.findIndex((e) => e.fitSha256 && e.fitSha256 === act.fitSha256);
+      if (shaIdx >= 0) {
+        skippedDuplicates++;
+        continue;
+      }
+    }
+
     const byId = existingReal.findIndex((e) => e.id === act.id);
     if (byId >= 0) {
       const prev = existingReal[byId];
+      if (act.originProvider === 'fit_upload' && prev.originProvider === 'fit_upload') {
+        skippedDuplicates++;
+        continue;
+      }
       existingReal[byId] = {
         ...prev,
         ...act,
+        fitSha256: prev.fitSha256 || act.fitSha256,
+        startEpochSec: prev.startEpochSec || act.startEpochSec,
         streamPreview: act.streamPreview?.length ? act.streamPreview : prev.streamPreview,
         zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
         aiReview: act.aiReview || prev.aiReview,
@@ -701,14 +725,32 @@ export function upsertRealActivities(
     }
 
     const dupIdx = existingReal.findIndex((e) => {
+      // 3) Exact start timestamp match (within 90s) + moving time within 8%
+      if (e.startEpochSec && act.startEpochSec && Math.abs(e.startEpochSec - act.startEpochSec) <= 90) {
+        const durDiff =
+          Math.abs(e.movingSec - act.movingSec) / Math.max(60, Math.min(e.movingSec, act.movingSec));
+        return durDiff <= 0.08;
+      }
+      // 4) Same-day fuzzy match
       if (e.date !== act.date) return false;
       const durDiff =
         Math.abs(e.movingSec - act.movingSec) / Math.max(60, Math.min(e.movingSec, act.movingSec));
-      const distDiff =
-        e.distanceKm > 1 && act.distanceKm > 1
-          ? Math.abs(e.distanceKm - act.distanceKm) / Math.max(1, Math.min(e.distanceKm, act.distanceKm))
-          : 0;
-      return durDiff <= 0.08 && distDiff <= 0.06;
+      if (durDiff > 0.08) return false;
+
+      const bothHaveDist = e.distanceKm > 1 && act.distanceKm > 1;
+      if (bothHaveDist) {
+        const distDiff =
+          Math.abs(e.distanceKm - act.distanceKm) / Math.max(1, Math.min(e.distanceKm, act.distanceKm));
+        if (distDiff > 0.06) return false;
+      } else {
+        // Indoor/virtual rides without distance: require avgWatts within 10% AND if both have startEpochSec they already failed >90s
+        if (e.startEpochSec && act.startEpochSec) return false;
+        if (e.avgWatts > 20 && act.avgWatts > 20) {
+          const wDiff = Math.abs(e.avgWatts - act.avgWatts) / Math.max(20, Math.min(e.avgWatts, act.avgWatts));
+          if (wDiff > 0.1) return false;
+        }
+      }
+      return true;
     });
 
     if (dupIdx >= 0) {
@@ -726,19 +768,24 @@ export function upsertRealActivities(
           aiReview: prev.aiReview || act.aiReview,
           aiReviewAt: prev.aiReviewAt || act.aiReviewAt,
         };
-      } else {
+        updated++;
+      } else if (incomingHasRicherStreams) {
         existingReal[dupIdx] = {
           ...prev,
+          fitSha256: prev.fitSha256 || act.fitSha256,
+          startEpochSec: prev.startEpochSec || act.startEpochSec,
           stravaActivityId: prev.stravaActivityId || act.stravaActivityId,
-          cpWindows: incomingHasRicherStreams ? act.cpWindows : prev.cpWindows,
+          cpWindows: act.cpWindows,
           workBlocks: act.workBlocks.length > 0 ? act.workBlocks : prev.workBlocks,
           streamPreview: act.streamPreview?.length ? act.streamPreview : prev.streamPreview,
           zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
           aiReview: prev.aiReview || act.aiReview,
           aiReviewAt: prev.aiReviewAt || act.aiReviewAt,
         };
+        updated++;
+      } else {
+        skippedDuplicates++;
       }
-      updated++;
     } else {
       existingReal.push(act);
       added++;
@@ -748,7 +795,59 @@ export function upsertRealActivities(
   existingReal.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   state.activities = existingReal;
   saveUserState(userId, state);
-  return { added, updated, totalReal: existingReal.length };
+  return { added, updated, skippedDuplicates, totalReal: existingReal.length };
+}
+
+export function addScheduledWorkout(
+  userId: string,
+  item: Omit<ScheduledWorkoutItem, 'id' | 'createdAt' | 'updatedAt'>
+): ScheduledWorkoutItem {
+  const state = getUserState(userId);
+  const nowIso = new Date().toISOString();
+  const created: ScheduledWorkoutItem = {
+    ...item,
+    id: `sched_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    status: item.status || 'planned',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  state.scheduledWorkouts.push(created);
+  state.scheduledWorkouts.sort((a, b) => a.date.localeCompare(b.date));
+  saveUserState(userId, state);
+  return created;
+}
+
+export function updateScheduledWorkout(
+  userId: string,
+  itemId: string,
+  patch: Partial<
+    Pick<
+      ScheduledWorkoutItem,
+      'date' | 'title' | 'notes' | 'status' | 'completedActivityId' | 'icuSyncedWorkoutId' | 'lastSyncedAt' | 'lastExportedFormat'
+    >
+  >
+): ScheduledWorkoutItem | null {
+  const state = getUserState(userId);
+  const idx = state.scheduledWorkouts.findIndex((x) => x.id === itemId);
+  if (idx < 0) return null;
+  const updated: ScheduledWorkoutItem = {
+    ...state.scheduledWorkouts[idx],
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  state.scheduledWorkouts[idx] = updated;
+  state.scheduledWorkouts.sort((a, b) => a.date.localeCompare(b.date));
+  saveUserState(userId, state);
+  return updated;
+}
+
+export function deleteScheduledWorkout(userId: string, itemId: string): boolean {
+  const state = getUserState(userId);
+  const prevLen = state.scheduledWorkouts.length;
+  state.scheduledWorkouts = state.scheduledWorkouts.filter((x) => x.id !== itemId);
+  if (state.scheduledWorkouts.length === prevLen) return false;
+  saveUserState(userId, state);
+  return true;
 }
 
 export function disconnectProvider(userId: string, provider: 'icu' | 'strava') {
@@ -846,6 +945,7 @@ export function getSafeClientState(userId: string) {
       aiReview: undefined,
     })),
     activePlan: st.activePlan,
+    scheduledWorkouts: st.scheduledWorkouts || [],
     coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
     orders: st.orders.slice(0, 10),
   };

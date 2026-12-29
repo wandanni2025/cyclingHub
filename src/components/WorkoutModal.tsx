@@ -4,9 +4,10 @@ import { WorkoutBarChart, ZoneDistribution } from './WorkoutBarChart';
 import { BlockList } from './BlockList';
 import { syncToIntervals } from '../services/intervalsSync';
 import { hydrateWorkoutDetail } from '../services/workoutCatalog';
-import { downloadWorkoutFit, downloadWorkoutZwo } from '../services/workoutExport';
+import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SyncToDeviceSheet } from './SyncToDeviceSheet';
 
 function toLocalDateString(d: Date): string {
   const year = d.getFullYear();
@@ -18,30 +19,40 @@ function toLocalDateString(d: Date): string {
 interface WorkoutModalProps {
   workout: Workout;
   ftp: number;
+  authenticated?: boolean;
   icuConnected?: boolean;
   onClose: () => void;
   isFavorite: boolean;
   onToggleFavorite: (id: string) => void;
   onCopyAndEdit?: (workout: Workout) => void;
   onGoConnect?: () => void;
+  onGoCalendar?: () => void;
+  onRequireAuth?: () => void;
+  onScheduled?: () => void;
 }
 
 export function WorkoutModal({
   workout,
   ftp,
+  authenticated = false,
   icuConnected = false,
   onClose,
   isFavorite,
   onToggleFavorite,
   onCopyAndEdit,
   onGoConnect,
+  onGoCalendar,
+  onRequireAuth,
+  onScheduled,
 }: WorkoutModalProps) {
   const [hydrated, setHydrated] = useState<Workout>(workout);
   const [loadingDetail, setLoadingDetail] = useState(workout.blocks.length === 0);
   const [syncing, setSyncing] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
   const [syncDate, setSyncDate] = useState(toLocalDateString(new Date()));
   const [confirmDate, setConfirmDate] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error'; details?: string[] } | null>(null);
+  const [syncSheetTab, setSyncSheetTab] = useState<'export' | 'cheat' | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error'; details?: string[]; showCalendarCta?: boolean } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -101,6 +112,39 @@ export function WorkoutModal({
       setConfirmDate(null);
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleScheduleToCalendar = async () => {
+    if (!authenticated) {
+      onRequireAuth?.();
+      return;
+    }
+    setScheduling(true);
+    setToast(null);
+    try {
+      await apiClient.scheduleCalendarItem({
+        date: syncDate,
+        source: hydrated.source === 'custom' ? 'custom' : 'library',
+        workout: hydrated,
+        workoutId: hydrated.id,
+        title: hydrated.name,
+      });
+      analytics.track('calendar_schedule_workout', {
+        workoutId: hydrated.id,
+        date: syncDate,
+        surface: 'workout_modal',
+      });
+      onScheduled?.();
+      setToast({
+        message: `已排入 CyclingHub 原生日历（${syncDate}）`,
+        type: 'success',
+        showCalendarCta: true,
+      });
+    } catch (err: any) {
+      setToast({ message: `排课失败: ${err?.message || '请稍后重试'}`, type: 'error' });
+    } finally {
+      setScheduling(false);
     }
   };
 
@@ -182,6 +226,18 @@ export function WorkoutModal({
                   {line}
                 </div>
               ))}
+              {toast.showCalendarCta && onGoCalendar && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onGoCalendar();
+                  }}
+                  className="mt-1 inline-flex items-center text-[11px] font-semibold text-[#D94E1F] hover:underline"
+                >
+                  前往训练日历查看 →
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -192,32 +248,18 @@ export function WorkoutModal({
             <button
               type="button"
               disabled={loadingDetail}
-              onClick={() => {
-                analytics.track('workout_zwo_download', {
-                  workoutId: hydrated.id,
-                  category: hydrated.category,
-                  format: 'zwo',
-                });
-                downloadWorkoutZwo(hydrated);
-              }}
-              className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs rounded-lg transition-colors"
+              onClick={() => setSyncSheetTab('export')}
+              className="px-3 py-1.5 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
             >
-              .ZWO
+              同步到码表
             </button>
             <button
               type="button"
               disabled={loadingDetail}
-              onClick={() => {
-                analytics.track('workout_zwo_download', {
-                  workoutId: hydrated.id,
-                  category: hydrated.category,
-                  format: 'fit',
-                });
-                downloadWorkoutFit(hydrated, ftp);
-              }}
-              className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs rounded-lg transition-colors"
+              onClick={() => setSyncSheetTab('cheat')}
+              className="px-2.5 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
             >
-              .FIT
+              速记卡
             </button>
             {onCopyAndEdit && (
               <button
@@ -239,30 +281,42 @@ export function WorkoutModal({
               onChange={(e) => setSyncDate(e.target.value)}
               className="px-2.5 py-1.5 bg-white border border-[#E5E4DF] text-[#111214] text-xs rounded-lg focus:outline-none focus:border-[#111214] num-tabular"
             />
-            {icuConnected ? (
+            <button
+              type="button"
+              disabled={loadingDetail || scheduling}
+              onClick={handleScheduleToCalendar}
+              className="flex-1 sm:flex-none px-3.5 py-1.5 bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
+            >
+              {scheduling ? '排入中…' : '排入日历'}
+            </button>
+            {icuConnected && (
               <button
                 type="button"
                 disabled={loadingDetail || syncing}
                 onClick={() => setConfirmDate(syncDate)}
-                className="flex-1 sm:flex-none px-4 py-1.5 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
+                className="hidden sm:inline-flex px-3 py-1.5 bg-white hover:bg-[#F1F0EB] border border-[#D0CEC7] text-[#111214] text-xs font-medium rounded-lg transition-colors disabled:opacity-50"
               >
-                写入码表 (%FTP)
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onGoConnect?.();
-                }}
-                className="flex-1 sm:flex-none px-4 py-1.5 bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium rounded-lg transition-colors"
-              >
-                连接 ICU 下发
+                推 ICU
               </button>
             )}
           </div>
         </div>
       </div>
+
+      <SyncToDeviceSheet
+        open={syncSheetTab !== null}
+        workout={hydrated}
+        ftp={ftp}
+        defaultDate={syncDate}
+        initialTab={syncSheetTab || 'export'}
+        icuConnected={icuConnected}
+        onClose={() => setSyncSheetTab(null)}
+        onGoConnect={() => {
+          setSyncSheetTab(null);
+          onClose();
+          onGoConnect?.();
+        }}
+      />
 
       <ConfirmDialog
         open={confirmDate !== null}

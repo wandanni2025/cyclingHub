@@ -144,7 +144,7 @@ export function previewBarsToBlocks(bars: PreviewBarTuple[]): WorkoutBlock[] {
 
 // ── CyclingHub × AI Coach 领域模型 ─────────────────────────
 
-export type AppRoute = 'dashboard' | 'library' | 'nutrition' | 'radar' | 'plan' | 'connections' | 'privacy';
+export type AppRoute = 'dashboard' | 'library' | 'radar' | 'calendar' | 'plan' | 'nutrition' | 'connections' | 'privacy';
 
 export type MembershipTier = 'free' | 'pro_race' | 'pro';
 
@@ -214,6 +214,10 @@ export interface ActivityRecord {
   /** Strava 合规隔离锁：为 true 时严禁进入全国百分位对比池与模型训练 */
   isStravaDerived: boolean;
   stravaActivityId?: string;
+  /** .FIT 原文件 SHA-256 指纹（用于批量上传精确幂等去重） */
+  fitSha256?: string;
+  /** 活动开始时间戳（秒），用于精确跨源去重与排序 */
+  startEpochSec?: number;
   movingSec: number;
   distanceKm: number;
   elevationM: number;
@@ -728,4 +732,91 @@ export interface RaceCarbLoadPlan {
     recommendedGels: number;
     schedule: string[];
   };
+}
+
+// ── CyclingHub Native Training Calendar Domain ────────────
+
+export type ScheduledWorkoutSource = 'library' | 'custom' | 'today_coach' | 'plan_override';
+
+export interface ScheduledWorkoutItem {
+  id: string;
+  date: string; // YYYY-MM-DD (UTC+8 local date)
+  source: ScheduledWorkoutSource;
+  workoutId?: string;
+  workout: Workout;
+  title: string;
+  notes?: string;
+  status?: 'planned' | 'completed' | 'skipped';
+  completedActivityId?: string | null;
+  icuSyncedWorkoutId?: string;
+  lastSyncedAt?: string;
+  lastExportedFormat?: 'fit' | 'zwo' | 'mrc' | 'erg';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CalendarPlannedEntry {
+  id: string;
+  date: string;
+  origin: 'scheduled' | 'race_plan';
+  sourceLabel: string;
+  title: string;
+  purpose?: string;
+  dayType?: DayType;
+  phase?: PlanPhase;
+  weekIndex?: number;
+  workout?: Workout;
+  estimatedTss: number;
+  estimatedKj: number;
+  durationSec: number;
+  status: 'planned' | 'completed' | 'skipped';
+  completedActivityId?: string | null;
+  icuSyncedWorkoutId?: string;
+  notes?: string;
+  lockedForFree?: boolean;
+  longRideRuleApplied?: boolean;
+  nutrition?: NutritionDayPlan;
+}
+
+export interface CalendarDayNutritionMini {
+  kcal: number;
+  carbLowG: number;
+  carbHighG: number;
+  longRideRuleApplied: boolean;
+  workSource: string;
+  fuellingTip?: string | null;
+}
+
+export interface CalendarWeekSummary {
+  weekStart: string; // Monday YYYY-MM-DD
+  weekEnd: string;   // Sunday YYYY-MM-DD
+  actualSec: number;
+  plannedSec: number;
+  actualTss: number;
+  plannedTss: number;
+  actualKj: number;
+  plannedKj: number;
+  actualQualityCount: number;
+  plannedQualityCount: number;
+  completedPlanCount: number;
+  totalPlanCount: number;
+  /** Xert-inspired 3-band strain distribution (%) across low / threshold / high */
+  strainSplit: {
+    lowPct: number;
+    thresholdPct: number;
+    highPct: number;
+  };
+}
+
+export interface CalendarRangePayload {
+  from: string;
+  to: string;
+  today: string;
+  activities: ActivityRecord[];
+  plannedEntries: CalendarPlannedEntry[];
+  nutritionByDate: Record<string, CalendarDayNutritionMini>;
+  weekSummaries: CalendarWeekSummary[];
+  hasActivePlan: boolean;
+  planName?: string;
+  raceDate?: string;
 }

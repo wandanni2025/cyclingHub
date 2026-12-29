@@ -1,84 +1,30 @@
 import { type RefObject, useState } from 'react';
+import {
+  DEVICE_ECOSYSTEMS,
+  readPreferredEcosystem,
+  savePreferredEcosystem,
+  type EcosystemId,
+} from '../services/deviceEcosystems';
 
-export type EcosystemId =
-  | 'garmin_global'
-  | 'garmin_cn'
-  | 'coros'
-  | 'zwift'
-  | 'wahoo'
-  | 'magene'
-  | 'igpsport'
-  | 'xingzhe';
+export type { EcosystemId };
 
-interface EcosystemSpec {
-  id: EcosystemId;
+export interface BatchFitItemOutcome {
   name: string;
-  accentBg: string;
-  accentColor: string;
-  supportsZwo?: boolean;
-  fitGuide: string;
+  status: 'added' | 'updated' | 'duplicate' | 'error';
+  detail: string;
 }
 
-const ECOSYSTEMS: EcosystemSpec[] = [
-  {
-    id: 'garmin_global',
-    name: 'Garmin 国际',
-    accentBg: 'bg-[#007CC3]/10',
-    accentColor: '#007CC3',
-    fitGuide: 'connect.garmin.com 活动页 → 齿轮 → 导出原始文件 (.fit) 上传；课表导出 .fit 放入 Garmin/NewFiles。',
-  },
-  {
-    id: 'garmin_cn',
-    name: 'Garmin 国行',
-    accentBg: 'bg-[#111214]/8',
-    accentColor: '#111214',
-    fitGuide: 'connect.garmin.cn 活动详情 → 导出原始文件 (.fit) 直接上传，无损解析 1Hz 功率流。',
-  },
-  {
-    id: 'coros',
-    name: 'COROS 高驰',
-    accentBg: 'bg-[#D94E1F]/10',
-    accentColor: '#D94E1F',
-    fitGuide: '高驰 App 或 Training Hub 导出 .fit 原文件上传；也可绑定至 Intervals.icu 自动同步。',
-  },
-  {
-    id: 'zwift',
-    name: 'Zwift',
-    accentBg: 'bg-[#FC6719]/10',
-    accentColor: '#FC6719',
-    supportsZwo: true,
-    fitGuide: '上传文档目录 Zwift/Activities 下的 .fit 分析；课表库支持导出 .zwo 放入 Workouts 文件夹。',
-  },
-  {
-    id: 'wahoo',
-    name: 'Wahoo',
-    accentBg: 'bg-[#0090DA]/10',
-    accentColor: '#0090DA',
-    fitGuide: 'Wahoo ELEMNT App 分享导出 .fit 原文件上传，或通过 Intervals.icu 自动同步。',
-  },
-  {
-    id: 'magene',
-    name: '迈金 / 顽鹿',
-    accentBg: 'bg-[#111214]/8',
-    accentColor: '#111214',
-    supportsZwo: true,
-    fitGuide: '顽鹿运动 / 顽鹿竞技导出 .fit 上传解析；课表库导出的 .zwo 可直接导入顽鹿骑行台。',
-  },
-  {
-    id: 'igpsport',
-    name: 'iGPSPORT',
-    accentBg: 'bg-[#DC2626]/10',
-    accentColor: '#DC2626',
-    fitGuide: 'iGPSPORT App 活动详情导出 .fit 上传；课表库支持导出 .fit 同步至码表。',
-  },
-  {
-    id: 'xingzhe',
-    name: '行者 / 黑鸟',
-    accentBg: 'bg-[#15803D]/10',
-    accentColor: '#15803D',
-    fitGuide: 'App 骑行详情页导出 .fit 原文件上传，自动解析连续窗峰值功率与室外做功块。',
-  },
-];
+export interface BatchFitProgress {
+  running: boolean;
+  total: number;
+  done: number;
+  added: number;
+  updated: number;
+  duplicates: number;
+  errors: number;
+  zipExtractedInfo?: string;
+  items: BatchFitItemOutcome[];
+}
 
 function BrandIcon({ id, color }: { id: EcosystemId; color: string }) {
   switch (id) {
@@ -128,6 +74,12 @@ function BrandIcon({ id, color }: { id: EcosystemId; color: string }) {
           <circle cx="12" cy="12" r="2.2" fill={color} />
         </svg>
       );
+    case 'bryton':
+      return (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
+          <path d="M7.5 6h5.2a3.3 3.3 0 0 1 0 6.6H7.5V6Zm0 6.6h6a3.4 3.4 0 0 1 0 6.8H7.5v-6.8Z" stroke={color} strokeWidth="2" strokeLinejoin="round" />
+        </svg>
+      );
     case 'xingzhe':
       return (
         <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
@@ -140,21 +92,28 @@ function BrandIcon({ id, color }: { id: EcosystemId; color: string }) {
 
 interface EcosystemPlatformsGridProps {
   uploadingFit: boolean;
-  onUploadFit: (file: File | undefined) => void;
+  batchProgress?: BatchFitProgress | null;
+  onUploadFiles: (files: FileList | File[]) => void;
   onGoLibrary?: () => void;
   fileInputRef?: RefObject<HTMLInputElement | null>;
 }
 
 export function EcosystemPlatformsGrid({
   uploadingFit,
-  onUploadFit,
+  batchProgress,
+  onUploadFiles,
   onGoLibrary,
   fileInputRef,
 }: EcosystemPlatformsGridProps) {
-  const [selectedId, setSelectedId] = useState<EcosystemId | null>(null);
+  const [selectedId, setSelectedId] = useState<EcosystemId | null>(() => readPreferredEcosystem());
   const [dragging, setDragging] = useState(false);
+  const [showBatchDetails, setShowBatchDetails] = useState(false);
 
-  const selected = ECOSYSTEMS.find((e) => e.id === selectedId) || null;
+  const selected = DEVICE_ECOSYSTEMS.find((e) => e.id === selectedId) || null;
+  const pct =
+    batchProgress && batchProgress.total > 0
+      ? Math.min(100, Math.round((batchProgress.done / batchProgress.total) * 100))
+      : 0;
 
   return (
     <section
@@ -166,8 +125,9 @@ export function EcosystemPlatformsGrid({
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) onUploadFit(file);
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          onUploadFiles(e.dataTransfer.files);
+        }
       }}
       className={`bg-white border rounded-2xl p-4 sm:p-5 transition-colors space-y-3.5 ${
         dragging ? 'border-[#D94E1F] bg-[#FFF9F7]' : 'border-[#E5E4DF]'
@@ -175,42 +135,137 @@ export function EcosystemPlatformsGrid({
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm sm:text-base font-bold text-[#111214] tracking-tight">.FIT 原文件直传</h3>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-sm sm:text-base font-bold text-[#111214] tracking-tight">
+              .FIT / .ZIP 批量原文件直传
+            </h3>
             <span className="px-2 py-0.5 rounded-md bg-[#F6F6F3] border border-[#E5E4DF] text-[10px] text-[#5E626B] num-tabular">
-              1Hz 功率流解析
+              1Hz 功率流 · UTC+8 校准 · 自动去重
             </span>
           </div>
           <p className="text-xs text-[#8C9099] mt-0.5">
-            支持任意码表与骑行台导出的 .fit 文件（点选下方品牌查看导出位置）
+            支持多选 .fit 或拖入整个 .zip 历史压缩包一次性补全（点选下方 9 大品牌查看同步路径）
           </p>
         </div>
 
-        <label className="px-4 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium cursor-pointer shrink-0 text-center">
-          {uploadingFit ? '正在解析功率流…' : '导入 .FIT 文件'}
+        <label className="px-4 py-2.5 rounded-xl bg-[#111214] hover:bg-[#2A2C30] text-white text-xs font-medium cursor-pointer shrink-0 text-center transition-colors">
+          {uploadingFit
+            ? batchProgress && batchProgress.total > 1
+              ? `批量解析中 (${batchProgress.done}/${batchProgress.total})…`
+              : '正在解析功率流…'
+            : '多选 .FIT / 导入 .ZIP'}
           <input
             ref={fileInputRef}
             type="file"
-            accept=".fit,.FIT"
+            multiple
+            accept=".fit,.FIT,.zip,.ZIP"
             className="hidden"
             disabled={uploadingFit}
             onChange={(e) => {
-              onUploadFit(e.target.files?.[0]);
+              if (e.target.files && e.target.files.length > 0) {
+                onUploadFiles(e.target.files);
+              }
               e.target.value = '';
             }}
           />
         </label>
       </div>
 
-      {/* Tactile Brand Chips — No misleading "未连接" badges */}
+      {/* Live Batch Import Progress & Deduplication Summary */}
+      {batchProgress && batchProgress.total > 0 && (
+        <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  batchProgress.running ? 'bg-[#D94E1F] animate-pulse' : 'bg-[#16A34A]'
+                }`}
+              />
+              <span className="font-semibold text-[#111214]">
+                {batchProgress.running
+                  ? `正在并发解析历史记录（${batchProgress.done} / ${batchProgress.total}）…`
+                  : `批量导入完成（共处理 ${batchProgress.total} 个 .FIT）`}
+              </span>
+            </div>
+            <span className="text-[11px] text-[#5E626B] num-tabular">
+              新增 <strong className="text-[#067647]">{batchProgress.added}</strong>
+              {batchProgress.updated > 0 ? (
+                <>
+                  {' '}· 更新 <strong className="text-[#111214]">{batchProgress.updated}</strong>
+                </>
+              ) : null}
+              {' '}· 去重跳过 <strong className="text-[#111214]">{batchProgress.duplicates}</strong>
+              {batchProgress.errors > 0 ? (
+                <>
+                  {' '}· 跳过/失败 <strong className="text-[#D94E1F]">{batchProgress.errors}</strong>
+                </>
+              ) : null}
+            </span>
+          </div>
+
+          <div className="h-1.5 rounded-full bg-[#E5E4DF] overflow-hidden">
+            <div
+              className={`h-full transition-all duration-200 ${
+                batchProgress.running ? 'bg-[#D94E1F]' : 'bg-[#111214]'
+              }`}
+              style={{ width: `${Math.max(4, pct)}%` }}
+            />
+          </div>
+
+          {batchProgress.zipExtractedInfo && (
+            <div className="text-[11px] text-[#5E626B]">{batchProgress.zipExtractedInfo}</div>
+          )}
+
+          {batchProgress.items.length > 0 && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowBatchDetails((v) => !v)}
+                className="text-[11px] font-medium text-[#5E626B] hover:text-[#111214] underline underline-offset-2"
+              >
+                {showBatchDetails ? '收起文件明细' : `查看 ${batchProgress.items.length} 条文件处理明细`}
+              </button>
+              {showBatchDetails && (
+                <div className="mt-2 max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {batchProgress.items.map((it, idx) => (
+                    <div
+                      key={`${it.name}_${idx}`}
+                      className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E4DF] flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span className="truncate text-[#111214]">{it.name}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded shrink-0 font-medium ${
+                          it.status === 'added' || it.status === 'updated'
+                            ? 'bg-[#ECFDF3] text-[#067647]'
+                            : it.status === 'duplicate'
+                              ? 'bg-[#F1F0EB] text-[#5E626B]'
+                              : 'bg-[#FEF2F0] text-[#B42318]'
+                        }`}
+                      >
+                        {it.detail}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 9 Brand Chips (including Bryton) */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5">
-        {ECOSYSTEMS.map((item) => {
+        {DEVICE_ECOSYSTEMS.map((item) => {
           const isSelected = selectedId === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => setSelectedId(isSelected ? null : item.id)}
+              onClick={() => {
+                const next = isSelected ? null : item.id;
+                setSelectedId(next);
+                if (next) savePreferredEcosystem(next);
+              }}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs shrink-0 transition-all ${
                 isSelected
                   ? 'bg-[#111214] border-[#111214] text-white font-medium'
@@ -231,20 +286,27 @@ export function EcosystemPlatformsGrid({
       </div>
 
       {selected && (
-        <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-          <div className="text-[#5E626B] leading-relaxed">
-            <strong className="text-[#111214] mr-1.5">{selected.name}：</strong>
-            {selected.fitGuide}
+        <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="space-y-1">
+            <div className="font-semibold text-[#111214]">① 历史骑行导入（{selected.name}）</div>
+            <p className="text-[#5E626B] leading-relaxed">{selected.inboundGuide}</p>
           </div>
-          {selected.supportsZwo && onGoLibrary && (
-            <button
-              type="button"
-              onClick={onGoLibrary}
-              className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-xs font-medium shrink-0 self-start sm:self-center"
-            >
-              课表库导出 .ZWO →
-            </button>
-          )}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#111214]">② 结构化课表下发</span>
+              <span className="text-[11px] font-medium text-[#D94E1F]">{selected.shortBadge}</span>
+            </div>
+            <p className="text-[#5E626B] leading-relaxed">{selected.outboundGuide}</p>
+            {selected.supportsZwo && onGoLibrary && (
+              <button
+                type="button"
+                onClick={onGoLibrary}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[#111214] text-[11px] font-medium"
+              >
+                前往课表库导出 .ZWO / .FIT →
+              </button>
+            )}
+          </div>
         </div>
       )}
     </section>

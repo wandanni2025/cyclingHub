@@ -9,6 +9,7 @@ import type {
 } from '../types';
 import { formatDuration } from '../types';
 import { WorkoutBarChart } from './WorkoutBarChart';
+import { SyncToDeviceSheet } from './SyncToDeviceSheet';
 
 interface TodayCoachCardProps {
   profile: AthleteProfile;
@@ -17,6 +18,8 @@ interface TodayCoachCardProps {
   onSelectWorkout?: (w: Workout) => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
   onGoConnect?: () => void;
+  onGoCalendar?: () => void;
+  onCalendarChanged?: () => void;
 }
 
 const QUICK_STATUS_CHIPS = [
@@ -57,6 +60,8 @@ export function TodayCoachCard({
   onSelectWorkout,
   onMemoryUpdated,
   onGoConnect,
+  onGoCalendar,
+  onCalendarChanged,
 }: TodayCoachCardProps) {
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [note, setNote] = useState('');
@@ -65,9 +70,10 @@ export function TodayCoachCard({
   const [error, setError] = useState<string | null>(null);
   const [rec, setRec] = useState<TodayCoachRecommendation | null>(null);
 
-  // One-click ICU push state per workout id
-  const [syncingId, setSyncingId] = useState<string | null>(null);
-  const [syncedNotice, setSyncedNotice] = useState<Record<string, string>>({});
+  // Schedule to native calendar & SyncToDeviceSheet state
+  const [schedulingId, setSchedulingId] = useState<string | null>(null);
+  const [scheduledNotice, setScheduledNotice] = useState<Record<string, string>>({});
+  const [syncWorkout, setSyncWorkout] = useState<{ workout: Workout; tab: 'export' | 'cheat' } | null>(null);
 
   // Persistent Coach Memory drawer
   const [showMemory, setShowMemory] = useState(false);
@@ -108,23 +114,26 @@ export function TodayCoachCard({
     }
   };
 
-  const handlePushTodayIcu = async (w: Workout) => {
-    if (!icuConnected) {
-      onGoConnect?.();
-      return;
-    }
-    setSyncingId(w.id);
+  const handleScheduleToday = async (w: Workout) => {
+    setSchedulingId(w.id);
     setError(null);
     try {
       const todayYmd = rec?.date || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-      await apiClient.syncWorkoutToIcu(w, todayYmd, true);
-      analytics.track('workout_icu_sync', { workoutId: w.id, date: todayYmd, ok: true, surface: 'today_coach' });
-      setSyncedNotice((prev) => ({ ...prev, [w.id]: `已写入 ${todayYmd} ICU 日历` }));
+      await apiClient.scheduleCalendarItem({
+        date: todayYmd,
+        source: 'today_coach',
+        workout: w,
+        workoutId: w.id,
+        title: w.name,
+        notes: rec?.verdictTitle,
+      });
+      analytics.track('calendar_schedule_workout', { workoutId: w.id, date: todayYmd, surface: 'today_coach' });
+      setScheduledNotice((prev) => ({ ...prev, [w.id]: `已排入 ${todayYmd.slice(5)} 日历 ✓` }));
+      onCalendarChanged?.();
     } catch (err: any) {
-      analytics.track('workout_icu_sync', { workoutId: w.id, ok: false, surface: 'today_coach' });
-      setError(err?.message || '推送到 Intervals.icu 失败');
+      setError(err?.message || '排入今日日历失败');
     } finally {
-      setSyncingId(null);
+      setSchedulingId(null);
     }
   };
 
@@ -453,22 +462,33 @@ export function TodayCoachCard({
                     <WorkoutBarChart workout={w} compact ftp={profile.ftp} />
                   </div>
 
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex items-center gap-1.5 pt-1 flex-wrap">
                     <button
                       type="button"
-                      disabled={syncingId === w.id}
-                      onClick={() => handlePushTodayIcu(w)}
-                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-[11px] font-medium disabled:opacity-50"
+                      disabled={schedulingId === w.id}
+                      onClick={() => handleScheduleToday(w)}
+                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-[#D94E1F] hover:bg-[#BF4117] text-white text-[11px] font-medium disabled:opacity-50"
                     >
-                      {syncingId === w.id
-                        ? '写入中…'
-                        : syncedNotice[w.id]
-                        ? syncedNotice[w.id]
-                        : icuConnected
-                        ? '一键写入今日 ICU'
-                        : '连接 ICU 后推送'}
+                      {schedulingId === w.id
+                        ? '排入中…'
+                        : scheduledNotice[w.id] || '排入今日日历'}
                     </button>
-                    {onSelectWorkout && (
+                    <button
+                      type="button"
+                      onClick={() => setSyncWorkout({ workout: w, tab: 'export' })}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#111214] hover:bg-[#2A2C30] text-white text-[11px] font-medium"
+                    >
+                      同步码表
+                    </button>
+                    {scheduledNotice[w.id] && onGoCalendar ? (
+                      <button
+                        type="button"
+                        onClick={onGoCalendar}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] hover:bg-[#F1F0EB] border border-[#E5E4DF] text-[11px] text-[#D94E1F] font-medium"
+                      >
+                        看日历 →
+                      </button>
+                    ) : onSelectWorkout ? (
                       <button
                         type="button"
                         onClick={() => onSelectWorkout(w)}
@@ -476,7 +496,7 @@ export function TodayCoachCard({
                       >
                         详情
                       </button>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               ))}
@@ -484,6 +504,17 @@ export function TodayCoachCard({
           )}
         </div>
       )}
+
+      <SyncToDeviceSheet
+        open={syncWorkout !== null}
+        workout={syncWorkout?.workout || null}
+        ftp={profile.ftp}
+        defaultDate={rec?.date}
+        initialTab={syncWorkout?.tab || 'export'}
+        icuConnected={icuConnected}
+        onClose={() => setSyncWorkout(null)}
+        onGoConnect={onGoConnect}
+      />
     </section>
   );
 }

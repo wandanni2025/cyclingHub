@@ -46,15 +46,29 @@ import {
   resolveDomesticPayPolicy,
   saveRedeemCodesDb,
 } from '../../services/redeemStore.ts';
-import { parseFitActivityBuffer } from '../../services/fitParser.ts';
+import { parseFitActivityBuffer, formatLocalYmd } from '../../services/fitParser.ts';
+import {
+  buildCheatCardSummary,
+  buildErgText,
+  buildFitWorkoutBytes,
+  buildMrcText,
+  inspectFitWorkoutPlan,
+} from '../../../src/services/workoutExport.ts';
+import { extractFitFilesFromZip } from '../../../src/utils/zipExtract.ts';
+import { buildCalendarRangePayload } from '../calendarEngine.ts';
+import FitParserModule from 'fit-file-parser';
+import zlib from 'node:zlib';
 import { classifyErrorCategory } from '../../services/analytics.ts';
 import { classifyClientError } from '../../../src/services/analytics.ts';
 import {
+  addScheduledWorkout,
   createUserAccount,
+  deleteScheduledWorkout,
   getSafeClientState,
   loadMultiUserDb,
   resetMultiUserDbCache,
   sanitizeActivityRecord,
+  updateScheduledWorkout,
   upsertRealActivities,
 } from '../../services/store.ts';
 import { sanitizeClientActivities, sanitizeClientAppState } from '../../../src/services/offlineCache.ts';
@@ -1057,5 +1071,237 @@ await (async () => {
   assert.ok(!customRendered.blockText.includes('核心分段'), 'Empty workBlocks line must drop cleanly');
 }
 
+// 18. FIT V2 Binary Workout Encoder Round-Trip (%FTP vs Watts, Repeat Folding, Cadence, UTF-8) + .MRC/.ERG + Cheat Card
+await (async () => {
+  const FitParserCtor = (FitParserModule as any).default || FitParserModule;
+  const parseFit = (bytes: Uint8Array) =>
+    new Promise<any>((resolve, reject) => {
+      const p = new FitParserCtor({ force: true, mode: 'list' });
+      p.parse(Buffer.from(bytes), (err: any, data: any) => (err ? reject(err) : resolve(data)));
+    });
+
+  const pctBytes = buildFitWorkoutBytes(repeatFixtureWorkout, 240, {
+    powerMode: 'pct_ftp',
+    foldRepeats: true,
+    splitRamps: true,
+  });
+  const pctParsed = await parseFit(pctBytes);
+  assert.equal(pctParsed.messages?.file_id?.[0]?.type, 'workout', 'FIT file_id.type must be workout');
+  assert.equal(pctParsed.messages?.workout?.[0]?.sport, 'cycling');
+  assert.equal(pctParsed.messages?.workout?.[0]?.wkt_name, '爬坡阈值 3×15m', 'UTF-8 Chinese workout name must round-trip');
+  const pctSteps: any[] = pctParsed.messages?.workout_step || [];
+  const repeatStep = pctSteps.find((s) => s.duration_type === 'repeat_until_steps_cmplt');
+  assert.ok(repeatStep, 'FIT V2 must encode native repeat_until_steps_cmplt step');
+  assert.equal(repeatStep.target_value, 3, 'Repeat count must equal 3');
+  assert.equal(repeatStep.duration_value, 3, 'Repeat loop must jump back to step index 3 (SweetSpot)');
+  const powerWorkStep = pctSteps.find((s) => s.wkt_step_name === 'SweetSpot');
+  assert.ok(powerWorkStep, 'Should preserve SweetSpot step name');
+  assert.ok(
+    powerWorkStep.custom_target_value_low >= 85 && powerWorkStep.custom_target_value_low <= 90,
+    `%FTP mode MUST encode integer %FTP <1000 (expected ~87, got ${powerWorkStep.custom_target_value_low})`
+  );
+  assert.ok(
+    powerWorkStep.custom_target_value_high >= 91 && powerWorkStep.custom_target_value_high <= 96,
+    `%FTP high target must be ~93, got ${powerWorkStep.custom_target_value_high}`
+  );
+  assert.equal(powerWorkStep.secondary_target_type, 'cadence', 'Cadence secondary target must round-trip');
+  assert.equal(powerWorkStep.secondary_custom_target_value_low, 80);
+  assert.equal(powerWorkStep.secondary_custom_target_value_high, 90);
+
+  // Absolute watts mode must encode watts + 1000
+  const wattBytes = buildFitWorkoutBytes(repeatFixtureWorkout, 240, {
+    powerMode: 'watts',
+    foldRepeats: true,
+    splitRamps: false,
+  });
+  const wattParsed = await parseFit(wattBytes);
+  const wattWorkStep = (wattParsed.messages?.workout_step || []).find((s: any) => s.wkt_step_name === 'SweetSpot');
+  assert.ok(wattWorkStep && wattWorkStep.custom_target_value_low >= 1200 && wattWorkStep.custom_target_value_low <= 1220);
+
+  // ASCII fallback name check & inspection stats
+  const asciiBytes = buildFitWorkoutBytes(repeatFixtureWorkout, 240, { asciiNameOnly: true });
+  const asciiParsed = await parseFit(asciiBytes);
+  assert.ok(/^[\x20-\x7e]+$/.test(asciiParsed.messages?.workout?.[0]?.wkt_name || ''), 'ASCII mode must strip non-ASCII');
+  const insp = inspectFitWorkoutPlan(repeatFixtureWorkout, 240, { powerMode: 'pct_ftp', foldRepeats: true });
+  assert.equal(insp.repeatGroupCount, 1);
+  assert.equal(insp.hasCadence, true);
+  assert.ok(insp.encodedStepCount < insp.rawStepCount + 5);
+
+  // .MRC / .ERG / Cheat Card checks
+  const mrc = buildMrcText(repeatFixtureWorkout);
+  assert.ok(mrc.includes('MINUTES PERCENT') && mrc.includes('[COURSE DATA]'));
+  const erg = buildErgText(repeatFixtureWorkout, 240);
+  assert.ok(erg.includes('MINUTES WATTS') && erg.includes('FTP = 240'));
+  const cheat = buildCheatCardSummary(repeatFixtureWorkout, 240);
+  assert.ok(cheat.oneLiner.includes('3×('), `Expected compressed repeat formula, got: ${cheat.oneLiner}`);
+  assert.ok(cheat.oneLiner.includes('热身 15m 50→70%'), `Expected warmup ramp direction, got: ${cheat.oneLiner}`);
+  assert.ok(cheat.oneLiner.includes('冷身 15m 70→50%'), `Expected cooldown ramp direction 70→50%, got: ${cheat.oneLiner}`);
+  assert.ok(cheat.plainText.includes('FTP 240W'));
+})();
+
+// 19. ZIP Extractor + UTC+8 Early-Morning Date Calibration + SHA-256 & VirtualRide Dedup
+await (async () => {
+  // Build minimal valid compressed ZIP (method 8 deflate) containing 2 .fit files + macOS junk + txt
+  const buildTestZip = (entries: Array<{ name: string; data: Uint8Array; deflate?: boolean }>): Uint8Array => {
+    const localChunks: Buffer[] = [];
+    const centralChunks: Buffer[] = [];
+    let offset = 0;
+    for (const ent of entries) {
+      const nameBuf = Buffer.from(ent.name, 'utf-8');
+      const rawBuf = Buffer.from(ent.data);
+      const compBuf = ent.deflate ? zlib.deflateRawSync(rawBuf) : rawBuf;
+      const method = ent.deflate ? 8 : 0;
+
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0);
+      lh.writeUInt16LE(20, 4);
+      lh.writeUInt16LE(method, 8);
+      lh.writeUInt32LE(compBuf.length, 18);
+      lh.writeUInt32LE(rawBuf.length, 22);
+      lh.writeUInt16LE(nameBuf.length, 26);
+      localChunks.push(lh, nameBuf, compBuf);
+
+      const ch = Buffer.alloc(46);
+      ch.writeUInt32LE(0x02014b50, 0);
+      ch.writeUInt16LE(20, 4);
+      ch.writeUInt16LE(20, 6);
+      ch.writeUInt16LE(method, 10);
+      ch.writeUInt32LE(compBuf.length, 20);
+      ch.writeUInt32LE(rawBuf.length, 24);
+      ch.writeUInt16LE(nameBuf.length, 28);
+      ch.writeUInt32LE(offset, 42);
+      centralChunks.push(ch, nameBuf);
+
+      offset += lh.length + nameBuf.length + compBuf.length;
+    }
+    const cdBuf = Buffer.concat(centralChunks);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return new Uint8Array(Buffer.concat([...localChunks, cdBuf, eocd]));
+  };
+
+  const payloadA = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  const payloadB = new Uint8Array([99, 98, 97, 96, 95, 94, 93, 92]);
+  const zipBytes = buildTestZip([
+    { name: 'rides/morning.fit', data: payloadA, deflate: true },
+    { name: 'rides/evening.FIT', data: payloadB, deflate: false },
+    { name: '__MACOSX/rides/._morning.fit', data: new Uint8Array([0, 0]), deflate: false },
+    { name: 'readme.txt', data: Buffer.from('hello'), deflate: false },
+  ]);
+  const extracted = await extractFitFilesFromZip(zipBytes);
+  assert.equal(extracted.files.length, 2, 'Should extract only the 2 real .fit entries');
+  assert.equal(extracted.skippedNonFit, 1);
+  assert.deepEqual(Array.from(extracted.files[0].bytes), Array.from(payloadA));
+  assert.deepEqual(Array.from(extracted.files[1].bytes), Array.from(payloadB));
+
+  // Early-morning Beijing ride (06:30+08 = 22:30 UTC previous day) MUST resolve to 2026-12-27
+  assert.equal(formatLocalYmd(new Date('2026-12-26T22:30:00.000Z'), 480), '2026-12-27');
+  assert.equal(formatLocalYmd(new Date('2026-12-27T15:59:00.000Z'), 480), '2026-12-27');
+
+  // SHA-256 idempotent skip + two same-day VirtualRides with distinct startEpochSec MUST NOT collide
+  const prevDir = process.env.DATA_DIR;
+  const dedupDir = path.join(tmpDir, 'dedup-store');
+  process.env.DATA_DIR = dedupDir;
+  resetMultiUserDbCache();
+  try {
+    const u = createUserAccount({ account: 'dedup@example.com', accountKind: 'email', nickname: 'Dedup' });
+    const vrMorning: ActivityRecord = {
+      ...sampleActivity,
+      id: 'fit_aaaa1111bbbb2222',
+      name: '晨骑骑行台',
+      date: '2026-12-27',
+      sportType: 'VirtualRide',
+      originProvider: 'fit_upload',
+      distanceKm: 0,
+      movingSec: 3600,
+      avgWatts: 180,
+      fitSha256: 'aaaa1111bbbb2222cccc3333dddd4444',
+      startEpochSec: 1798324200,
+    };
+    const vrEvening: ActivityRecord = {
+      ...vrMorning,
+      id: 'fit_eeee5555ffff6666',
+      name: '晚骑骑行台',
+      avgWatts: 210,
+      fitSha256: 'eeee5555ffff66667777888899990000',
+      startEpochSec: 1798367400, // 12h later
+    };
+    const r1 = upsertRealActivities(u.id, [vrMorning]);
+    assert.equal(r1.added, 1);
+    const rDup = upsertRealActivities(u.id, [vrMorning]);
+    assert.equal(rDup.added, 0);
+    assert.equal(rDup.skippedDuplicates, 1, 'Same fitSha256 must skip idempotently');
+    const r2 = upsertRealActivities(u.id, [vrEvening]);
+    assert.equal(r2.added, 1, 'Second distinct same-day VirtualRide must NOT collide');
+    assert.equal(r2.totalReal, 2);
+  } finally {
+    if (prevDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir;
+    resetMultiUserDbCache();
+  }
+})();
+
+// 20. Native Training Calendar Engine & CRUD Persistence (Free independent scheduling + RacePlan integration + Weekly telemetry)
+{
+  const prevDir = process.env.DATA_DIR;
+  const calDir = path.join(tmpDir, 'cal-store');
+  process.env.DATA_DIR = calDir;
+  resetMultiUserDbCache();
+  try {
+    const u = createUserAccount({ account: 'cal@example.com', accountKind: 'email', nickname: 'CalRider' });
+    const added = addScheduledWorkout(u.id, {
+      date: '2026-12-29',
+      source: 'library',
+      workoutId: repeatFixtureWorkout.id,
+      workout: repeatFixtureWorkout,
+      title: repeatFixtureWorkout.name,
+    });
+    assert.ok(added.id.startsWith('sched_'));
+    const moved = updateScheduledWorkout(u.id, added.id, { date: '2026-12-30' });
+    assert.equal(moved?.date, '2026-12-30');
+
+    const safeState = getSafeClientState(u.id);
+    assert.equal(safeState.scheduledWorkouts.length, 1);
+
+    const freeProfile: AthleteProfile = { ...profile, membership: 'free' };
+    const calPayload = buildCalendarRangePayload({
+      profile: freeProfile,
+      activities: [{ ...sampleActivity, date: '2026-12-30', movingSec: 5200, tss: 120 }],
+      activePlan: plan,
+      scheduledWorkouts: safeState.scheduledWorkouts,
+      nutritionGoal: 'maintain',
+      from: '2026-12-28',
+      to: '2027-01-10',
+      today: '2026-12-30',
+    });
+    const matchedSched = calPayload.plannedEntries.find((e) => e.id === added.id);
+    assert.ok(matchedSched, 'Independent scheduled workout must appear on calendar');
+    assert.equal(matchedSched!.lockedForFree, false, 'Independent scheduled workouts MUST remain 100% free');
+    assert.equal(matchedSched!.status, 'completed', 'Same-day matching actual ride should auto-mark completed');
+
+    const week2RacePlan = calPayload.plannedEntries.find((e) => e.origin === 'race_plan' && (e.weekIndex || 1) >= 2);
+    if (week2RacePlan) {
+      assert.equal(week2RacePlan.lockedForFree, true, 'AI race plan week 2+ stays Pro-gated for free users');
+    }
+
+    assert.equal(calPayload.weekSummaries.length, 2);
+    const w1 = calPayload.weekSummaries[0];
+    assert.ok(w1.actualTss >= 120 && w1.plannedTss > 0);
+    assert.equal(w1.strainSplit.lowPct + w1.strainSplit.thresholdPct + w1.strainSplit.highPct, 100);
+    assert.ok(calPayload.nutritionByDate['2026-12-30'].kcal >= 1500);
+
+    assert.equal(deleteScheduledWorkout(u.id, added.id), true);
+    assert.equal(getSafeClientState(u.id).scheduledWorkouts.length, 0);
+  } finally {
+    if (prevDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir;
+    resetMultiUserDbCache();
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 17 TRAINING SCIENCE, FIT PARSER, SELF-HEALING STORE, FTP ENVELOPE, STRAVA WRITEBACK & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 20 TRAINING SCIENCE, FIT V2 ENCODER, ZIP EXTRACTOR, CALENDAR ENGINE, SELF-HEALING STORE & ANALYTICS ASSERTIONS PASSED!');

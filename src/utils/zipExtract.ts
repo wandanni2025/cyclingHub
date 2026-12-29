@@ -1,0 +1,150 @@
+/**
+ * Lightweight zero-dependency ZIP archive extractor for .FIT bulk history uploads.
+ * - Reads Central Directory records (safe for streaming/Finder/Garmin/COROS/iGPSPORT ZIPs).
+ * - Supports compression method 0 (STORED) and method 8 (DEFLATE via native Web DecompressionStream).
+ * - Enforces safety limits against zip bombs and ignores macOS __MACOSX / hidden resource files.
+ */
+
+export interface ExtractedZipFitFile {
+  name: string;
+  bytes: Uint8Array;
+}
+
+const MAX_ENTRIES = 500;
+const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 250 * 1024 * 1024;
+
+async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== 'undefined') {
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    const copy = new Uint8Array(compressed.byteLength);
+    copy.set(compressed);
+    void writer.write(copy).then(() => writer.close());
+    const resp = new Response(ds.readable);
+    const buf = await resp.arrayBuffer();
+    return new Uint8Array(buf);
+  }
+  throw new Error('当前浏览器不支持原生 ZIP 解压，请先解压后再多选 .FIT 文件上传');
+}
+
+function findEndOfCentralDirectory(view: DataView, totalLen: number): number {
+  const minOffset = Math.max(0, totalLen - 65557);
+  for (let pos = totalLen - 22; pos >= minOffset; pos--) {
+    if (view.getUint32(pos, true) === 0x06054b50) {
+      return pos;
+    }
+  }
+  return -1;
+}
+
+function decodeZipFilename(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  } catch {
+    return Array.from(bytes, (b) => String.fromCharCode(b)).join('');
+  }
+}
+
+export async function extractFitFilesFromZip(
+  input: ArrayBuffer | Uint8Array
+): Promise<{ files: ExtractedZipFitFile[]; skippedNonFit: number; skippedErrors: string[] }> {
+  const buf = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+
+  if (buf.byteLength < 22) {
+    throw new Error('无效的 ZIP 压缩包（文件过小）');
+  }
+
+  const eocdOffset = findEndOfCentralDirectory(view, buf.byteLength);
+  if (eocdOffset < 0) {
+    throw new Error('无法识别 ZIP 目录结构，请确认上传的是标准 .zip 文件');
+  }
+
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  const cdSize = view.getUint32(eocdOffset + 12, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+
+  if (cdOffset + cdSize > buf.byteLength) {
+    throw new Error('ZIP 文件已损坏或下载不完整');
+  }
+
+  const files: ExtractedZipFitFile[] = [];
+  let skippedNonFit = 0;
+  const skippedErrors: string[] = [];
+  let totalExtractedBytes = 0;
+  let cursor = cdOffset;
+  const limit = Math.min(entryCount, MAX_ENTRIES);
+
+  for (let i = 0; i < limit && cursor + 46 <= cdOffset + cdSize; i++) {
+    if (view.getUint32(cursor, true) !== 0x02014b50) break;
+
+    const compressionMethod = view.getUint16(cursor + 10, true);
+    const compressedSize = view.getUint32(cursor + 20, true);
+    const uncompressedSize = view.getUint32(cursor + 24, true);
+    const fileNameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const localHeaderOffset = view.getUint32(cursor + 42, true);
+
+    const nameBytes = buf.subarray(cursor + 46, cursor + 46 + fileNameLen);
+    const rawPath = decodeZipFilename(nameBytes);
+    cursor += 46 + fileNameLen + extraLen + commentLen;
+
+    // Skip folders, macOS metadata, hidden files, and non-.fit files
+    const baseName = rawPath.split('/').pop() || '';
+    if (
+      rawPath.endsWith('/') ||
+      rawPath.includes('__MACOSX/') ||
+      baseName.startsWith('._') ||
+      !/\.fit$/i.test(baseName)
+    ) {
+      if (!rawPath.endsWith('/') && !rawPath.includes('__MACOSX/') && !baseName.startsWith('._')) {
+        skippedNonFit++;
+      }
+      continue;
+    }
+
+    if (uncompressedSize > MAX_SINGLE_FILE_BYTES) {
+      skippedErrors.push(`${baseName}（超过单文件 25MB 上限）`);
+      continue;
+    }
+    if (totalExtractedBytes + uncompressedSize > MAX_TOTAL_BYTES) {
+      skippedErrors.push(`${baseName}（超出单次批量解压总量上限）`);
+      continue;
+    }
+
+    if (localHeaderOffset + 30 > buf.byteLength || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+      skippedErrors.push(`${baseName}（ZIP 局部头损坏）`);
+      continue;
+    }
+
+    const lNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const lExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > buf.byteLength) {
+      skippedErrors.push(`${baseName}（压缩数据截断）`);
+      continue;
+    }
+
+    const compressedSlice = buf.subarray(dataStart, dataEnd);
+    try {
+      let rawBytes: Uint8Array;
+      if (compressionMethod === 0) {
+        rawBytes = compressedSlice.slice();
+      } else if (compressionMethod === 8) {
+        rawBytes = await inflateRaw(compressedSlice);
+      } else {
+        skippedErrors.push(`${baseName}（不支持的压缩方式 #${compressionMethod}）`);
+        continue;
+      }
+      totalExtractedBytes += rawBytes.byteLength;
+      files.push({ name: baseName, bytes: rawBytes });
+    } catch (err: any) {
+      skippedErrors.push(`${baseName}（解压失败：${err?.message || '格式异常'}）`);
+    }
+  }
+
+  return { files, skippedNonFit, skippedErrors };
+}

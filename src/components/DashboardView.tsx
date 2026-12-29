@@ -35,6 +35,7 @@ interface DashboardViewProps {
   onSelectActivity?: (a: ActivityRecord) => void;
   onQuickSyncConnected?: () => Promise<void>;
   onQuickSyncLocalDev?: () => Promise<void>;
+  onCalendarChanged?: () => void;
   syncingReal?: boolean;
 }
 
@@ -79,6 +80,7 @@ export function DashboardView({
   onSelectActivity,
   onQuickSyncConnected,
   onQuickSyncLocalDev,
+  onCalendarChanged,
   syncingReal = false,
 }: DashboardViewProps) {
   const [showAllActivities, setShowAllActivities] = useState(false);
@@ -342,6 +344,8 @@ export function DashboardView({
         onSelectWorkout={onSelectWorkout}
         onMemoryUpdated={onMemoryUpdated}
         onGoConnect={() => onNavigate('connections')}
+        onGoCalendar={() => onNavigate('calendar')}
+        onCalendarChanged={onCalendarChanged}
       />
 
       {/* Main 2-Column Editorial Split */}
