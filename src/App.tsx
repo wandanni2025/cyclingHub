@@ -1094,16 +1094,19 @@ function App() {
                 profile={profile}
                 coachMemory={appState?.coachMemory}
                 activities={appState?.activities || []}
+                scheduledWorkouts={appState?.scheduledWorkouts || []}
+                activePlan={appState?.activePlan || null}
+                catalogWorkouts={workouts}
                 localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
                 icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
                 icuSkippedStravaStubs={appState?.connections.icu.skippedStravaStubs ?? 0}
                 stravaConnected={Boolean(appState?.connections.strava.connected)}
                 onNavigate={(r) => navigate(r, 'dashboard_cta')}
                 onOpenAuth={() => openAuthModal('dashboard_hero')}
-                onOpenPro={() => openProDialog('dashboard_cta')}
+                onOpenPro={(trigger = 'dashboard_cta') => openProDialog(trigger)}
                 onOpenFtpEstimator={() => openFtpEstimator('dashboard_card')}
                 onMemoryUpdated={handleMemoryUpdated}
-                onSelectWorkout={(w) => openWorkout(w, 'dashboard')}
+                onSelectWorkout={(w, defaultDate) => openWorkout(w, 'dashboard', defaultDate)}
                 onSelectActivity={openActivity}
                 featuredWorkout={featuredWorkout}
                 totalCatalogCount={catalogWorkouts.length}

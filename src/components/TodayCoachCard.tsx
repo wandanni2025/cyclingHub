@@ -15,7 +15,8 @@ interface TodayCoachCardProps {
   profile: AthleteProfile;
   coachMemory?: CoachMemoryProfile;
   icuConnected: boolean;
-  onSelectWorkout?: (w: Workout) => void;
+  onOpenPro?: (trigger?: string) => void;
+  onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
   onGoConnect?: () => void;
   onGoCalendar?: () => void;
@@ -57,11 +58,13 @@ export function TodayCoachCard({
   profile,
   coachMemory,
   icuConnected,
+  onOpenPro,
   onSelectWorkout,
   onMemoryUpdated,
   onGoCalendar,
   onCalendarChanged,
 }: TodayCoachCardProps) {
+  const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [availableMin, setAvailableMin] = useState<string>('');
@@ -88,6 +91,11 @@ export function TodayCoachCard({
 
   const handleAsk = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (!isPro) {
+      analytics.track('today_coach_pro_gate');
+      onOpenPro?.('today_coach');
+      return;
+    }
     setAsking(true);
     setError(null);
     try {
@@ -181,9 +189,16 @@ export function TodayCoachCard({
   return (
     <section className="bg-white rounded-[20px] p-6 sm:p-7 space-y-4">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-semibold text-[#18181B] tracking-tight">
-          今日私教调课
-        </h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-base font-semibold text-[#18181B] tracking-tight">
+            今日私教调课
+          </h2>
+          {!isPro && (
+            <span className="px-1.5 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] text-[10px] font-semibold">
+              PRO
+            </span>
+          )}
+        </div>
 
         <button
           type="button"
@@ -380,7 +395,7 @@ export function TodayCoachCard({
           disabled={asking}
           className="btn-primary h-9 px-4 rounded-[10px] font-medium disabled:opacity-50 shrink-0"
         >
-          {asking ? '生成中…' : '调课'}
+          {asking ? '生成中…' : isPro ? '调课' : 'Pro 调课'}
         </button>
       </form>
 

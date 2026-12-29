@@ -1810,12 +1810,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/coach/today') {
+      const st = getUserState(uid);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      if (!isPro) {
+        return sendJson(
+          res,
+          403,
+          { code: 'pro_required', error: '升级 Pro 会员即可解锁个性化智能排课与今日私教调课' },
+          allowOrigin
+        );
+      }
       const body = await readJsonBody<{
         quickTags?: string[];
         note?: string;
         availableMin?: number | null;
       }>(req);
-      const st = getUserState(uid);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const schedToday = (st.scheduledWorkouts || []).find(
         (s) => s && s.date === todayYmd && s.status !== 'skipped'

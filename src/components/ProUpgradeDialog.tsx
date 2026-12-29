@@ -222,7 +222,7 @@ export function ProUpgradeDialog({
             </h1>
           </div>
           <p className="text-xs text-[#71717A] mt-1 leading-relaxed">
-            课表库、多平台连接、自定义食物记录与 Strava 摘要回写永久免费；Pro 解锁六边形全国对比、AI 周期备赛与 AI 灵活营养师
+            课表库、多平台连接、手动日历排课与 Strava 摘要回写永久免费；Pro 解锁每日个性化排课、AI 教练全周期计划、六维全国分位与 AI 营养师
           </p>
         </div>
         <button
@@ -274,7 +274,7 @@ export function ProUpgradeDialog({
             ✓ 六维细分分位 + 无水印海报
           </span>
           <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
-            ✓ AI 全周期备赛
+            ✓ 个性化排课 + AI 教练全周期
           </span>
           <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
             ✓ AI 灵活营养师
@@ -289,9 +289,9 @@ export function ProUpgradeDialog({
             </p>
           </div>
           <div className="p-4 rounded-2xl bg-white">
-            <div className="font-semibold text-[#18181B] mb-1">02 · AI 周期备赛计划</div>
+            <div className="font-semibold text-[#18181B] mb-1">02 · 个性化排课与 AI 教练</div>
             <p className="text-[#71717A] leading-relaxed">
-              4 阶段备赛周期、联动 950+ 节精选功率课表、周末高强度团练自动替换不叠加。
+              按近期疲劳与 90 天短板每日智能推课、私教动态调课、GPX 路书地形分析与全周期计划。
             </p>
           </div>
           <div className="p-4 rounded-2xl bg-white">

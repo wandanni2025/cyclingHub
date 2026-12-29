@@ -60,6 +60,7 @@ import {
 } from '../../../src/services/workoutExport.ts';
 import { extractFitFilesFromZip } from '../../../src/utils/zipExtract.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
+import { resolveDashboardWorkoutSlot } from '../../../src/utils/personalizedWorkoutPicker.ts';
 import { buildCalendarRangePayload } from '../calendarEngine.ts';
 import FitParserModule from 'fit-file-parser';
 import zlib from 'node:zlib';
@@ -1588,7 +1589,99 @@ await (async () => {
     gpxPlan.days.some((d) => d.stimulusTag === 'gpx_key_climb'),
     'GPX race plan must schedule dedicated gpx_key_climb sessions matching the route decisive climb'
   );
+
+  // 23. Dashboard Workout Slot Resolver: Calendar-Scheduled First (Free & Pro), Pro-Gated Personalized Prescription
+  const recoveryCatalogWorkout: Workout = {
+    ...repeatFixtureWorkout,
+    id: 'cat_recovery_45',
+    name: '主动恢复排酸 45m',
+    category: 'recovery',
+    tags: ['recovery', 'endurance'],
+    duration_seconds: 2700,
+    normalized_power_pct: 0.56,
+  };
+  const vo2CatalogWorkout: Workout = {
+    ...repeatFixtureWorkout,
+    id: 'cat_vo2_60',
+    name: 'VO2max 5x4m 突破',
+    category: 'vo2max',
+    tags: ['vo2max'],
+    duration_seconds: 3600,
+    normalized_power_pct: 0.88,
+  };
+  const miniCatalog = [repeatFixtureWorkout, recoveryCatalogWorkout, vo2CatalogWorkout];
+
+  // Free user WITH an already-scheduled calendar workout MUST see that scheduled workout
+  const freeWithScheduled = resolveDashboardWorkoutSlot({
+    todayYmd: '2026-12-29',
+    isPro: false,
+    profile: { ...profile, membership: 'free' },
+    activities: [],
+    scheduledWorkouts: [
+      {
+        id: 'sched_1',
+        date: '2026-12-29',
+        source: 'icu_import',
+        workout: repeatFixtureWorkout,
+        title: 'ICU 今日阈值课',
+        status: 'planned',
+        createdAt: '2026-12-29T00:00:00Z',
+        updatedAt: '2026-12-29T00:00:00Z',
+      },
+    ],
+    catalogWorkouts: miniCatalog,
+  });
+  assert.equal(freeWithScheduled.kind, 'scheduled');
+  assert.equal(freeWithScheduled.title, 'ICU 今日阈值课');
+
+  // Free user WITHOUT any scheduled calendar workout MUST hit pro_locked
+  const freeWithoutScheduled = resolveDashboardWorkoutSlot({
+    todayYmd: '2026-12-29',
+    isPro: false,
+    profile: { ...profile, membership: 'free' },
+    activities: [sampleActivity],
+    scheduledWorkouts: [],
+    catalogWorkouts: miniCatalog,
+  });
+  assert.equal(freeWithoutScheduled.kind, 'pro_locked');
+
+  // Pro user who already rode 2h (84 TSS) today after 197 + 157 TSS weekend gets Tomorrow's Active Recovery
+  const proAfterHeavyBlock = resolveDashboardWorkoutSlot({
+    todayYmd: '2026-12-29',
+    isPro: true,
+    profile: { ...profile, membership: 'pro' },
+    activities: [
+      { ...sampleActivity, id: 'r_today', date: '2026-12-29', movingSec: 7200, tss: 84, countsAsQuality: false },
+      { ...sampleActivity, id: 'r_d2', date: '2026-12-27', movingSec: 14460, tss: 197, countsAsQuality: true },
+      { ...sampleActivity, id: 'r_d3', date: '2026-12-26', movingSec: 10800, tss: 157, countsAsQuality: true },
+    ],
+    scheduledWorkouts: [],
+    catalogWorkouts: miniCatalog,
+    limiterKey: 'vo2max',
+  });
+  assert.equal(proAfterHeavyBlock.kind, 'personalized');
+  assert.equal(proAfterHeavyBlock.isTomorrow, true, 'Already rode 2h today -> should plan tomorrow');
+  assert.equal(proAfterHeavyBlock.focusBadge, '主动恢复排酸');
+  assert.equal(proAfterHeavyBlock.candidates[0].id, 'cat_recovery_45');
+
+  // Pro user on a fresh day gets Today's Limiter-Targeted Quality Workout
+  const proFreshDay = resolveDashboardWorkoutSlot({
+    todayYmd: '2026-12-29',
+    isPro: true,
+    profile: { ...profile, membership: 'pro' },
+    activities: [
+      { ...sampleActivity, id: 'r_old', date: '2026-12-25', movingSec: 3600, tss: 45, countsAsQuality: false },
+    ],
+    scheduledWorkouts: [],
+    catalogWorkouts: miniCatalog,
+    limiterKey: 'vo2max',
+    limiterLabel: '最大摄氧 (5m VO2max)',
+  });
+  assert.equal(proFreshDay.kind, 'personalized');
+  assert.equal(proFreshDay.isTomorrow, false);
+  assert.equal(proFreshDay.focusBadge, '短板补强 · VO2max');
+  assert.equal(proFreshDay.candidates[0].id, 'cat_vo2_60');
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 22 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, ACCOUNT MERGE & ANALYTICS ASSERTIONS PASSED!');
+console.log('✅ ALL 23 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, PERSONALIZED COACH & ANALYTICS ASSERTIONS PASSED!');

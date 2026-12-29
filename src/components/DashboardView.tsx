@@ -1,9 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { ActivityRecord, AppRoute, AthleteProfile, CoachMemoryProfile, DailyNutritionDashboard, Workout } from '../types';
+import type {
+  ActivityRecord,
+  AppRoute,
+  AthleteProfile,
+  CoachMemoryProfile,
+  DailyNutritionDashboard,
+  HexagonDimensionKey,
+  ScheduledWorkoutItem,
+  TrainingPlan,
+  Workout,
+} from '../types';
 import { formatDuration } from '../types';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
-import { sanitizeClientActivities } from '../services/offlineCache';
+import { syncToIntervals } from '../services/intervalsSync';
+import { offlineCache, sanitizeClientActivities } from '../services/offlineCache';
+import { resolveDashboardWorkoutSlot } from '../utils/personalizedWorkoutPicker';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
@@ -20,6 +32,9 @@ interface DashboardViewProps {
   profile: AthleteProfile | null;
   coachMemory?: CoachMemoryProfile;
   activities: ActivityRecord[];
+  scheduledWorkouts?: ScheduledWorkoutItem[];
+  activePlan?: TrainingPlan | null;
+  catalogWorkouts?: Workout[];
   localDevAvailable?: boolean;
   icuConnected: boolean;
   icuSkippedStravaStubs?: number;
@@ -28,10 +43,10 @@ interface DashboardViewProps {
   totalCatalogCount?: number;
   onNavigate: (route: AppRoute) => void;
   onOpenAuth: () => void;
-  onOpenPro: () => void;
+  onOpenPro: (trigger?: string) => void;
   onOpenFtpEstimator?: () => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
-  onSelectWorkout?: (w: Workout) => void;
+  onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onSelectActivity?: (a: ActivityRecord) => void;
   onQuickSyncConnected?: () => Promise<void>;
   onQuickSyncLocalDev?: () => Promise<void>;
@@ -56,6 +71,9 @@ export function DashboardView({
   profile,
   coachMemory,
   activities,
+  scheduledWorkouts = [],
+  activePlan = null,
+  catalogWorkouts = [],
   localDevAvailable = false,
   icuConnected,
   icuSkippedStravaStubs = 0,
@@ -64,7 +82,7 @@ export function DashboardView({
   totalCatalogCount = 956,
   onNavigate,
   onOpenAuth,
-  onOpenPro: _onOpenPro,
+  onOpenPro,
   onOpenFtpEstimator,
   onMemoryUpdated,
   onSelectWorkout,
@@ -76,7 +94,57 @@ export function DashboardView({
 }: DashboardViewProps) {
   const [showAllActivities, setShowAllActivities] = useState(false);
   const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(null);
+  const [candidateIdx, setCandidateIdx] = useState(0);
+  const [schedulingPersonalized, setSchedulingPersonalized] = useState(false);
+  const [scheduleToast, setScheduleToast] = useState<string | null>(null);
   const safeActivities = useMemo(() => sanitizeClientActivities(activities), [activities]);
+
+  const cachedRadarLimiter = useMemo(() => {
+    if (!profile) return null;
+    const cached = offlineCache.readRadarSync(profile.id, {
+      gender: profile.gender,
+      weightBand: 'ALL',
+      ageGroup: 'ALL',
+      province: '全国',
+    });
+    return cached?.report?.limiter
+      ? { key: cached.report.limiter.key, label: cached.report.limiter.label }
+      : null;
+  }, [profile]);
+
+  const [limiterInfo, setLimiterInfo] = useState<{
+    key: HexagonDimensionKey;
+    label: string;
+  } | null>(cachedRadarLimiter);
+
+  useEffect(() => {
+    if (cachedRadarLimiter && !limiterInfo) {
+      setLimiterInfo(cachedRadarLimiter);
+    }
+  }, [cachedRadarLimiter, limiterInfo]);
+
+  const isPro = Boolean(
+    profile && (profile.membership === 'pro' || profile.membership === 'pro_race')
+  );
+
+  useEffect(() => {
+    if (!authenticated || !profile || !isPro) return;
+    let cancelled = false;
+    apiClient
+      .getTrainingAudit30d()
+      .then((res) => {
+        if (!cancelled && res.audit.abilityProfile?.limiter) {
+          setLimiterInfo({
+            key: res.audit.abilityProfile.limiter.key,
+            label: res.audit.abilityProfile.limiter.label,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authenticated, isPro, profile?.id, profile?.ftp, profile?.weightKg, safeActivities.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!authenticated || !profile) {
@@ -94,6 +162,69 @@ export function DashboardView({
       cancelled = true;
     };
   }, [authenticated, profile?.weightKg, profile?.ftp, profile?.gender, safeActivities.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const workoutSlot = useMemo(() => {
+    if (!authenticated || !profile) return null;
+    return resolveDashboardWorkoutSlot({
+      todayYmd: getTodayYmdLocal(),
+      isPro,
+      profile,
+      activities: safeActivities,
+      scheduledWorkouts,
+      activePlan,
+      coachMemory,
+      catalogWorkouts: catalogWorkouts.length > 0 ? catalogWorkouts : featuredWorkout ? [featuredWorkout] : [],
+      limiterKey: limiterInfo?.key || null,
+      limiterLabel: limiterInfo?.label || null,
+    });
+  }, [
+    authenticated,
+    profile,
+    isPro,
+    safeActivities,
+    scheduledWorkouts,
+    activePlan,
+    coachMemory,
+    catalogWorkouts,
+    featuredWorkout,
+    limiterInfo,
+  ]);
+
+  const handleSchedulePersonalized = async (workout: Workout, dateYmd: string, rationale: string) => {
+    if (!profile) return;
+    setSchedulingPersonalized(true);
+    setScheduleToast(null);
+    try {
+      await apiClient.scheduleCalendarItem({
+        date: dateYmd,
+        source: 'today_coach',
+        workout,
+        workoutId: workout.id,
+        title: workout.name,
+        notes: rationale.slice(0, 200),
+      });
+      analytics.track('calendar_schedule_workout', {
+        workoutId: workout.id,
+        date: dateYmd,
+        surface: 'dashboard_personalized_card',
+      });
+      if (icuConnected) {
+        try {
+          await syncToIntervals(workout, profile.ftp, dateYmd, true);
+          setScheduleToast(`已排入 ${dateYmd.slice(5)} 日历并同步 ICU ✓`);
+        } catch {
+          setScheduleToast(`已排入 ${dateYmd.slice(5)} 日历`);
+        }
+      } else {
+        setScheduleToast(`已排入 ${dateYmd.slice(5)} 日历 ✓`);
+      }
+      onCalendarChanged?.();
+    } catch (err: any) {
+      setScheduleToast(err?.message || '排入日历失败');
+    } finally {
+      setSchedulingPersonalized(false);
+    }
+  };
 
   if (authLoading) {
     return (
@@ -335,11 +466,12 @@ export function DashboardView({
         </button>
       </section>
 
-      {/* Today On-Demand AI Coach */}
+      {/* Today On-Demand AI Coach (Pro Personalized Feature) */}
       <TodayCoachCard
         profile={profile}
         coachMemory={coachMemory}
         icuConnected={icuConnected}
+        onOpenPro={onOpenPro}
         onSelectWorkout={onSelectWorkout}
         onMemoryUpdated={onMemoryUpdated}
         onGoConnect={() => onNavigate('connections')}
@@ -479,46 +611,207 @@ export function DashboardView({
           )}
         </div>
 
-        {/* Right: Featured Workout Card (Exact same Z1-Z7 chart as library) */}
+        {/* Right: Calendar-Scheduled Workout First, else Pro Personalized Prescription (Pro-Gated for Free) */}
         <div className="lg:col-span-4">
-          {featuredWorkout && (
-            <div className="bg-white rounded-[20px] p-6 space-y-4">
-              <div className="flex items-center justify-between text-xs text-[#A1A1AA]">
-                <span>推荐课表</span>
-                <span className="text-[#71717A] num-tabular">
-                  {formatDuration(featuredWorkout.duration_seconds)} · {Math.round(featuredWorkout.normalized_power_pct * 100)}% FTP
+          {workoutSlot?.kind === 'scheduled' ? (
+            <div className="bg-white rounded-[20px] p-6 space-y-3.5">
+              {workoutSlot.todayCompletedNote && (
+                <div className="text-[11px] font-medium text-[#15803D]">
+                  {workoutSlot.todayCompletedNote}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-semibold text-[#18181B]">
+                    {workoutSlot.isToday
+                      ? '今日已排课表'
+                      : workoutSlot.isTomorrow
+                        ? '明日已排课表'
+                        : `已排课表 · ${workoutSlot.date.slice(5)} ${workoutSlot.weekdayLabel}`}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-[#F4F4F0] text-[#52525B] text-[10.5px] truncate">
+                    {workoutSlot.status === 'completed' ? '✓ 已完成' : workoutSlot.sourceLabel}
+                  </span>
+                </div>
+                <span className="text-[#71717A] num-tabular shrink-0">
+                  {formatDuration(workoutSlot.workout.duration_seconds)} ·{' '}
+                  {Math.round(workoutSlot.workout.normalized_power_pct * 100)}% FTP
                 </span>
               </div>
-              <h3 className="text-base font-semibold text-[#18181B] truncate">
-                {featuredWorkout.name}
+
+              <h3 className="text-base font-semibold text-[#18181B] leading-snug line-clamp-2">
+                {workoutSlot.title}
               </h3>
+
+              {workoutSlot.purpose && (
+                <p className="text-xs text-[#71717A] leading-relaxed line-clamp-2">
+                  {workoutSlot.purpose}
+                </p>
+              )}
 
               <button
                 type="button"
-                onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
+                onClick={() =>
+                  onSelectWorkout
+                    ? onSelectWorkout(workoutSlot.workout, workoutSlot.date)
+                    : onNavigate('calendar')
+                }
                 className="block w-full text-left"
               >
-                <WorkoutBarChart workout={featuredWorkout} compact height={76} ftp={profile.ftp} />
+                <WorkoutBarChart workout={workoutSlot.workout} compact height={76} ftp={profile.ftp} />
               </button>
 
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
+                  onClick={() =>
+                    onSelectWorkout
+                      ? onSelectWorkout(workoutSlot.workout, workoutSlot.date)
+                      : onNavigate('calendar')
+                  }
                   className="btn-surface flex-1 py-2 rounded-[10px] text-xs font-medium"
                 >
-                  查看 / 导出
+                  查看 / 同步码表
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('calendar')}
+                  className="px-3 py-2 text-xs text-[#71717A] hover:text-[#18181B] shrink-0"
+                >
+                  打开日历 →
+                </button>
+              </div>
+            </div>
+          ) : workoutSlot?.kind === 'personalized' && workoutSlot.candidates.length > 0 ? (
+            (() => {
+              const activeWorkout =
+                workoutSlot.candidates[candidateIdx % workoutSlot.candidates.length];
+              return (
+                <div className="bg-white rounded-[20px] p-6 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <span className="font-semibold text-[#18181B]">
+                        {workoutSlot.isTomorrow ? '明日个性化课表' : '今日个性化课表'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-[#FFF4F0] text-[#D94E1F] text-[10.5px] font-medium truncate">
+                        {workoutSlot.focusBadge}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[#71717A] num-tabular">
+                        {formatDuration(activeWorkout.duration_seconds)} ·{' '}
+                        {Math.round(activeWorkout.normalized_power_pct * 100)}% FTP
+                      </span>
+                      {workoutSlot.candidates.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setCandidateIdx((i) => i + 1)}
+                          title="切换备选个性化课表"
+                          aria-label="切换备选个性化课表"
+                          className="w-6 h-6 rounded-md hover:bg-[#F4F4F0] text-[#71717A] hover:text-[#18181B] flex items-center justify-center"
+                        >
+                          ↻
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <h3 className="text-base font-semibold text-[#18181B] leading-snug line-clamp-2">
+                    {activeWorkout.name}
+                  </h3>
+
+                  <p className="text-xs text-[#71717A] leading-relaxed">
+                    {workoutSlot.rationale}
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSelectWorkout
+                        ? onSelectWorkout(activeWorkout, workoutSlot.date)
+                        : onNavigate('library')
+                    }
+                    className="block w-full text-left"
+                  >
+                    <WorkoutBarChart workout={activeWorkout} compact height={76} ftp={profile.ftp} />
+                  </button>
+
+                  {scheduleToast && (
+                    <div className="text-[11px] font-medium text-[#15803D]">{scheduleToast}</div>
+                  )}
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={schedulingPersonalized}
+                      onClick={() =>
+                        handleSchedulePersonalized(
+                          activeWorkout,
+                          workoutSlot.date,
+                          workoutSlot.rationale
+                        )
+                      }
+                      className="btn-primary flex-1 py-2 rounded-[10px] text-xs font-medium disabled:opacity-50"
+                    >
+                      {schedulingPersonalized
+                        ? '排课中…'
+                        : workoutSlot.isTomorrow
+                          ? '排入明日日历'
+                          : '排入今日日历'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSelectWorkout
+                          ? onSelectWorkout(activeWorkout, workoutSlot.date)
+                          : onNavigate('library')
+                      }
+                      className="btn-surface px-3.5 py-2 rounded-[10px] text-xs font-medium shrink-0"
+                    >
+                      查看 / 导出
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+          ) : workoutSlot?.kind === 'pro_locked' ? (
+            <div className="bg-white rounded-[20px] p-6 space-y-3.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#18181B]">个性化每日课表</span>
+                <span className="px-2 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] text-[10.5px] font-semibold">
+                  PRO
+                </span>
+              </div>
+
+              <h3 className="text-base font-semibold text-[#18181B] leading-snug">
+                按近期疲劳与 90 天短板智能排课
+              </h3>
+
+              <p className="text-xs text-[#71717A] leading-relaxed">
+                {workoutSlot.syncedRideCount > 0
+                  ? `已读取你 ${workoutSlot.syncedRideCount} 场骑行记录；升级 Pro 后每日自动结合近 7 天恢复度与 90 天六维短板推荐最合适的训练课。若你已在日历排课或导入 ICU 日历，此处会直接展示已安排课程。`
+                  : '升级 Pro 解锁基于近 90 天训练量、恢复状态与六维短板的每日个性化推课；你也可以从免费课表库自选排入日历，已排课程会直接在此展示。'}
+              </p>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onOpenPro('dashboard_personalized_workout')}
+                  className="btn-primary flex-1 py-2 rounded-[10px] text-xs font-medium"
+                >
+                  Pro 解锁个性化课表
                 </button>
                 <button
                   type="button"
                   onClick={() => onNavigate('library')}
-                  className="px-3 py-2 text-xs text-[#71717A] hover:text-[#18181B] num-tabular"
+                  className="btn-surface px-3.5 py-2 rounded-[10px] text-xs font-medium num-tabular shrink-0"
                 >
-                  {totalCatalogCount} 节 →
+                  课表库 ({totalCatalogCount}) →
                 </button>
               </div>
             </div>
-          )}
+          ) : null}
         </div>
       </section>
     </div>
