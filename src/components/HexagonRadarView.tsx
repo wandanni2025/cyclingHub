@@ -463,7 +463,7 @@ export function HexagonRadarView({
   const posterSignature = useMemo(() => {
     if (!report) return '';
     const dimsSig = report.dimensions.map((d) => `${d.key}:${d.score}:${d.percentile}`).join('|');
-    const modeTag = report.lockedForFree ? 'free_qr_v3' : proIncludeQr ? 'pro_qr_v3' : 'pro_clean_v3';
+    const modeTag = report.lockedForFree ? 'free_qr_v4' : proIncludeQr ? 'pro_qr_v4' : 'pro_clean_v4';
     return `${modeTag}_${posterFormat}_${posterTheme}_${quoteIdx ?? 0}_${province}_${profile.nickname}_${report.overallScore}_${report.overallPercentile}_${report.riderTypeEn}_${dimsSig}`;
   }, [report, proIncludeQr, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
 

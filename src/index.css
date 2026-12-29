@@ -14,8 +14,8 @@
   --accent-hover: #C24116;
   --accent-soft: rgba(217, 78, 31, 0.08);
   --font-sans: 'Inter', 'MiSans', 'PingFang SC', 'HarmonyOS Sans SC', 'Hiragino Sans GB', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-serif-zh: 'Noto Serif SC', 'Songti SC', 'STSong', 'Source Han Serif SC', serif;
-  --font-display: 'Space Grotesk', 'Inter', 'MiSans', -apple-system, sans-serif;
+  --font-heading: 'Space Grotesk', 'Inter', 'MiSans', 'PingFang SC', 'HarmonyOS Sans SC', 'Hiragino Sans GB', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: 'Space Grotesk', 'Inter', 'MiSans', 'PingFang SC', -apple-system, sans-serif;
 }
 
 body {
@@ -167,10 +167,10 @@ body {
   border-radius: 20px;
 }
 
-/* Editorial Chinese Serif headings (Rapha Mondial / Kinfolk magazine aesthetic) */
+/* Swiss Geometric Display + MiSans Chinese headings (Latin-first pairing for GC / AI / FTP / numbers) */
 .font-editorial {
-  font-family: var(--font-serif-zh);
-  letter-spacing: -0.015em;
+  font-family: var(--font-heading);
+  letter-spacing: -0.022em;
 }
 
 .font-display {
