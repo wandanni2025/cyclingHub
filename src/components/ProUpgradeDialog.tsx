@@ -23,11 +23,11 @@ const PLANS: Array<{
 }> = [
   {
     sku: 'pro_race',
-    name: '单次备赛包',
+    name: 'Pro 7天体验卡',
     price: 9.9,
     unit: '/7天',
-    badge: '赛前冲刺',
-    desc: '7 天完整 Pro · 适合单场赛前冲刺',
+    badge: '尝鲜体验',
+    desc: '7 天全功能全开 · 含骑行分析/六边形/备赛/营养',
   },
   {
     sku: 'pro_month',
@@ -204,7 +204,7 @@ export function ProUpgradeDialog({
         {isPro && (
           <div className="p-4 rounded-2xl bg-white flex items-center justify-between gap-3 flex-wrap text-xs">
             <div className="text-[#18181B] leading-relaxed">
-              当前身份：<strong>{profile.membership === 'pro' ? 'Pro 会员' : '单次备赛包'}</strong>
+              当前身份：<strong>{profile.membership === 'pro' ? 'Pro 会员' : 'Pro 7天体验卡'}</strong>
               {profile.proExpiresAt ? (
                 <>
                   {' · 有效期至 '}

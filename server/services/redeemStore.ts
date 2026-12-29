@@ -33,7 +33,7 @@ export const MEMBERSHIP_SKUS: Record<RedeemSku, MembershipSkuSpec> = {
     priceYuan: 9.9,
     days: 7,
     tier: 'pro_race',
-    label: '单次备赛包（7天）',
+    label: 'Pro 7天体验卡',
   },
   pro_month: {
     sku: 'pro_month',

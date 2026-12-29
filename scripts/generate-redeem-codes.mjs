@@ -21,7 +21,7 @@ import { execFileSync } from 'node:child_process';
 const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
 const SKU_SPECS = {
-  pro_race: { prefix: 'CHR', days: 7, tier: 'pro_race', priceYuan: 9.9, label: '单次备赛包（7天）' },
+  pro_race: { prefix: 'CHR', days: 7, tier: 'pro_race', priceYuan: 9.9, label: 'Pro 7天体验卡' },
   pro_month: { prefix: 'CHM', days: 30, tier: 'pro', priceYuan: 19.9, label: 'Pro 月卡（30天）' },
   pro_quarter: { prefix: 'CHQ', days: 90, tier: 'pro', priceYuan: 49.9, label: 'Pro 季卡（90天）' },
   pro_year: { prefix: 'CHY', days: 365, tier: 'pro', priceYuan: 99, label: 'Pro 年卡（365天）' },
