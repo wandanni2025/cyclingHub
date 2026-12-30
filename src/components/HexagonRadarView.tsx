@@ -329,25 +329,6 @@ function getCardAchievements(report: HexagonReport, locked: boolean, isEn: boole
   return badges.length >= 2 ? badges.slice(0, 2) : isEn ? ['Steady Tempo', 'Always Building'] : ['稳态节奏', '持续进化'];
 }
 
-function getConfidenceBadge(confidence: HexagonDimensionScore['confidence'], isEn: boolean) {
-  if (confidence === 'high') {
-    return {
-      label: isEn ? 'High conf.' : '高置信',
-      cls: 'bg-[#F0FDF4] text-[#15803D]',
-    };
-  }
-  if (confidence === 'medium') {
-    return {
-      label: isEn ? 'Med conf.' : '中置信',
-      cls: 'bg-[#F4F4F1] text-[#71717A]',
-    };
-  }
-  return {
-    label: isEn ? 'Low conf.' : '低置信',
-    cls: 'bg-[#FFF7ED] text-[#C2410C]',
-  };
-}
-
 function getLocalizedRiderSummary(
   report: HexagonReport,
   displayRiderType: string,
@@ -1219,7 +1200,6 @@ export function HexagonRadarView({
                 const dimLocked = isLocked && !FREE_VISIBLE_KEYS.has(d.key);
                 const isLimiter = d.key === report.limiter.key;
                 const isStrength = !dimLocked && d.key === report.strength.key && !isLimiter;
-                const confBadge = getConfidenceBadge(d.confidence, isEn);
                 return (
                   <div key={d.key} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs gap-2">
@@ -1240,13 +1220,6 @@ export function HexagonRadarView({
                           <span className="inline-flex items-center gap-1 text-[11px] text-[#15803D] font-medium shrink-0">
                             <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
                             {pick('优势', 'Strength')}
-                          </span>
-                        )}
-                        {!dimLocked && d.confidence && (
-                          <span
-                            className={`px-1.5 py-[1px] rounded text-[10px] font-medium shrink-0 hidden sm:inline-flex ${confBadge.cls}`}
-                          >
-                            {confBadge.label}
                           </span>
                         )}
                       </div>
