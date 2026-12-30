@@ -16,6 +16,7 @@ import type {
   CoachMemoryProfile,
   DailyNutritionDashboard,
   MealLogEntry,
+  MicronutrientLogEntry,
   StrengthActivityRecord,
   WellnessSnapshot,
 } from '../../../src/types.ts';
@@ -66,6 +67,7 @@ export function compileCoachContext(params: {
   wellnessRecent?: WellnessSnapshot[];
   strengthActivities?: StrengthActivityRecord[];
   nutritionLogs?: Record<string, MealLogEntry[]>;
+  micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   todayDashboard?: DailyNutritionDashboard | null;
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
@@ -95,6 +97,7 @@ export function compileCoachContext(params: {
     gender: params.gender,
     activities: safeActivities,
     nutritionLogs: params.nutritionLogs,
+    micronutrientLogs: params.micronutrientLogs,
     todayDashboard: params.todayDashboard,
     userMessage: params.userText,
     dossier,
@@ -222,6 +225,12 @@ export function compileCoachContext(params: {
   }
   if (nutrSignals.glycogenEvidenceZh && !constraints.some((c) => c.code.includes('GLYCOGEN'))) {
     zhLines.push(`- ${nutrSignals.glycogenEvidenceZh}`);
+  }
+  if (nutrSignals.micronutrientSummary14dZh) {
+    zhLines.push(`- ${nutrSignals.micronutrientSummary14dZh}`);
+  }
+  if (nutrSignals.creatineWaterNoteZh) {
+    zhLines.push(`- ${nutrSignals.creatineWaterNoteZh}`);
   }
 
   if (triggeredKnowledgeZh.length > 0) {

@@ -8,6 +8,8 @@ import type {
   CoachMemoryOp,
   DailyNutritionDashboard,
   MealLogEntry,
+  MicronutrientKey,
+  MicronutrientLogEntry,
   StrengthActivityRecord,
 } from '../../../src/types.ts';
 import type { AthleteDossier } from '../brain/athleteDossier.ts';
@@ -291,4 +293,179 @@ export function detectAndParseStrengthLog(params: {
     bonusKcal,
     bonusProteinG,
   };
+}
+
+export const MICRONUTRIENT_CATALOG: Record<
+  MicronutrientKey,
+  { labelZh: string; labelEn: string; defaultAmountZh: string; defaultAmountEn: string; defaultTiming: MicronutrientLogEntry['timing'] }
+> = {
+  sodium: { labelZh: '钠/电解质', labelEn: 'Sodium / Electrolytes', defaultAmountZh: '500mg', defaultAmountEn: '500mg', defaultTiming: 'on_bike' },
+  iron: { labelZh: '铁', labelEn: 'Iron', defaultAmountZh: '1份', defaultAmountEn: '1 dose', defaultTiming: 'morning' },
+  magnesium: { labelZh: '镁', labelEn: 'Magnesium', defaultAmountZh: '200mg', defaultAmountEn: '200mg', defaultTiming: 'evening' },
+  vitamin_d: { labelZh: '维D/钙', labelEn: 'Vit D / Ca', defaultAmountZh: '2000IU', defaultAmountEn: '2000IU', defaultTiming: 'morning' },
+  creatine: { labelZh: '肌酸', labelEn: 'Creatine', defaultAmountZh: '5g', defaultAmountEn: '5g', defaultTiming: 'morning' },
+  caffeine: { labelZh: '咖啡因', labelEn: 'Caffeine', defaultAmountZh: '100mg', defaultAmountEn: '100mg', defaultTiming: 'pre_ride' },
+};
+
+const MICRO_INTAKE_VERB_RE =
+  /(?:吃了|喝了|服了|补了|嗑了|冲了|吞了|摄入|打卡|刚吃|刚喝|睡前吃|练前喝|骑中补|加了|带了|took|had|drank|supplemented|logged)/i;
+const MICRO_PURE_Q_RE =
+  /^(?:今天|晚上|平时|减脂期|骑车)?\s*(?:要|需要|适合|能|可以|怎么|要不要|该不该).*(?:吃|喝|补|服).*(?:肌酸|镁|铁|维\s*d|钠|盐丸|电解质|咖啡因)|^(?:should i|do i need|how much|can i take)/i;
+
+const MICRO_PATTERNS: Array<{
+  key: MicronutrientKey;
+  re: RegExp;
+  exactUnitRe: RegExp;
+  amountRe: RegExp;
+}> = [
+  {
+    key: 'sodium',
+    re: /盐丸|电解质|补钠|淡盐水|宝矿力|钠\s*\d+|electrolyte|salt\s*tab|sodium/i,
+    exactUnitRe: /(\d{3,4}\s*mg)/i,
+    amountRe: /(\d+(?:\.\d+)?\s*(?:粒|颗|袋|包|瓶|勺|tabs?|packs?))/i,
+  },
+  {
+    key: 'iron',
+    re: /补铁|铁剂|铁片|螯合铁|血红素铁|铁蛋白|iron\s*(?:tab|pill|supp|bisglycinate)?/i,
+    exactUnitRe: /(\d{1,3}\s*mg)/i,
+    amountRe: /(\d+\s*(?:粒|颗|片|支|caps?|tabs?))/i,
+  },
+  {
+    key: 'magnesium',
+    re: /甘氨酸镁|柠檬酸镁|补镁|镁片|镁胶囊|镁\s*\d+|magnesium/i,
+    exactUnitRe: /(\d{2,4}\s*mg)/i,
+    amountRe: /(\d+\s*(?:粒|颗|片|caps?|tabs?))/i,
+  },
+  {
+    key: 'vitamin_d',
+    re: /维\s*d\s*3?|维生素\s*d|vd\s*3?|钙片|补钙|vit(?:amin)?\s*d\s*3?|calcium/i,
+    exactUnitRe: /(\d{3,5}\s*iu|\d{2,4}\s*(?:mg|mcg|ug))/i,
+    amountRe: /(\d+\s*(?:粒|颗|片))/i,
+  },
+  {
+    key: 'creatine',
+    re: /肌酸|creatine/i,
+    exactUnitRe: /(\d(?:\.\d)?\s*g)/i,
+    amountRe: /(\d+\s*(?:勺|克|scoop))/i,
+  },
+  {
+    key: 'caffeine',
+    re: /咖啡因|咖啡因胶|氮泵|浓缩咖啡|黑咖啡|caffeine/i,
+    exactUnitRe: /(\d{2,3}\s*mg)/i,
+    amountRe: /(\d+\s*(?:条|粒|杯|shot))/i,
+  },
+];
+
+export function detectAndParseMicronutrientLog(params: {
+  message: string;
+  todayYmd: string;
+  localHour?: number;
+  isEveningRider?: boolean;
+  locale?: 'zh' | 'en';
+}): {
+  date: string;
+  entries: MicronutrientLogEntry[];
+  warningHint: string | null;
+  memoryOps: CoachMemoryOp[];
+} | null {
+  const msg = String(params.message || '').trim();
+  if (!msg || msg.length > 260) return null;
+  if (MICRO_PURE_Q_RE.test(msg) && !MICRO_INTAKE_VERB_RE.test(msg)) return null;
+  if (!MICRO_INTAKE_VERB_RE.test(msg)) return null;
+
+  const isEn = params.locale === 'en';
+  const date =
+    /昨天|昨晚|yesterday/i.test(msg)
+      ? addDaysYmd(params.todayYmd, -1)
+      : params.todayYmd.slice(0, 10);
+
+  const nowIso = new Date().toISOString();
+  const hour = typeof params.localHour === 'number' ? params.localHour : 12;
+  const inferredTiming: MicronutrientLogEntry['timing'] =
+    /睡前|晚上|晚餐|晚课后|bedtime|evening|night/i.test(msg) || hour >= 20
+      ? 'evening'
+      : /骑中|台上|台子|壶里|水壶|on[- ]?bike|during/i.test(msg)
+        ? 'on_bike'
+        : /骑前|练前|赛前|pre[- ]?ride/i.test(msg)
+          ? 'pre_ride'
+          : 'morning';
+
+  const entries: MicronutrientLogEntry[] = [];
+  for (const spec of MICRO_PATTERNS) {
+    // Do not auto-log generic coffee in meal sentences as a standalone caffeine supplement unless user says 咖啡因/氮泵 or explicit supplement phrasing
+    if (spec.key === 'caffeine' && !/咖啡因|氮泵|caffeine/i.test(msg)) continue;
+    if (!spec.re.test(msg)) continue;
+    const cat = MICRONUTRIENT_CATALOG[spec.key];
+    // Extract nearby amount near the matched keyword; always prefer exact nutrient-specific unit over pill count
+    const idx = msg.search(spec.re);
+    const windowStr = idx >= 0 ? msg.slice(Math.max(0, idx - 12), Math.min(msg.length, idx + 28)) : msg;
+    const exactUnitM = windowStr.match(spec.exactUnitRe);
+    const amtM = exactUnitM || windowStr.match(spec.amountRe);
+    const amountText = amtM
+      ? amtM[1].replace(/\s+/g, '')
+      : isEn
+        ? cat.defaultAmountEn
+        : cat.defaultAmountZh;
+    entries.push({
+      id: `micro_${spec.key}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      date,
+      key: spec.key,
+      label: isEn ? cat.labelEn : cat.labelZh,
+      amountText,
+      timing: inferredTiming || cat.defaultTiming,
+      source: 'chat',
+      createdAt: nowIso,
+    });
+  }
+
+  if (entries.length === 0) return null;
+
+  let warningHint: string | null = null;
+  const hasIron = entries.some((e) => e.key === 'iron');
+  const hasCaff = entries.some((e) => e.key === 'caffeine') || /咖啡|美式|拿铁|浓茶|coffee|tea/i.test(msg);
+  if (hasIron && hasCaff) {
+    warningHint = isEn
+      ? 'Tip: separate iron from coffee/tea by 1–2h (tannins block absorption) and pair with Vit C.'
+      : '提醒：铁剂请与咖啡/浓茶错开 1–2 小时（单宁酸阻碍吸收），配维 C 吸收更好。';
+  } else if (
+    entries.some((e) => e.key === 'caffeine') &&
+    (hour >= 15 || inferredTiming === 'evening' || params.isEveningRider)
+  ) {
+    warningHint = isEn
+      ? 'Late caffeine alert: intake after 15:00 can blunt deep sleep & next-day HRV.'
+      : '晚间咖啡因提醒：15:00 后摄入咖啡因易拖慢深睡并压低明早 HRV。';
+  }
+
+  const memoryOps = buildMicronutrientPluginMemoryOps({ entries, date });
+  return { date, entries, warningHint, memoryOps };
+}
+
+export function buildMicronutrientPluginMemoryOps(params: {
+  entries: MicronutrientLogEntry[];
+  date: string;
+}): CoachMemoryOp[] {
+  const ops: CoachMemoryOp[] = [];
+  for (const e of params.entries) {
+    if (e.key === 'creatine') {
+      ops.push({
+        op: 'upsert_fact',
+        key: 'diet.creatine_user',
+        category: 'diet_micronutrient',
+        summaryZh: '正在服用肌酸（减脂期体重微涨 0.8–1.5kg 属肌细胞储水正常现象，不误判减脂失败）',
+        summaryEn: 'Takes creatine (0.8–1.5kg scale bump is normal intracellular water, not fat gain)',
+        confidence: 'confirmed',
+        sourcePlugin: 'plugin:nutrition',
+      });
+    }
+    if (e.key === 'iron') {
+      ops.push({
+        op: 'append_episode',
+        date: params.date,
+        tag: 'nutrition',
+        summary: `[micronutrient] 已补充铁剂 (${e.amountText})`,
+        sourcePlugin: 'plugin:nutrition',
+      });
+    }
+  }
+  return ops;
 }

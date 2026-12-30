@@ -899,6 +899,25 @@ export interface DailyNutritionBudget {
   prevDayStepsUsed?: number | null;
 }
 
+export type MicronutrientKey =
+  | 'sodium'
+  | 'iron'
+  | 'magnesium'
+  | 'vitamin_d'
+  | 'creatine'
+  | 'caffeine';
+
+export interface MicronutrientLogEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  key: MicronutrientKey;
+  label: string;
+  amountText: string;
+  timing?: 'morning' | 'pre_ride' | 'on_bike' | 'evening';
+  source: 'tap' | 'chat';
+  createdAt: string;
+}
+
 export interface DailyNutritionDashboard {
   date: string;
   budget: DailyNutritionBudget;
@@ -932,6 +951,10 @@ export interface DailyNutritionDashboard {
     durationMin: number;
     included: boolean;
   };
+  micronutrients?: MicronutrientLogEntry[];
+  inferredIronFromMeals?: boolean;
+  yesterdayMicronutrientKeys?: MicronutrientKey[];
+  micronutrientHint?: string | null;
 }
 
 export interface StravaWritebackSettings {
@@ -1072,6 +1095,18 @@ export interface CoachChatLoggedStrength {
   undone?: boolean;
 }
 
+export interface CoachChatLoggedMicronutrients {
+  date: string;
+  entries: Array<{
+    id: string;
+    key: MicronutrientKey;
+    label: string;
+    amountText: string;
+  }>;
+  warningHint?: string | null;
+  undone?: boolean;
+}
+
 export interface CoachChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -1080,6 +1115,7 @@ export interface CoachChatMessage {
   intent?: 'meal_log' | 'ride_review' | 'workout_recommend' | 'plan_adjust' | 'general_coach';
   loggedMeal?: CoachChatLoggedMeal | null;
   loggedStrength?: CoachChatLoggedStrength | null;
+  loggedMicronutrients?: CoachChatLoggedMicronutrients | null;
   recommendedWorkout?: Workout | null;
   recommendedTargetDate?: string | null;
   memoryUpdated?: boolean;

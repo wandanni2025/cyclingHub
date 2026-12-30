@@ -49,10 +49,16 @@ import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
 import {
   buildStrengthSyncPluginMemoryOps,
+  detectAndParseMicronutrientLog,
   detectAndParseStrengthLog,
 } from '../../coach/plugins/index.ts';
+import { scanNutritionAndMicronutrientSignals } from '../../coach/brain/diagnostics.ts';
+import { buildAthleteDossier } from '../../coach/brain/athleteDossier.ts';
 import {
+  deleteMicronutrientEntries,
   deleteStrengthActivity,
+  toggleMicronutrientEntry,
+  upsertMicronutrientEntries,
   upsertStrengthActivities,
 } from '../../services/store.ts';
 import { buildProgressCompareReport } from '../progressCompare.ts';
@@ -4308,5 +4314,93 @@ await (async () => {
   }
 }
 
+// 50. 6-Item Cycling Micronutrient 1-Tap Tracker, 1-Sentence Chat Auto-Logger & 14d Brain Radar
+{
+  const today = '2026-12-30';
+  const parsedCrVd = detectAndParseMicronutrientLog({
+    message: '刚吃了5g肌酸和2000IU维D',
+    todayYmd: today,
+    localHour: 9,
+    locale: 'zh',
+  });
+  assert.ok(parsedCrVd && parsedCrVd.entries.length === 2, 'Should extract creatine + vitamin D');
+  assert.equal(parsedCrVd!.entries.find((e) => e.key === 'creatine')?.amountText, '5g');
+  assert.equal(parsedCrVd!.entries.find((e) => e.key === 'vitamin_d')?.amountText, '2000IU');
+  assert.ok(parsedCrVd!.memoryOps.some((o) => o.op === 'upsert_fact' && o.key === 'diet.creatine_user'));
+
+  const parsedSodium = detectAndParseMicronutrientLog({
+    message: '今天骑台子补了2粒盐丸800mg钠',
+    todayYmd: today,
+    localHour: 19,
+    locale: 'zh',
+  });
+  assert.ok(parsedSodium && parsedSodium.entries.some((e) => e.key === 'sodium' && e.amountText === '800mg'));
+
+  const parsedIronCoffee = detectAndParseMicronutrientLog({
+    message: '中午吃了补铁剂顺便喝了杯冰美式',
+    todayYmd: today,
+    localHour: 12,
+    locale: 'zh',
+  });
+  assert.ok(parsedIronCoffee && parsedIronCoffee.entries.some((e) => e.key === 'iron'));
+  assert.ok(parsedIronCoffee!.warningHint?.includes('1–2 小时'), 'Should warn separating iron from coffee/tea');
+
+  const parsedLateCaff = detectAndParseMicronutrientLog({
+    message: '下午4点嗑了1条咖啡因胶',
+    todayYmd: today,
+    localHour: 16,
+    locale: 'zh',
+  });
+  assert.ok(parsedLateCaff && parsedLateCaff.entries.some((e) => e.key === 'caffeine'));
+  assert.ok(parsedLateCaff!.warningHint?.includes('15:00'), 'Should warn late caffeine after 15:00');
+
+  assert.equal(
+    detectAndParseMicronutrientLog({ message: '减脂期要不要吃肌酸？', todayYmd: today, localHour: 10 }),
+    null,
+    'Pure question must NOT auto-log supplement'
+  );
+
+  // 14d radar reads real micronutrientLogs (creatine water note + adherence summary)
+  const dossier = buildAthleteDossier({
+    activities: [],
+    ftp: 250,
+    weightKg: 68,
+    todayYmd: today,
+  });
+  const sig = scanNutritionAndMicronutrientSignals({
+    todayYmd: today,
+    weightKg: 68,
+    gender: 'M',
+    activities: [],
+    micronutrientLogs: { [today]: parsedCrVd!.entries },
+    dossier,
+  });
+  assert.ok(sig.creatineWaterNoteZh?.includes('肌酸'), 'Should emit creatine water-retention guard');
+  assert.ok(sig.micronutrientSummary14dZh?.includes('肌酸 1天'), 'Should summarize 14d micronutrient logs');
+
+  // Store toggle / upsert / delete roundtrip
+  const prevDir = process.env.DATA_DIR;
+  const microDir = path.join(tmpDir, 'micro-store');
+  process.env.DATA_DIR = microDir;
+  resetMultiUserDbCache();
+  try {
+    const u = createUserAccount({ account: 'micro@test.com', accountKind: 'email', passwordHash: 'x' });
+    const t1 = toggleMicronutrientEntry(u.id, today, parsedCrVd!.entries[0]);
+    assert.equal(t1.added, true);
+    assert.equal(t1.dayEntries.length, 1);
+    const t2 = toggleMicronutrientEntry(u.id, today, parsedCrVd!.entries[0]);
+    assert.equal(t2.added, false);
+    assert.equal(t2.dayEntries.length, 0);
+    const up = upsertMicronutrientEntries(u.id, today, parsedCrVd!.entries);
+    assert.equal(up.length, 2);
+    const afterDel = deleteMicronutrientEntries(u.id, today, [parsedCrVd!.entries[0].id]);
+    assert.equal(afterDel.length, 1);
+  } finally {
+    if (prevDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir;
+    resetMultiUserDbCache();
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 49 TRAINING SCIENCE, RECOVERY CALIBRATION, STRENGTH LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 50 TRAINING SCIENCE, RECOVERY CALIBRATION, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');

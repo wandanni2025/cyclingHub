@@ -35,6 +35,7 @@ import {
   countConnectedStravaAthletes,
   createSessionForUser,
   createUserAccount,
+  deleteMicronutrientEntries,
   deleteScheduledWorkout,
   deleteSessionByToken,
   deleteStrengthActivity,
@@ -56,7 +57,9 @@ import {
   resolveSessionUser,
   saveConnectionTokens,
   saveUserState,
+  toggleMicronutrientEntry,
   updateScheduledWorkout,
+  upsertMicronutrientEntries,
   upsertRealActivities,
   upsertStrengthActivities,
   verifySmsOtp,
@@ -162,13 +165,17 @@ import {
   extractDeterministicMemoryOps,
 } from './coach/brain/memoryBus.ts';
 import {
+  buildMicronutrientPluginMemoryOps,
   buildNutritionPluginMemoryOps,
   buildRideReviewPluginMemoryOps,
   buildStrengthSyncPluginMemoryOps,
+  detectAndParseMicronutrientLog,
   detectAndParseStrengthLog,
+  MICRONUTRIENT_CATALOG,
 } from './coach/plugins/index.ts';
 import type {
   ActivityRecord,
+  CoachChatLoggedMicronutrients,
   CoachChatLoggedStrength,
   CoachMemoryOp,
   DailyNutritionDashboard,
@@ -177,6 +184,8 @@ import type {
   HexagonReport,
   MealLogEntry,
   MealSlot,
+  MicronutrientKey,
+  MicronutrientLogEntry,
   NutritionGoal,
   PlanDayQuickAction,
   RacePlanInput,
@@ -1781,6 +1790,37 @@ const server = http.createServer(async (req, res) => {
         proteinG: budget.proteinTargetG - consumed.proteinG,
         fatG: budget.fatTargetG - consumed.fatG,
       };
+      const micronutrients = Array.isArray(st.micronutrientLogs?.[dateYmd])
+        ? st.micronutrientLogs![dateYmd]
+        : [];
+      const yesterdayMicro = Array.isArray(st.micronutrientLogs?.[prevDateYmd])
+        ? st.micronutrientLogs![prevDateYmd]
+        : [];
+      const yesterdayMicronutrientKeys = Array.from(
+        new Set(yesterdayMicro.map((x) => x.key))
+      );
+      const inferredIronFromMeals = meals.some((m) =>
+        /牛肉|牛排|瘦牛|牛腩|牛腱|猪肝|羊肝|鸭血|猪血|红肉|羊肉|猪肉|里脊|beef|steak|liver|lamb|pork/i.test(
+          `${m.rawText || ''} ${(m.items || []).map((i) => i.name).join(' ')}`
+        )
+      );
+      const hasCoffeeOrTeaToday = meals.some((m) =>
+        /美式|咖啡|拿铁|浓茶|红茶|绿茶|乌龙|coffee|latte|espresso|tea/i.test(m.rawText || '')
+      );
+      const hasSodiumLogged = micronutrients.some((m) => m.key === 'sodium');
+      const hasIronLogged = micronutrients.some((m) => m.key === 'iron');
+      const hasHardOrLongOrIndoorRide = dayActivities.some(
+        (a) => a.movingSec >= 3600 || a.countsAsQuality || a.isTrainer || a.sportType === 'VirtualRide'
+      );
+      let micronutrientHint: string | null = null;
+      if (hasIronLogged && hasCoffeeOrTeaToday) {
+        micronutrientHint = '今日同时摄入了铁剂与咖啡/茶，建议错开 1–2 小时以防单宁酸阻碍吸收';
+      } else if (hasHardOrLongOrIndoorRide && !hasSodiumLogged) {
+        micronutrientHint = '今日有室内台子或 ≥60m 骑行，别忘了补钠/电解质（约 400–800mg/h）';
+      } else if (todayStrength && !micronutrients.some((m) => m.key === 'magnesium')) {
+        micronutrientHint = '今日有力量训练，晚间可补镁（深绿叶菜/坚果或甘氨酸镁）助放松恢复';
+      }
+
       return {
         date: dateYmd,
         budget,
@@ -1801,8 +1841,145 @@ const server = http.createServer(async (req, res) => {
             ? plannedDay.title
             : scheduledToday[0]?.title || undefined,
         plannedRideEstimate,
+        micronutrients,
+        inferredIronFromMeals,
+        yesterdayMicronutrientKeys,
+        micronutrientHint,
       };
     };
+
+    if (req.method === 'POST' && pathname === '/api/nutrition/micronutrients/toggle') {
+      const body = await readJsonBody<{
+        date?: string;
+        key?: MicronutrientKey;
+        amountText?: string;
+        timing?: MicronutrientLogEntry['timing'];
+        extraKj?: number;
+        extraMin?: number;
+        includePlanned?: boolean;
+        locale?: 'zh' | 'en';
+      }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const dateYmd = body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : todayYmd;
+      const validKeys: MicronutrientKey[] = ['sodium', 'iron', 'magnesium', 'vitamin_d', 'creatine', 'caffeine'];
+      if (!body.key || !validKeys.includes(body.key)) {
+        return sendJson(res, 400, { error: isEn ? 'Invalid micronutrient key' : '无效的微量元素类型' }, allowOrigin);
+      }
+      const cat = MICRONUTRIENT_CATALOG[body.key];
+      const entry: MicronutrientLogEntry = {
+        id: `micro_${body.key}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        date: dateYmd,
+        key: body.key,
+        label: isEn ? cat.labelEn : cat.labelZh,
+        amountText:
+          String(body.amountText || '').trim().slice(0, 24) ||
+          (isEn ? cat.defaultAmountEn : cat.defaultAmountZh),
+        timing: body.timing || cat.defaultTiming,
+        source: 'tap',
+        createdAt: new Date().toISOString(),
+      };
+      const { added } = toggleMicronutrientEntry(uid, dateYmd, entry);
+      const st = getUserState(uid);
+      if (added) {
+        const microOps = buildMicronutrientPluginMemoryOps({ entries: [entry], date: dateYmd });
+        if (microOps.length > 0) {
+          const committed = commitGlobalMemoryOps({
+            brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+            legacyMemory: st.coachMemory,
+            ops: microOps,
+            todayYmd,
+          });
+          st.coachBrain = committed.brain;
+          saveUserState(uid, st);
+        }
+      }
+      trackServerEvent('server_nutrition_micronutrient_toggle', {
+        userId: uid,
+        path: pathname,
+        props: { key: body.key, added, date: dateYmd },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          added,
+          dashboard: buildNutritionDashboardForDate(
+            dateYmd,
+            body.extraKj || 0,
+            body.extraMin || 0,
+            Boolean(body.includePlanned)
+          ),
+          coachBrain: st.coachBrain,
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/nutrition/micronutrients/copy-yesterday') {
+      const body = await readJsonBody<{
+        date?: string;
+        extraKj?: number;
+        extraMin?: number;
+        includePlanned?: boolean;
+        locale?: 'zh' | 'en';
+      }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const dateYmd = body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : todayYmd;
+      const prevYmd = addDaysYmd(dateYmd, -1);
+      const st = getUserState(uid);
+      const prevEntries = Array.isArray(st.micronutrientLogs?.[prevYmd])
+        ? st.micronutrientLogs![prevYmd]
+        : [];
+      const nowIso = new Date().toISOString();
+      const clones: MicronutrientLogEntry[] = prevEntries.map((p) => {
+        const cat = MICRONUTRIENT_CATALOG[p.key];
+        return {
+          id: `micro_${p.key}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          date: dateYmd,
+          key: p.key,
+          label: isEn ? cat.labelEn : cat.labelZh,
+          amountText: p.amountText || (isEn ? cat.defaultAmountEn : cat.defaultAmountZh),
+          timing: p.timing || cat.defaultTiming,
+          source: 'tap',
+          createdAt: nowIso,
+        };
+      });
+      if (clones.length > 0) {
+        upsertMicronutrientEntries(uid, dateYmd, clones);
+        const freshSt = getUserState(uid);
+        const microOps = buildMicronutrientPluginMemoryOps({ entries: clones, date: dateYmd });
+        if (microOps.length > 0) {
+          const committed = commitGlobalMemoryOps({
+            brain: ensureCoachBrain(freshSt.coachBrain, freshSt.coachMemory),
+            legacyMemory: freshSt.coachMemory,
+            ops: microOps,
+            todayYmd,
+          });
+          freshSt.coachBrain = committed.brain;
+          saveUserState(uid, freshSt);
+        }
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          copiedCount: clones.length,
+          dashboard: buildNutritionDashboardForDate(
+            dateYmd,
+            body.extraKj || 0,
+            body.extraMin || 0,
+            Boolean(body.includePlanned)
+          ),
+        },
+        allowOrigin
+      );
+    }
 
     if (req.method === 'GET' && pathname === '/api/nutrition/day') {
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
@@ -2165,6 +2342,7 @@ const server = http.createServer(async (req, res) => {
         activities: st.activities,
         wellnessRecent: st.wellnessRecent,
         nutritionLogs: st.nutritionLogs,
+        micronutrientLogs: st.micronutrientLogs,
         locale,
       });
       trackServerEvent('server_ai_nutrition_advice', {
@@ -3135,6 +3313,7 @@ const server = http.createServer(async (req, res) => {
         wellnessRecent: st.wellnessRecent,
         strengthActivities: st.strengthActivities,
         nutritionLogs: st.nutritionLogs,
+        micronutrientLogs: st.micronutrientLogs,
         dashboard: nutritionBefore,
         todayPlannedTitle,
         tomorrowWorkoutTitle,
@@ -3296,9 +3475,45 @@ const server = http.createServer(async (req, res) => {
           llmOut.recommendedTargetDay === 'tomorrow' ? tomorrowYmd : dateYmd;
       }
 
-      // Global Unified Coach Brain write-back (deterministic ops + LLM memory notes + nutrition & strength plugins)
+      // Global Unified Coach Brain write-back (deterministic ops + LLM memory notes + nutrition, strength & micronutrient plugins)
       let loggedStrengthPayload: CoachChatLoggedStrength | null = null;
+      let loggedMicronutrientsPayload: CoachChatLoggedMicronutrients | null = null;
       const pendingOps: CoachMemoryOp[] = [...(llmOut.memoryOps || [])];
+
+      // 1-Sentence Automatic Micronutrient / Supplement Logging (can even run alongside a meal!)
+      const parsedMicro = detectAndParseMicronutrientLog({
+        message: userMessage,
+        todayYmd: dateYmd,
+        localHour,
+        locale,
+      });
+      if (parsedMicro) {
+        upsertMicronutrientEntries(uid, parsedMicro.date, parsedMicro.entries);
+        const freshMicroSt = getUserState(uid);
+        st.micronutrientLogs = freshMicroSt.micronutrientLogs;
+        if (parsedMicro.date === dateYmd) {
+          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, false);
+        }
+        loggedMicronutrientsPayload = {
+          date: parsedMicro.date,
+          entries: parsedMicro.entries.map((e) => ({
+            id: e.id,
+            key: e.key,
+            label: e.label,
+            amountText: e.amountText,
+          })),
+          warningHint: parsedMicro.warningHint,
+        };
+        pendingOps.push(...parsedMicro.memoryOps);
+        trackServerEvent('server_coach_chat_micronutrient_autolog', {
+          userId: uid,
+          path: pathname,
+          props: {
+            keys: parsedMicro.entries.map((e) => e.key),
+            date: parsedMicro.date,
+          },
+        });
+      }
 
       // 1-Sentence Automatic Strength Session Logging (mirrors 1-sentence meal auto-logging!)
       if (!loggedMealPayload) {
@@ -3426,6 +3641,7 @@ const server = http.createServer(async (req, res) => {
         intent: resolvedIntent,
         loggedMeal: loggedMealPayload,
         loggedStrength: loggedStrengthPayload,
+        loggedMicronutrients: loggedMicronutrientsPayload,
         recommendedWorkout: recommendedWorkout || null,
         recommendedTargetDate: recommendedTargetDate || null,
         memoryUpdated,
@@ -3467,6 +3683,7 @@ const server = http.createServer(async (req, res) => {
           quota: quotaAfter,
           loggedMeal: loggedMealPayload,
           loggedStrength: loggedStrengthPayload,
+          loggedMicronutrients: loggedMicronutrientsPayload,
           nutritionDashboard: updatedDashboard,
           coachBrain: st.coachBrain,
           ...(loggedStrengthPayload ? { strengthActivities: st.strengthActivities || [] } : {}),
@@ -3548,6 +3765,41 @@ const server = http.createServer(async (req, res) => {
           quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
           nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
           strengthActivities: st.strengthActivities || [],
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat/undo-micronutrients') {
+      const body = await readJsonBody<{
+        messageId?: string;
+        ids?: string[];
+        date?: string;
+      }>(req);
+      const dateYmd = resolveSafeCoachDate(body.date);
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+      if (ids.length > 0) {
+        deleteMicronutrientEntries(uid, dateYmd, ids);
+      }
+      const st = getUserState(uid);
+      if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
+        st.coachChat.messages = st.coachChat.messages.map((m) => {
+          if (m.loggedMicronutrients && body.messageId && m.id === body.messageId) {
+            return { ...m, loggedMicronutrients: { ...m.loggedMicronutrients, undone: true } };
+          }
+          return m;
+        });
+      }
+      saveUserState(uid, st);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
+          quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
         },
         allowOrigin
       );

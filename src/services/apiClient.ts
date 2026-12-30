@@ -4,6 +4,7 @@ import type {
   CalendarRangePayload,
   CoachBrainState,
   CoachChatLoggedMeal,
+  CoachChatLoggedMicronutrients,
   CoachChatLoggedStrength,
   CoachChatMessage,
   CoachChatQuota,
@@ -18,6 +19,8 @@ import type {
   HexagonReport,
   MealLogEntry,
   MealSlot,
+  MicronutrientKey,
+  MicronutrientLogEntry,
   NutritionDayPlan,
   NutritionGapFillPlan,
   NutritionGoal,
@@ -274,6 +277,7 @@ export const apiClient = {
       quota: CoachChatQuota;
       loggedMeal?: CoachChatLoggedMeal | null;
       loggedStrength?: CoachChatLoggedStrength | null;
+      loggedMicronutrients?: CoachChatLoggedMicronutrients | null;
       nutritionDashboard?: DailyNutritionDashboard | null;
       coachBrain?: CoachBrainState;
       coachMemory?: CoachMemoryProfile;
@@ -304,6 +308,51 @@ export const apiClient = {
     }>('/api/coach/chat/undo-strength', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  undoCoachChatMicronutrients: (payload: { messageId: string; ids: string[]; date: string }) =>
+    apiFetch<{
+      ok: boolean;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+      nutritionDashboard?: DailyNutritionDashboard | null;
+    }>('/api/coach/chat/undo-micronutrients', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  toggleNutritionMicronutrient: (payload: {
+    date: string;
+    key: MicronutrientKey;
+    amountText?: string;
+    timing?: MicronutrientLogEntry['timing'];
+    extraKj?: number;
+    extraMin?: number;
+    includePlanned?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      added: boolean;
+      dashboard: DailyNutritionDashboard;
+      coachBrain?: CoachBrainState;
+    }>('/api/nutrition/micronutrients/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
+    }),
+
+  copyYesterdayMicronutrients: (payload: {
+    date: string;
+    extraKj?: number;
+    extraMin?: number;
+    includePlanned?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      copiedCount: number;
+      dashboard: DailyNutritionDashboard;
+    }>('/api/nutrition/micronutrients/copy-yesterday', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
     }),
 
   logCalendarStrength: (payload: {

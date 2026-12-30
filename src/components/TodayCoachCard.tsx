@@ -129,6 +129,7 @@ export function TodayCoachCard({
   const [error, setError] = useState<string | null>(null);
   const [undoingMealId, setUndoingMealId] = useState<string | null>(null);
   const [undoingStrengthId, setUndoingStrengthId] = useState<string | null>(null);
+  const [undoingMicroMsgId, setUndoingMicroMsgId] = useState<string | null>(null);
 
   // Schedule workout from inline coach recommendation
   const [schedulingId, setSchedulingId] = useState<string | null>(null);
@@ -504,6 +505,28 @@ export function TodayCoachCard({
     }
   };
 
+  const handleUndoMicronutrients = async (messageId: string, ids: string[], microDate: string) => {
+    setUndoingMicroMsgId(messageId);
+    setError(null);
+    try {
+      const res = await apiClient.undoCoachChatMicronutrients({
+        messageId,
+        ids,
+        date: microDate,
+      });
+      setMessages(res.messages);
+      setQuota(res.quota);
+      if (res.nutritionDashboard) {
+        onNutritionUpdated?.(res.nutritionDashboard);
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      setError(message || pick('撤销失败，请前往营养页取消打卡', 'Could not undo — please untick in Nutrition.'));
+    } finally {
+      setUndoingMicroMsgId(null);
+    }
+  };
+
   const handleScheduleInline = async (w: Workout, targetDate?: string | null) => {
     const dateYmd = targetDate || todayYmd;
     setSchedulingId(w.id);
@@ -768,6 +791,7 @@ export function TodayCoachCard({
 
             const meal = msg.loggedMeal;
             const strength = msg.loggedStrength;
+            const micro = msg.loggedMicronutrients;
             const recWorkout = msg.recommendedWorkout;
             return (
               <div key={msg.id} className="flex justify-start">
@@ -861,6 +885,61 @@ export function TodayCoachCard({
                                 : pick('撤销', 'Undo')}
                             </button>
                           </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 1-Sentence Auto-Logged Micronutrients / Supplements Confirmation Badge */}
+                  {micro && micro.entries.length > 0 && (
+                    <div className="rounded-xl bg-white px-3 py-2 space-y-1 text-xs">
+                      {micro.undone ? (
+                        <span className="text-[#A1A1AA]">
+                          {pick('已撤销该补剂记录', 'Micronutrient log undone')}
+                        </span>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#18181B] shrink-0" />
+                              <span className="font-medium text-[#18181B]">
+                                {isEn ? 'Logged supplements · ' : '已记入今日微量元素 · '}
+                                {micro.entries.map((e) => `${e.label} ${e.amountText}`).join(' · ')}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0">
+                              {onGoNutrition && (
+                                <button
+                                  type="button"
+                                  onClick={onGoNutrition}
+                                  className="text-[#18181B] hover:text-[#D94E1F] font-medium transition-colors"
+                                >
+                                  {pick('营养 →', 'Nutrition →')}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={undoingMicroMsgId === msg.id}
+                                onClick={() =>
+                                  handleUndoMicronutrients(
+                                    msg.id,
+                                    micro.entries.map((e) => e.id),
+                                    micro.date
+                                  )
+                                }
+                                className="text-[#71717A] hover:text-[#B42318] transition-colors disabled:opacity-50"
+                              >
+                                {undoingMicroMsgId === msg.id
+                                  ? pick('撤销中…', 'Undoing…')
+                                  : pick('撤销', 'Undo')}
+                              </button>
+                            </div>
+                          </div>
+                          {micro.warningHint && (
+                            <div className="text-[11px] text-[#C2410C] leading-snug pl-3.5">
+                              {micro.warningHint}
+                            </div>
+                          )}
                         </>
                       )}
                     </div>
@@ -968,8 +1047,8 @@ export function TodayCoachCard({
               ? pick('今日免费对话已用完，点击解锁无限次私教与记餐', 'Daily free turns used — unlock unlimited coaching & meal logging')
               : mealPlaceholder ||
                 pick(
-                  '聊聊状态，或说一句吃了啥 / 练了啥力量自动记录…',
-                  'Ask your coach, or log a meal / strength session in one sentence…'
+                  '聊聊状态，或说一句吃了啥 / 练了力量 / 吃了肌酸电解质自动记录…',
+                  'Ask your coach, or log a meal, strength, or supplement in one sentence…'
                 )
           }
           aria-label={pick('向今日 AI 私教提问或一句话记餐', 'Message Daily AI Coach or log a meal')}

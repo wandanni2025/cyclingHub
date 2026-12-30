@@ -29,6 +29,7 @@ import type {
   HexagonReport,
   MealLogEntry,
   MealSlot,
+  MicronutrientLogEntry,
   PlanChatMessage,
   PlanRevisionOp,
   PlanStimulusEmphasis,
@@ -634,6 +635,7 @@ export async function generateNutritionAiAdvice(params: {
   activities?: ActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   nutritionLogs?: Record<string, MealLogEntry[]>;
+  micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   locale?: 'zh' | 'en';
 }): Promise<{ text: string; model: string; live: boolean }> {
   const {
@@ -648,6 +650,7 @@ export async function generateNutritionAiAdvice(params: {
     activities = [],
     wellnessRecent,
     nutritionLogs,
+    micronutrientLogs,
     locale = 'zh',
   } = params;
   const isEn = locale === 'en';
@@ -663,6 +666,7 @@ export async function generateNutritionAiAdvice(params: {
     activities,
     wellnessRecent,
     nutritionLogs,
+    micronutrientLogs,
     todayDashboard: dashboard,
     coachMemory,
     coachBrain,
@@ -3629,6 +3633,7 @@ export async function generateDailyCoachChatReply(params: {
   wellnessRecent?: WellnessSnapshot[];
   strengthActivities?: StrengthActivityRecord[];
   nutritionLogs?: Record<string, MealLogEntry[]>;
+  micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   dashboard: DailyNutritionDashboard | null;
   todayPlannedTitle?: string | null;
   tomorrowWorkoutTitle?: string | null;
@@ -3651,6 +3656,7 @@ export async function generateDailyCoachChatReply(params: {
     wellnessRecent,
     strengthActivities,
     nutritionLogs,
+    micronutrientLogs,
     dashboard,
     todayPlannedTitle,
     tomorrowWorkoutTitle,
@@ -3681,6 +3687,7 @@ export async function generateDailyCoachChatReply(params: {
     wellnessRecent,
     strengthActivities,
     nutritionLogs,
+    micronutrientLogs,
     todayDashboard: dashboard,
     coachMemory,
     coachBrain,

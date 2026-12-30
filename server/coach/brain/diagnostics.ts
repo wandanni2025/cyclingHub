@@ -11,6 +11,7 @@ import type {
   CoachMemoryProfile,
   DailyNutritionDashboard,
   MealLogEntry,
+  MicronutrientLogEntry,
   StrengthActivityRecord,
 } from '../../../src/types.ts';
 import type { AthleteDossier } from './athleteDossier.ts';
@@ -33,6 +34,8 @@ export interface MicronutrientAndFuelSignals {
   magnesiumCrampWatch: boolean;
   magnesiumEvidenceZh: string | null;
   eveningNoCaffeineRuleZh: string | null;
+  creatineWaterNoteZh?: string | null;
+  micronutrientSummary14dZh?: string | null;
 }
 
 export interface DeadLegsDiagnosis {
@@ -67,11 +70,21 @@ export function scanNutritionAndMicronutrientSignals(params: {
   gender?: 'M' | 'F';
   activities: ActivityRecord[];
   nutritionLogs?: Record<string, MealLogEntry[]>;
+  micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   todayDashboard?: DailyNutritionDashboard | null;
   userMessage?: string;
   dossier: AthleteDossier;
 }): MicronutrientAndFuelSignals {
-  const { todayYmd, weightKg, gender, nutritionLogs, todayDashboard, userMessage = '', dossier } = params;
+  const {
+    todayYmd,
+    weightKg,
+    gender,
+    nutritionLogs,
+    micronutrientLogs,
+    todayDashboard,
+    userMessage = '',
+    dossier,
+  } = params;
   const activities = Array.isArray(params.activities) ? params.activities : [];
   const safeW = Math.max(40, weightKg || 65);
 
@@ -107,7 +120,7 @@ export function scanNutritionAndMicronutrientSignals(params: {
       }），肌糖原槽处于亏空状态！`
     : null;
 
-  // 2. 10-14d Red-Meat / Iron / Ferritin + Coffee/Tea Radar
+  // 2. 10-14d Red-Meat / Iron / Ferritin + Coffee/Tea + Real Micronutrient Supplement Logs Radar
   let loggedDaysCount = 0;
   let totalLoggedMeals = 0;
   let redMeatMeals = 0;
@@ -126,6 +139,23 @@ export function scanNutritionAndMicronutrientSignals(params: {
       }
     }
   }
+  const microCounts14d: Record<string, number> = {};
+  let lateCaffeineLoggedRecently = false;
+  if (micronutrientLogs) {
+    for (const [d, list] of Object.entries(micronutrientLogs)) {
+      const gap = daysBetween(d, todayYmd);
+      if (gap >= 0 && gap <= 14 && Array.isArray(list)) {
+        for (const entry of list) {
+          if (!entry?.key) continue;
+          microCounts14d[entry.key] = (microCounts14d[entry.key] || 0) + 1;
+          if (entry.key === 'caffeine' && gap <= 1 && entry.timing === 'evening') {
+            lateCaffeineLoggedRecently = true;
+          }
+        }
+      }
+    }
+  }
+  const ironSuppDays14d = microCounts14d.iron || 0;
   // Also inspect todayDashboard.meals when full multi-day nutritionLogs wasn't passed explicitly
   const todayHasNoRedMeatPattern =
     (todayDashboard?.meals?.length || 0) >= 2 &&
@@ -135,8 +165,9 @@ export function scanNutritionAndMicronutrientSignals(params: {
 
   const chronicHrUp = (dossier.baselines.chronicHrShiftBpm ?? 0) >= 4;
   const zeroRedMeatPattern =
-    (loggedDaysCount >= 5 && totalLoggedMeals >= 10 && redMeatMeals === 0) ||
-    (todayHasNoRedMeatPattern && chronicHrUp);
+    ironSuppDays14d < 3 &&
+    ((loggedDaysCount >= 5 && totalLoggedMeals >= 10 && redMeatMeals === 0) ||
+      (todayHasNoRedMeatPattern && chronicHrUp));
   const ironDeficiencyWatch =
     zeroRedMeatPattern && (gender === 'F' || todayDashboard?.budget.goal === 'fat_loss' || chronicHrUp);
 
@@ -172,6 +203,24 @@ export function scanNutritionAndMicronutrientSignals(params: {
       ? `晚课固定收工生物钟营养铁律（${dossier.chrono.dailyWindowSummaryZh}）：① 16:30–17:30 骑前 1.5–2h 吃轻量易消化碳水加餐（约 0.8–1.0g/kg，避免临上车吃正餐顶胃）；② 19:00–21:00 骑中严禁使用含咖啡因能量胶/黑咖啡（距 23:30 睡太近必毁深睡与次日 HRV）；③ 21:00 收工后夜餐必须「低脂、快吸收、好消化」（适量快碳 + 25–30g 乳清/清蒸鱼等低脂蛋白，严禁高油高脂拖慢胃排空拉高夜间静息心率）。`
       : null;
 
+  // 6. Creatine intracellular water retention guard & 14d micronutrient adherence summary
+  const creatineActive = Boolean(dossier.biomechanics.usesCreatine || (microCounts14d.creatine || 0) >= 1);
+  const creatineWaterNoteZh = creatineActive
+    ? '肌酸服用记录：该车手正在补充肌酸，减脂期若秤上体重微涨 0.8–1.5kg 属肌细胞储水正常现象，严禁误判减脂停滞！'
+    : null;
+
+  const microParts: string[] = [];
+  if (microCounts14d.sodium) microParts.push(`钠/电解质 ${microCounts14d.sodium}天`);
+  if (microCounts14d.iron) microParts.push(`铁 ${microCounts14d.iron}天`);
+  if (microCounts14d.magnesium) microParts.push(`镁 ${microCounts14d.magnesium}天`);
+  if (microCounts14d.vitamin_d) microParts.push(`维D/钙 ${microCounts14d.vitamin_d}天`);
+  if (microCounts14d.creatine) microParts.push(`肌酸 ${microCounts14d.creatine}天`);
+  if (microCounts14d.caffeine) microParts.push(`咖啡因 ${microCounts14d.caffeine}天`);
+  const micronutrientSummary14dZh =
+    microParts.length > 0
+      ? `近 14 天微量元素/补剂打卡：${microParts.join(' · ')}${lateCaffeineLoggedRecently ? '（注意：近 48h 存在晚间咖啡因记录）' : ''}`
+      : null;
+
   return {
     glycogenDepletionLikely,
     glycogenEvidenceZh,
@@ -183,6 +232,8 @@ export function scanNutritionAndMicronutrientSignals(params: {
     magnesiumCrampWatch,
     magnesiumEvidenceZh,
     eveningNoCaffeineRuleZh,
+    creatineWaterNoteZh,
+    micronutrientSummary14dZh,
   };
 }
 

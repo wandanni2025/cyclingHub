@@ -18,6 +18,8 @@ import type {
   CoachMemoryProfile,
   CustomFoodItem,
   MealLogEntry,
+  MicronutrientKey,
+  MicronutrientLogEntry,
   NutritionGoal,
   OriginProvider,
   ScheduledWorkoutItem,
@@ -108,6 +110,7 @@ export interface UserTenantState {
   /** Default true: protects quality workout days at 0 deficit while concentrating fat loss on rest/easy days */
   dynamicDeficitProtectQuality?: boolean;
   nutritionLogs: Record<string, MealLogEntry[]>;
+  micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   customFoods?: CustomFoodItem[];
   coachMemory?: CoachMemoryProfile;
   coachBrain?: CoachBrainState;
@@ -1411,6 +1414,58 @@ export function deleteStrengthActivity(userId: string, strengthId: string): bool
   if (st.strengthActivities.length === prevLen) return false;
   saveUserState(userId, st);
   return true;
+}
+
+export function toggleMicronutrientEntry(
+  userId: string,
+  dateYmd: string,
+  entry: MicronutrientLogEntry
+): { added: boolean; dayEntries: MicronutrientLogEntry[] } {
+  const st = getUserState(userId);
+  if (!st.micronutrientLogs) st.micronutrientLogs = {};
+  const list = Array.isArray(st.micronutrientLogs[dateYmd]) ? [...st.micronutrientLogs[dateYmd]] : [];
+  const existingIdx = list.findIndex((x) => x && x.key === entry.key);
+  let added = false;
+  if (existingIdx >= 0) {
+    list.splice(existingIdx, 1);
+  } else {
+    list.push(entry);
+    added = true;
+  }
+  st.micronutrientLogs[dateYmd] = list;
+  saveUserState(userId, st);
+  return { added, dayEntries: list };
+}
+
+export function upsertMicronutrientEntries(
+  userId: string,
+  dateYmd: string,
+  incoming: MicronutrientLogEntry[]
+): MicronutrientLogEntry[] {
+  const st = getUserState(userId);
+  if (!st.micronutrientLogs) st.micronutrientLogs = {};
+  const list = Array.isArray(st.micronutrientLogs[dateYmd]) ? [...st.micronutrientLogs[dateYmd]] : [];
+  for (const item of incoming) {
+    const idx = list.findIndex((x) => x && x.key === item.key);
+    if (idx >= 0) list[idx] = item;
+    else list.push(item);
+  }
+  st.micronutrientLogs[dateYmd] = list;
+  saveUserState(userId, st);
+  return list;
+}
+
+export function deleteMicronutrientEntries(
+  userId: string,
+  dateYmd: string,
+  ids: string[]
+): MicronutrientLogEntry[] {
+  const st = getUserState(userId);
+  if (!st.micronutrientLogs || !Array.isArray(st.micronutrientLogs[dateYmd])) return [];
+  const idSet = new Set(ids);
+  st.micronutrientLogs[dateYmd] = st.micronutrientLogs[dateYmd].filter((x) => x && !idSet.has(x.id));
+  saveUserState(userId, st);
+  return st.micronutrientLogs[dateYmd];
 }
 
 export function getDefaultCoachMemory(): CoachMemoryProfile {

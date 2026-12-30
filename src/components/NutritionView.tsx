@@ -9,6 +9,7 @@ import type {
   DailyNutritionBudget,
   DailyNutritionDashboard,
   MealSlot,
+  MicronutrientKey,
   NutritionGapFillPlan,
   NutritionGapSuggestionOption,
   NutritionGoal,
@@ -32,6 +33,23 @@ const GOAL_META: Array<{ id: NutritionGoal; shortDeltaZh: string; shortDeltaEn: 
 ];
 
 const MEAL_SLOT_IDS: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'ride_fuel', 'snack'];
+
+const MICRONUTRIENT_PILLS: Array<{
+  key: MicronutrientKey;
+  labelZh: string;
+  labelEn: string;
+  defaultAmtZh: string;
+  defaultAmtEn: string;
+  tipZh: string;
+  tipEn: string;
+}> = [
+  { key: 'sodium', labelZh: '钠/电解质', labelEn: 'Sodium', defaultAmtZh: '500mg', defaultAmtEn: '500mg', tipZh: '防台子/长骑掉钠与心率漂移', tipEn: 'Prevents sweat-sodium drift & cramps' },
+  { key: 'iron', labelZh: '铁', labelEn: 'Iron', defaultAmtZh: '1份', defaultAmtEn: '1 dose', tipZh: '保携氧能力（错开咖啡浓茶1-2h）', tipEn: 'Oxygen transport (separate from coffee/tea)' },
+  { key: 'magnesium', labelZh: '镁', labelEn: 'Magnesium', defaultAmtZh: '200mg', defaultAmtEn: '200mg', tipZh: '夜间放松防抽筋、稳深睡 HRV', tipEn: 'Muscle relaxation, sleep & HRV' },
+  { key: 'vitamin_d', labelZh: '维D/钙', labelEn: 'Vit D/Ca', defaultAmtZh: '2000IU', defaultAmtEn: '2000IU', tipZh: '室内骑行党护骨密度与免疫', tipEn: 'Bone density & immunity for cyclists' },
+  { key: 'creatine', labelZh: '肌酸', labelEn: 'Creatine', defaultAmtZh: '5g', defaultAmtEn: '5g', tipZh: '力量/冲刺协同（储水0.8-1.5kg正常）', tipEn: 'Strength/sprint synergy (+0.8-1.5kg water normal)' },
+  { key: 'caffeine', labelZh: '咖啡因', labelEn: 'Caffeine', defaultAmtZh: '100mg', defaultAmtEn: '100mg', tipZh: '晨练提神（晚课党15点后慎用）', tipEn: 'AM boost (avoid after 3pm for evening rides)' },
+];
 
 const SLOT_SHORT_LABELS: Record<'zh' | 'en', Record<MealSlot, string>> = {
   zh: {
@@ -304,6 +322,8 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
   const [slot, setSlot] = useState<MealSlot>('lunch');
   const [mealText, setMealText] = useState('');
   const [loggingMeal, setLoggingMeal] = useState(false);
+  const [togglingMicroKey, setTogglingMicroKey] = useState<MicronutrientKey | null>(null);
+  const [copyingYesterdayMicro, setCopyingYesterdayMicro] = useState(false);
 
   // Custom Food Table state
   const [showCustomFoods, setShowCustomFoods] = useState(false);
@@ -521,6 +541,45 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
       setDashboard(res.dashboard);
     } catch (err: any) {
       setError(err.message);
+    }
+  };
+
+  const handleToggleMicronutrient = async (key: MicronutrientKey) => {
+    if (togglingMicroKey) return;
+    setTogglingMicroKey(key);
+    setError(null);
+    try {
+      const res = await apiClient.toggleNutritionMicronutrient({
+        date: selectedDate,
+        key,
+        extraKj,
+        extraMin,
+        includePlanned,
+      });
+      setDashboard(res.dashboard);
+    } catch (err: any) {
+      setError(err?.message || pick('微量元素打卡失败', 'Failed to update micronutrient log'));
+    } finally {
+      setTogglingMicroKey(null);
+    }
+  };
+
+  const handleCopyYesterdayMicronutrients = async () => {
+    if (copyingYesterdayMicro) return;
+    setCopyingYesterdayMicro(true);
+    setError(null);
+    try {
+      const res = await apiClient.copyYesterdayMicronutrients({
+        date: selectedDate,
+        extraKj,
+        extraMin,
+        includePlanned,
+      });
+      setDashboard(res.dashboard);
+    } catch (err: any) {
+      setError(err?.message || pick('复刻昨日补剂失败', 'Failed to copy yesterday’s stack'));
+    } finally {
+      setCopyingYesterdayMicro(false);
     }
   };
 
@@ -1007,6 +1066,96 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                 );
               })}
             </div>
+
+            {/* 6-Item Cycling Micronutrient & Supplement 1-Tap Strip (Zero Forms!) */}
+            {(() => {
+              const loggedList = dashboard.micronutrients || [];
+              const loggedByKey = new Map(loggedList.map((e) => [e.key, e]));
+              const yestKeys = dashboard.yesterdayMicronutrientKeys || [];
+              const canCopyYesterday =
+                yestKeys.length > 0 && yestKeys.some((k) => !loggedByKey.has(k));
+              return (
+                <div className="pt-4 border-t border-[#F2F2EE] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-[#18181B]">
+                        {pick('骑行微量元素 · 1 秒打卡', 'Cycling Micronutrients · 1-Tap')}
+                      </span>
+                      <span className="text-[11px] text-[#A1A1AA] num-tabular">
+                        {loggedList.length}/6
+                      </span>
+                    </div>
+                    {canCopyYesterday && (
+                      <button
+                        type="button"
+                        disabled={copyingYesterdayMicro}
+                        onClick={handleCopyYesterdayMicronutrients}
+                        className="text-[11px] font-medium text-[#71717A] hover:text-[#18181B] transition-colors disabled:opacity-45"
+                      >
+                        {copyingYesterdayMicro
+                          ? pick('复刻中…', 'Copying…')
+                          : pick('复刻昨日补剂', 'Copy yesterday')}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {MICRONUTRIENT_PILLS.map((pill) => {
+                      const logged = loggedByKey.get(pill.key);
+                      const isIronMealInferred =
+                        pill.key === 'iron' && !logged && Boolean(dashboard.inferredIronFromMeals);
+                      const busy = togglingMicroKey === pill.key;
+                      return (
+                        <button
+                          key={pill.key}
+                          type="button"
+                          disabled={busy}
+                          title={isEn ? pill.tipEn : pill.tipZh}
+                          onClick={() => handleToggleMicronutrient(pill.key)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors disabled:opacity-50 ${
+                            logged
+                              ? 'chip-selected'
+                              : isIronMealInferred
+                                ? 'bg-[#EEFDF3] text-[#15803D] hover:bg-[#DCFCE7]'
+                                : 'chip-selectable'
+                          }`}
+                        >
+                          {logged ? (
+                            <span className="text-[10.5px] leading-none">✓</span>
+                          ) : isIronMealInferred ? (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                          ) : null}
+                          <span>{isEn ? pill.labelEn : pill.labelZh}</span>
+                          <span
+                            className={`text-[10.5px] num-tabular ${
+                              logged
+                                ? 'text-white/75'
+                                : isIronMealInferred
+                                  ? 'text-[#15803D]/80'
+                                  : 'text-[#A1A1AA]'
+                            }`}
+                          >
+                            {logged
+                              ? logged.amountText
+                              : isIronMealInferred
+                                ? pick('餐食已含', 'in meals')
+                                : isEn
+                                  ? pill.defaultAmtEn
+                                  : pill.defaultAmtZh}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {dashboard.micronutrientHint && !isEn && (
+                    <p className="text-[11px] text-[#71717A] leading-relaxed">
+                      {dashboard.micronutrientHint}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Instant Meal Logger */}
             <div className="pt-5 border-t border-[#F2F2EE] space-y-4">
