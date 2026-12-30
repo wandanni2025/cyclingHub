@@ -8,6 +8,8 @@ import {
   normalizeFoodNameKey,
 } from '../../utils/customFoodFromMealItem';
 import { getMicroReminderMeta } from '../../utils/supplementReminders';
+import { useFuelingSpec } from '../../hooks/useFuelingSpec';
+import { calculateOnBikeFueling } from '../../utils/onBikeFueling';
 import { WorkoutBarChart } from '../WorkoutBarChart';
 import {
   formatDuration,
@@ -517,6 +519,7 @@ interface InlineWorkoutCardProps {
   targetDate?: string | null;
   todayYmd: string;
   ftp: number;
+  weightKg?: number;
   icuConnected: boolean;
   onGoCalendar?: (focusDate?: string) => void;
   onCalendarChanged?: () => void;
@@ -529,6 +532,7 @@ export function InlineWorkoutCard({
   targetDate,
   todayYmd,
   ftp,
+  weightKg = 65,
   icuConnected,
   onGoCalendar,
   onCalendarChanged,
@@ -536,8 +540,20 @@ export function InlineWorkoutCard({
   onError,
 }: InlineWorkoutCardProps) {
   const { locale, isEn, pick } = useI18n();
+  const [gelSpec] = useFuelingSpec();
   const [scheduling, setScheduling] = useState(false);
   const [scheduledNotice, setScheduledNotice] = useState<string | null>(null);
+  const fueling = useMemo(
+    () =>
+      calculateOnBikeFueling({
+        workout,
+        ftp,
+        weightKg,
+        gelSpec,
+        locale,
+      }),
+    [workout, ftp, weightKg, gelSpec, locale]
+  );
 
   const handleScheduleInline = async () => {
     const dateYmd = targetDate || todayYmd;
@@ -590,6 +606,12 @@ export function InlineWorkoutCard({
         </span>
       </div>
       <WorkoutBarChart workout={workout} compact height={52} ftp={ftp} />
+      {fueling.showOnCard && (
+        <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#F7F7F5] px-2.5 py-1 text-[11px] font-medium text-[#52525B] num-tabular">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+          <span>{fueling.cardLabel}</span>
+        </div>
+      )}
       <div className="flex items-center gap-2">
         <button
           type="button"

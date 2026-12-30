@@ -2,6 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { analyzeGpxRoute } from '../utils/gpxAnalyzer';
+import { useFuelingSpec } from '../hooks/useFuelingSpec';
+import { calculateOnBikeFueling } from '../utils/onBikeFueling';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { ConfirmDialog } from './ConfirmDialog';
 import type {
@@ -755,6 +757,7 @@ export function RacePlanView({
   onGoConnect,
 }: RacePlanViewProps) {
   const { locale, isEn, pick } = useI18n();
+  const [gelSpec] = useFuelingSpec();
   const gpxInputId = useId();
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
 
@@ -2356,9 +2359,6 @@ export function RacePlanView({
               <h2 className="text-sm font-semibold text-[#18181B]">
                 {pick('和私教沟通', 'Chat with Coach')}
               </h2>
-              <span className="text-[11px] text-[#A1A1AA] truncate hidden sm:inline">
-                {pick('用自然语言说想法，参数自动同步', 'Describe your schedule naturally — settings sync automatically')}
-              </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {(goalMode === 'race' || Boolean(gpxProfile)) && (
@@ -2718,19 +2718,11 @@ export function RacePlanView({
                 >
                   {!gpxProfile ? (
                     <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-1.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
-                          <span className="text-xs font-semibold text-[#18181B]">
-                            {pick('推荐上传赛段 / 比赛 .GPX', 'Upload route / race .GPX')}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-[#71717A] leading-snug">
-                          {pick(
-                            '自动识别坡度、预计耗时与低踏频需求，生成 1:1 模拟与针对性课表',
-                            'Auto-detects climbs, estimated duration & low-cadence torque demands for 1:1 simulation.'
-                          )}
-                        </p>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                        <span className="text-xs font-semibold text-[#18181B] truncate">
+                          {pick('上传赛段 / 比赛 .GPX', 'Upload route / race .GPX')}
+                        </span>
                       </div>
                       <label
                         htmlFor={gpxInputId}
@@ -3075,28 +3067,20 @@ export function RacePlanView({
           }`}
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#F2F2EE]">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm font-semibold text-[#18181B]">
-                  {pick('GPX 赛道专项推荐课程', 'GPX Route-Matched Workouts')}
-                </h2>
-                <span className="text-[11px] text-[#A1A1AA] num-tabular">
-                  {gpxProfile.routeName} ·{' '}
-                  {gpxProfile.climbs.length > 0
-                    ? isEn
-                      ? `${gpxProfile.climbs.length} key climb${gpxProfile.climbs.length > 1 ? 's' : ''}`
-                      : `${gpxProfile.climbs.length} 段核心坡`
-                    : isEn
-                      ? `${gpxProfile.distanceKm} km cruise`
-                      : `${gpxProfile.distanceKm} km 巡航`}
-                </span>
-              </div>
-              <p className="text-xs text-[#71717A]">
-                {pick(
-                  '包含 1:1 全程路书模拟与关键坡段专项课，生成计划时也会自动融入周期',
-                  'Includes a 1:1 course simulation and climb-specific sessions integrated into your periodization.'
-                )}
-              </p>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-sm font-semibold text-[#18181B]">
+                {pick('GPX 赛道专项推荐课程', 'GPX Route-Matched Workouts')}
+              </h2>
+              <span className="text-[11px] text-[#A1A1AA] num-tabular">
+                {gpxProfile.routeName} ·{' '}
+                {gpxProfile.climbs.length > 0
+                  ? isEn
+                    ? `${gpxProfile.climbs.length} key climb${gpxProfile.climbs.length > 1 ? 's' : ''}`
+                    : `${gpxProfile.climbs.length} 段核心坡`
+                  : isEn
+                    ? `${gpxProfile.distanceKm} km cruise`
+                    : `${gpxProfile.distanceKm} km 巡航`}
+              </span>
             </div>
           </div>
 
@@ -3451,8 +3435,8 @@ export function RacePlanView({
                   value={reviseInput}
                   onChange={(e) => setReviseInput(e.target.value)}
                   placeholder={pick(
-                    '想调整？直接说（如：每周三改长骑 / 周四休息 / 这周降强度，全周自动联动重排）…',
-                    'Request a tweak (e.g. long ride on Wed / rest Thu / easier week — auto-rebalances)…'
+                    '如：每周三改长骑 / 周四休息 / 这周降强度…',
+                    'e.g. long ride on Wed / rest Thu / easier week…'
                   )}
                   className="field flex-1 min-w-0 h-10 sm:h-9 px-3.5 rounded-[10px] text-[16px] sm:text-xs"
                 />
@@ -3616,6 +3600,22 @@ export function RacePlanView({
                         />
                       </button>
                     )}
+
+                    {day.workout && (() => {
+                      const dFueling = calculateOnBikeFueling({
+                        workout: day.workout,
+                        ftp: profile.ftp,
+                        weightKg: profile.weightKg,
+                        gelSpec,
+                        locale,
+                      });
+                      return dFueling.showOnCard ? (
+                        <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#F7F7F5] px-2.5 py-1 text-[11px] font-medium text-[#52525B] num-tabular">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                          <span>{dFueling.cardLabel}</span>
+                        </div>
+                      ) : null;
+                    })()}
 
                     <div className="pt-2.5 border-t border-[#F2F2EE] text-[11px] text-[#A1A1AA] num-tabular flex items-center justify-between gap-2 flex-wrap">
                       <span className="font-medium text-[#52525B]">

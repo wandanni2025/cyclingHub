@@ -14,6 +14,8 @@ import { analytics } from '../services/analytics';
 import { syncToIntervals } from '../services/intervalsSync';
 import { buildCheatCardSummary } from '../services/workoutExport';
 import { WorkoutBarChart } from './WorkoutBarChart';
+import { useFuelingSpec } from '../hooks/useFuelingSpec';
+import { calculateOnBikeFueling, type FuelingGelSpec } from '../utils/onBikeFueling';
 import { RacePlanView } from './RacePlanView';
 import { ScheduleWorkoutDialog } from './ScheduleWorkoutDialog';
 import { StrengthLogDialog } from './StrengthLogDialog';
@@ -163,6 +165,8 @@ function listDates(from: string, to: string): string[] {
 function DraggablePlannedCard({
   entry,
   ftp,
+  weightKg,
+  gelSpec,
   onOpenDetail,
   onCopyCheat,
   onMoveDate,
@@ -171,6 +175,8 @@ function DraggablePlannedCard({
 }: {
   entry: CalendarPlannedEntry;
   ftp: number;
+  weightKg: number;
+  gelSpec: FuelingGelSpec;
   onOpenDetail: (workout: Workout, date: string) => void;
   onCopyCheat: (entry: CalendarPlannedEntry) => void;
   onMoveDate: (entry: CalendarPlannedEntry, nextDate: string) => void;
@@ -218,6 +224,15 @@ function DraggablePlannedCard({
   }
 
   const nextDay = addDays(entry.date, 1);
+  const fueling = entry.workout
+    ? calculateOnBikeFueling({
+        workout: entry.workout,
+        ftp,
+        weightKg,
+        gelSpec,
+        locale,
+      })
+    : null;
 
   return (
     <div
@@ -266,6 +281,16 @@ function DraggablePlannedCard({
         {formatDuration(entry.durationSec, locale)}
         {entry.workout ? ` · NP ${Math.round(entry.workout.normalized_power_pct * 100)}%` : ''}
       </div>
+
+      {fueling?.showOnCard && (
+        <div
+          className="inline-flex items-center gap-1.5 rounded-md bg-[#F7F7F5] px-2 py-0.5 text-[10.5px] font-medium text-[#52525B] num-tabular max-w-full"
+          title={fueling.cardLabel}
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+          <span className="truncate">{fueling.compactLabel}</span>
+        </div>
+      )}
 
       {entry.workout && (
         <div className="flex items-center gap-3.5 pt-0.5 text-xs">
@@ -383,6 +408,7 @@ export function CalendarHubView({
   onStateRefresh,
 }: CalendarHubViewProps) {
   const { locale, isEn, pick } = useI18n();
+  const [gelSpec] = useFuelingSpec();
   const weekdays = useMemo(
     () => [1, 2, 3, 4, 5, 6, 7].map((d) => WEEKDAY_SHORT_I18N[locale][d]),
     [locale]
@@ -1344,6 +1370,22 @@ export function CalendarHubView({
                           </button>
                         )}
 
+                        {entry.workout && (() => {
+                          const mFueling = calculateOnBikeFueling({
+                            workout: entry.workout,
+                            ftp: profile.ftp,
+                            weightKg: profile.weightKg,
+                            gelSpec,
+                            locale,
+                          });
+                          return mFueling.showOnCard ? (
+                            <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#F7F7F5] px-2.5 py-1 text-[11.5px] font-medium text-[#52525B] num-tabular">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                              <span>{mFueling.cardLabel}</span>
+                            </div>
+                          ) : null;
+                        })()}
+
                         {entry.workout && (
                           <div className="flex items-center gap-2 pt-1">
                             <button
@@ -1603,6 +1645,8 @@ export function CalendarHubView({
                                     key={entry.id}
                                     entry={entry}
                                     ftp={profile.ftp}
+                                    weightKg={profile.weightKg}
+                                    gelSpec={gelSpec}
                                     onOpenDetail={(w, d) => onSelectWorkout(w, d)}
                                     onCopyCheat={handleCopyCheat}
                                     onMoveDate={handleMoveEntry}

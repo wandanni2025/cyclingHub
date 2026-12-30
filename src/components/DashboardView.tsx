@@ -18,6 +18,8 @@ import { analytics } from '../services/analytics';
 import { syncToIntervals } from '../services/intervalsSync';
 import { offlineCache, sanitizeClientActivities } from '../services/offlineCache';
 import { resolveDashboardWorkoutSlot } from '../utils/personalizedWorkoutPicker';
+import { useFuelingSpec } from '../hooks/useFuelingSpec';
+import { calculateOnBikeFueling } from '../utils/onBikeFueling';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
 import { detectRideExecutionWins } from '../utils/rideWinsEngine';
@@ -216,6 +218,7 @@ export function DashboardView({
   onDismissSyncFeedback,
 }: DashboardViewProps) {
   const { locale, isEn, pick } = useI18n();
+  const [gelSpec] = useFuelingSpec();
   const [showAllActivities, setShowAllActivities] = useState(false);
   const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(null);
   const [candidateIdx, setCandidateIdx] = useState(0);
@@ -883,7 +886,15 @@ export function DashboardView({
 
         {/* Right: Calendar-Scheduled Workout First, else Pro Personalized Prescription (Pro-Gated for Free) */}
         <div className="lg:col-span-4">
-          {workoutSlot?.kind === 'scheduled' ? (
+          {workoutSlot?.kind === 'scheduled' ? (() => {
+            const slotFueling = calculateOnBikeFueling({
+              workout: workoutSlot.workout,
+              ftp: profile.ftp,
+              weightKg: profile.weightKg,
+              gelSpec,
+              locale,
+            });
+            return (
             <div className="bg-white rounded-[20px] p-6 space-y-3.5">
               {workoutSlot.todayCompletedNote && (
                 <div className="text-[11px] font-medium text-[#15803D]">
@@ -940,6 +951,13 @@ export function DashboardView({
                 <WorkoutBarChart workout={workoutSlot.workout} compact height={76} ftp={profile.ftp} />
               </button>
 
+              {slotFueling.showOnCard && (
+                <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#F7F7F5] px-2.5 py-1 text-[11.5px] font-medium text-[#52525B] num-tabular">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                  <span>{slotFueling.cardLabel}</span>
+                </div>
+              )}
+
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
@@ -964,10 +982,18 @@ export function DashboardView({
                 </button>
               </div>
             </div>
-          ) : workoutSlot?.kind === 'personalized' && workoutSlot.candidates.length > 0 ? (
+            );
+          })() : workoutSlot?.kind === 'personalized' && workoutSlot.candidates.length > 0 ? (
             (() => {
               const activeWorkout =
                 workoutSlot.candidates[candidateIdx % workoutSlot.candidates.length];
+              const slotFueling = calculateOnBikeFueling({
+                workout: activeWorkout,
+                ftp: profile.ftp,
+                weightKg: profile.weightKg,
+                gelSpec,
+                locale,
+              });
               return (
                 <div className="bg-white rounded-[20px] p-6 space-y-3.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
@@ -1031,6 +1057,13 @@ export function DashboardView({
                   >
                     <WorkoutBarChart workout={activeWorkout} compact height={76} ftp={profile.ftp} />
                   </button>
+
+                  {slotFueling.showOnCard && (
+                    <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#F7F7F5] px-2.5 py-1 text-[11.5px] font-medium text-[#52525B] num-tabular">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                      <span>{slotFueling.cardLabel}</span>
+                    </div>
+                  )}
 
                   {scheduleToast && (
                     <div className="text-[11px] font-medium text-[#15803D]">{scheduleToast}</div>

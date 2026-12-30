@@ -21,6 +21,7 @@ interface CoachChatThreadProps {
   isPro: boolean;
   todayYmd: string;
   ftp: number;
+  weightKg?: number;
   icuConnected: boolean;
   nutritionToday: DailyNutritionDashboard | null;
   onOpenPro?: (trigger?: string) => void;
@@ -39,6 +40,7 @@ export function CoachChatThread({
   isPro,
   todayYmd,
   ftp,
+  weightKg = 65,
   icuConnected,
   nutritionToday,
   onOpenPro,
@@ -216,6 +218,7 @@ export function CoachChatThread({
                   targetDate={msg.recommendedTargetDate}
                   todayYmd={todayYmd}
                   ftp={ftp}
+                  weightKg={weightKg}
                   icuConnected={icuConnected}
                   onGoCalendar={onGoCalendar}
                   onCalendarChanged={onCalendarChanged}

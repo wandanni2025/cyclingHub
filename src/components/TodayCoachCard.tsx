@@ -379,6 +379,7 @@ export function TodayCoachCard({
           isPro={isPro}
           todayYmd={todayYmd}
           ftp={profile.ftp}
+          weightKg={profile.weightKg}
           icuConnected={icuConnected}
           nutritionToday={nutritionToday}
           onOpenPro={onOpenPro}

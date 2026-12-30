@@ -1806,6 +1806,7 @@ function App() {
         <WorkoutModal
           workout={selectedWorkout}
           ftp={activeFtp}
+          weightKg={profile?.weightKg}
           defaultDate={selectedWorkoutDate}
           authenticated={isAuthenticated}
           icuConnected={isAuthenticated && (oauth.connected || Boolean(appState?.connections.icu.connected))}

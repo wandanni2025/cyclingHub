@@ -48,6 +48,11 @@ import {
 import { expandBlocks, getBlockPower } from '../../../src/types.ts';
 import { buildCustomFoodPayloadFromItem } from '../../../src/utils/customFoodFromMealItem.ts';
 import { buildPendingSupplementReminders } from '../../../src/utils/supplementReminders.ts';
+import {
+  calculateOnBikeFueling,
+  readFuelingSpec,
+  writeFuelingSpec,
+} from '../../../src/utils/onBikeFueling.ts';
 import { parseCoachNoteDirectives, parseFeedbackStimulusEmphasis } from '../goalWorkoutComposer.ts';
 import { enrichPlanWithCoachNotes } from '../../../src/utils/coachWorkoutNotes.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
@@ -5681,5 +5686,152 @@ await (async () => {
   assert.ok((sunOp.durationMin || 0) >= 210, `Sunday must preserve ~4h habit, got ${sunOp.durationMin}m`);
 }
 
+// ── 63. On-Bike Fueling & Hydration Prescription Engine ──
+{
+  // < 60m recovery/endurance: no gel noise on cards, hydration only in modal
+  const rx45 = calculateOnBikeFueling({
+    workout: { duration_seconds: 2700, normalized_power_pct: 0.65, category: 'endurance' },
+    ftp: 200,
+    weightKg: 65,
+    gelSpec: '25g',
+    locale: 'zh',
+  });
+  assert.equal(rx45.tier, 'hydration_only');
+  assert.equal(rx45.needsCarbs, false);
+  assert.equal(rx45.showOnCard, false);
+  assert.equal(rx45.bottles, 1);
+  assert.equal(rx45.fluidMl, 500);
+  assert.equal(rx45.recommendedGels, 0);
+  assert.ok(rx45.modalSummary.includes('无需能量胶'));
+
+  // 60-74m easy endurance: still hydration only
+  const rx60Easy = calculateOnBikeFueling({
+    workout: { duration_seconds: 3600, normalized_power_pct: 0.68, category: 'endurance' },
+    ftp: 200,
+    weightKg: 65,
+    gelSpec: '25g',
+    locale: 'zh',
+  });
+  assert.equal(rx60Easy.needsCarbs, false);
+  assert.equal(rx60Easy.showOnCard, false);
+
+  // 60-74m high intensity (IF >= 0.85 or threshold/vo2max/anaerobic): 1 gel + 1 bottle
+  const rx60Hard = calculateOnBikeFueling({
+    workout: { duration_seconds: 3600, normalized_power_pct: 0.88, category: 'threshold' },
+    ftp: 200,
+    weightKg: 65,
+    gelSpec: '30g',
+    locale: 'zh',
+  });
+  assert.equal(rx60Hard.tier, 'short_hard');
+  assert.equal(rx60Hard.needsCarbs, true);
+  assert.equal(rx60Hard.showOnCard, true);
+  assert.equal(rx60Hard.bottles, 1);
+  assert.equal(rx60Hard.recommendedGels, 1);
+  assert.equal(rx60Hard.totalCarbG, 30);
+  assert.ok(rx60Hard.cardLabel.includes('1 根胶') && rx60Hard.cardLabel.includes('~30g'));
+
+  const rx65Vo2 = calculateOnBikeFueling({
+    workout: { duration_seconds: 3900, normalized_power_pct: 0.81, category: 'vo2max' },
+    ftp: 200,
+    weightKg: 65,
+    gelSpec: '25g',
+    locale: 'en',
+  });
+  assert.equal(rx65Vo2.tier, 'short_hard', 'vo2max category at 65m must trigger short_hard even if NP% < 0.85');
+  assert.equal(rx65Vo2.recommendedGels, 1);
+  assert.ok(rx65Vo2.cardLabel.includes('1 gel') && rx65Vo2.cardLabel.includes('1 bottle'));
+
+  // 75-119m mid ride: 45-60 g/h tier across all 3 specs
+  const rx90_25 = calculateOnBikeFueling({
+    workout: { duration_seconds: 5400, normalized_power_pct: 0.82, category: 'sweetspot' },
+    ftp: 200,
+    weightKg: 65,
+    gelSpec: '25g',
+    locale: 'zh',
+  });
+  assert.equal(rx90_25.tier, 'mid');
+  assert.equal(rx90_25.bottles, 1.5);
+  assert.equal(rx90_25.recommendedGels, 3);
+  assert.equal(rx90_25.totalCarbG, 75);
+  assert.ok(rx90_25.carbGPerHour >= 45 && rx90_25.carbGPerHour <= 60);
+  assert.ok(rx90_25.modalSummary.includes('约 50g/h'));
+
+  const rx90_mix = calculateOnBikeFueling({
+    workout: { duration_seconds: 5400, normalized_power_pct: 0.82, category: 'sweetspot' },
+    ftp: 200,
+    weightKg: 65,
+    gelSpec: 'drink_mix',
+    locale: 'en',
+  });
+  assert.equal(rx90_mix.recommendedGels, 0);
+  assert.equal(rx90_mix.drinkMixServings, 2);
+  assert.equal(rx90_mix.totalCarbG, 80);
+  assert.ok(rx90_mix.cardLabel.includes('2 mix scoops'));
+
+  // 120-179m long aerobic: 60-75 g/h tier
+  const rx120 = calculateOnBikeFueling({
+    workout: { duration_seconds: 7200, normalized_power_pct: 0.72, category: 'endurance' },
+    ftp: 210,
+    weightKg: 65,
+    gelSpec: '30g',
+    locale: 'zh',
+  });
+  assert.equal(rx120.tier, 'long_aerobic');
+  assert.ok(rx120.carbGPerHour >= 60 && rx120.carbGPerHour <= 75, `Expected 60-75 g/h, got ${rx120.carbGPerHour}`);
+  assert.ok(rx120.bottles >= 2);
+
+  // >= 180m long endurance: GI safety ceiling min(90 g/h, estKj * 0.14 / hours)
+  // Case A: Light, lower-FTP rider must be capped BELOW 60 g/h
+  const rx240Light = calculateOnBikeFueling({
+    workout: { duration_seconds: 14400, normalized_power_pct: 0.65, category: 'endurance' },
+    ftp: 150,
+    weightKg: 48,
+    gelSpec: '25g',
+    locale: 'zh',
+  });
+  assert.equal(rx240Light.tier, 'long_endurance');
+  const lightCap = Math.min(90, (rx240Light.estKj * 0.14) / 4);
+  assert.ok(lightCap < 60, 'Light low-FTP rider energy cap should be < 60 g/h');
+  assert.ok(
+    rx240Light.totalCarbG <= rx240Light.estKj * 0.14,
+    `Light rider carbs ${rx240Light.totalCarbG}g must not exceed estKj*0.14 (${rx240Light.estKj * 0.14})`
+  );
+
+  // Case B: High-FTP rider must be capped at <= 90 g/h
+  const rx180Strong = calculateOnBikeFueling({
+    workout: { duration_seconds: 10800, normalized_power_pct: 0.85, category: 'tempo' },
+    ftp: 320,
+    weightKg: 75,
+    gelSpec: '30g',
+    locale: 'en',
+  });
+  assert.equal(rx180Strong.tier, 'long_endurance');
+  assert.ok(rx180Strong.carbGPerHour <= 90, `Strong rider must be capped <= 90 g/h, got ${rx180Strong.carbGPerHour}`);
+  assert.ok(rx180Strong.totalCarbG >= 180);
+
+  // Storage helper round-trip
+  const memMap = new Map<string, string>();
+  const mockStore = {
+    getItem: (k: string) => memMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memMap.set(k, v);
+    },
+  };
+  assert.equal(readFuelingSpec(mockStore), '25g');
+  writeFuelingSpec('drink_mix', mockStore);
+  assert.equal(readFuelingSpec(mockStore), 'drink_mix');
+  mockStore.setItem('chub_fueling_spec', 'invalid');
+  assert.equal(readFuelingSpec(mockStore), '25g');
+
+  // Zero duration safe guard
+  const rxZero = calculateOnBikeFueling({
+    workout: { duration_seconds: 0, normalized_power_pct: 0.7, category: 'endurance' },
+    locale: 'zh',
+  });
+  assert.equal(rxZero.showOnCard, false);
+  assert.equal(rxZero.bottles, 0);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 62 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 63 TRAINING SCIENCE, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

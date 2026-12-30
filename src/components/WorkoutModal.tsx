@@ -1,6 +1,8 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { Workout, formatDuration, getIntensityLevel, expandBlocks } from '../types';
 import { useI18n, localizeWorkoutName, localizeWorkoutDescription } from '../i18n';
+import { useFuelingSpec } from '../hooks/useFuelingSpec';
+import { calculateOnBikeFueling, type FuelingGelSpec } from '../utils/onBikeFueling';
 import { WorkoutBarChart, ZoneDistribution } from './WorkoutBarChart';
 import { BlockList } from './BlockList';
 import { syncToIntervals } from '../services/intervalsSync';
@@ -9,7 +11,9 @@ import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import {
   buildCheatCardSummary,
+  downloadWorkoutErg,
   downloadWorkoutFit,
+  downloadWorkoutMrc,
   downloadWorkoutZwo,
 } from '../services/workoutExport';
 
@@ -23,6 +27,7 @@ function toLocalDateString(d: Date): string {
 interface WorkoutModalProps {
   workout: Workout;
   ftp: number;
+  weightKg?: number;
   defaultDate?: string;
   authenticated?: boolean;
   icuConnected?: boolean;
@@ -39,6 +44,7 @@ interface WorkoutModalProps {
 export function WorkoutModal({
   workout,
   ftp,
+  weightKg = 65,
   defaultDate,
   authenticated = false,
   icuConnected = false,
@@ -51,11 +57,13 @@ export function WorkoutModal({
   onScheduled,
 }: WorkoutModalProps) {
   const { locale, isEn, pick } = useI18n();
+  const [gelSpec, setGelSpec] = useFuelingSpec();
   const [hydrated, setHydrated] = useState<Workout>(workout);
   const [loadingDetail, setLoadingDetail] = useState(workout.blocks.length === 0);
   const [scheduling, setScheduling] = useState(false);
   const [syncDate, setSyncDate] = useState(defaultDate || toLocalDateString(new Date()));
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error'; showCalendarCta?: boolean } | null>(null);
+  const trackedFuelingViewRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (defaultDate) setSyncDate(defaultDate);
@@ -84,6 +92,39 @@ export function WorkoutModal({
   const expandedBlocks = useMemo(() => expandBlocks(hydrated.blocks), [hydrated.blocks]);
   const intensity = getIntensityLevel(hydrated.normalized_power_pct);
   const npWatts = Math.round(hydrated.normalized_power_pct * ftp);
+  const fueling = useMemo(
+    () =>
+      calculateOnBikeFueling({
+        workout: hydrated,
+        ftp,
+        weightKg,
+        gelSpec,
+        locale,
+      }),
+    [hydrated, ftp, weightKg, gelSpec, locale]
+  );
+
+  useEffect(() => {
+    if (loadingDetail || !fueling.needsCarbs) return;
+    if (trackedFuelingViewRef.current === hydrated.id) return;
+    trackedFuelingViewRef.current = hydrated.id;
+    analytics.track('workout_fueling_prescription_view', {
+      workoutId: hydrated.id,
+      recommendedGels: fueling.recommendedGels,
+      totalCarbG: fueling.totalCarbG,
+      bottles: fueling.bottles,
+    });
+  }, [loadingDetail, fueling.needsCarbs, fueling.recommendedGels, fueling.totalCarbG, fueling.bottles, hydrated.id]);
+
+  const handleFuelingSpecChange = (spec: FuelingGelSpec) => {
+    if (spec === gelSpec) return;
+    setGelSpec(spec);
+    analytics.track('workout_fueling_spec_switch', {
+      spec,
+      workoutId: hydrated.id,
+      durationSec: hydrated.duration_seconds,
+    });
+  };
 
   // One unified button: schedules to CyclingHub calendar AND auto-syncs to Intervals.icu when connected
   const handleScheduleToCalendar = async () => {
@@ -188,6 +229,18 @@ export function WorkoutModal({
     setToast({ message: pick('已导出 .ZWO 课表文件', 'Exported .ZWO workout'), type: 'success' });
   };
 
+  const handleExportMrc = () => {
+    downloadWorkoutMrc(hydrated);
+    analytics.track('workout_export_mrc', { workoutId: hydrated.id, surface: 'workout_modal' });
+    setToast({ message: pick('已导出 .MRC 课表文件（%FTP）', 'Exported .MRC workout (%FTP)'), type: 'success' });
+  };
+
+  const handleExportErg = () => {
+    downloadWorkoutErg(hydrated, ftp);
+    analytics.track('workout_export_erg', { workoutId: hydrated.id, surface: 'workout_modal' });
+    setToast({ message: pick(`已导出 .ERG 课表文件（FTP ${ftp}W）`, `Exported .ERG workout (${ftp}W FTP)`), type: 'success' });
+  };
+
   const handleCopyCheat = async () => {
     const summary = buildCheatCardSummary(hydrated, ftp, locale);
     try {
@@ -204,6 +257,9 @@ export function WorkoutModal({
       <div className="absolute inset-0 bg-[#18181B]/35 backdrop-blur-[3px]" />
 
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={localizeWorkoutName(hydrated.name, locale)}
         className="relative w-full max-w-2xl max-h-[90dvh] sm:max-h-[90vh] bg-white rounded-t-[20px] sm:rounded-[20px] shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
@@ -217,14 +273,18 @@ export function WorkoutModal({
               <div className="flex items-center gap-2.5 mt-1.5 text-xs text-[#71717A] flex-wrap num-tabular">
                 <span>{formatDuration(hydrated.duration_seconds, locale)}</span>
                 <span>·</span>
-                <span className="capitalize">
+                <span>
                   {isEn
                     ? intensity === 'easy'
                       ? 'Easy'
                       : intensity === 'medium'
                         ? 'Moderate'
                         : 'Hard'
-                    : intensity}
+                    : intensity === 'easy'
+                      ? '轻松'
+                      : intensity === 'medium'
+                        ? '中等'
+                        : '高强'}
                 </span>
                 <span>·</span>
                 <span>
@@ -270,6 +330,53 @@ export function WorkoutModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 space-y-5">
+          {hydrated.duration_seconds > 0 && (
+            <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    fueling.needsCarbs ? 'bg-[#D94E1F]' : 'bg-[#71717A]'
+                  }`}
+                />
+                <span className="text-[#71717A] shrink-0">{pick('车上补给', 'On-bike')}</span>
+                <span className="font-medium text-[#18181B]">{fueling.modalSummary}</span>
+              </div>
+              {fueling.needsCarbs && (
+                <div
+                  className="inline-flex items-center rounded-lg bg-white p-0.5 gap-0.5 shrink-0"
+                  role="group"
+                  aria-label={pick('补给规格', 'Fueling spec')}
+                >
+                  {(
+                    [
+                      { key: '25g', labelZh: '25g胶', labelEn: '25g', titleZh: '每根能量胶约 25g 碳水', titleEn: '25g carbs per gel' },
+                      { key: '30g', labelZh: '30g胶', labelEn: '30g', titleZh: '每根能量胶约 30g 碳水', titleEn: '30g carbs per gel' },
+                      { key: 'drink_mix', labelZh: '碳水粉', labelEn: 'Mix', titleZh: '每份运动饮粉约 40g 碳水', titleEn: '40g carbs per drink-mix scoop' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = gelSpec === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        title={isEn ? opt.titleEn : opt.titleZh}
+                        onClick={() => handleFuelingSpecChange(opt.key)}
+                        className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors num-tabular ${
+                          active
+                            ? 'bg-[#18181B] text-white'
+                            : 'text-[#71717A] hover:text-[#18181B]'
+                        }`}
+                      >
+                        {isEn ? opt.labelEn : opt.labelZh}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           <WorkoutBarChart workout={hydrated} ftp={ftp} showDuration />
 
           {loadingDetail ? (
@@ -316,17 +423,37 @@ export function WorkoutModal({
               type="button"
               disabled={loadingDetail}
               onClick={handleExportFit}
-              className="btn-surface h-8.5 px-3 text-xs font-medium rounded-[9px] disabled:opacity-50"
+              title={pick('导出 Garmin / 高驰 / Wahoo 码表 .FIT 文件', 'Export .FIT for Garmin / COROS / Wahoo')}
+              className="btn-surface h-8.5 px-2.5 text-xs font-medium rounded-[9px] disabled:opacity-50"
             >
-              {pick('导出 .FIT', 'Export .FIT')}
+              {pick('导出 .FIT', '.FIT')}
             </button>
             <button
               type="button"
               disabled={loadingDetail}
               onClick={handleExportZwo}
-              className="btn-surface h-8.5 px-3 text-xs font-medium rounded-[9px] disabled:opacity-50"
+              title={pick('导出 Zwift / 顽鹿 .ZWO 文件', 'Export .ZWO for Zwift / Onelap')}
+              className="btn-surface h-8.5 px-2.5 text-xs font-medium rounded-[9px] disabled:opacity-50"
             >
-              {pick('导出 .ZWO', 'Export .ZWO')}
+              {pick('导出 .ZWO', '.ZWO')}
+            </button>
+            <button
+              type="button"
+              disabled={loadingDetail}
+              onClick={handleExportMrc}
+              title={pick('导出 MyWhoosh / Rouvy / GoldenCheetah 相对强度 .MRC 文件', 'Export .MRC (%FTP) for MyWhoosh / Rouvy / GoldenCheetah')}
+              className="btn-surface h-8.5 px-2.5 text-xs font-medium rounded-[9px] disabled:opacity-50"
+            >
+              .MRC
+            </button>
+            <button
+              type="button"
+              disabled={loadingDetail}
+              onClick={handleExportErg}
+              title={pick(`导出绝对瓦数 .ERG 文件（按当前 FTP ${ftp}W）`, `Export .ERG (absolute watts at ${ftp}W FTP)`)}
+              className="btn-surface h-8.5 px-2.5 text-xs font-medium rounded-[9px] disabled:opacity-50"
+            >
+              .ERG
             </button>
             <button
               type="button"
