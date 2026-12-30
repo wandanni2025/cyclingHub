@@ -58,7 +58,7 @@ import {
   type RedeemSku,
   type StoredUserAccount,
 } from './services/store.ts';
-import { parseFitActivityBuffer } from './services/fitParser.ts';
+import { FitSkipError, parseFitActivityBuffer } from './services/fitParser.ts';
 import {
   addDaysYmd,
   buildCalendarRangePayload,
@@ -1551,12 +1551,40 @@ const server = http.createServer(async (req, res) => {
       const parsedTz = rawTzHeader !== undefined ? Number(Array.isArray(rawTzHeader) ? rawTzHeader[0] : rawTzHeader) : 480;
       const tzOffsetEastMin = Number.isFinite(parsedTz) ? parsedTz : 480;
       const skipBenchmark = parsedUrl.searchParams.get('skipBenchmark') === '1';
+      const isBatchUpload = parsedUrl.searchParams.get('batch') === '1';
 
       const st = getUserState(uid);
       let activity;
       try {
         activity = await parseFitActivityBuffer(buf, { filename, ftp: st.profile.ftp, tzOffsetEastMin });
       } catch (err: any) {
+        if (err instanceof FitSkipError) {
+          trackServerEvent('server_fit_upload_skipped', {
+            userId: uid,
+            path: pathname,
+            durationMs: Date.now() - startedAt,
+            props: {
+              reason: err.code,
+              sizeBytes: buf.length,
+              batch: isBatchUpload,
+            },
+          });
+          if (isBatchUpload) {
+            return sendJson(
+              res,
+              200,
+              {
+                ok: true,
+                skipped: true,
+                skipReason: err.code,
+                skipMessage: err.message,
+              },
+              allowOrigin
+            );
+          }
+          return sendJson(res, 422, { error: err.message, code: err.code }, allowOrigin);
+        }
+
         trackServerEvent('server_fit_upload_error', {
           userId: uid,
           path: pathname,
@@ -1569,21 +1597,23 @@ const server = http.createServer(async (req, res) => {
         return sendJson(
           res,
           400,
-          { error: err?.message || 'FIT 文件解析失败，请确认上传的是包含功率数据的有效骑行 .fit 文件' },
+          { error: err?.message || 'FIT 文件解析失败，请确认上传的是有效的骑行 .fit / .fit.gz 文件' },
           allowOrigin
         );
       }
       const mergeStats = upsertRealActivities(uid, [activity]);
-      if (!skipBenchmark) {
+      if (!skipBenchmark && activity.npWatts > 0) {
         refreshEmpiricalBenchmarkForUser(uid);
       }
       const duplicate = mergeStats.skippedDuplicates > 0 && mergeStats.added === 0 && mergeStats.updated === 0;
+      const hasPower = activity.npWatts > 0;
       trackServerEvent('server_fit_upload_success', {
         userId: uid,
         path: pathname,
         durationMs: Date.now() - startedAt,
         props: {
           sizeBytes: buf.length,
+          hasPower,
           workBlocks: activity.workBlocks.length,
           npWatts: Math.round(activity.npWatts),
           movingSec: activity.movingSec,
@@ -1592,7 +1622,7 @@ const server = http.createServer(async (req, res) => {
           duplicate,
         },
       });
-      return sendJson(res, 200, { ok: true, activity, duplicate, ...mergeStats }, allowOrigin);
+      return sendJson(res, 200, { ok: true, activity, hasPower, duplicate, ...mergeStats }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/activities/refresh-benchmark') {

@@ -23,7 +23,13 @@ import { WorkoutModal } from './components/WorkoutModal';
 import { FilterBar } from './components/FilterBar';
 import { OAuthCallback } from './components/OAuthCallback';
 import { DashboardView } from './components/DashboardView';
-import { ProUpgradeDialog, resolveDefaultProSku } from './components/ProUpgradeDialog';
+import {
+  ProUpgradeDialog,
+  clearPendingProCheckout,
+  readPendingProCheckout,
+  resolveDefaultProSku,
+  type PendingProCheckout,
+} from './components/ProUpgradeDialog';
 import { AuthModal } from './components/AuthModal';
 import { PrivacyView } from './components/PrivacyView';
 import { PoweredByStravaBadge } from './components/StravaBrand';
@@ -719,7 +725,32 @@ function App() {
     setAppState((prev) => (prev ? { ...prev, profile: p } : prev));
     setFtpInput(String(p.ftp));
     setWeightInput(String(p.weightKg));
+    if (p.membership === 'pro' || p.membership === 'pro_race') {
+      clearPendingProCheckout();
+      setPendingProCheckout(null);
+    }
   }, []);
+
+  const [pendingProCheckout, setPendingProCheckout] = useState<PendingProCheckout | null>(() =>
+    readPendingProCheckout()
+  );
+
+  useEffect(() => {
+    const syncPending = () => {
+      if (profile && (profile.membership === 'pro' || profile.membership === 'pro_race')) {
+        setPendingProCheckout(null);
+        return;
+      }
+      setPendingProCheckout(readPendingProCheckout());
+    };
+    syncPending();
+    window.addEventListener('focus', syncPending);
+    document.addEventListener('visibilitychange', syncPending);
+    return () => {
+      window.removeEventListener('focus', syncPending);
+      document.removeEventListener('visibilitychange', syncPending);
+    };
+  }, [profile, showProDialog]);
 
   const handlePlanUpdated = useCallback((plan: TrainingPlan) => {
     setAppState((prev) => (prev ? { ...prev, activePlan: plan } : prev));
@@ -1071,6 +1102,44 @@ function App() {
           </div>
         </div>
       </header>
+
+      {isAuthenticated && !isPro && !showProDialog && pendingProCheckout && (
+        <div className="bg-[#FFF8F5] border-b border-[#F3DFD6]">
+          <div className="max-w-7xl mx-auto px-3.5 sm:px-5 py-1.5 flex items-center justify-between gap-2 text-xs">
+            <span className="text-[#18181B] truncate">
+              刚在微信买完「<strong>{pendingProCheckout.name}</strong>」？
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('pro_pending_banner_click', {
+                    sku: pendingProCheckout.sku,
+                  });
+                  openProDialog('pending_redeem_banner');
+                }}
+                className="text-[#D94E1F] font-semibold hover:underline"
+              >
+                粘贴 {pendingProCheckout.codePrefix} 兑换码秒开 Pro →
+              </button>
+              <button
+                type="button"
+                aria-label="关闭待核销提示"
+                onClick={() => {
+                  analytics.track('pro_pending_banner_dismiss', {
+                    sku: pendingProCheckout.sku,
+                  });
+                  clearPendingProCheckout();
+                  setPendingProCheckout(null);
+                }}
+                className="w-5 h-5 rounded flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B]"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {isAuthenticated && isOfflineMode && (
         <div className="bg-[#FAF9F6] border-b border-[#E5E4DF]">

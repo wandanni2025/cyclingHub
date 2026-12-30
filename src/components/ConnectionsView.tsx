@@ -430,22 +430,22 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               preErrors.push({ name: f.name, detail: errMsg });
             }
             if (extracted.files.length === 0) {
-              preErrors.push({ name: f.name, detail: '压缩包内未找到 .fit 文件' });
+              preErrors.push({ name: f.name, detail: '压缩包内未找到 .fit / .fit.gz 文件' });
             }
           } catch (err: any) {
             preErrors.push({ name: f.name, detail: err?.message || 'ZIP 解压失败' });
           }
-        } else if (/\.fit$/i.test(f.name)) {
+        } else if (/\.fit(?:\.gz)?$/i.test(f.name)) {
           queue.push(f);
         } else {
-          preErrors.push({ name: f.name, detail: '仅支持 .fit 或 .zip 格式' });
+          preErrors.push({ name: f.name, detail: '仅支持 .fit / .fit.gz 或 .zip 格式' });
         }
       }
 
       if (queue.length === 0) {
         setStatusMsg({
           type: 'err',
-          text: preErrors[0]?.detail || '未检测到可解析的 .fit 文件，请重新选择 .fit 或包含 .fit 的 .zip 压缩包',
+          text: preErrors[0]?.detail || '未检测到可解析的 .fit 文件，请重新选择 .fit / .fit.gz 或 .zip 压缩包',
         });
         return;
       }
@@ -463,6 +463,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         added: 0,
         updated: 0,
         duplicates: 0,
+        skipped: 0,
+        noPowerCount: 0,
         errors: preErrors.length,
         zipExtractedInfo:
           zipCount > 0 ? `已从 ${zipCount} 个 .zip 压缩包提取 ${zipFitCount} 个 .fit 历史记录（本地解压，并发解析）` : undefined,
@@ -479,29 +481,60 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           while (nextIdx < queue.length) {
             const cur = queue[nextIdx++];
             try {
-              const res = await apiClient.uploadFitFile(cur, { skipBenchmark: isBatch });
-              if (res.duplicate) {
+              const res = await apiClient.uploadFitFile(cur, { skipBenchmark: isBatch, batch: isBatch });
+              if (res.skipped) {
+                progress.skipped++;
+                const skipLabel =
+                  res.skipReason === 'fit_non_cycling'
+                    ? '已跳过 · 非骑行运动'
+                    : res.skipReason === 'fit_too_short'
+                      ? '已跳过 · <10s 碎片'
+                      : '已跳过 · 配置/课表';
+                progress.items.push({ name: cur.name, status: 'skipped', detail: skipLabel });
+              } else if (res.duplicate) {
                 progress.duplicates++;
                 progress.items.push({ name: cur.name, status: 'duplicate', detail: '已存在 · SHA 去重' });
-              } else if ((res.added || 0) > 0) {
-                progress.added++;
-                progress.items.push({
-                  name: cur.name,
-                  status: 'added',
-                  detail: `新增 · ${Math.round(res.activity.npWatts)}W NP`,
-                });
-              } else {
-                progress.updated++;
-                progress.items.push({
-                  name: cur.name,
-                  status: 'updated',
-                  detail: `更新 · ${Math.round(res.activity.npWatts)}W NP`,
-                });
+              } else if (res.activity) {
+                const np = Math.round(res.activity.npWatts || 0);
+                if (np <= 0) progress.noPowerCount++;
+                const metricTag =
+                  np > 0
+                    ? `${np}W NP`
+                    : res.activity.avgHr
+                      ? `心率 ${res.activity.avgHr}bpm`
+                      : `${res.activity.distanceKm || 0}km 里程`;
+                if ((res.added || 0) > 0) {
+                  progress.added++;
+                  progress.items.push({
+                    name: cur.name,
+                    status: 'added',
+                    detail: `新增 · ${metricTag}`,
+                  });
+                } else {
+                  progress.updated++;
+                  progress.items.push({
+                    name: cur.name,
+                    status: 'updated',
+                    detail: `更新 · ${metricTag}`,
+                  });
+                }
               }
             } catch (err: any) {
-              progress.errors++;
-              const shortErr = String(err?.message || '解析失败').replace(/^FIT 解析失败:\s*/, '').slice(0, 26);
-              progress.items.push({ name: cur.name, status: 'error', detail: shortErr });
+              const errCat = analytics.classifyError(err);
+              if (errCat === 'fit_too_short' || errCat === 'fit_non_activity' || errCat === 'fit_non_cycling') {
+                progress.skipped++;
+                const skipLabel =
+                  errCat === 'fit_non_cycling'
+                    ? '已跳过 · 非骑行运动'
+                    : errCat === 'fit_too_short'
+                      ? '已跳过 · <10s 碎片'
+                      : '已跳过 · 配置/课表';
+                progress.items.push({ name: cur.name, status: 'skipped', detail: skipLabel });
+              } else {
+                progress.errors++;
+                const shortErr = String(err?.message || '解析失败').replace(/^FIT 解析失败:\s*/, '').slice(0, 26);
+                progress.items.push({ name: cur.name, status: 'error', detail: shortErr });
+              }
             } finally {
               progress.done++;
               setBatchProgress({ ...progress, items: [...progress.items] });
@@ -523,6 +556,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           added: progress.added,
           updated: progress.updated,
           duplicates: progress.duplicates,
+          skipped: progress.skipped,
+          noPowerCount: progress.noPowerCount,
           errors: progress.errors,
         },
         Date.now() - startedAt
@@ -530,19 +565,28 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       onStateRefresh();
 
       if (progress.added + progress.updated > 0) {
+        const noPowerHint =
+          progress.noPowerCount > 0
+            ? `；含 ${progress.noPowerCount} 场无功率心率/里程记录（已计入训练量与热量消耗）`
+            : '';
         setStatusMsg({
           type: 'ok',
-          text: `批量解析完成：新增 ${progress.added} 场${progress.updated ? `、更新 ${progress.updated} 场` : ''}${progress.duplicates ? `、去重跳过 ${progress.duplicates} 场` : ''}${progress.errors ? `、跳过异常 ${progress.errors} 场` : ''}（已校准 UTC+8 日期并同步更新能力雷达）`,
+          text: `导入完成：新增 ${progress.added} 场${progress.updated ? `、更新 ${progress.updated} 场` : ''}${progress.duplicates ? `、去重跳过 ${progress.duplicates} 场` : ''}${progress.skipped ? `、自动过滤碎片/非骑行 ${progress.skipped} 个` : ''}${progress.errors ? `、损坏 ${progress.errors} 个` : ''}（已校准 UTC+8 日期${noPowerHint}）`,
         });
       } else if (progress.duplicates > 0) {
         setStatusMsg({
           type: 'ok',
-          text: `全部 ${progress.duplicates} 个 .FIT 文件已在你的历史记录中（已自动按文件指纹去重，无需重复导入）。`,
+          text: `全部 ${progress.duplicates} 个骑行文件已在你的历史记录中（已自动按文件指纹去重，无需重复导入）。`,
+        });
+      } else if (progress.skipped > 0 && progress.errors === 0) {
+        setStatusMsg({
+          type: 'ok',
+          text: `已扫描 ${progress.skipped} 个文件，均为非骑行运动或 <10 秒误触碎片，已自动过滤。`,
         });
       } else {
         setStatusMsg({
           type: 'err',
-          text: progress.items.find((x) => x.status === 'error')?.detail || '所有文件均未包含有效功率数据或解析失败。',
+          text: progress.items.find((x) => x.status === 'error')?.detail || '文件解析失败，请确认上传的是有效的码表 .fit / .zip 文件。',
         });
       }
     } finally {

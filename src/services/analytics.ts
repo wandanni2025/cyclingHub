@@ -312,7 +312,10 @@ export function classifyClientError(err: unknown): string {
   if (rawCode === 'mock_pay_disabled' || /mock_pay_disabled|关闭模拟支付/.test(msg)) return 'mock_pay_disabled';
   if (rawCode === 'pro_required' || /pro_required|升级\s*pro|解锁\s*pro|pro\s*会员|会员专属/.test(msg)) return 'pro_required';
   if (rawCode === 'rate_limited' || /尝试次数过多|rate_limited/.test(msg)) return 'rate_limited';
-  if (/fit\s*解析|fit\s*文件|有效秒级记录不足|不包含有效功率数据|fit_parse/.test(msg)) return 'fit_parse';
+  if (rawCode === 'fit_too_short' || /记录不足\s*\d+\s*秒|误触碎片/.test(msg)) return 'fit_too_short';
+  if (rawCode === 'fit_non_activity' || /非骑行秒级活动|课表\/路书\/设备配置/.test(msg)) return 'fit_non_activity';
+  if (rawCode === 'fit_non_cycling' || /非骑行运动记录/.test(msg)) return 'fit_non_cycling';
+  if (/fit\s*解析|fit\s*文件|fit_parse/.test(msg)) return 'fit_parse';
   if (/number of athletes|athlete.*limit|已达.*上限|名额已满|容量上限/.test(msg)) return 'athlete_limit';
   if (/csrf|oauth.*state|state.*invalid|state.*mismatch/.test(msg)) return 'oauth_state';
   if (rawName === 'typeerror' || /\btypeerror\b|cannot read propert|is not a function|undefined is not/.test(msg)) return 'type_error';

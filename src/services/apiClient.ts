@@ -271,14 +271,21 @@ export const apiClient = {
   // ── Activities, Calendar, Radar & Race Plans ──────────
   uploadFitFile: async (
     file: File | { name: string; bytes: Uint8Array },
-    opts?: { skipBenchmark?: boolean }
+    opts?: { skipBenchmark?: boolean; batch?: boolean }
   ) => {
     const body = file instanceof File ? await file.arrayBuffer() : (file.bytes.buffer.slice(file.bytes.byteOffset, file.bytes.byteOffset + file.bytes.byteLength) as ArrayBuffer);
     const tzEastMin = -new Date().getTimezoneOffset();
-    const qs = opts?.skipBenchmark ? '?skipBenchmark=1' : '';
+    const params = new URLSearchParams();
+    if (opts?.skipBenchmark) params.set('skipBenchmark', '1');
+    if (opts?.batch) params.set('batch', '1');
+    const qs = params.toString() ? `?${params.toString()}` : '';
     return apiFetch<{
       ok: boolean;
-      activity: ActivityRecord;
+      activity?: ActivityRecord;
+      hasPower?: boolean;
+      skipped?: boolean;
+      skipReason?: 'fit_too_short' | 'fit_non_activity' | 'fit_non_cycling';
+      skipMessage?: string;
       duplicate?: boolean;
       added?: number;
       updated?: number;

@@ -28,6 +28,28 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
   throw new Error('当前浏览器不支持原生 ZIP 解压，请先解压后再多选 .FIT 文件上传');
 }
 
+async function maybeGunzipBytes(raw: Uint8Array): Promise<Uint8Array> {
+  if (raw.byteLength >= 2 && raw[0] === 0x1f && raw[1] === 0x8b && typeof DecompressionStream !== 'undefined') {
+    try {
+      const ds = new DecompressionStream('gzip');
+      const writer = ds.writable.getWriter();
+      const copy = new Uint8Array(raw.byteLength);
+      copy.set(raw);
+      void writer.write(copy).then(() => writer.close());
+      const resp = new Response(ds.readable);
+      const buf = await resp.arrayBuffer();
+      if (buf.byteLength > MAX_SINGLE_FILE_BYTES) {
+        throw new Error('解压后超过单文件 25MB 上限');
+      }
+      return new Uint8Array(buf);
+    } catch {
+      // Fallback: server-side FitParser also runs zlib.gunzipSync transparently
+      return raw;
+    }
+  }
+  return raw;
+}
+
 function findEndOfCentralDirectory(view: DataView, totalLen: number): number {
   const minOffset = Math.max(0, totalLen - 65557);
   for (let pos = totalLen - 22; pos >= minOffset; pos--) {
@@ -91,13 +113,13 @@ export async function extractFitFilesFromZip(
     const rawPath = decodeZipFilename(nameBytes);
     cursor += 46 + fileNameLen + extraLen + commentLen;
 
-    // Skip folders, macOS metadata, hidden files, and non-.fit files
+    // Skip folders, macOS metadata, hidden files, and non-.fit / non-.fit.gz files
     const baseName = rawPath.split('/').pop() || '';
     if (
       rawPath.endsWith('/') ||
       rawPath.includes('__MACOSX/') ||
       baseName.startsWith('._') ||
-      !/\.fit$/i.test(baseName)
+      !/\.fit(?:\.gz)?$/i.test(baseName)
     ) {
       if (!rawPath.endsWith('/') && !rawPath.includes('__MACOSX/') && !baseName.startsWith('._')) {
         skippedNonFit++;
@@ -139,8 +161,13 @@ export async function extractFitFilesFromZip(
         skippedErrors.push(`${baseName}（不支持的压缩方式 #${compressionMethod}）`);
         continue;
       }
+      rawBytes = await maybeGunzipBytes(rawBytes);
       totalExtractedBytes += rawBytes.byteLength;
-      files.push({ name: baseName, bytes: rawBytes });
+      if (totalExtractedBytes > MAX_TOTAL_BYTES) {
+        skippedErrors.push(`${baseName}（超出单次批量解压总量上限）`);
+        continue;
+      }
+      files.push({ name: baseName.replace(/\.fit\.gz$/i, '.fit'), bytes: rawBytes });
     } catch (err: any) {
       skippedErrors.push(`${baseName}（解压失败：${err?.message || '格式异常'}）`);
     }

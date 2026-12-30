@@ -10,7 +10,7 @@ export type { EcosystemId };
 
 export interface BatchFitItemOutcome {
   name: string;
-  status: 'added' | 'updated' | 'duplicate' | 'error';
+  status: 'added' | 'updated' | 'duplicate' | 'skipped' | 'error';
   detail: string;
 }
 
@@ -21,6 +21,8 @@ export interface BatchFitProgress {
   added: number;
   updated: number;
   duplicates: number;
+  skipped: number;
+  noPowerCount: number;
   errors: number;
   zipExtractedInfo?: string;
   items: BatchFitItemOutcome[];
@@ -76,7 +78,7 @@ export function EcosystemPlatformsGrid({
             .FIT / .ZIP 批量原文件直传
           </h3>
           <p className="text-xs sm:text-[13px] text-[#8A8A93] mt-1.5 leading-relaxed">
-            多选 .fit 或拖入 .zip 历史压缩包 · 1Hz 功率流无损解析 · UTC+8 校准去重
+            多选 .fit / .fit.gz 或拖入 .zip 历史压缩包 · 支持功率流与纯心率/GPS骑行 · UTC+8 校准去重
           </p>
         </div>
 
@@ -84,13 +86,13 @@ export function EcosystemPlatformsGrid({
           {uploadingFit
             ? batchProgress && batchProgress.total > 1
               ? `批量解析中 (${batchProgress.done}/${batchProgress.total})…`
-              : '正在解析功率流…'
+              : '正在解析记录…'
             : '导入 .FIT / .ZIP'}
           <input
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".fit,.FIT,.zip,.ZIP"
+            accept=".fit,.FIT,.gz,.GZ,.zip,.ZIP"
             className="hidden"
             disabled={uploadingFit}
             onChange={(e) => {
@@ -127,9 +129,14 @@ export function EcosystemPlatformsGrid({
                 </>
               ) : null}
               {' '}· 去重跳过 <strong className="text-[#18181B]">{batchProgress.duplicates}</strong>
+              {batchProgress.skipped > 0 ? (
+                <>
+                  {' '}· 过滤碎片/非骑行 <strong className="text-[#71717A]">{batchProgress.skipped}</strong>
+                </>
+              ) : null}
               {batchProgress.errors > 0 ? (
                 <>
-                  {' '}· 跳过/失败 <strong className="text-[#D94E1F]">{batchProgress.errors}</strong>
+                  {' '}· 损坏 <strong className="text-[#D94E1F]">{batchProgress.errors}</strong>
                 </>
               ) : null}
             </span>
@@ -169,7 +176,7 @@ export function EcosystemPlatformsGrid({
                         className={`shrink-0 font-medium ${
                           it.status === 'added' || it.status === 'updated'
                             ? 'text-[#15803D]'
-                            : it.status === 'duplicate'
+                            : it.status === 'duplicate' || it.status === 'skipped'
                               ? 'text-[#71717A]'
                               : 'text-[#D94E1F]'
                         }`}

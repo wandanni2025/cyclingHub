@@ -62,7 +62,8 @@ import {
   resolveDomesticPayPolicy,
   saveRedeemCodesDb,
 } from '../../services/redeemStore.ts';
-import { parseFitActivityBuffer, formatLocalYmd } from '../../services/fitParser.ts';
+import { FitSkipError, estimateNoPowerLoad, formatLocalYmd, parseFitActivityBuffer } from '../../services/fitParser.ts';
+import { getPlanCodePrefix, resolveDefaultProSku } from '../../../src/components/ProUpgradeDialog.tsx';
 import {
   buildCheatCardSummary,
   buildErgText,
@@ -3183,5 +3184,216 @@ await (async () => {
   assert.ok(satSec <= 6000, `Weekday-heavy rider Saturday must stay compact (<=100m, never 5h!), got ${satSec / 60}m`);
 }
 
+// 42. No-Power HR/GPS .FIT + .FIT.GZ Decompression + Granular FitSkipError & Pro Checkout Prefix Regression
+await (async () => {
+  const fitCrc16 = (bytes: Uint8Array): number => {
+    const tbl = [
+      0x0000, 0xcc01, 0xd801, 0x1400, 0xf001, 0x3c00, 0x2800, 0xe401,
+      0xa001, 0x6c00, 0x7800, 0xb401, 0x5000, 0x9c01, 0x8801, 0x4400,
+    ];
+    let crc = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i];
+      let tmp = tbl[crc & 0xf];
+      crc = ((crc >> 4) & 0x0fff) ^ tmp ^ tbl[b & 0xf];
+      tmp = tbl[crc & 0xf];
+      crc = ((crc >> 4) & 0x0fff) ^ tmp ^ tbl[(b >> 4) & 0xf];
+    }
+    return crc;
+  };
+
+  const pushU16 = (arr: number[], v: number) => arr.push(v & 0xff, (v >> 8) & 0xff);
+  const pushU32 = (arr: number[], v: number) =>
+    arr.push(v & 0xff, (v >> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+
+  const buildSyntheticActivityFit = (opts: {
+    sport: number; // 2 = cycling, 1 = running
+    recordCount: number;
+    watts: number;
+    hr: number;
+  }): Buffer => {
+    const data: number[] = [];
+    const baseFitTs = Math.floor(Date.parse('2026-12-29T01:00:00Z') / 1000) - 631065600;
+
+    // file_id (global 0, local 0): type=4 (activity)
+    data.push(0x40, 0x00, 0x00, 0x00, 0x00, 0x02, 0, 1, 0x00, 4, 4, 0x86);
+    data.push(0x00, 4);
+    pushU32(data, baseFitTs);
+
+    // session (global 18, local 1): start_time(2,u32), total_timer_time(8,u32,ms), total_distance(9,u32,cm), total_calories(11,u16), sport(5,enum)
+    data.push(
+      0x41, 0x00, 0x00, 18, 0x00, 0x05,
+      2, 4, 0x86,
+      8, 4, 0x86,
+      9, 4, 0x86,
+      11, 2, 0x84,
+      5, 1, 0x00
+    );
+    data.push(0x01);
+    pushU32(data, baseFitTs);
+    pushU32(data, Math.max(1, opts.recordCount) * 1000);
+    pushU32(data, opts.recordCount * 800); // 8 m/s = 28.8 km/h (scale 100 in FIT)
+    pushU16(data, 480);
+    data.push(opts.sport & 0xff);
+
+    // record (global 20, local 2): timestamp(253,u32), heart_rate(3,u8), cadence(4,u8), distance(5,u32,cm), power(7,u16), altitude(2,u16,scale5+500m)
+    data.push(
+      0x42, 0x00, 0x00, 20, 0x00, 0x06,
+      253, 4, 0x86,
+      3, 1, 0x02,
+      4, 1, 0x02,
+      5, 4, 0x86,
+      7, 2, 0x84,
+      2, 2, 0x84
+    );
+    for (let i = 0; i < opts.recordCount; i++) {
+      data.push(0x02);
+      pushU32(data, baseFitTs + i);
+      data.push(opts.hr & 0xff);
+      data.push(86);
+      pushU32(data, (i + 1) * 800);
+      pushU16(data, opts.watts);
+      pushU16(data, (120 + (i % 15) + 500) * 5);
+    }
+
+    const dataBytes = new Uint8Array(data);
+    const header = new Uint8Array(14);
+    header[0] = 14;
+    header[1] = 0x20;
+    header[2] = 0x7d;
+    header[3] = 0x08;
+    header[4] = dataBytes.length & 0xff;
+    header[5] = (dataBytes.length >> 8) & 0xff;
+    header[6] = (dataBytes.length >>> 16) & 0xff;
+    header[7] = (dataBytes.length >>> 24) & 0xff;
+    header[8] = 0x2e;
+    header[9] = 0x46;
+    header[10] = 0x49;
+    header[11] = 0x54;
+    const hCrc = fitCrc16(header.subarray(0, 12));
+    header[12] = hCrc & 0xff;
+    header[13] = (hCrc >> 8) & 0xff;
+
+    const full = new Uint8Array(14 + dataBytes.length + 2);
+    full.set(header, 0);
+    full.set(dataBytes, 14);
+    const tCrc = fitCrc16(full.subarray(0, 14 + dataBytes.length));
+    full[full.length - 2] = tCrc & 0xff;
+    full[full.length - 1] = (tCrc >> 8) & 0xff;
+    return Buffer.from(full);
+  };
+
+  // A) No-power HR+GPS cycling FIT must succeed cleanly without throwing fit_parse!
+  const noPowerBuf = buildSyntheticActivityFit({ sport: 2, recordCount: 60, watts: 0, hr: 146 });
+  const parsedNoPower = await parseFitActivityBuffer(noPowerBuf, {
+    filename: '21506680030_Commute_Ride.fit',
+    ftp: 230,
+  });
+  assert.equal(parsedNoPower.name, '21506680030_Commute_Ride');
+  assert.equal(parsedNoPower.date, '2026-12-29');
+  assert.equal(parsedNoPower.avgWatts, 0);
+  assert.equal(parsedNoPower.npWatts, 0);
+  assert.equal(parsedNoPower.avgHr, 146);
+  assert.ok(parsedNoPower.tss > 0, 'HR-only ride should estimate positive aerobic TSS');
+  assert.ok(parsedNoPower.workKj > 0, 'HR-only ride should carry calorie-derived workKj for nutrition');
+  assert.deepEqual(parsedNoPower.cpWindows, {});
+  assert.equal(parsedNoPower.zoneSeconds?.Z1, 0, 'No-power ride must not fake Z1 power seconds');
+  assert.ok((parsedNoPower.streamPreview?.length || 0) >= 24, 'Should preserve HR/altitude stream preview');
+  assert.equal(parsedNoPower.streamPreview?.[0]?.hr, 146);
+
+  // B) Gzipped .fit.gz (Strava bulk export format) must transparently gunzip & match exact fitSha256!
+  const gzBuf = zlib.gzipSync(noPowerBuf);
+  const parsedGz = await parseFitActivityBuffer(gzBuf, {
+    filename: '21506680030_Commute_Ride.fit.gz',
+    ftp: 230,
+  });
+  assert.equal(parsedGz.name, '21506680030_Commute_Ride');
+  assert.equal(parsedGz.fitSha256, parsedNoPower.fitSha256, '.fit.gz must deduplicate identically with .fit');
+  assert.equal(parsedGz.id, parsedNoPower.id);
+
+  // C) ZIP containing .fit.gz entry must extract & gunzip cleanly
+  const buildSimpleStoredZip = (name: string, payload: Buffer): Uint8Array => {
+    const nameBuf = Buffer.from(name, 'utf-8');
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(0, 8);
+    lh.writeUInt32LE(payload.length, 18);
+    lh.writeUInt32LE(payload.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt16LE(0, 10);
+    ch.writeUInt32LE(payload.length, 20);
+    ch.writeUInt32LE(payload.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28);
+    ch.writeUInt32LE(0, 42);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(1, 8);
+    eocd.writeUInt16LE(1, 10);
+    eocd.writeUInt32LE(ch.length + nameBuf.length, 12);
+    eocd.writeUInt32LE(lh.length + nameBuf.length + payload.length, 16);
+    return new Uint8Array(Buffer.concat([lh, nameBuf, payload, ch, nameBuf, eocd]));
+  };
+  const zipWithGz = buildSimpleStoredZip('activities/99887766.fit.gz', gzBuf);
+  const extractedGzZip = await extractFitFilesFromZip(zipWithGz);
+  assert.equal(extractedGzZip.files.length, 1);
+  assert.equal(extractedGzZip.files[0].name, '99887766.fit');
+  const parsedFromZipGz = await parseFitActivityBuffer(Buffer.from(extractedGzZip.files[0].bytes), {
+    filename: extractedGzZip.files[0].name,
+    ftp: 230,
+  });
+  assert.equal(parsedFromZipGz.fitSha256, parsedNoPower.fitSha256);
+
+  // D) Non-activity (workout .fit), <10s fragment, and running .fit throw FitSkipError & classify outside fit_parse!
+  const workoutFitBuf = Buffer.from(buildFitWorkoutBytes(repeatFixtureWorkout, 240));
+  await assert.rejects(
+    () => parseFitActivityBuffer(workoutFitBuf, { filename: 'workout.fit', ftp: 240 }),
+    (err: unknown) => {
+      assert.ok(err instanceof FitSkipError);
+      assert.equal(err.code, 'fit_non_activity');
+      assert.equal(classifyErrorCategory(err), 'fit_non_activity');
+      assert.equal(classifyClientError(err), 'fit_non_activity');
+      return true;
+    }
+  );
+
+  const shortFragBuf = buildSyntheticActivityFit({ sport: 2, recordCount: 5, watts: 180, hr: 130 });
+  await assert.rejects(
+    () => parseFitActivityBuffer(shortFragBuf, { filename: 'accidental_start.fit', ftp: 240 }),
+    (err: unknown) => {
+      assert.ok(err instanceof FitSkipError);
+      assert.equal(err.code, 'fit_too_short');
+      assert.equal(classifyErrorCategory(err), 'fit_too_short');
+      assert.equal(classifyClientError(err), 'fit_too_short');
+      return true;
+    }
+  );
+
+  const runFitBuf = buildSyntheticActivityFit({ sport: 1, recordCount: 45, watts: 0, hr: 158 });
+  await assert.rejects(
+    () => parseFitActivityBuffer(runFitBuf, { filename: 'morning_run.fit', ftp: 240 }),
+    (err: unknown) => {
+      assert.ok(err instanceof FitSkipError);
+      assert.equal(err.code, 'fit_non_cycling');
+      assert.equal(classifyErrorCategory(err), 'fit_non_cycling');
+      assert.equal(classifyClientError(err), 'fit_non_cycling');
+      return true;
+    }
+  );
+
+  // E) Pro SKU defaults & redeem code prefixes match redeemStore MEMBERSHIP_SKUS
+  assert.equal(resolveDefaultProSku('free', 'radar_banner'), 'pro_race');
+  assert.equal(getPlanCodePrefix('pro_race'), 'CHR');
+  assert.equal(getPlanCodePrefix('pro_month'), 'CHM');
+  assert.equal(getPlanCodePrefix('pro_quarter'), 'CHQ');
+  assert.equal(getPlanCodePrefix('pro_year'), 'CHY');
+  const estHrOnly = estimateNoPowerLoad({ movingSec: 3600, avgHr: 145, totalCalories: null });
+  assert.ok(estHrOnly.tss >= 50 && estHrOnly.tss <= 95);
+})();
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 41 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, 90D HABIT ENGINE & 50-CASE E2E COACH ASSERTIONS PASSED!');
+console.log('✅ ALL 42 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, GPX PHYSICS, CALENDAR ENGINE & PRO CHECKOUT ASSERTIONS PASSED!');
