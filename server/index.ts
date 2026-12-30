@@ -182,6 +182,7 @@ import type {
   CoachMemoryOp,
   CoachOnboardingFocus,
   DailyNutritionDashboard,
+  FoodItemEstimate,
   GpxRouteProfile,
   HexagonDimensionKey,
   HexagonReport,
@@ -1844,6 +1845,17 @@ const server = http.createServer(async (req, res) => {
       const yesterdayMicronutrientKeys = Array.from(
         new Set(yesterdayMicro.map((x) => x.key))
       );
+      const recentMicronutrientDays7d: Partial<Record<MicronutrientKey, number>> = {};
+      if (st.micronutrientLogs) {
+        for (let offset = 1; offset <= 7; offset++) {
+          const d = addDaysYmd(dateYmd, -offset);
+          const entries = st.micronutrientLogs[d];
+          if (!Array.isArray(entries) || entries.length === 0) continue;
+          for (const k of new Set(entries.map((x) => x.key))) {
+            recentMicronutrientDays7d[k] = (recentMicronutrientDays7d[k] || 0) + 1;
+          }
+        }
+      }
       const inferredIronFromMeals = meals.some((m) =>
         /牛肉|牛排|瘦牛|牛腩|牛腱|猪肝|羊肝|鸭血|猪血|红肉|羊肉|猪肉|里脊|beef|steak|liver|lamb|pork/i.test(
           `${m.rawText || ''} ${(m.items || []).map((i) => i.name).join(' ')}`
@@ -1867,6 +1879,18 @@ const server = http.createServer(async (req, res) => {
       }
 
       const brainForNutr = ensureCoachBrain(st.coachBrain, st.coachMemory);
+      const validMicroSet = new Set<MicronutrientKey>([
+        'sodium',
+        'iron',
+        'magnesium',
+        'vitamin_d',
+        'creatine',
+        'caffeine',
+      ]);
+      const activeReminderKeys: MicronutrientKey[] = Object.values(brainForNutr.facts || {})
+        .filter((f) => f?.key?.startsWith('diet.reminder_'))
+        .map((f) => f.key.slice('diet.reminder_'.length) as MicronutrientKey)
+        .filter((k) => validMicroSet.has(k));
       const nutritionPreferences = Object.values(brainForNutr.facts || {})
         .filter(
           (f) => f.category === 'diet_micronutrient' || f.category === 'goal' || f.key.startsWith('diet.')
@@ -1882,6 +1906,7 @@ const server = http.createServer(async (req, res) => {
       const weeklyPayoff = buildWeeklyEffortPayoffSummary({
         todayYmd: todayYmdCn,
         weightKg: st.profile.weightKg,
+        ftp: st.profile.ftp,
         gender: st.profile.gender,
         goal: st.nutritionGoal || 'maintain',
         todayBudget: budget,
@@ -1919,6 +1944,8 @@ const server = http.createServer(async (req, res) => {
         micronutrients,
         inferredIronFromMeals,
         yesterdayMicronutrientKeys,
+        recentMicronutrientDays7d,
+        activeReminderKeys,
         micronutrientHint,
         nutritionPreferences,
         weeklyPayoff,
@@ -3886,14 +3913,21 @@ const server = http.createServer(async (req, res) => {
         locale,
       });
 
+      const isPureReminderSetup =
+        /(?:每天|每日|定时|记得|帮我|请)?提醒我|(?:别|不要|不用|取消)(?:再)?提醒|remind me to|stop reminding/i.test(
+          userMessage
+        ) &&
+        !/(?:刚|刚才|刚刚|已经|昨晚|昨天)(?:吃了|喝了)|just ate|already ate/i.test(userMessage);
       const shouldAutoLogMeal =
-        (llmOut.intent === 'meal_log' && Boolean(llmOut.mealLog)) || detectMealLogIntent(userMessage);
+        !isPureReminderSetup &&
+        ((llmOut.intent === 'meal_log' && Boolean(llmOut.mealLog)) || detectMealLogIntent(userMessage));
 
       let loggedMealPayload: {
         mealId: string;
         date: string;
         slot: MealSlot;
         rawText: string;
+        items?: FoodItemEstimate[];
         totalKcal: number;
         carbG: number;
         proteinG: number;

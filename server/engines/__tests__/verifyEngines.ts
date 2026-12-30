@@ -43,6 +43,7 @@ import {
   sanitizeAiCustomWorkout,
 } from '../racePlanEngine.ts';
 import { expandBlocks, getBlockPower } from '../../../src/types.ts';
+import { buildCustomFoodPayloadFromItem } from '../../../src/utils/customFoodFromMealItem.ts';
 import { parseCoachNoteDirectives, parseFeedbackStimulusEmphasis } from '../goalWorkoutComposer.ts';
 import { enrichPlanWithCoachNotes } from '../../../src/utils/coachWorkoutNotes.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
@@ -104,6 +105,7 @@ import {
   buildFirstSyncTakeoverDiagnosis,
   buildWeeklyEffortPayoffSummary,
 } from '../../../src/utils/coachOnboardingPayoff.ts';
+import { detectRideExecutionWins } from '../../../src/utils/rideWinsEngine.ts';
 import {
   analyzeWorkoutStructureForNote,
   enrichPlanWithCoachNotes,
@@ -4800,5 +4802,128 @@ await (async () => {
   assert.ok(fullPayoff.coachAffirmationZh.includes('纯脂缺口') && fullPayoff.coachAffirmationZh.includes('质量课'));
 }
 
+// ── 56. Quick Save Meal Item to Custom Food Library + Proportional Match Round-Trip ──
+{
+  const milkFood = buildCustomFoodPayloadFromItem({
+    name: '纯牛奶',
+    portion: '1瓶（250ml）',
+    kcal: 150,
+    carbG: 12,
+    proteinG: 8,
+    fatG: 8,
+  });
+  assert.equal(milkFood.unit, '250ml');
+  assert.equal(milkFood.kcal, 150);
+
+  const breadFood = buildCustomFoodPayloadFromItem({
+    name: '核桃葡萄面包',
+    portion: '100g',
+    kcal: 320,
+    carbG: 48,
+    proteinG: 9,
+    fatG: 10,
+  });
+  assert.equal(breadFood.unit, '100g');
+
+  const eggFood = buildCustomFoodPayloadFromItem({
+    name: '水煮蛋',
+    portion: '2个',
+    kcal: 140,
+    carbG: 1,
+    proteinG: 12,
+    fatG: 10,
+  });
+  assert.equal(eggFood.unit, '个');
+  assert.equal(eggFood.kcal, 70);
+  assert.equal(eggFood.proteinG, 6);
+
+  // Saved items must match & scale proportionally on subsequent meal text!
+  const savedLibrary = [
+    { id: 'cf_milk', ...milkFood, updatedAt: '2026-12-30T00:00:00Z' },
+    { id: 'cf_bread', ...breadFood, updatedAt: '2026-12-30T00:00:00Z' },
+  ];
+  const matched = matchCustomFoodsFromMealText('50g核桃葡萄面包、500ml纯牛奶', savedLibrary);
+  assert.equal(matched.matchedItems.length, 2);
+  assert.equal(matched.unmatchedClauses.length, 0);
+  const breadHit = matched.matchedItems.find((i) => i.name === '核桃葡萄面包');
+  const milkHit = matched.matchedItems.find((i) => i.name === '纯牛奶');
+  assert.equal(breadHit?.kcal, 160);
+  assert.equal(breadHit?.carbG, 24);
+  assert.equal(milkHit?.kcal, 300);
+  assert.equal(milkHit?.proteinG, 16);
+}
+
+// ── 57. Ride Execution Wins & Training Emotional-Value Spotlight Engine ──
+{
+  const priorPeers: ActivityRecord[] = [5, 10, 15, 22].map((ago, idx) => ({
+    ...sampleActivity,
+    id: `peer_${idx}`,
+    date: new Date(Date.parse('2026-12-30T00:00:00Z') - ago * 86_400_000).toISOString().slice(0, 10),
+    movingSec: 5400,
+    avgWatts: 184,
+    npWatts: 188,
+    avgHr: 146,
+    intensityFactor: 0.68,
+    workKj: 990,
+    countsAsQuality: false,
+    cpWindows: { '1200': { watts: 235, startSec: 300, endSec: 1500 }, '300': { watts: 268, startSec: 300, endSec: 600 } },
+    workBlocks: [],
+  }));
+
+  // (a) 90d 20m Power PR + Negative-Split Interval Grit
+  const prIntervalRide: ActivityRecord = {
+    ...sampleActivity,
+    id: 'win_pr_neg',
+    date: '2026-12-30',
+    name: '3×12m 阈值突破课',
+    movingSec: 4200,
+    avgWatts: 215,
+    npWatts: 244,
+    intensityFactor: 0.89,
+    tss: 94,
+    workKj: 903,
+    countsAsQuality: true,
+    cpWindows: { '1200': { watts: 245, startSec: 1800, endSec: 3000 } },
+    workBlocks: [
+      { startSec: 600, endSec: 1320, durationSec: 720, avgWatts: 240, pctFtp: 96, avgCadence: 92, kind: '阈值', score: 85, placement: 'fresh' },
+      { startSec: 1620, endSec: 2340, durationSec: 720, avgWatts: 243, pctFtp: 97, avgCadence: 91, kind: '阈值', score: 87, placement: 'mid' },
+      { startSec: 2640, endSec: 3360, durationSec: 720, avgWatts: 248, pctFtp: 99, avgCadence: 91, kind: '阈值', score: 90, placement: 'late' },
+    ],
+  };
+  const prReport = detectRideExecutionWins(prIntervalRide, [prIntervalRide, ...priorPeers], 250);
+  assert.ok(prReport.wins.some((w) => w.id === 'pr_90d' && w.badgeZh.includes('245W')), 'Must spot 90d 20m PR');
+  assert.ok(prReport.wins.some((w) => w.id === 'interval_grit' && w.badgeZh.includes('240→248W')), 'Must spot negative-split interval grit');
+
+  // (b) Same-Watts Lower Heart Rate + Textbook Z2 Pacing Discipline
+  const efRide: ActivityRecord = {
+    ...priorPeers[0],
+    id: 'win_ef_z2',
+    date: '2026-12-30',
+    name: '90m 稳态有氧',
+    avgWatts: 186,
+    npWatts: 189,
+    avgHr: 141, // 5 bpm lower than 146 bpm peer norm!
+    decouplingPct: 1.9,
+    cpWindows: {},
+  };
+  const efReport = detectRideExecutionWins(efRide, [efRide, ...priorPeers], 275);
+  assert.ok(efReport.wins.some((w) => w.id === 'ef_gain' && w.badgeZh.includes('5bpm')), 'Must spot 5bpm lower HR at same aerobic watts');
+  assert.ok(efReport.wins.some((w) => w.id === 'z2_discipline'), 'Must spot textbook Z2 pacing discipline');
+
+  // (c) Guard: Knee-unloading / 14rpm cadence-collapse ride MUST NOT falsely win interval_grit!
+  const kneeRiskRide: ActivityRecord = {
+    ...prIntervalRide,
+    id: 'knee_guard',
+    avgLrBalance: 43.5,
+    cpWindows: {},
+    workBlocks: [
+      { startSec: 600, endSec: 1800, durationSec: 1200, avgWatts: 245, pctFtp: 98, avgCadence: 95, kind: '阈值', score: 85, placement: 'fresh' },
+      { startSec: 2100, endSec: 3300, durationSec: 1200, avgWatts: 244, pctFtp: 98, avgCadence: 81, kind: '阈值', score: 84, placement: 'late' },
+    ],
+  };
+  const kneeReport = detectRideExecutionWins(kneeRiskRide, [kneeRiskRide, ...priorPeers], 250);
+  assert.ok(!kneeReport.wins.some((w) => w.id === 'interval_grit'), 'Cadence collapse / knee unloading must NOT celebrate interval grit');
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 55 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 57 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

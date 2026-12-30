@@ -1528,11 +1528,13 @@ function App() {
                   <NutritionView
                     profile={profile}
                     activities={appState?.activities || []}
+                    coachBrain={appState?.coachBrain}
                     initialDate={nutritionDate}
                     initialGoal={appState?.nutritionGoal}
                     initialCustomDeficit={appState?.customDeficitKcal}
                     initialDynamicProtect={appState?.dynamicDeficitProtectQuality}
                     refreshKey={nutritionRefreshKey}
+                    onBrainUpdated={handleBrainUpdated}
                     onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
                   />
                 ) : (
@@ -1740,6 +1742,7 @@ function App() {
           >
             <ActivityDetailModal
               activity={selectedActivity}
+              allActivities={appState?.activities || []}
               profile={profile}
               stravaConnected={Boolean(appState?.connections.strava.connected)}
               onClose={() => setSelectedActivity(null)}

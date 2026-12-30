@@ -10,16 +10,27 @@ import {
 import {
   buildFirstSyncTakeoverDiagnosis,
 } from '../utils/coachOnboardingPayoff';
+import {
+  buildCustomFoodPayloadFromItem,
+  normalizeFoodNameKey,
+} from '../utils/customFoodFromMealItem';
+import {
+  buildPendingSupplementReminders,
+  type SmartMicroReminderItem,
+} from '../utils/supplementReminders';
 import type {
   ActivityRecord,
   AthleteProfile,
   CoachBrainFact,
   CoachBrainState,
+  CoachChatLoggedMeal,
   CoachChatMessage,
   CoachChatQuota,
   CoachMemoryProfile,
   CoachOnboardingFocus,
   DailyNutritionDashboard,
+  FoodItemEstimate,
+  MicronutrientKey,
   ScheduledWorkoutItem,
   TrainingPlan,
   WellnessSnapshot,
@@ -138,6 +149,167 @@ export function TodayCoachCard({
   const [undoingMealId, setUndoingMealId] = useState<string | null>(null);
   const [undoingStrengthId, setUndoingStrengthId] = useState<string | null>(null);
   const [undoingMicroMsgId, setUndoingMicroMsgId] = useState<string | null>(null);
+  const [expandedFoodSaveMealId, setExpandedFoodSaveMealId] = useState<string | null>(null);
+  const [savingFoodKey, setSavingFoodKey] = useState<string | null>(null);
+  const [savedFoodKeys, setSavedFoodKeys] = useState<Record<string, boolean>>({});
+  const [checkingReminderKey, setCheckingReminderKey] = useState<MicronutrientKey | null>(null);
+  const [reminderDoneToast, setReminderDoneToast] = useState<string | null>(null);
+  const [reminderSnoozedToday, setReminderSnoozedToday] = useState<boolean>(() => {
+    try {
+      return window.localStorage?.getItem(`ch_micro_reminder_dismissed_${todayYmd}`) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      setReminderSnoozedToday(
+        window.localStorage?.getItem(`ch_micro_reminder_dismissed_${todayYmd}`) === '1'
+      );
+    } catch {
+      setReminderSnoozedToday(false);
+    }
+  }, [todayYmd]);
+
+  const pendingMicroReminders = useMemo(
+    () =>
+      buildPendingSupplementReminders({
+        coachBrain,
+        nutritionToday,
+        activities,
+        todayYmd,
+      }),
+    [coachBrain, nutritionToday, activities, todayYmd]
+  );
+
+  const handleQuickMicroReminderTap = async (item: SmartMicroReminderItem) => {
+    if (checkingReminderKey) return;
+    setCheckingReminderKey(item.key);
+    setError(null);
+    try {
+      const res = await apiClient.toggleNutritionMicronutrient({
+        date: todayYmd,
+        key: item.key,
+        includePlanned: true,
+      });
+      analytics.track('nutrition_micronutrient_reminder_tap', {
+        key: item.key,
+        source: item.source,
+        date: todayYmd,
+      });
+      onNutritionUpdated?.(res.dashboard);
+      if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
+      setReminderDoneToast(
+        isEn
+          ? `Logged ${item.labelEn} (${item.defaultAmtEn})`
+          : `已打卡 ${item.labelZh} ${item.defaultAmtZh}`
+      );
+      window.setTimeout(() => setReminderDoneToast(null), 2600);
+    } catch (err: any) {
+      setError(err?.message || pick('补剂打卡失败，请重试', 'Failed to log supplement'));
+    } finally {
+      setCheckingReminderKey(null);
+    }
+  };
+
+  const handleSnoozeRemindersToday = () => {
+    analytics.track('nutrition_micronutrient_reminder_snooze', {
+      keys: pendingMicroReminders.map((r) => r.key),
+      date: todayYmd,
+    });
+    setReminderSnoozedToday(true);
+    try {
+      window.localStorage?.setItem(`ch_micro_reminder_dismissed_${todayYmd}`, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const existingCustomFoodKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of nutritionToday?.customFoods || []) {
+      const k = normalizeFoodNameKey(f.name);
+      if (k) set.add(k);
+    }
+    for (const [k, v] of Object.entries(savedFoodKeys)) {
+      if (v) set.add(k);
+    }
+    return set;
+  }, [nutritionToday?.customFoods, savedFoodKeys]);
+
+  const resolveLoggedMealItems = (meal: CoachChatLoggedMeal): FoodItemEstimate[] => {
+    if (meal.items && meal.items.length > 0) return meal.items;
+    const fromDash = nutritionToday?.meals?.find((m) => m.id === meal.mealId)?.items;
+    if (fromDash && fromDash.length > 0) return fromDash;
+    const fallbackName = String(meal.rawText || '').trim().slice(0, 24);
+    if (!fallbackName) return [];
+    return [
+      {
+        name: fallbackName,
+        portion: isEn ? '1 serving' : '1份',
+        kcal: meal.totalKcal,
+        carbG: meal.carbG,
+        proteinG: meal.proteinG,
+        fatG: meal.fatG,
+      },
+    ];
+  };
+
+  const handleQuickSaveFoodItem = async (item: FoodItemEstimate, mealId: string) => {
+    const payload = buildCustomFoodPayloadFromItem(item);
+    const key = `${mealId}:${normalizeFoodNameKey(payload.name)}`;
+    if (savingFoodKey) return;
+    setSavingFoodKey(key);
+    setError(null);
+    try {
+      const res = await apiClient.saveCustomFood(payload);
+      analytics.track('nutrition_custom_food_quick_save', {
+        surface: 'coach_chat',
+        kcal: payload.kcal,
+        unit: payload.unit,
+      });
+      setSavedFoodKeys((prev) => ({ ...prev, [normalizeFoodNameKey(payload.name)]: true }));
+      if (nutritionToday) {
+        onNutritionUpdated?.({ ...nutritionToday, customFoods: res.customFoods });
+      }
+    } catch (err: any) {
+      setError(err?.message || pick('加入食物库失败', 'Failed to save to Food Library'));
+    } finally {
+      setSavingFoodKey(null);
+    }
+  };
+
+  const handleQuickSaveAllMealItems = async (items: FoodItemEstimate[], mealId: string) => {
+    const unsaved = items.filter(
+      (it) => !existingCustomFoodKeys.has(normalizeFoodNameKey(buildCustomFoodPayloadFromItem(it).name))
+    );
+    if (unsaved.length === 0 || savingFoodKey) return;
+    setSavingFoodKey(`${mealId}:__all__`);
+    setError(null);
+    try {
+      let latestFoods = nutritionToday?.customFoods || [];
+      const newlySaved: Record<string, boolean> = {};
+      for (const it of unsaved) {
+        const payload = buildCustomFoodPayloadFromItem(it);
+        const res = await apiClient.saveCustomFood(payload);
+        latestFoods = res.customFoods;
+        newlySaved[normalizeFoodNameKey(payload.name)] = true;
+      }
+      analytics.track('nutrition_custom_food_quick_save', {
+        surface: 'coach_chat',
+        batchCount: unsaved.length,
+      });
+      setSavedFoodKeys((prev) => ({ ...prev, ...newlySaved }));
+      if (nutritionToday) {
+        onNutritionUpdated?.({ ...nutritionToday, customFoods: latestFoods });
+      }
+    } catch (err: any) {
+      setError(err?.message || pick('加入食物库失败', 'Failed to save to Food Library'));
+    } finally {
+      setSavingFoodKey(null);
+    }
+  };
 
   // Schedule workout from inline coach recommendation
   const [schedulingId, setSchedulingId] = useState<string | null>(null);
@@ -1079,10 +1251,66 @@ export function TodayCoachCard({
         })}
       </div>
 
-      {/* 7-Day Effort & Emotional Payoff Strip ("没白记 · 吃练成果兑现") */}
+      {/* Zero-Noise In-App Smart Supplement Micro-Reminder (1-Tap Check-In, disappears once logged) */}
+      {((!reminderSnoozedToday && pendingMicroReminders.length > 0) || reminderDoneToast) && (
+        <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#71717A] shrink-0">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  reminderDoneToast && pendingMicroReminders.length === 0
+                    ? 'bg-[#22C55E]'
+                    : 'bg-[#D94E1F]'
+                }`}
+              />
+              {pendingMicroReminders.length > 0
+                ? pick('今日补剂提醒', 'Supplement Nudge')
+                : pick('补剂已打卡', 'Supplement Logged')}
+            </span>
+            {!reminderSnoozedToday &&
+              pendingMicroReminders.map((item) => {
+                const busy = checkingReminderKey === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    disabled={Boolean(checkingReminderKey)}
+                    onClick={() => void handleQuickMicroReminderTap(item)}
+                    title={isEn ? item.reasonEn : item.reasonZh}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-[#EFEFEA] text-[#18181B] text-[11px] font-medium transition-colors num-tabular disabled:opacity-50"
+                  >
+                    <span className="text-[#D94E1F] font-semibold">{busy ? '…' : '+'}</span>
+                    <span>{isEn ? item.labelEn : item.labelZh}</span>
+                    <span className="text-[#8A8A93]">
+                      {isEn ? item.defaultAmtEn : item.defaultAmtZh}
+                    </span>
+                  </button>
+                );
+              })}
+            {reminderDoneToast && (
+              <span className="text-[11px] font-medium text-[#15803D]">
+                ✓ {reminderDoneToast}
+              </span>
+            )}
+          </div>
+          {!reminderSnoozedToday && pendingMicroReminders.length > 0 && (
+            <button
+              type="button"
+              onClick={handleSnoozeRemindersToday}
+              className="text-[11px] text-[#A1A1AA] hover:text-[#52525B] transition-colors shrink-0"
+              title={pick('今天不再提示（可在营养页随时打卡或管理提醒）', 'Hide for today')}
+            >
+              {pick('今日忽略', 'Dismiss today')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 7-Day Effort, Training Wins & Emotional Payoff Strip ("没白练 · 没白记") */}
       {!firstSyncDiagnosis &&
         nutritionToday?.weeklyPayoff &&
-        nutritionToday.weeklyPayoff.activeRecordDays7d >= 1 && (() => {
+        (nutritionToday.weeklyPayoff.activeRecordDays7d >= 1 ||
+          nutritionToday.weeklyPayoff.rides7d >= 1) && (() => {
           const p = nutritionToday.weeklyPayoff;
           const affirm = isEn ? p.coachAffirmationEn : p.coachAffirmationZh;
           if (!affirm) return null;
@@ -1094,31 +1322,37 @@ export function TodayCoachCard({
                     className={`px-2 py-0.5 rounded-md font-semibold num-tabular shrink-0 ${
                       p.unlocked5d
                         ? 'bg-[#EEFDF3] text-[#15803D]'
-                        : 'bg-white text-[#52525B]'
+                        : p.activeRecordDays7d === 0
+                          ? 'bg-[#FFF6ED] text-[#C2410C]'
+                          : 'bg-white text-[#52525B]'
                     }`}
                   >
                     {p.unlocked5d
                       ? pick('✓ 本周吃练兑现', '✓ Weekly Payoff')
-                      : pick(`${p.activeRecordDays7d}/5 天吃练进度`, `${p.activeRecordDays7d}/5d streak`)}
+                      : p.activeRecordDays7d === 0
+                        ? pick('✦ 本周训练高光', '✦ Training Highlight')
+                        : pick(`${p.activeRecordDays7d}/5 天吃练进度`, `${p.activeRecordDays7d}/5d streak`)}
                   </span>
                   <span className="text-[#52525B] font-medium num-tabular">
                     {isEn ? p.headlineEn : p.headlineZh}
                   </span>
                 </div>
-                <div className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
-                  {[1, 2, 3, 4, 5].map((step) => (
-                    <span
-                      key={step}
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        step <= p.activeRecordDays7d
-                          ? p.unlocked5d
-                            ? 'bg-[#15803D]'
-                            : 'bg-[#18181B]'
-                          : 'bg-[#D4D4D8]'
-                      }`}
-                    />
-                  ))}
-                </div>
+                {p.activeRecordDays7d > 0 && (
+                  <div className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
+                    {[1, 2, 3, 4, 5].map((step) => (
+                      <span
+                        key={step}
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          step <= p.activeRecordDays7d
+                            ? p.unlocked5d
+                              ? 'bg-[#15803D]'
+                              : 'bg-[#18181B]'
+                            : 'bg-[#D4D4D8]'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
               <p className="text-xs text-[#3F3F46] leading-relaxed">{affirm}</p>
             </div>
@@ -1185,49 +1419,150 @@ export function TodayCoachCard({
                   </p>
 
                   {/* 1-Sentence Auto-Logged Meal Confirmation Badge */}
-                  {meal && (
-                    <div className="rounded-xl bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      {meal.undone ? (
-                        <span className="text-[#A1A1AA]">
-                          {pick('已撤销该餐记录', 'Meal entry undone')}
-                        </span>
-                      ) : (
-                        <>
-                          <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
-                            <span className="font-medium text-[#18181B]">
-                              {isEn
-                                ? `Logged · ~${meal.totalKcal} kcal · C ${meal.carbG}g · P ${meal.proteinG}g`
-                                : `已自动记入今日营养 · ~${meal.totalKcal} kcal · 碳水 ${meal.carbG}g · 蛋白 ${meal.proteinG}g`}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-3 shrink-0">
-                            {onGoNutrition && (
-                              <button
-                                type="button"
-                                onClick={onGoNutrition}
-                                className="text-[#18181B] hover:text-[#D94E1F] font-medium transition-colors"
-                              >
-                                {pick('营养 →', 'Nutrition →')}
-                              </button>
+                  {meal && (() => {
+                    const mealItems = resolveLoggedMealItems(meal);
+                    const unsavedItems = mealItems.filter(
+                      (it) =>
+                        !existingCustomFoodKeys.has(
+                          normalizeFoodNameKey(buildCustomFoodPayloadFromItem(it).name)
+                        )
+                    );
+                    const allSaved = mealItems.length > 0 && unsavedItems.length === 0;
+                    const isSingleItem = mealItems.length === 1;
+                    const isExpanded = expandedFoodSaveMealId === meal.mealId;
+                    const isSavingSingle =
+                      isSingleItem &&
+                      savingFoodKey ===
+                        `${meal.mealId}:${normalizeFoodNameKey(
+                          buildCustomFoodPayloadFromItem(mealItems[0]).name
+                        )}`;
+                    return (
+                      <div className="rounded-xl bg-white px-3 py-2 space-y-2 text-xs">
+                        {meal.undone ? (
+                          <span className="text-[#A1A1AA]">
+                            {pick('已撤销该餐记录', 'Meal entry undone')}
+                          </span>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
+                                <span className="font-medium text-[#18181B]">
+                                  {isEn
+                                    ? `Logged · ~${meal.totalKcal} kcal · C ${meal.carbG}g · P ${meal.proteinG}g`
+                                    : `已自动记入今日营养 · ~${meal.totalKcal} kcal · 碳水 ${meal.carbG}g · 蛋白 ${meal.proteinG}g`}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0">
+                                {mealItems.length > 0 &&
+                                  (allSaved ? (
+                                    <span className="text-[#15803D] font-medium">
+                                      {pick('✓ 已存食物库', '✓ Saved')}
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(savingFoodKey)}
+                                      onClick={() => {
+                                        if (isSingleItem) {
+                                          void handleQuickSaveFoodItem(mealItems[0], meal.mealId);
+                                        } else {
+                                          setExpandedFoodSaveMealId(isExpanded ? null : meal.mealId);
+                                        }
+                                      }}
+                                      className="text-[#D94E1F] hover:opacity-80 font-medium transition-opacity disabled:opacity-50"
+                                      title={pick(
+                                        '存入我的自定义食物库，下次输入自动精准匹配并可一键记餐',
+                                        'Save to your Custom Food Library for exact future auto-matching'
+                                      )}
+                                    >
+                                      {isSavingSingle
+                                        ? pick('存入中…', 'Saving…')
+                                        : isExpanded
+                                          ? pick('收起', 'Hide')
+                                          : pick('+ 存食物库', '+ Save Food')}
+                                    </button>
+                                  ))}
+                                {onGoNutrition && (
+                                  <button
+                                    type="button"
+                                    onClick={onGoNutrition}
+                                    className="text-[#18181B] hover:text-[#D94E1F] font-medium transition-colors"
+                                  >
+                                    {pick('营养 →', 'Nutrition →')}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={undoingMealId === meal.mealId}
+                                  onClick={() =>
+                                    handleUndoMeal(msg.id, meal.mealId, meal.date, meal.slot, meal.totalKcal)
+                                  }
+                                  className="text-[#71717A] hover:text-[#B42318] transition-colors disabled:opacity-50"
+                                >
+                                  {undoingMealId === meal.mealId
+                                    ? pick('撤销中…', 'Undoing…')
+                                    : pick('撤销', 'Undo')}
+                                </button>
+                              </div>
+                            </div>
+
+                            {!isSingleItem && isExpanded && (
+                              <div className="pt-2 border-t border-[#F2F2EE] flex flex-wrap items-center gap-1.5">
+                                {mealItems.map((it, idx) => {
+                                  const payload = buildCustomFoodPayloadFromItem(it);
+                                  const nameKey = normalizeFoodNameKey(payload.name);
+                                  const alreadySaved = existingCustomFoodKeys.has(nameKey);
+                                  const itemBusy =
+                                    savingFoodKey === `${meal.mealId}:${nameKey}` ||
+                                    savingFoodKey === `${meal.mealId}:__all__`;
+                                  return alreadySaved ? (
+                                    <span
+                                      key={`${nameKey}_${idx}`}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EEFDF3] text-[#15803D] text-[11px] font-medium num-tabular"
+                                    >
+                                      <span>✓ {payload.name}</span>
+                                      <span className="text-[#15803D]/75">/{payload.unit}</span>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      key={`${nameKey}_${idx}`}
+                                      type="button"
+                                      disabled={Boolean(savingFoodKey)}
+                                      onClick={() => void handleQuickSaveFoodItem(it, meal.mealId)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F7F7F5] hover:bg-[#EFEFEA] text-[#18181B] text-[11px] transition-colors num-tabular disabled:opacity-50"
+                                    >
+                                      <span className="text-[#D94E1F] font-semibold">
+                                        {itemBusy ? '…' : '+'}
+                                      </span>
+                                      <span className="font-medium">{payload.name}</span>
+                                      <span className="text-[#71717A]">
+                                        /{payload.unit} · {payload.kcal}kcal
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                                {unsavedItems.length > 1 && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(savingFoodKey)}
+                                    onClick={() =>
+                                      void handleQuickSaveAllMealItems(mealItems, meal.mealId)
+                                    }
+                                    className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-[#D94E1F] hover:bg-[#FFF6F2] transition-colors disabled:opacity-50"
+                                  >
+                                    {savingFoodKey === `${meal.mealId}:__all__`
+                                      ? pick('存入中…', 'Saving…')
+                                      : pick('全部存入', 'Save all')}
+                                  </button>
+                                )}
+                              </div>
                             )}
-                            <button
-                              type="button"
-                              disabled={undoingMealId === meal.mealId}
-                              onClick={() =>
-                                handleUndoMeal(msg.id, meal.mealId, meal.date, meal.slot, meal.totalKcal)
-                              }
-                              className="text-[#71717A] hover:text-[#B42318] transition-colors disabled:opacity-50"
-                            >
-                              {undoingMealId === meal.mealId
-                                ? pick('撤销中…', 'Undoing…')
-                                : pick('撤销', 'Undo')}
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* 1-Sentence Auto-Logged Strength Confirmation Badge */}
                   {strength && (

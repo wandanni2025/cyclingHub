@@ -18,6 +18,7 @@ import type {
   WeeklyEffortPayoffSummary,
 } from '../types.ts';
 import { diffDaysYmd } from './coachOpeningHook.ts';
+import { detectRideExecutionWins } from './rideWinsEngine.ts';
 
 function addDaysYmd(ymd: string, delta: number): string {
   const [y, m, d] = ymd.slice(0, 10).split('-').map(Number);
@@ -171,6 +172,7 @@ export function buildFirstSyncTakeoverDiagnosis(params: {
 export function buildWeeklyEffortPayoffSummary(params: {
   todayYmd: string;
   weightKg: number;
+  ftp?: number;
   gender?: 'M' | 'F';
   goal: NutritionGoal;
   todayBudget?: DailyNutritionBudget | null;
@@ -182,6 +184,7 @@ export function buildWeeklyEffortPayoffSummary(params: {
   const {
     todayYmd,
     weightKg,
+    ftp = 200,
     gender = 'F',
     goal,
     todayBudget,
@@ -214,6 +217,11 @@ export function buildWeeklyEffortPayoffSummary(params: {
   let smartRestraintDetected = false;
 
   const actsByDate = new Map<string, ActivityRecord[]>();
+  const weekTrainingWinBadgesZh: string[] = [];
+  const weekTrainingWinBadgesEn: string[] = [];
+  let topWeekRidePraiseZh: string | null = null;
+  let topWeekRidePraiseEn: string | null = null;
+
   for (const a of activities) {
     if (!a || !dateSet.has(a.date)) continue;
     rides7d++;
@@ -223,6 +231,19 @@ export function buildWeeklyEffortPayoffSummary(params: {
     if (a.subjectiveFeel || typeof a.feel === 'number' || typeof a.rpe === 'number') {
       feelCheckinCount7d++;
       activeRecordDates.add(a.date);
+    }
+    const winRep = detectRideExecutionWins(a, activities, ftp);
+    if (winRep.wins.length > 0) {
+      if (!topWeekRidePraiseZh && winRep.topSpotlightZh) {
+        topWeekRidePraiseZh = `「${a.name.slice(0, 18)}」${winRep.topSpotlightZh}`;
+        topWeekRidePraiseEn = `"${a.name.slice(0, 20)}": ${winRep.topSpotlightEn}`;
+      }
+      for (const w of winRep.wins) {
+        if (!weekTrainingWinBadgesZh.includes(w.badgeZh) && weekTrainingWinBadgesZh.length < 2) {
+          weekTrainingWinBadgesZh.push(w.badgeZh);
+          weekTrainingWinBadgesEn.push(w.badgeEn);
+        }
+      }
     }
     const list = actsByDate.get(a.date) || [];
     list.push(a);
@@ -298,8 +319,18 @@ export function buildWeeklyEffortPayoffSummary(params: {
     netDeficitBankedKcal7d <= -150 ? Math.round(Math.abs(netDeficitBankedKcal7d) / 7.7) : 0;
 
   // Build crisp quantified headline
-  const headlinePartsZh: string[] = [`近 7 天已打卡 ${activeRecordDays7d} 天`];
-  const headlinePartsEn: string[] = [`${activeRecordDays7d}/7d logged`];
+  const headlinePartsZh: string[] =
+    activeRecordDays7d > 0
+      ? [`近 7 天已打卡 ${activeRecordDays7d} 天`]
+      : rides7d > 0
+        ? [`近 7 天完成 ${rides7d} 场训练`]
+        : [`近 7 天已打卡 0 天`];
+  const headlinePartsEn: string[] =
+    activeRecordDays7d > 0
+      ? [`${activeRecordDays7d}/7d logged`]
+      : rides7d > 0
+        ? [`${rides7d} ride${rides7d === 1 ? '' : 's'} in 7d`]
+        : [`0/7d logged`];
 
   if (goal === 'fat_loss' && estimatedPureFatG7d >= 25) {
     headlinePartsZh.push(
@@ -309,10 +340,13 @@ export function buildWeeklyEffortPayoffSummary(params: {
       `${netDeficitBankedKcal7d.toLocaleString()} kcal banked (~${estimatedPureFatG7d}g pure fat)`
     );
   } else if (totalRideKj7d > 0) {
-    headlinePartsZh.push(`完成 ${rides7d} 场共 ${totalRideKj7d.toLocaleString()} kJ`);
-    headlinePartsEn.push(`${rides7d} ride${rides7d === 1 ? '' : 's'} · ${totalRideKj7d.toLocaleString()} kJ`);
+    headlinePartsZh.push(`累计做功 ${totalRideKj7d.toLocaleString()} kJ`);
+    headlinePartsEn.push(`${totalRideKj7d.toLocaleString()} kJ total`);
   }
-  if (qualityRides7d > 0 && goal === 'fat_loss') {
+  if (weekTrainingWinBadgesZh.length > 0) {
+    headlinePartsZh.push(weekTrainingWinBadgesZh[0]);
+    headlinePartsEn.push(weekTrainingWinBadgesEn[0]);
+  } else if (qualityRides7d > 0 && goal === 'fat_loss') {
     headlinePartsZh.push(`${qualityRides7d} 节质量课满碳保瓦`);
     headlinePartsEn.push(`${qualityRides7d} quality session${qualityRides7d === 1 ? '' : 's'} fueled`);
   } else if (feelCheckinCount7d > 0) {
@@ -361,8 +395,15 @@ export function buildWeeklyEffortPayoffSummary(params: {
     } — ${left} more casual day${left === 1 ? '' : 's'} unlocks your full weekly payoff read. Consistency beats perfection.`;
   } else if (activeRecordDays7d >= 1) {
     const left = milestoneTargetDays - activeRecordDays7d;
-    coachAffirmationZh = `已记下第 ${activeRecordDays7d}/5 天吃练轨迹！不用追求每顿克重绝对精确，每天随手记一句饭或点一下腿感，再记 ${left} 天我给你算整周的吃练兑现账。`;
-    coachAffirmationEn = `Day ${activeRecordDays7d}/5 logged! No need for gram-perfect macros — just drop one-line meals or 1-tap leg feel; ${left} more day${left === 1 ? '' : 's'} unlocks your weekly payoff summary.`;
+    coachAffirmationZh = topWeekRidePraiseZh
+      ? `${topWeekRidePraiseZh} 另外已记下第 ${activeRecordDays7d}/5 天吃练轨迹，再随手记 ${left} 天就能解锁整周吃练兑现账。`
+      : `已记下第 ${activeRecordDays7d}/5 天吃练轨迹！不用追求每顿克重绝对精确，每天随手记一句饭或点一下腿感，再记 ${left} 天我给你算整周的吃练兑现账。`;
+    coachAffirmationEn = topWeekRidePraiseEn
+      ? `${topWeekRidePraiseEn} Plus day ${activeRecordDays7d}/5 logged — ${left} more day${left === 1 ? '' : 's'} unlocks your full weekly payoff read.`
+      : `Day ${activeRecordDays7d}/5 logged! No need for gram-perfect macros — just drop one-line meals or 1-tap leg feel; ${left} more day${left === 1 ? '' : 's'} unlocks your weekly payoff summary.`;
+  } else if (topWeekRidePraiseZh) {
+    coachAffirmationZh = `${topWeekRidePraiseZh} 骑完顺手点一下腿感或说一句吃了啥，我还能帮你把恢复和碳水节奏盯得更准。`;
+    coachAffirmationEn = `${topWeekRidePraiseEn} Tap your leg feel or drop post-ride meals in one line anytime so we lock in recovery too.`;
   } else {
     coachAffirmationZh = '';
     coachAffirmationEn = '';

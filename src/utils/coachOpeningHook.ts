@@ -14,6 +14,7 @@ import type {
   WellnessSnapshot,
 } from '../types.ts';
 import { formatDuration } from '../types.ts';
+import { detectRideExecutionWins } from './rideWinsEngine.ts';
 
 export type CoachHookCase = 'recent_ride' | 'rest_day' | 'not_synced';
 
@@ -447,8 +448,17 @@ function isWithin48Hours(act: ActivityRecord, todayYmd: string, nowMs: number): 
   return daysAgo >= 0 && daysAgo <= 1;
 }
 
-function buildRideHighlight(act: ActivityRecord, locale: 'zh' | 'en'): string {
+function buildRideHighlight(
+  act: ActivityRecord,
+  locale: 'zh' | 'en',
+  allActivities: ActivityRecord[] = [],
+  ftp = 200
+): string {
   const isEn = locale === 'en';
+  const winReport = detectRideExecutionWins(act, allActivities, ftp);
+  if (isEn && winReport.openingClauseEn) return winReport.openingClauseEn;
+  if (!isEn && winReport.openingClauseZh) return winReport.openingClauseZh;
+
   const dec =
     typeof act.decouplingPct === 'number' && Number.isFinite(act.decouplingPct)
       ? Math.round(act.decouplingPct * 10) / 10
@@ -463,35 +473,35 @@ function buildRideHighlight(act: ActivityRecord, locale: 'zh' | 'en'): string {
   }
   if (act.countsAsQuality && blockCount >= 2) {
     return isEn
-      ? `nailed ${blockCount} quality work blocks`
-      : `间歇完成度很高（${blockCount} 组做功块）`;
+      ? `nailed ${blockCount} quality work blocks cleanly`
+      : `${blockCount} 组高强度做功稳稳拿下，完成度很漂亮`;
   }
   if (dec !== null && dec >= 8 && act.movingSec >= 2400) {
     return isEn
-      ? `late HR drift hit ${dec}% — prioritize hydration & cooling`
-      : `后程心率漂移 ${dec}%，记得补水电解质`;
-  }
-  if (kj >= 500) {
-    return isEn
-      ? `burned ~${kj} kcal — refuel carbs promptly`
-      : `消耗约 ${kj} kcal 记得及时补碳`;
+      ? `solid work banked (late HR drift hit ${dec}%, so hydrate & cool down well)`
+      : `整场训练量吃得很扎实（后程心率漂移 ${dec}%，记得多补水电解质）`;
   }
   if (act.intensityFactor >= 0.85) {
     return isEn
-      ? `solid intensity at IF ${act.intensityFactor.toFixed(2)}`
-      : `强度很到位（IF ${act.intensityFactor.toFixed(2)}）`;
+      ? `strong intensity stimulus banked at IF ${act.intensityFactor.toFixed(2)}`
+      : `高强度刺激到位（IF ${act.intensityFactor.toFixed(2)}），这课含金量很高`;
+  }
+  if (kj >= 500) {
+    return isEn
+      ? `put ${kj} kJ of solid work in the bank — refuel carbs promptly`
+      : `实打实攒下 ${kj} kJ 做功，记得及时补碳促恢复`;
   }
   if (kj > 0) {
     return isEn
-      ? `banked ${kj} kJ of aerobic work`
-      : `累积 ${kj} kJ 有氧做功`;
+      ? `banked ${kj} kJ of clean aerobic work`
+      : `稳稳攒下 ${kj} kJ 有氧底盘`;
   }
   if (act.distanceKm > 0) {
     return isEn
       ? `logged ${act.distanceKm} km in the bank`
-      : `稳稳拿下 ${act.distanceKm} km`;
+      : `干脆利落拿下 ${act.distanceKm} km`;
   }
-  return isEn ? 'nice effort getting out there' : '打卡完成得很扎实';
+  return isEn ? 'nice effort getting out there' : '兑现训练计划，执行很扎实';
 }
 
 function getTodayPlannedTitle(
@@ -755,7 +765,7 @@ export function buildCoachOpeningHook(params: {
       latestRide.npWatts > 0
         ? `NP ${Math.round(latestRide.npWatts)}W`
         : `${latestRide.distanceKm || 0}km`;
-    const highlight = buildRideHighlight(latestRide, locale);
+    const highlight = buildRideHighlight(latestRide, locale, safeActs, profile.ftp);
     const mealHint = isEn
       ? 'e.g. Post-ride: latte, 2 eggs on toast, banana'
       : '例：练后喝了拿铁、2个水煮蛋、1根香蕉和一碗牛肉面';

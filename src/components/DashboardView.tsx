@@ -20,6 +20,7 @@ import { offlineCache, sanitizeClientActivities } from '../services/offlineCache
 import { resolveDashboardWorkoutSlot } from '../utils/personalizedWorkoutPicker';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
+import { detectRideExecutionWins } from '../utils/rideWinsEngine';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
 import { StravaStubNoticeCard } from './StravaStubNoticeCard';
 import { localizeWorkoutName, useI18n, type Locale } from '../i18n';
@@ -782,23 +783,39 @@ export function DashboardView({
           ) : (
             <>
               <div className="divide-y divide-[#F2F2EE]">
-                {visibleActivities.map((act) => (
+                {visibleActivities.map((act) => {
+                  const rideWins = detectRideExecutionWins(act, safeActivities, profile.ftp).wins.slice(0, 2);
+                  return (
                   <div
                     key={act.id}
                     onClick={() => onSelectActivity?.(act)}
                     className="py-4 px-2 -mx-2 rounded-xl cursor-pointer hover:bg-[#FAFAFA] transition-colors group flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
                         {act.countsAsQuality && (
                           <span
                             className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0"
                             title={pick('质量课', 'Quality session')}
                           />
                         )}
-                        <span className="text-sm font-semibold text-[#18181B] group-hover:text-[#D94E1F] transition-colors truncate">
+                        <span className="text-sm font-semibold text-[#18181B] group-hover:text-[#D94E1F] transition-colors truncate max-w-full">
                           {act.name}
                         </span>
+                        {rideWins.map((w) => (
+                          <span
+                            key={w.id}
+                            title={isEn ? w.praiseEn : w.praiseZh}
+                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium num-tabular shrink-0 ${
+                              w.tone === 'gold'
+                                ? 'bg-[#FFF6ED] text-[#C2410C]'
+                                : 'bg-[#EEFDF3] text-[#15803D]'
+                            }`}
+                          >
+                            {w.tone === 'gold' ? '★ ' : '✦ '}
+                            {isEn ? w.badgeEn : w.badgeZh}
+                          </span>
+                        ))}
                       </div>
                       <div className="text-xs text-[#71717A] flex items-center gap-x-2.5 gap-y-0.5 flex-wrap num-tabular">
                         <span className="text-[#A1A1AA]">{(act.date || '').slice(5)}</span>
@@ -833,7 +850,8 @@ export function DashboardView({
                       <span className="text-[#D4D4D8] group-hover:text-[#18181B] transition-colors text-sm">›</span>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
               {safeActivities.length > 8 && (
                 <div className="pt-4 border-t border-[#F2F2EE] text-center">

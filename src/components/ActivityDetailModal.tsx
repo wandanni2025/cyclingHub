@@ -5,9 +5,11 @@ import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
 import { STIMULUS_LABELS_I18N, translateBlockKind, useI18n, type Locale } from '../i18n';
 import type { ActivityRecord, AthleteProfile, CoachBrainState, StreamPreviewPoint, Zone } from '../types';
 import { ZONE_COLORS, formatDuration, getZone, getZoneLabel } from '../types';
+import { detectRideExecutionWins } from '../utils/rideWinsEngine';
 
 interface ActivityDetailModalProps {
   activity: ActivityRecord;
+  allActivities?: ActivityRecord[];
   profile: AthleteProfile;
   stravaConnected?: boolean;
   onClose: () => void;
@@ -347,6 +349,7 @@ function RideStreamChart({
 
 export function ActivityDetailModal({
   activity: initialActivity,
+  allActivities,
   profile,
   stravaConnected = false,
   onClose,
@@ -528,6 +531,10 @@ export function ActivityDetailModal({
 
   const safeFtp = Math.max(80, profile.ftp || 200);
   const safeWeight = Math.max(40, profile.weightKg || 60);
+  const rideWinsReport = useMemo(
+    () => detectRideExecutionWins(act, allActivities && allActivities.length > 0 ? allActivities : [act], safeFtp),
+    [act, allActivities, safeFtp]
+  );
   const vi = act.avgWatts > 0 && act.npWatts > 0 ? (act.npWatts / act.avgWatts).toFixed(2) : null;
   const ef = act.avgHr && act.avgHr > 50 && act.npWatts > 0 ? (act.npWatts / act.avgHr).toFixed(2) : null;
   const recoveryWindow =
@@ -587,6 +594,9 @@ export function ActivityDetailModal({
       <div className="absolute inset-0 bg-[#111214]/45 backdrop-blur-[3px]" />
 
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={act.name}
         className="relative w-full max-w-4xl max-h-[92vh] bg-[#F7F7F5] rounded-[22px] shadow-2xl overflow-hidden flex flex-col text-[#18181B]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -710,6 +720,35 @@ export function ActivityDetailModal({
               <div className="text-[11px] text-[#71717A] mt-0.5 truncate">{decouplingLabel}</div>
             </div>
           </div>
+
+          {/* Earned Training Execution Wins Spotlight ("本场高光 · 做得漂亮") */}
+          {rideWinsReport.wins.length > 0 && (
+            <div className="bg-white rounded-[18px] px-4 py-3.5 sm:px-5 space-y-2 border border-[#ECECE7]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-[#18181B] mr-1">
+                  {pick('本场高光 · 做得漂亮', 'What You Nailed')}
+                </span>
+                {rideWinsReport.wins.map((w) => (
+                  <span
+                    key={w.id}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-medium num-tabular ${
+                      w.tone === 'gold'
+                        ? 'bg-[#FFF6ED] text-[#C2410C]'
+                        : 'bg-[#EEFDF3] text-[#15803D]'
+                    }`}
+                  >
+                    {w.tone === 'gold' ? '★ ' : '✦ '}
+                    {isEn ? w.badgeEn : w.badgeZh}
+                  </span>
+                ))}
+              </div>
+              {(isEn ? rideWinsReport.topSpotlightEn : rideWinsReport.topSpotlightZh) && (
+                <p className="text-xs text-[#3F3F46] leading-relaxed">
+                  {isEn ? rideWinsReport.topSpotlightEn : rideWinsReport.topSpotlightZh}
+                </p>
+              )}
+            </div>
+          )}
 
           {/* 1-Tap Post-Ride Subjective Leg Feel / RPE Check-In + Direct Strava Writeback */}
           {(() => {

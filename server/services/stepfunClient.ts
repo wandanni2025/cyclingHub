@@ -16,6 +16,7 @@ import {
 } from '../engines/goalWorkoutComposer.ts';
 import { sanitizeAiCustomWorkout } from '../engines/racePlanEngine.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../engines/trainingAudit.ts';
+import { detectRideExecutionWins } from '../../src/utils/rideWinsEngine.ts';
 import type {
   ActivityRecord,
   AiCustomWorkoutSpec,
@@ -988,7 +989,7 @@ export async function generateNutritionAiAdvice(params: {
         : `今日 ${dashboard.dayActivities.length} 场骑行（共 ${b.trainingKj} kJ）`;
     if (isLateNight) {
       return {
-        text: `${rideSummary}已完成。现在已到夜间临睡前，即便账面还有较大余量（若白天正餐或骑中胶/饮料没录全可忽略），也别在睡前硬补大餐以免拖累睡眠与 HRV。\n若确实饿，喝一杯温牛奶/无糖酸奶（约 15g 蛋白）配半根香蕉即可；明早起床正常吃够碳水与鸡蛋${tomorrowWorkoutSummary ? `，为明日${tomorrowWorkoutSummary}备好糖原` : ''}。`,
+        text: `${rideSummary}已完成。现在已到夜间临睡前，即便账面还有较大余量（若白天正餐或骑中胶/饮料没录全可忽略），也别在睡前勉强补一顿大餐以免拖累睡眠与 HRV。\n若确实饿，喝一杯温牛奶/无糖酸奶（约 15g 蛋白）配半根香蕉即可；明早起床正常吃够碳水与鸡蛋${tomorrowWorkoutSummary ? `，为明日${tomorrowWorkoutSummary}备好糖原` : ''}。`,
         model: 'rule-nutrition-fallback',
         live: false,
       };
@@ -1157,6 +1158,19 @@ export async function generateSingleRideAiReview(params: {
 
   const vi = avgWatts > 0 && npWatts > 0 ? (npWatts / avgWatts).toFixed(2) : null;
   const ef = avgHr && avgHr > 60 && npWatts > 0 ? (npWatts / avgHr).toFixed(2) : null;
+  const rideWins = detectRideExecutionWins(a, allActivities && allActivities.length > 0 ? allActivities : [a], safeFtp);
+  const winsPromptEn =
+    rideWins.wins.length > 0
+      ? `EARNED EXECUTION WINS TO AMPLIFY (celebrate the top win specifically in Verdict!): ${rideWins.wins
+          .map((w) => `${w.badgeEn} — ${w.praiseEn}`)
+          .join(' | ')}`
+      : '';
+  const winsPromptZh =
+    rideWins.wins.length > 0
+      ? `本场实测高光（定调或观察行必须拿着数字重点放大肯定，给足情绪价值！）：${rideWins.wins
+          .map((w) => `【${w.badgeZh}】${w.praiseZh}`)
+          .join('；')}`
+      : '';
 
   const blockLines =
     workBlocks.length > 0
@@ -1221,7 +1235,7 @@ export async function generateSingleRideAiReview(params: {
       system: [
         'You are a sharp, human cycling coach who knows the athlete well. Zero fluff, zero textbook lecturing, zero defensive disclaimers about missing sensors.',
         'Format strictly as 3 short plain-text lines (55–90 words total, NO markdown ** or #, NO numbered prefixes):',
-        'Verdict: <1 crisp sentence on what this ride accomplished relative to the rider’s fitness>',
+        'Verdict: <1 warm, proud, data-specific sentence amplifying what the rider genuinely executed well or broke through relative to their fitness>',
         'Key read: <1 crisp sentence on the single most useful execution signal (power hold, VI, HR drift if present, or blocks — never complain about missing RPE/splits)>',
         'Next: <1 crisp, fitness-calibrated takeaway or next-step cue>',
         EN_ONLY_GUARD,
@@ -1233,6 +1247,7 @@ export async function generateSingleRideAiReview(params: {
         nextDayCalendarSummary ? `Next day calendar: ${nextDayCalendarSummary}` : '',
         `Athlete: FTP ${safeFtp}W, ${safeW}kg (${(safeFtp / safeW).toFixed(2)} W/kg)`,
         recoveryContext,
+        winsPromptEn,
         brainCtx.biomech?.directiveEn ? `CRITICAL BIOMECHANICS ALERT: ${brainCtx.biomech.directiveEn}` : '',
         brainCtx.promptBriefEn,
         `Core: ${durMin}m, ${workKj} kJ${!isIndoorTrainer ? `, ${distanceKm}km, +${elevationM}m` : ''}`,
@@ -1291,6 +1306,7 @@ export async function generateSingleRideAiReview(params: {
     nextDayCalendarSummary ? `次日日历安排：${nextDayCalendarSummary}` : '次日日历安排：暂无排课',
     `车手参数：FTP ${safeFtp}W，体重 ${safeW}kg（${(safeFtp / safeW).toFixed(2)} W/kg）`,
     recoveryContext,
+    winsPromptZh,
     brainCtx.biomech?.directiveZh ? `🚨【最高优先级生物力学与护膝预警（必须在观察与衔接行点破！）】：${brainCtx.biomech.directiveZh}` : '',
     brainCtx.promptBriefZh,
     `核心指标：${durMin} 分钟，做功 ${workKj} kJ${!isIndoorTrainer ? `，${distanceKm} km，爬升 +${elevationM} m` : ''}`,
@@ -1313,7 +1329,8 @@ export async function generateSingleRideAiReview(params: {
       '1. 【说人话，整段禁出现“硬”字】：除动作名“硬拉”外，整段文字禁止出现任何“硬”字（如硬压/硬踩/硬顶/硬熬/硬扛/硬排/硬撑），也禁用“后程一沉”“踩变形”“阈值密度”等生造词！用骑友一听就懂的大白话，如“后程腿酸、转速往下掉时，退一两挡把踏频拉回 90 转左右，别挂重齿比死蹬”。',
       '2. 【提历史趋势必带时间范围】：只要提到“阈值偏少”“有氧底盘厚”等历史结论，必须明确写出时间范围（如“近 90 天阈值时间只占 2%”），绝不无头无尾丢一句“阈值不足”！',
       '3. 【严格结合当天与次日日历】：若提供了【当天日历安排】，定调行对照当天排课评价完成度（未提供则不要提“自由骑”）；衔接行严格对照【次日日历安排】给建议（次日有排课就评那节课，暂无排课就如实建议，绝不凭空编造明天课表）。',
-      '如果下方出现【生物力学与护膝预警】，绝不能只夸瓦数稳住，必须在“观察”行精准点破踏频与左右平衡隐患，并在“衔接”行给出通俗的退挡提踏频护膝建议。',
+      '4. 【放大高光，给足真凭实据的情绪价值】：不要当冷冰冰的挑刺机器！只要上方识别出【本场实测高光】（如刷新近 90 天功率新高、间歇零掉瓦/后组反超、有氧稳态控功定力强、同瓦心率更低、后程顶住），必须在“定调”或“观察”中拿着具体数字大声肯定车手做得漂亮的地方，让车手感受到汗水没白流。',
+      '如果下方出现【生物力学与护膝预警】，绝不能只夸瓦数稳住，必须在肯定意志力后，在“观察”行精准点破踏频与左右平衡隐患，并在“衔接”行给出通俗的退挡提踏频护膝建议。',
       '严格只输出 3 行纯文本，总字数严格控制在 **90–140 个中文字符（绝不超过 150 字）**：',
       '定调：<1 简短句>',
       '观察：<1 简短句>',
@@ -3818,7 +3835,20 @@ export async function generateDailyCoachChatReply(params: {
     return (b.startEpochSec || 0) - (a.startEpochSec || 0);
   });
   const latestRide = sortedRides[0] || null;
-  const latestRideDetail = latestRide ? formatLatestRideDetailForPrompt(latestRide, ftp, locale) : '';
+  const latestRideWins = latestRide ? detectRideExecutionWins(latestRide, sortedRides, ftp) : null;
+  const latestRideWinsLine =
+    latestRideWins && latestRideWins.wins.length > 0
+      ? isEn
+        ? `\nEarned Execution Wins on Latest Ride (amplify warmly when discussing training!): ${latestRideWins.wins
+            .map((w) => `${w.badgeEn} (${w.praiseEn})`)
+            .join('; ')}`
+        : `\n最近一场实测高光（聊到训练表现时务必拿着具体数字放大肯定、给足情绪价值！）：${latestRideWins.wins
+            .map((w) => `【${w.badgeZh}】${w.praiseZh}`)
+            .join('；')}`
+      : '';
+  const latestRideDetail = latestRide
+    ? `${formatLatestRideDetailForPrompt(latestRide, ftp, locale)}${latestRideWinsLine}`
+    : '';
   const priorRidesSummary = sortedRides
     .slice(1, 6)
     .map((a) => {
@@ -3891,7 +3921,7 @@ export async function generateDailyCoachChatReply(params: {
         '2. **说人话 & 提趋势必带天数**：严禁使用“硬压/硬踩/硬顶/硬熬/硬扛/硬塞/踩变形/阈值密度”等生硬别扭词汇（仅动作名“硬拉”除外），要像真人私教口语一样自然直白；只要提“阈值偏少/负荷偏高”等历史判断，必须说明具体时间范围（如“近 90 天”“近 7 天”）。所有恢复建议严格对齐真实 CTL / TSB / 个人底盘，严禁把正值 TSB（如 +5）写错成负值！',
         '3. **【一句话自动记餐】**：仅当车手描述了**已经吃下/喝下的具体食物或饮品**（提问“吃什么”不算），设 `intent="meal_log"` 并填好 `mealLog`，`reply` 结合今日消耗与明日训练强度给出补碳/恢复点评。',
         '4. **精准附带可一键替换课表**：当需要换排酸课、压缩时长课或推荐训练时，**务必**从 Candidate workouts 中选 1 个严格符合时长/强度限制的 `recommendedWorkoutId`（如 DOMS/加班 ≤35m 必选对应 Z1 轻排酸 id）并填 `recommendedTargetDay`（"today" 或 "tomorrow"）。',
-        '5. **字数与文风死线**：`reply` 严格控制在 **90–160 个中文字符**（2–4 句利落真人话，零 `**` 符号，绝不写 1. 2. 3. 4. 清单），把最硬的证据和动作说透！',
+        '5. **情绪价值与字数文风死线**：聊训练表现或复盘时，只要有实测高光（90天新高、后组稳住零掉瓦、有氧控功克制、同瓦心率下降），必须先拿着具体数字把车手做得漂亮的地方狠狠夸到点子上，别只顾挑刺！`reply` 严格控制在 **90–160 个中文字符**（2–4 句利落真人话，零 `**` 符号，绝不写 1. 2. 3. 4. 清单），把高光肯定、最关键原因和下一步动作说透！',
         isPro
           ? '6. 如果车手表达了长期有效的训练习惯、时间锚点或纠错，在 `memoryNoteToAppend` 填一句极简中文偏好（≤28字），否则填 null。'
           : '6. `memoryNoteToAppend` 固定填 null。',
