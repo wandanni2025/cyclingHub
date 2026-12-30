@@ -597,12 +597,7 @@ export function renderRiduckBlock(
   }
 
   if (settings.includeSignature) {
-    const linkPart = settings.includeShareLink ? ` → hub.cycline.top` : '';
-    lines.push(
-      isEn
-        ? `📊 AI Cycling Coach Review & Post-Ride Fueling${linkPart || ' by CyclingHub'}`
-        : `📊 AI 骑行私教深度复盘 & 一句话记练后餐${linkPart || ' by CyclingHub'}`
-    );
+    lines.push(settings.includeShareLink ? '📊 CyclingHub · hub.cycline.top' : '📊 CyclingHub');
   }
 
   lines.push(endMarker);

@@ -4619,7 +4619,7 @@ await (async () => {
   });
   assert.ok(compactAmplified.blockText.includes('🤖 私教点评: 这节阈值课踩得很扎实'), 'Compact template must include Coach Note by default');
   assert.ok(compactAmplified.blockText.includes('腿感偏沉 · RPE 8'), 'Must include checked-in leg feel & RPE');
-  assert.ok(compactAmplified.blockText.includes('AI 骑行私教深度复盘 & 一句话记练后餐 → hub.cycline.top'), 'Must include upgraded return CTA');
+  assert.ok(compactAmplified.blockText.includes('📊 CyclingHub · hub.cycline.top'), 'Must include concise CyclingHub link signature');
 
   const coachDisabled = renderRiduckBlock(reviewedRide, {
     enabled: true,
