@@ -40,6 +40,7 @@ interface TodayCoachCardProps {
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
+  onActivityUpdated?: (updated: ActivityRecord) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onGoConnect?: () => void;
   onGoCalendar?: () => void;
@@ -101,6 +102,7 @@ export function TodayCoachCard({
   onSelectWorkout,
   onMemoryUpdated,
   onBrainUpdated,
+  onActivityUpdated,
   onNutritionUpdated,
   onGoConnect,
   onGoCalendar,
@@ -140,6 +142,8 @@ export function TodayCoachCard({
   const [addingNote, setAddingNote] = useState(false);
   const [newNoteText, setNewNoteText] = useState('');
   const [savingNote, setSavingNote] = useState(false);
+  const [savingFeel, setSavingFeel] = useState<'fresh' | 'normal' | 'heavy' | null>(null);
+  const [feelEcho, setFeelEcho] = useState<{ activityId: string; text: string } | null>(null);
   const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
 
   // 1. Zero-Cost Deterministic Proactive Opening Hook ($0 LLM cost, instant render)
@@ -628,6 +632,34 @@ export function TodayCoachCard({
     }
   };
 
+  const handleQuickFeelCheckin = async (
+    activity: ActivityRecord,
+    feel: 'fresh' | 'normal' | 'heavy'
+  ) => {
+    if (savingFeel) return;
+    setSavingFeel(feel);
+    setError(null);
+    try {
+      const res = await apiClient.checkinActivityFeel({
+        activityId: activity.id,
+        subjectiveFeel: feel,
+      });
+      analytics.track('activity_feel_checkin', {
+        surface: 'dashboard_coach_card',
+        subjectiveFeel: feel,
+        rpe: res.activity.rpe ?? null,
+      });
+      onActivityUpdated?.(res.activity);
+      if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
+      setFeelEcho({ activityId: activity.id, text: res.coachingEcho });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      setError(message || pick('记录腿感失败', 'Could not save leg feel.'));
+    } finally {
+      setSavingFeel(null);
+    }
+  };
+
   const mealSamples = isEn ? MEAL_SAMPLES_EN : MEAL_SAMPLES_ZH;
   const freeQuotaExhausted = !isPro && quota.remaining <= 0;
 
@@ -793,6 +825,69 @@ export function TodayCoachCard({
         <p className="text-[13.5px] sm:text-sm text-[#18181B] leading-relaxed">
           {openingHook.message}
         </p>
+
+        {/* 1-Second Post-Ride Subjective Leg Feel Check-In */}
+        {openingHook.hookCase === 'recent_ride' && openingHook.latestRide && (() => {
+          const ride = openingHook.latestRide;
+          const currentFeel: 'fresh' | 'normal' | 'heavy' | null =
+            ride.subjectiveFeel ||
+            (typeof ride.feel === 'number'
+              ? ride.feel <= 2
+                ? 'fresh'
+                : ride.feel >= 4
+                  ? 'heavy'
+                  : 'normal'
+              : null);
+          const FEEL_OPTIONS: Array<{
+            id: 'fresh' | 'normal' | 'heavy';
+            labelZh: string;
+            labelEn: string;
+          }> = [
+            { id: 'fresh', labelZh: '轻松', labelEn: 'Fresh' },
+            { id: 'normal', labelZh: '刚好', labelEn: 'Solid' },
+            { id: 'heavy', labelZh: '偏沉', labelEn: 'Heavy' },
+          ];
+          return (
+            <div className="pt-2 border-t border-[#ECECE7] space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-[#71717A]">
+                  {currentFeel
+                    ? pick(
+                        `本场体感已记录${ride.rpe ? ` · RPE ${ride.rpe}` : ''}：`,
+                        `Logged feel${ride.rpe ? ` · RPE ${ride.rpe}` : ''}:`
+                      )
+                    : pick('1 秒记一下这场腿感（同步私教大脑）：', '1-tap leg feel (syncs to Coach Brain):')}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {FEEL_OPTIONS.map((opt) => {
+                    const selected = currentFeel === opt.id;
+                    const busy = savingFeel === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={Boolean(savingFeel)}
+                        onClick={() => handleQuickFeelCheckin(ride, opt.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                          selected
+                            ? opt.id === 'heavy'
+                              ? 'bg-[#D94E1F] text-white'
+                              : 'bg-[#18181B] text-white'
+                            : 'bg-white text-[#52525B] hover:text-[#18181B]'
+                        }`}
+                      >
+                        {busy ? '…' : `${isEn ? opt.labelEn : opt.labelZh}${selected ? ' ✓' : ''}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {feelEcho && feelEcho.activityId === ride.id && (
+                <p className="text-[11px] text-[#15803D] leading-relaxed">{feelEcho.text}</p>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* 3 Context-Aware 1-Tap Quick Reply Chips */}

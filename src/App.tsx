@@ -1357,6 +1357,7 @@ function App() {
                 onBrainUpdated={handleBrainUpdated}
                 onSelectWorkout={(w, defaultDate) => openWorkout(w, 'dashboard', defaultDate)}
                 onSelectActivity={openActivity}
+                onActivityUpdated={handleActivityUpdated}
                 featuredWorkout={featuredWorkout}
                 totalCatalogCount={catalogWorkouts.length}
                 onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}
@@ -1737,8 +1738,10 @@ function App() {
             <ActivityDetailModal
               activity={selectedActivity}
               profile={profile}
+              stravaConnected={Boolean(appState?.connections.strava.connected)}
               onClose={() => setSelectedActivity(null)}
               onActivityUpdated={handleActivityUpdated}
+              onBrainUpdated={handleBrainUpdated}
               onGoNutrition={() => navigate('nutrition')}
               onJumpWorkoutsByTags={handleJumpToWorkoutsByTags}
             />

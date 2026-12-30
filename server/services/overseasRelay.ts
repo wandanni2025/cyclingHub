@@ -2163,9 +2163,12 @@ export async function executeRiduckWriteback(
   };
 
   let aiOneLiner: string | undefined;
+  const hasCachedZhReview = Boolean(activity.aiReview && /[\u4e00-\u9fa5]/.test(activity.aiReview));
   const needsAiOneLiner =
-    settings.template === 'detailed' ||
-    (settings.template === 'custom' && /\{(ai_comment|ai点评)\}/i.test(settings.customTemplate || ''));
+    !hasCachedZhReview &&
+    settings.includeCoachNote !== false &&
+    (settings.template === 'detailed' ||
+      (settings.template === 'custom' && /\{(ai_comment|ai点评|coach|私教)\}/i.test(settings.customTemplate || '')));
   if (needsAiOneLiner) {
     const cachedAi = riduckAiOneLinerCache.get(activity.id);
     if (cachedAi && Date.now() - cachedAi.cachedAt < 15 * 60_000) {

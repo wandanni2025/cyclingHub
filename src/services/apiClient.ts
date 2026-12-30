@@ -544,6 +544,21 @@ export const apiClient = {
       body: JSON.stringify({ from, to }),
     }),
 
+  checkinActivityFeel: (payload: {
+    activityId: string;
+    subjectiveFeel: 'fresh' | 'normal' | 'heavy';
+    rpe?: number | null;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      activity: ActivityRecord;
+      coachBrain?: CoachBrainState;
+      coachingEcho: string;
+    }>('/api/activities/checkin', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
+    }),
+
   getActivityDetail: (activityId: string, forceRefresh = false) =>
     apiFetch<{ ok: boolean; activity: ActivityRecord; fetchedFromProvider: boolean }>('/api/activities/detail', {
       method: 'POST',

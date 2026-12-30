@@ -3,14 +3,16 @@ import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
 import { STIMULUS_LABELS_I18N, translateBlockKind, useI18n, type Locale } from '../i18n';
-import type { ActivityRecord, AthleteProfile, StreamPreviewPoint, Zone } from '../types';
+import type { ActivityRecord, AthleteProfile, CoachBrainState, StreamPreviewPoint, Zone } from '../types';
 import { ZONE_COLORS, formatDuration, getZone, getZoneLabel } from '../types';
 
 interface ActivityDetailModalProps {
   activity: ActivityRecord;
   profile: AthleteProfile;
+  stravaConnected?: boolean;
   onClose: () => void;
   onActivityUpdated: (updated: ActivityRecord) => void;
+  onBrainUpdated?: (brain: CoachBrainState) => void;
   onGoNutrition: () => void;
   onJumpWorkoutsByTags: (tags: string[]) => void;
 }
@@ -346,8 +348,10 @@ function RideStreamChart({
 export function ActivityDetailModal({
   activity: initialActivity,
   profile,
+  stravaConnected = false,
   onClose,
   onActivityUpdated,
+  onBrainUpdated,
   onGoNutrition,
   onJumpWorkoutsByTags,
 }: ActivityDetailModalProps) {
@@ -357,6 +361,10 @@ export function ActivityDetailModal({
   const [streamError, setStreamError] = useState<string | null>(null);
   const [showHr, setShowHr] = useState(true);
   const [showAlt, setShowAlt] = useState(true);
+  const [savingFeel, setSavingFeel] = useState(false);
+  const [feelFeedback, setFeelFeedback] = useState<string | null>(null);
+  const [writingStrava, setWritingStrava] = useState(false);
+  const [stravaWriteToast, setStravaWriteToast] = useState<{ ok: boolean; text: string } | null>(null);
 
   const isCurrentReview = (a: ActivityRecord) => Boolean(a.aiReview && (a.aiReviewVersion || 1) >= 2);
   const [review, setReview] = useState<string>(isCurrentReview(initialActivity) ? initialActivity.aiReview || '' : '');
@@ -443,6 +451,61 @@ export function ActivityDetailModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const handleCheckinFeel = async (
+    feel: 'fresh' | 'normal' | 'heavy',
+    rpeOverride?: number | null
+  ) => {
+    if (savingFeel) return;
+    setSavingFeel(true);
+    try {
+      const res = await apiClient.checkinActivityFeel({
+        activityId: act.id,
+        subjectiveFeel: feel,
+        rpe: rpeOverride !== undefined ? rpeOverride : undefined,
+      });
+      analytics.track('activity_feel_checkin', {
+        surface: 'activity_modal',
+        subjectiveFeel: feel,
+        rpe: res.activity.rpe ?? null,
+      });
+      setAct(res.activity);
+      onActivityUpdated(res.activity);
+      if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
+      setFeelFeedback(res.coachingEcho);
+    } catch (err: any) {
+      setFeelFeedback(err?.message || pick('记录体感失败', 'Failed to save check-in'));
+    } finally {
+      setSavingFeel(false);
+    }
+  };
+
+  const handlePushStravaWriteback = async () => {
+    if (writingStrava) return;
+    setWritingStrava(true);
+    setStravaWriteToast(null);
+    try {
+      const res = await apiClient.executeStravaWriteback(act.id, undefined, true);
+      analytics.track('strava_writeback_execute', {
+        surface: 'activity_modal',
+        changed: res.changed,
+      });
+      setAct((prev) => ({ ...prev, writebackStatus: 'written', writebackHash: res.payloadHash }));
+      setStravaWriteToast({
+        ok: true,
+        text: res.changed
+          ? pick('已附私教点评写回 Strava 简介 ✓', 'Updated Strava description with Coach Note ✓')
+          : pick('Strava 简报已是最新 ✓', 'Strava description is already up to date ✓'),
+      });
+    } catch (err: any) {
+      setStravaWriteToast({
+        ok: false,
+        text: err?.message || pick('写回 Strava 失败', 'Strava writeback failed'),
+      });
+    } finally {
+      setWritingStrava(false);
+    }
+  };
 
   const handleGenerateReview = async (force = false) => {
     analytics.track('activity_ai_review_click', {
@@ -647,6 +710,113 @@ export function ActivityDetailModal({
               <div className="text-[11px] text-[#71717A] mt-0.5 truncate">{decouplingLabel}</div>
             </div>
           </div>
+
+          {/* 1-Tap Post-Ride Subjective Leg Feel / RPE Check-In + Direct Strava Writeback */}
+          {(() => {
+            const currentFeel: 'fresh' | 'normal' | 'heavy' | null =
+              act.subjectiveFeel ||
+              (typeof act.feel === 'number'
+                ? act.feel <= 2
+                  ? 'fresh'
+                  : act.feel >= 4
+                    ? 'heavy'
+                    : 'normal'
+                : null);
+            const FEEL_BTNS: Array<{ id: 'fresh' | 'normal' | 'heavy'; zh: string; en: string }> = [
+              { id: 'fresh', zh: '轻松', en: 'Fresh' },
+              { id: 'normal', zh: '刚好', en: 'Solid' },
+              { id: 'heavy', zh: '偏沉', en: 'Heavy' },
+            ];
+            return (
+              <div className="bg-white rounded-[18px] px-4 py-3.5 sm:px-5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-[#18181B]">
+                      {pick('主观腿感', 'Leg Feel')}
+                    </span>
+                    <div className="inline-flex items-center gap-1.5">
+                      {FEEL_BTNS.map((opt) => {
+                        const active = currentFeel === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={savingFeel}
+                            onClick={() => handleCheckinFeel(opt.id)}
+                            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 ${
+                              active
+                                ? opt.id === 'heavy'
+                                  ? 'bg-[#D94E1F] text-white'
+                                  : 'bg-[#18181B] text-white'
+                                : 'bg-[#F7F7F5] text-[#52525B] hover:text-[#18181B]'
+                            }`}
+                          >
+                            {isEn ? opt.en : opt.zh}
+                            {active ? ' ✓' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-1 text-[11px] text-[#71717A] ml-1">
+                      <span>RPE</span>
+                      {[3, 5, 6, 7, 8, 9].map((val) => {
+                        const active = act.rpe === val;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            disabled={savingFeel}
+                            onClick={() =>
+                              handleCheckinFeel(
+                                currentFeel || (val <= 4 ? 'fresh' : val >= 8 ? 'heavy' : 'normal'),
+                                val
+                              )
+                            }
+                            className={`w-6 h-6 rounded-md text-[11px] num-tabular transition-colors disabled:opacity-50 ${
+                              active
+                                ? 'bg-[#18181B] text-white font-semibold'
+                                : 'bg-[#F7F7F5] text-[#71717A] hover:text-[#18181B]'
+                            }`}
+                          >
+                            {val}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {act.stravaActivityId && stravaConnected && (
+                    <button
+                      type="button"
+                      disabled={writingStrava}
+                      onClick={handlePushStravaWriteback}
+                      className="btn-surface h-8 px-3 rounded-[9px] text-xs font-medium text-[#18181B] shrink-0 disabled:opacity-50"
+                    >
+                      {writingStrava
+                        ? pick('写回中…', 'Updating…')
+                        : act.writebackStatus === 'written'
+                          ? pick('更新 Strava 简报', 'Update Strava Report')
+                          : pick('附私教点评写回 Strava', 'Push Coach Note to Strava')}
+                    </button>
+                  )}
+                </div>
+
+                {feelFeedback && (
+                  <p className="text-[11px] text-[#15803D] leading-relaxed">{feelFeedback}</p>
+                )}
+                {stravaWriteToast && (
+                  <p
+                    className={`text-[11px] leading-relaxed ${
+                      stravaWriteToast.ok ? 'text-[#15803D]' : 'text-[#B42318]'
+                    }`}
+                  >
+                    {stravaWriteToast.text}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Interactive Stream Chart (Power + HR + Elevation) */}
           <div className="bg-white rounded-[20px] p-5 space-y-3">

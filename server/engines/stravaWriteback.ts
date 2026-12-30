@@ -163,6 +163,111 @@ function getStimulusLabel(
   return STIMULUS_LABELS[stimulusClass] || STIMULUS_LABELS.endurance;
 }
 
+function formatSubjectiveFeelTag(activity: ActivityRecord, locale: 'zh' | 'en'): string {
+  const isEn = locale === 'en';
+  const resolved =
+    activity.subjectiveFeel ||
+    (typeof activity.feel === 'number'
+      ? activity.feel <= 2
+        ? 'fresh'
+        : activity.feel >= 4
+          ? 'heavy'
+          : 'normal'
+      : null);
+  const parts: string[] = [];
+  if (resolved === 'fresh') parts.push(isEn ? 'Legs Fresh' : '腿感轻松');
+  else if (resolved === 'normal') parts.push(isEn ? 'Legs Solid' : '腿感刚好');
+  else if (resolved === 'heavy') parts.push(isEn ? 'Legs Heavy' : '腿感偏沉');
+  if (typeof activity.rpe === 'number' && activity.rpe >= 1 && activity.rpe <= 10) {
+    parts.push(`RPE ${Math.round(activity.rpe)}`);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Resolves a crisp, zero-fluff 1-line Coach insight for Strava writeback:
+ * 1. Explicit LLM one-liner (when passed)
+ * 2. Cached single-ride AI Coach review (`定调：` / `Verdict:` line — $0 extra LLM cost!)
+ * 3. Deterministic telemetry + subjective-feel coach read
+ */
+export function extractCoachOneLinerForWriteback(
+  activity: ActivityRecord,
+  locale: 'zh' | 'en' = 'zh',
+  explicitAiOneLiner?: string
+): string {
+  const isEn = locale === 'en';
+  const explicit = (explicitAiOneLiner || '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+  if (explicit) return explicit.slice(0, isEn ? 110 : 68);
+
+  // Reuse cached single-ride AI Coach review when language matches
+  const cachedReview = (activity.aiReview || '').replace(/\*\*/g, '').trim();
+  if (cachedReview) {
+    const hasCjk = /[\u4e00-\u9fa5]/.test(cachedReview);
+    if ((!isEn && hasCjk) || (isEn && !hasCjk)) {
+      const firstLine =
+        cachedReview
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l.length >= 6) || '';
+      const stripped = firstLine
+        .replace(/^(?:1\.\s*)?(?:定调|结论|点评|Verdict|Summary)\s*[:：]\s*/i, '')
+        .trim();
+      if (stripped.length >= 6) {
+        return stripped.length > (isEn ? 105 : 58)
+          ? `${stripped.slice(0, isEn ? 102 : 55)}…`
+          : stripped;
+      }
+    }
+  }
+
+  // Deterministic telemetry + leg-feel coach verdict ($0 LLM cost)
+  const feelTag =
+    activity.subjectiveFeel ||
+    (typeof activity.feel === 'number'
+      ? activity.feel <= 2
+        ? 'fresh'
+        : activity.feel >= 4
+          ? 'heavy'
+          : 'normal'
+      : null);
+  const lateBlock = (activity.workBlocks || []).find((b) => b.placement === 'late');
+  const decoup =
+    typeof activity.decouplingPct === 'number' && Number.isFinite(activity.decouplingPct)
+      ? activity.decouplingPct
+      : null;
+
+  if (feelTag === 'heavy' && !activity.countsAsQuality && activity.intensityFactor < 0.78) {
+    return isEn
+      ? 'Legs felt heavy at aerobic watts — prioritize sleep, carbs & an easy spin tomorrow.'
+      : '有氧功率下腿感偏沉，先补碳早睡、明天轻松溜腿排酸。';
+  }
+  if (lateBlock && lateBlock.durationSec >= 300) {
+    const min = Math.round(lateBlock.durationSec / 60);
+    const pct = lateBlock.pctFtp ? `${Math.round(lateBlock.pctFtp)}% FTP` : `${Math.round(lateBlock.avgWatts)}W`;
+    return isEn
+      ? `Strong late durability (${min}m @ ${pct})${activity.countsAsQuality ? ' — refuel carbs & spin easy tomorrow.' : ' — aerobic engine holding steady.'}`
+      : `后程输出保持扎实（${min}m@${pct}），${activity.countsAsQuality ? '记得及时补碳，明天轻松恢复。' : '耐力底盘在线。'}`;
+  }
+  if (decoup !== null && Math.abs(decoup) <= 4.5 && activity.movingSec >= 3600) {
+    return isEn
+      ? `Rock-solid aerobic efficiency (Pw:Hr ${decoup}%) — ready to build into the next key session.`
+      : `功率心率解耦仅 ${decoup}%，有氧底座扎实，可稳步衔接下节质量课。`;
+  }
+  if (activity.countsAsQuality || activity.intensityFactor >= 0.85) {
+    return isEn
+      ? `Key quality stimulus banked (TSS ${Math.round(activity.tss)}) — refuel carbs within 2h and absorb.`
+      : `高质量刺激到位（TSS ${Math.round(activity.tss)}），2h 内补碳水蛋白护吸收，明天轻松溜腿。`;
+  }
+  if (activity.stimulusClass === 'recovery') {
+    return isEn
+      ? 'Disciplined recovery spin — banking freshness for the next hard effort.'
+      : '轻松排酸节奏克制，正好为下一节质量课蓄满状态。';
+  }
+  return isEn
+    ? `Solid aerobic base deposit (${activity.workKj.toLocaleString()} kJ) — steady brick in the wall.`
+    : `稳态有氧累积扎实（${activity.workKj.toLocaleString()} kJ），稳步垫高耐力底盘。`;
+}
+
 function renderCustomTemplateLines(
   rawTemplate: string | undefined,
   activity: ActivityRecord,
@@ -261,8 +366,12 @@ function renderCustomTemplateLines(
     分段列表: blocksList,
     stimulus: stimText,
     刺激: stimText,
-    ai_comment: options?.aiOneLiner?.trim() || '',
-    ai点评: options?.aiOneLiner?.trim() || '',
+    feel: formatSubjectiveFeelTag(activity, locale),
+    体感: formatSubjectiveFeelTag(activity, locale),
+    coach: extractCoachOneLinerForWriteback(activity, locale, options?.aiOneLiner),
+    私教: extractCoachOneLinerForWriteback(activity, locale, options?.aiOneLiner),
+    ai_comment: extractCoachOneLinerForWriteback(activity, locale, options?.aiOneLiner),
+    ai点评: extractCoachOneLinerForWriteback(activity, locale, options?.aiOneLiner),
   };
 
   const TOKEN_RE = /\{([a-z0-9_\u4e00-\u9fa5]+)\}/gi;
@@ -335,6 +444,11 @@ export function renderRiduckBlock(
   const startMarker = isEn ? MARKER_START_EN : MARKER_START;
   const endMarker = isEn ? MARKER_END_EN : MARKER_END;
   const stimLabel = getStimulusLabel(activity.stimulusClass, locale);
+  const feelBadge = formatSubjectiveFeelTag(activity, locale);
+  const coachNoteEnabled = settings.includeCoachNote !== false;
+  const resolvedCoachLine = coachNoteEnabled
+    ? extractCoachOneLinerForWriteback(activity, locale, options?.aiOneLiner)
+    : '';
 
   const lines: string[] = [startMarker];
   const hasPower = activity.npWatts > 0;
@@ -466,27 +580,28 @@ export function renderRiduckBlock(
           : '';
       lines.push(
         isEn
-          ? `🧭 Stimulus: ${stimLabel}${decoup}${activity.countsAsQuality ? ' (counts as weekly quality session — prioritize recovery)' : ''}`
-          : `🧭 刺激判定: ${stimLabel}${decoup}${activity.countsAsQuality ? '（计入本周质量刺激，注意恢复）' : ''}`
+          ? `🧭 Stimulus: ${stimLabel}${decoup}${feelBadge ? ` · ${feelBadge}` : ''}${activity.countsAsQuality ? ' (counts as weekly quality session — prioritize recovery)' : ''}`
+          : `🧭 刺激判定: ${stimLabel}${decoup}${feelBadge ? ` · ${feelBadge}` : ''}${activity.countsAsQuality ? '（计入本周质量刺激，注意恢复）' : ''}`
       );
-      if (options?.aiOneLiner) {
-        lines.push(
-          isEn
-            ? `🤖 Coach Note: ${options.aiOneLiner.trim()}`
-            : `🤖 AI 教练点评: ${options.aiOneLiner.trim()}`
-        );
-      }
     } else {
-      lines.push(`🧭 ${stimLabel}`);
+      lines.push(`🧭 ${stimLabel}${feelBadge ? ` · ${feelBadge}` : ''}`);
     }
+  }
+
+  if (settings.template !== 'custom' && coachNoteEnabled && resolvedCoachLine) {
+    lines.push(
+      isEn
+        ? `🤖 Coach Note: ${resolvedCoachLine}`
+        : `🤖 私教点评: ${resolvedCoachLine}`
+    );
   }
 
   if (settings.includeSignature) {
     const linkPart = settings.includeShareLink ? ` → hub.cycline.top` : '';
     lines.push(
       isEn
-        ? `📊 6-Axis Power Profile & Workouts by CyclingHub${linkPart}`
-        : `📊 六边形能力图 & 功率课表 by CyclingHub${linkPart}`
+        ? `📊 AI Cycling Coach Review & Post-Ride Fueling${linkPart || ' by CyclingHub'}`
+        : `📊 AI 骑行私教深度复盘 & 一句话记练后餐${linkPart || ' by CyclingHub'}`
     );
   }
 

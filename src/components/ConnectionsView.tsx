@@ -158,7 +158,7 @@ const CUSTOM_TEMPLATE_TOKENS: Array<{ label: string; labelEn: string; token: str
 ];
 
 export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, stravaAtCapacity = false, icuOauth, onStateRefresh, onOpenPro, onGoLibrary }: ConnectionsViewProps) {
-  const { isEn, pick } = useI18n();
+  const { locale, isEn, pick } = useI18n();
   const defaultTemplate = isEn ? DEFAULT_CUSTOM_TEMPLATE_EN : DEFAULT_CUSTOM_TEMPLATE;
   const templateStarters = useMemo(
     () => (isEn ? CUSTOM_TEMPLATE_STARTERS_EN : CUSTOM_TEMPLATE_STARTERS),
@@ -538,7 +538,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           zipCount++;
           try {
             const ab = await f.arrayBuffer();
-            const extracted = await extractFitFilesFromZip(ab);
+            const extracted = await extractFitFilesFromZip(ab, locale);
             zipFitCount += extracted.files.length;
             for (const entry of extracted.files) {
               queue.push(entry);
@@ -1495,6 +1495,16 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               <label className="inline-flex items-center gap-1.5 text-[11px] text-[#5E626B] cursor-pointer select-none">
                 <input
                   type="checkbox"
+                  checked={settings.includeCoachNote !== false}
+                  onChange={(e) => saveWritebackSetting({ includeCoachNote: e.target.checked })}
+                  className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
+                />
+                <span>{pick('附 AI 私教点评', 'Include AI Coach note')}</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#5E626B] cursor-pointer select-none">
+                <input
+                  type="checkbox"
                   checked={settings.includeSignature}
                   onChange={(e) => {
                     if (!e.target.checked && !isPro) {
@@ -1770,7 +1780,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
 
         <div className="p-3 sm:p-5 max-h-[calc(90dvh-7.5rem)] overflow-y-auto">
           <img
-            src="/guides/strava-archive-export.png"
+            src={isEn ? '/guides/strava-archive-export-en.png' : '/guides/strava-archive-export.png'}
             alt={pick('从 Strava 一键导出 Zwift 与全部骑行历史 4 步图解', '4-Step Strava Archive Export Visual Guide')}
             className="w-full h-auto rounded-2xl bg-white shadow-xs select-auto"
           />
@@ -1778,8 +1788,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
 
         <div className="px-4 sm:px-6 py-3 bg-white border-t border-[#F2F2EE] flex items-center justify-between gap-2 flex-wrap text-xs">
           <a
-            href="/guides/strava-archive-export.png"
-            download="CyclingHub_Strava导出ZIP图解.png"
+            href={isEn ? '/guides/strava-archive-export-en.png' : '/guides/strava-archive-export.png'}
+            download={isEn ? 'CyclingHub_Strava_ZIP_Export_Guide.png' : 'CyclingHub_Strava导出ZIP图解.png'}
             className="btn-surface h-9 px-3.5 rounded-[10px] font-medium inline-flex items-center"
           >
             {pick('保存高清图解', 'Save Guide Image')}

@@ -1240,6 +1240,9 @@ export async function generateSingleRideAiReview(params: {
           ? `Power: Avg ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}, IF ${intensityFactor.toFixed(2)}, TSS ${Math.round(tss)}${avgHr ? `, Avg HR ${avgHr}bpm` : ''}${a.avgCadence ? `, Avg Cadence ${Math.round(a.avgCadence)}rpm` : ''}${typeof a.avgLrBalance === 'number' ? `, L/R Balance ${a.avgLrBalance}%` : ''}${ef ? `, EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `, Pw:Hr decoupling ${a.decouplingPct}%` : ''}`
           : `No power meter${avgHr ? `, Avg HR ${avgHr}bpm` : ''}`,
         zoneSummary ? `Zones: ${zoneSummary}` : '',
+        a.subjectiveFeel || typeof a.rpe === 'number'
+          ? `Rider subjective check-in: ${a.subjectiveFeel === 'fresh' ? 'Legs Fresh' : a.subjectiveFeel === 'heavy' ? 'Legs Heavy' : a.subjectiveFeel === 'normal' ? 'Legs Solid' : ''}${typeof a.rpe === 'number' ? ` (RPE ${a.rpe}/10)` : ''}`.trim()
+          : '',
         blockLines ? `Work blocks:\n${blockLines}` : '',
       ]
         .filter(Boolean)
@@ -1295,6 +1298,9 @@ export async function generateSingleRideAiReview(params: {
       ? `功率与负荷：均功 ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}，IF ${intensityFactor.toFixed(2)}，TSS ${Math.round(tss)}${avgHr ? `，均心率 ${avgHr}bpm` : ''}${a.avgCadence ? `，均踏频 ${Math.round(a.avgCadence)}rpm` : ''}${typeof a.avgLrBalance === 'number' ? `，左右平衡 ${a.avgLrBalance}%` : ''}${ef ? `，EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `，解耦 ${a.decouplingPct}%` : ''}`
       : `无功率计${avgHr ? `，均心率 ${avgHr}bpm` : ''}`,
     zoneSummary ? `区间分布：${zoneSummary}` : '',
+    a.subjectiveFeel || typeof a.rpe === 'number'
+      ? `车手主观体感打卡：${a.subjectiveFeel === 'fresh' ? '腿感轻松' : a.subjectiveFeel === 'heavy' ? '腿感偏沉' : a.subjectiveFeel === 'normal' ? '腿感刚好' : ''}${typeof a.rpe === 'number' ? `（RPE ${a.rpe}/10）` : ''}`
+      : '',
     blockLines ? `做功块（全部）：\n${blockLines}` : '',
   ]
     .filter(Boolean)

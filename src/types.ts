@@ -329,6 +329,9 @@ export interface ActivityRecord {
   avgLrBalance?: number | null;
   rpe?: number | null;
   feel?: number | null;
+  /** 1-tap post-ride subjective leg feel ('fresh' = 轻松, 'normal' = 刚好, 'heavy' = 偏沉) */
+  subjectiveFeel?: 'fresh' | 'normal' | 'heavy' | null;
+  checkinAt?: string;
   isRace?: boolean;
   isCommute?: boolean;
   isTrainer?: boolean;
@@ -979,6 +982,8 @@ export interface StravaWritebackSettings {
   onlyCycling: boolean;
   includeSignature: boolean;
   includeShareLink: boolean;
+  /** Include concise 1-line AI Coach verdict/insight in the Strava writeback block (default true) */
+  includeCoachNote?: boolean;
   customTemplate?: string;
 }
 

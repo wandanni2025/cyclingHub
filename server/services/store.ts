@@ -1015,6 +1015,10 @@ export function upsertRealActivities(
         zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
         aiReview: act.aiReview || prev.aiReview,
         aiReviewAt: act.aiReviewAt || prev.aiReviewAt,
+        subjectiveFeel: act.subjectiveFeel ?? prev.subjectiveFeel,
+        feel: act.feel ?? prev.feel,
+        rpe: act.rpe ?? prev.rpe,
+        checkinAt: act.checkinAt || prev.checkinAt,
         writebackStatus: prev.writebackStatus || act.writebackStatus,
         writebackHash: prev.writebackHash || act.writebackHash,
       };
@@ -1065,6 +1069,10 @@ export function upsertRealActivities(
           zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
           aiReview: prev.aiReview || act.aiReview,
           aiReviewAt: prev.aiReviewAt || act.aiReviewAt,
+          subjectiveFeel: prev.subjectiveFeel ?? act.subjectiveFeel,
+          feel: prev.feel ?? act.feel,
+          rpe: prev.rpe ?? act.rpe,
+          checkinAt: prev.checkinAt || act.checkinAt,
         };
         updated++;
       } else if (incomingHasRicherStreams) {
@@ -1079,6 +1087,10 @@ export function upsertRealActivities(
           zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
           aiReview: prev.aiReview || act.aiReview,
           aiReviewAt: prev.aiReviewAt || act.aiReviewAt,
+          subjectiveFeel: prev.subjectiveFeel ?? act.subjectiveFeel,
+          feel: prev.feel ?? act.feel,
+          rpe: prev.rpe ?? act.rpe,
+          checkinAt: prev.checkinAt || act.checkinAt,
         };
         updated++;
       } else {

@@ -169,6 +169,7 @@ import {
   buildNutritionPluginMemoryOps,
   buildRideReviewPluginMemoryOps,
   buildStrengthSyncPluginMemoryOps,
+  buildSubjectiveFeelPluginMemoryOps,
   detectAndParseMicronutrientLog,
   detectAndParseStrengthLog,
   MICRONUTRIENT_CATALOG,
@@ -387,9 +388,12 @@ async function executeWritebackEn(
   };
 
   let aiOneLiner: string | undefined;
+  const hasCachedEnReview = Boolean(activity.aiReview && !/[\u4e00-\u9fa5]/.test(activity.aiReview));
   const needsAiOneLiner =
-    settings.template === 'detailed' ||
-    (settings.template === 'custom' && /\{(ai_comment|ai点评)\}/i.test(settings.customTemplate || ''));
+    !hasCachedEnReview &&
+    settings.includeCoachNote !== false &&
+    (settings.template === 'detailed' ||
+      (settings.template === 'custom' && /\{(ai_comment|ai点评|coach|私教)\}/i.test(settings.customTemplate || '')));
   if (needsAiOneLiner) {
     const blockSummary = (activity.workBlocks || [])
       .slice(0, 2)
@@ -2931,6 +2935,77 @@ const server = http.createServer(async (req, res) => {
       );
     }
 
+    // ── Single-Ride 1-Tap Subjective Leg Feel / RPE Check-In (Global Coach Brain) ──
+    if (req.method === 'POST' && pathname === '/api/activities/checkin') {
+      const body = await readJsonBody<{
+        activityId?: string;
+        subjectiveFeel?: 'fresh' | 'normal' | 'heavy';
+        rpe?: number | null;
+        locale?: 'zh' | 'en';
+      }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      if (!body.activityId) {
+        return sendJson(res, 400, { error: isEn ? 'Missing activity ID' : '缺少活动 ID' }, allowOrigin);
+      }
+      const validFeels = new Set(['fresh', 'normal', 'heavy']);
+      if (!body.subjectiveFeel || !validFeels.has(body.subjectiveFeel)) {
+        return sendJson(res, 400, { error: isEn ? 'Invalid leg feel value' : '无效的体感选项' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      const idx = st.activities.findIndex((a) => a.id === body.activityId);
+      if (idx < 0) {
+        return sendJson(res, 404, { error: isEn ? 'Activity not found' : '未找到该骑行记录' }, allowOrigin);
+      }
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const act = st.activities[idx];
+      const plug = buildSubjectiveFeelPluginMemoryOps({
+        activity: act,
+        subjectiveFeel: body.subjectiveFeel,
+        rpe: body.rpe,
+        todayYmd,
+      });
+      const updatedAct: ActivityRecord = {
+        ...act,
+        subjectiveFeel: body.subjectiveFeel,
+        feel: plug.feelNum,
+        rpe: plug.rpeNum,
+        checkinAt: new Date().toISOString(),
+      };
+      st.activities[idx] = updatedAct;
+
+      const committed = commitGlobalMemoryOps({
+        brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+        legacyMemory: st.coachMemory,
+        ops: plug.ops,
+        todayYmd,
+      });
+      st.coachBrain = committed.brain;
+      saveUserState(uid, st);
+
+      trackServerEvent('server_activity_feel_checkin', {
+        userId: uid,
+        path: pathname,
+        props: {
+          subjectiveFeel: body.subjectiveFeel,
+          rpe: plug.rpeNum,
+          countsAsQuality: Boolean(act.countsAsQuality),
+          intensityFactor: act.intensityFactor,
+        },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          activity: updatedAct,
+          coachBrain: st.coachBrain,
+          coachingEcho: isEn ? plug.coachingEchoEn : plug.coachingEchoZh,
+        },
+        allowOrigin
+      );
+    }
+
     // ── Single-Ride Deep Detail (On-Demand Stream) & AI Review ──
     if (req.method === 'POST' && pathname === '/api/activities/detail') {
       const body = await readJsonBody<{ activityId?: string; forceRefresh?: boolean }>(req);
@@ -4909,6 +4984,7 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.onlyCycling === 'boolean') patch.onlyCycling = body.onlyCycling;
       if (typeof body.includeSignature === 'boolean') patch.includeSignature = body.includeSignature;
       if (typeof body.includeShareLink === 'boolean') patch.includeShareLink = body.includeShareLink;
+      if (typeof body.includeCoachNote === 'boolean') patch.includeCoachNote = body.includeCoachNote;
       if (typeof body.customTemplate === 'string') patch.customTemplate = body.customTemplate.slice(0, 800);
       st.stravaWritebackSettings = { ...st.stravaWritebackSettings, ...patch };
       saveUserState(uid, st);

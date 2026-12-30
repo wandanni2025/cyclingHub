@@ -54,6 +54,7 @@ interface DashboardViewProps {
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onSelectActivity?: (a: ActivityRecord) => void;
+  onActivityUpdated?: (updated: ActivityRecord) => void;
   onQuickSyncConnected?: () => Promise<void>;
   onQuickSyncLocalDev?: () => Promise<void>;
   onCalendarChanged?: () => void;
@@ -202,6 +203,7 @@ export function DashboardView({
   onBrainUpdated,
   onSelectWorkout,
   onSelectActivity,
+  onActivityUpdated,
   onQuickSyncConnected,
   onQuickSyncLocalDev,
   onCalendarChanged,
@@ -646,6 +648,7 @@ export function DashboardView({
         onSelectWorkout={onSelectWorkout}
         onMemoryUpdated={onMemoryUpdated}
         onBrainUpdated={onBrainUpdated}
+        onActivityUpdated={onActivityUpdated}
         onNutritionUpdated={(dash) => {
           setNutritionToday(dash);
           onNutritionChanged?.();

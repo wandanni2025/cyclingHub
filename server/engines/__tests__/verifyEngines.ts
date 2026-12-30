@@ -27,6 +27,7 @@ import {
   DEFAULT_CUSTOM_WRITEBACK_TEMPLATE,
   MARKER_END,
   MARKER_START,
+  extractCoachOneLinerForWriteback,
   extractUserHandwrittenNote,
   mergeStravaDescription,
   renderRiduckBlock,
@@ -49,6 +50,7 @@ import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
 import {
   buildStrengthSyncPluginMemoryOps,
+  buildSubjectiveFeelPluginMemoryOps,
   detectAndParseMicronutrientLog,
   detectAndParseStrengthLog,
 } from '../../coach/plugins/index.ts';
@@ -4583,5 +4585,92 @@ await (async () => {
   );
 }
 
+// 53. PWA Manifest & Icons + Amplified Strava Coach Writeback + 1-Tap Subjective Leg Feel / RPE Check-in
+{
+  // (a) PWA manifest + home-screen icons exist and parse cleanly
+  const manifestPath = path.resolve(process.cwd(), 'public', 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
+  for (const ico of manifest.icons) {
+    const abs = path.resolve(process.cwd(), 'public', String(ico.src).replace(/^\//, ''));
+    assert.ok(fs.existsSync(abs) && fs.statSync(abs).size > 500, `Missing PWA icon ${ico.src}`);
+  }
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'public', 'apple-touch-icon.png')));
+
+  // (b) Amplified Strava writeback reuses cached AI review & renders coach 1-liner + feel + return CTA
+  const reviewedRide: ActivityRecord = {
+    ...sampleActivity,
+    subjectiveFeel: 'heavy',
+    feel: 5,
+    rpe: 8,
+    aiReview: '定调：这节阈值课踩得很扎实，后程功率稳住没掉。\n观察：最后一组踏频略降到 86 转。\n衔接：明天先轻松骑 45 分钟排酸。',
+  };
+  const extractedOneLiner = extractCoachOneLinerForWriteback(reviewedRide, 'zh');
+  assert.equal(extractedOneLiner, '这节阈值课踩得很扎实，后程功率稳住没掉。', 'Should extract Verdict line cleanly');
+
+  const compactAmplified = renderRiduckBlock(reviewedRide, {
+    enabled: true,
+    template: 'compact',
+    position: 'append',
+    onlyCycling: true,
+    includeSignature: true,
+    includeShareLink: true,
+  });
+  assert.ok(compactAmplified.blockText.includes('🤖 私教点评: 这节阈值课踩得很扎实'), 'Compact template must include Coach Note by default');
+  assert.ok(compactAmplified.blockText.includes('腿感偏沉 · RPE 8'), 'Must include checked-in leg feel & RPE');
+  assert.ok(compactAmplified.blockText.includes('AI 骑行私教深度复盘 & 一句话记练后餐 → hub.cycline.top'), 'Must include upgraded return CTA');
+
+  const coachDisabled = renderRiduckBlock(reviewedRide, {
+    enabled: true,
+    template: 'compact',
+    position: 'append',
+    onlyCycling: true,
+    includeSignature: true,
+    includeShareLink: true,
+    includeCoachNote: false,
+  });
+  assert.ok(!coachDisabled.blockText.includes('🤖 私教点评:'), 'includeCoachNote=false must suppress coach line');
+
+  // (c) 1-Tap Subjective Leg Feel / RPE check-in -> Global Coach Brain write-back
+  const aerobicRide: ActivityRecord = {
+    ...sampleActivity,
+    id: 'feel_z2_1',
+    date: '2026-12-30',
+    name: '60m Z2 有氧',
+    intensityFactor: 0.66,
+    countsAsQuality: false,
+    stimulusClass: 'endurance',
+  };
+  const heavyPlug = buildSubjectiveFeelPluginMemoryOps({
+    activity: aerobicRide,
+    subjectiveFeel: 'heavy',
+    rpe: 8,
+    todayYmd: '2026-12-30',
+  });
+  assert.equal(heavyPlug.feelNum, 5);
+  assert.equal(heavyPlug.rpeNum, 8);
+  const brainAfterHeavy = commitGlobalMemoryOps({
+    brain: ensureCoachBrain(null, null),
+    ops: heavyPlug.ops,
+    todayYmd: '2026-12-30',
+  }).brain;
+  assert.ok(brainAfterHeavy.activeStates['subjective_heavy_legs'], 'Heavy legs on aerobic ride must set active fatigue state');
+  assert.ok(brainAfterHeavy.pendingFollowUp?.targetDate === '2026-12-31', 'Must set next-day leg-feel follow-up');
+  assert.ok(brainAfterHeavy.episodicTimeline.some((e) => e.summary.includes('主观腿感偏沉')));
+
+  const freshPlug = buildSubjectiveFeelPluginMemoryOps({
+    activity: aerobicRide,
+    subjectiveFeel: 'fresh',
+    todayYmd: '2026-12-30',
+  });
+  const brainAfterFresh = commitGlobalMemoryOps({
+    brain: brainAfterHeavy,
+    ops: freshPlug.ops,
+    todayYmd: '2026-12-30',
+  }).brain;
+  assert.equal(brainAfterFresh.activeStates['subjective_heavy_legs'], undefined, 'Fresh feel must clear heavy-legs state');
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 52 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 53 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
