@@ -12,6 +12,7 @@ import {
   shouldShowIcuZwiftDirectGuide,
   shouldShowPartialStravaStubNotice,
 } from './StravaStubNoticeCard';
+import { SyncFaqCard } from './SyncFaqCard';
 
 interface ConnectionsViewProps {
   appState: ClientAppState;
@@ -775,6 +776,20 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         </div>
       )}
 
+      {/* Quiet top bar with quick jump to Data Sync FAQ */}
+      <div className="flex items-center justify-between gap-3 flex-wrap px-0.5">
+        <p className="text-xs text-[#71717A]">
+          优先推荐通过 <strong className="text-[#18181B] font-medium">Intervals.icu</strong> 自动汇聚 Garmin / 高驰 / Wahoo / Zwift，或直接批量传 <strong className="text-[#18181B] font-medium">.FIT / .ZIP</strong>
+        </p>
+        <a
+          href="#sync-faq"
+          onClick={() => analytics.track('sync_faq_action', { action: 'top_jump_link' })}
+          className="text-xs font-medium text-[#D94E1F] hover:underline shrink-0"
+        >
+          同步遇到问题？查看常见解答 ↓
+        </a>
+      </div>
+
       {/* Primary Hubs: ICU + Strava — borderless pure white gallery sheets */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6">
         <div className="bg-white rounded-[20px] p-6 sm:p-7 flex flex-col justify-between gap-5">
@@ -1081,6 +1096,17 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           fileInputRef={fitFileInputRef}
         />
       </div>
+
+      {/* Collapsible Data Sync FAQ (Zwift missing, stale date, Strava limit, domestic devices, no-power FIT) */}
+      <SyncFaqCard
+        icuConnected={icuConnected}
+        syncingIcu={syncingIcu}
+        onSyncIcu={handleSyncIcu}
+        onUploadFit={() => {
+          fitSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          window.setTimeout(() => fitFileInputRef.current?.click(), 180);
+        }}
+      />
 
       {/* Riduck-style Auto Description Settings — borderless pure white sheet */}
       <section className="bg-white rounded-[20px] p-5 sm:p-8 space-y-6">
