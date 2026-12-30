@@ -449,8 +449,8 @@ export function TodayCoachCard({
     if (openingHook.load.hasEnoughLoadHistory && openingHook.recovery.avgWeeklyHours90d > 0) {
       list.push({
         id: 'auto_base',
-        tagZh: '自动读盘',
-        tagEn: 'Auto Read',
+        tagZh: '近期体能',
+        tagEn: 'Recent Base',
         textZh: `近 90 天周均 ${openingHook.recovery.avgWeeklyHours90d}h · 当前 CTL ${openingHook.load.ctl} · TSB ${openingHook.load.tsb >= 0 ? `+${openingHook.load.tsb}` : openingHook.load.tsb}`,
         textEn: `90d avg ${openingHook.recovery.avgWeeklyHours90d}h/wk · CTL ${openingHook.load.ctl} · TSB ${openingHook.load.tsb >= 0 ? `+${openingHook.load.tsb}` : openingHook.load.tsb}`,
         accent: 'neutral',
@@ -758,7 +758,7 @@ export function TodayCoachCard({
         workout: w,
         workoutId: w.id,
         title: w.name,
-        notes: pick('来自首页 AI 私教对话推荐', 'Suggested by Dashboard AI Coach'),
+        notes: pick('来自首页私教对话推荐', 'Suggested by Daily Coach'),
       });
       analytics.track('calendar_schedule_workout', {
         workoutId: w.id,
@@ -896,14 +896,16 @@ export function TodayCoachCard({
 
   const mealSamples = isEn ? MEAL_SAMPLES_EN : MEAL_SAMPLES_ZH;
   const freeQuotaExhausted = !isPro && quota.remaining <= 0;
+  const hasActiveThread = messages.length > 0 || sending;
+  const showOnboardingCard = Boolean((firstSyncDiagnosis && !hasActiveThread) || takeoverConfirm);
 
   return (
-    <section className="bg-white rounded-[20px] p-6 sm:p-7 space-y-4">
+    <section className="bg-white rounded-[20px] p-5 sm:p-6 space-y-3">
       {/* Header Row */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <h2 className="text-base font-semibold text-[#18181B] tracking-tight">
-            {pick('今日 AI 私教', 'Daily AI Coach')}
+            {pick('今日私教', 'Daily Coach')}
           </h2>
           {isPro ? (
             <span className="px-1.5 py-0.5 rounded-md bg-[#F4F4F0] text-[#52525B] text-[10px] font-semibold">
@@ -922,6 +924,29 @@ export function TodayCoachCard({
                 : `今日免费 ${quota.remaining}/${quota.limit}`}
             </span>
           )}
+          {hasActiveThread &&
+            nutritionToday?.weeklyPayoff &&
+            nutritionToday.weeklyPayoff.activeRecordDays7d >= 1 && (
+              <span
+                title={
+                  isEn
+                    ? nutritionToday.weeklyPayoff.coachAffirmationEn
+                    : nutritionToday.weeklyPayoff.coachAffirmationZh
+                }
+                className={`hidden sm:inline-flex px-2 py-0.5 rounded-md text-[10.5px] font-medium num-tabular ${
+                  nutritionToday.weeklyPayoff.unlocked5d
+                    ? 'bg-[#EEFDF3] text-[#15803D]'
+                    : 'bg-[#F4F4F0] text-[#71717A]'
+                }`}
+              >
+                {nutritionToday.weeklyPayoff.unlocked5d
+                  ? pick('✓ 本周吃练已兑现', '✓ 5d Payoff')
+                  : pick(
+                      `吃练 ${nutritionToday.weeklyPayoff.activeRecordDays7d}/5 天`,
+                      `${nutritionToday.weeklyPayoff.activeRecordDays7d}/5d logged`
+                    )}
+              </span>
+            )}
         </div>
 
         <button
@@ -1031,15 +1056,15 @@ export function TodayCoachCard({
         </div>
       )}
 
-      {/* 30-Second First-Sync Coach Diagnosis & 1-Tap Takeover Card */}
-      {(firstSyncDiagnosis || takeoverConfirm) && (
-        <div className="rounded-2xl bg-[#F7F7F5] px-4 py-4 sm:px-5 space-y-3 border border-[#ECECE7]">
+      {/* Single Top Context Slot: Either First-Sync Takeover OR Opening Message (auto-compacts once chatting!) */}
+      {showOnboardingCard ? (
+        <div className="rounded-2xl bg-[#F7F7F5] px-4 py-3.5 space-y-2.5 border border-[#ECECE7]">
           {takeoverConfirm ? (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-[#15803D]">
                   <span>✓</span>
-                  <span>{pick('私教已完成全站目标配置', 'Coach setup complete')}</span>
+                  <span>{pick('已按你的目标配好训练与饮食', 'Training & nutrition configured')}</span>
                 </span>
                 <button
                   type="button"
@@ -1049,8 +1074,8 @@ export function TodayCoachCard({
                   ×
                 </button>
               </div>
-              <p className="text-[13px] text-[#18181B] leading-relaxed">{takeoverConfirm.replyText}</p>
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <p className="text-xs sm:text-[13px] text-[#18181B] leading-relaxed">{takeoverConfirm.replyText}</p>
+              <div className="flex flex-wrap items-center gap-2">
                 {takeoverConfirm.recommendedWorkout && (
                   <button
                     type="button"
@@ -1061,15 +1086,15 @@ export function TodayCoachCard({
                         takeoverConfirm.recommendedTargetDate
                       )
                     }
-                    className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
+                    className="btn-primary h-7.5 px-3 rounded-[9px] text-xs font-medium max-w-full truncate disabled:opacity-50"
                   >
                     {scheduledNotice[takeoverConfirm.recommendedWorkout.id]
                       ? scheduledNotice[takeoverConfirm.recommendedWorkout.id]
                       : schedulingId === takeoverConfirm.recommendedWorkout.id
                         ? pick('排课中…', 'Scheduling…')
                         : pick(
-                            `排入明日日历：${localizeWorkoutName(takeoverConfirm.recommendedWorkout.name, locale).slice(0, 16)}`,
-                            `Schedule tomorrow: ${localizeWorkoutName(takeoverConfirm.recommendedWorkout.name, locale).slice(0, 18)}`
+                            `排入明天日历：${localizeWorkoutName(takeoverConfirm.recommendedWorkout.name, locale)}`,
+                            `Schedule tomorrow: ${localizeWorkoutName(takeoverConfirm.recommendedWorkout.name, locale)}`
                           )}
                   </button>
                 )}
@@ -1077,7 +1102,7 @@ export function TodayCoachCard({
                   <button
                     type="button"
                     onClick={onGoNutrition}
-                    className="btn-surface h-8 px-3 rounded-[9px] text-xs font-medium"
+                    className="btn-surface h-7.5 px-3 rounded-[9px] text-xs font-medium"
                   >
                     {pick('看今日碳/蛋/脂预算 →', 'View today’s macros →')}
                   </button>
@@ -1086,7 +1111,7 @@ export function TodayCoachCard({
                   <button
                     type="button"
                     onClick={onGoPlan}
-                    className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium"
+                    className="btn-primary h-7.5 px-3 rounded-[9px] text-xs font-medium"
                   >
                     {pick('去定制赛事周期计划 →', 'Build Race Plan →')}
                   </button>
@@ -1109,10 +1134,10 @@ export function TodayCoachCard({
                   {pick('稍后自己设', 'Dismiss')}
                 </button>
               </div>
-              <p className="text-[13.5px] sm:text-sm text-[#18181B] leading-relaxed">
+              <p className="text-[13px] text-[#18181B] leading-relaxed">
                 {isEn ? firstSyncDiagnosis.diagnosisEn : firstSyncDiagnosis.diagnosisZh}
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {firstSyncDiagnosis.options.map((opt) => {
                   const busy = applyingTakeover === opt.id;
                   return (
@@ -1121,14 +1146,14 @@ export function TodayCoachCard({
                       type="button"
                       disabled={Boolean(applyingTakeover)}
                       onClick={() => handleOnboardingTakeover(opt.id)}
-                      className="text-left rounded-xl bg-white hover:bg-[#FCFCFA] px-3.5 py-2.5 border border-[#E5E4DF] hover:border-[#18181B]/40 transition-all disabled:opacity-55"
+                      className="inline-flex items-baseline gap-1.5 rounded-xl bg-white hover:bg-[#FCFCFA] px-3 py-2 border border-[#E5E4DF] hover:border-[#18181B]/40 transition-all disabled:opacity-55"
                     >
-                      <div className="text-xs font-semibold text-[#18181B]">
+                      <span className="text-xs font-semibold text-[#18181B]">
                         {busy ? pick('配置中…', 'Setting up…') : isEn ? opt.labelEn : opt.labelZh}
-                      </div>
-                      <div className="text-[11px] text-[#71717A] mt-0.5 leading-snug">
+                      </span>
+                      <span className="text-[11px] text-[#8A8A93]">
                         {isEn ? opt.subEn : opt.subZh}
-                      </div>
+                      </span>
                     </button>
                   );
                 })}
@@ -1136,123 +1161,186 @@ export function TodayCoachCard({
             </>
           ) : null}
         </div>
-      )}
-
-      {/* Zero-Cost Deterministic Proactive Opening Message */}
-      <div className="rounded-2xl bg-[#F7F7F5] px-4 py-3.5 sm:px-5 sm:py-4 space-y-2.5">
-        <div className="flex items-center justify-between gap-2 text-[11px] text-[#8A8A93]">
-          <span className="inline-flex items-center gap-1.5 font-medium text-[#71717A]">
+      ) : hasActiveThread ? (
+        /* Compact 1-Row Status + Leg-Feel Bar when Chat Thread is Expanded (prevents vertical bloat!) */
+        <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-[#71717A] num-tabular min-w-0 truncate">
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                openingHook.hookCase === 'recent_ride'
-                  ? 'bg-[#22C55E]'
-                  : openingHook.hookCase === 'rest_day'
-                    ? 'bg-[#D94E1F]'
-                    : 'bg-[#A1A1AA]'
+                openingHook.hookCase === 'recent_ride' ? 'bg-[#22C55E]' : 'bg-[#D94E1F]'
               }`}
             />
-            <span className="num-tabular">{openingHook.eyebrow}</span>
+            <span className="truncate">
+              {openingHook.eyebrow}
+              {openingHook.latestRide ? ` · ${openingHook.latestRide.name}` : ''}
+            </span>
           </span>
-          {openingHook.hookCase === 'not_synced' && onGoConnect && (
-            <button
-              type="button"
-              onClick={onGoConnect}
-              className="text-[11px] font-medium text-[#D94E1F] hover:underline shrink-0"
-            >
-              {pick('去连接 →', 'Connect →')}
-            </button>
-          )}
-        </div>
-        <p className="text-[13.5px] sm:text-sm text-[#18181B] leading-relaxed">
-          {openingHook.message}
-        </p>
-
-        {/* 1-Second Post-Ride Subjective Leg Feel Check-In */}
-        {openingHook.hookCase === 'recent_ride' && openingHook.latestRide && (() => {
-          const ride = openingHook.latestRide;
-          const currentFeel: 'fresh' | 'normal' | 'heavy' | null =
-            ride.subjectiveFeel ||
-            (typeof ride.feel === 'number'
-              ? ride.feel <= 2
-                ? 'fresh'
-                : ride.feel >= 4
-                  ? 'heavy'
-                  : 'normal'
-              : null);
-          const FEEL_OPTIONS: Array<{
-            id: 'fresh' | 'normal' | 'heavy';
-            labelZh: string;
-            labelEn: string;
-          }> = [
-            { id: 'fresh', labelZh: '轻松', labelEn: 'Fresh' },
-            { id: 'normal', labelZh: '刚好', labelEn: 'Solid' },
-            { id: 'heavy', labelZh: '偏沉', labelEn: 'Heavy' },
-          ];
-          return (
-            <div className="pt-2 border-t border-[#ECECE7] space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-[#71717A]">
-                  {currentFeel
-                    ? pick(
-                        `本场体感已记录${ride.rpe ? ` · RPE ${ride.rpe}` : ''}：`,
-                        `Logged feel${ride.rpe ? ` · RPE ${ride.rpe}` : ''}:`
-                      )
-                    : pick('1 秒记一下这场腿感（同步私教大脑）：', '1-tap leg feel (syncs to Coach Brain):')}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {FEEL_OPTIONS.map((opt) => {
-                    const selected = currentFeel === opt.id;
-                    const busy = savingFeel === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={Boolean(savingFeel)}
-                        onClick={() => handleQuickFeelCheckin(ride, opt.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors disabled:opacity-50 ${
-                          selected
-                            ? opt.id === 'heavy'
-                              ? 'bg-[#D94E1F] text-white'
-                              : 'bg-[#18181B] text-white'
-                            : 'bg-white text-[#52525B] hover:text-[#18181B]'
-                        }`}
-                      >
-                        {busy ? '…' : `${isEn ? opt.labelEn : opt.labelZh}${selected ? ' ✓' : ''}`}
-                      </button>
-                    );
-                  })}
-                </div>
+          {openingHook.hookCase === 'recent_ride' && openingHook.latestRide && (() => {
+            const ride = openingHook.latestRide;
+            const currentFeel: 'fresh' | 'normal' | 'heavy' | null =
+              ride.subjectiveFeel ||
+              (typeof ride.feel === 'number'
+                ? ride.feel <= 2
+                  ? 'fresh'
+                  : ride.feel >= 4
+                    ? 'heavy'
+                    : 'normal'
+                : null);
+            return (
+              <div className="inline-flex items-center gap-1 shrink-0">
+                <span className="text-[11px] text-[#8A8A93] mr-0.5">{pick('腿感', 'Feel')}</span>
+                {(
+                  [
+                    { id: 'fresh', zh: '轻松', en: 'Fresh' },
+                    { id: 'normal', zh: '刚好', en: 'Solid' },
+                    { id: 'heavy', zh: '偏沉', en: 'Heavy' },
+                  ] as const
+                ).map((opt) => {
+                  const selected = currentFeel === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={Boolean(savingFeel)}
+                      onClick={() => handleQuickFeelCheckin(ride, opt.id)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                        selected
+                          ? opt.id === 'heavy'
+                            ? 'bg-[#D94E1F] text-white'
+                            : 'bg-[#18181B] text-white'
+                          : 'bg-white text-[#52525B] hover:text-[#18181B]'
+                      }`}
+                    >
+                      {isEn ? opt.en : opt.zh}
+                      {selected ? ' ✓' : ''}
+                    </button>
+                  );
+                })}
               </div>
-              {feelEcho && feelEcho.activityId === ride.id && (
-                <p className="text-[11px] text-[#15803D] leading-relaxed">{feelEcho.text}</p>
-              )}
-            </div>
-          );
-        })()}
-      </div>
+            );
+          })()}
+        </div>
+      ) : (
+        /* Full Proactive Opening Message (shown ONLY before chat thread starts) */
+        <div className="rounded-2xl bg-[#F7F7F5] px-4 py-3.5 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[#8A8A93]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#71717A]">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  openingHook.hookCase === 'recent_ride'
+                    ? 'bg-[#22C55E]'
+                    : openingHook.hookCase === 'rest_day'
+                      ? 'bg-[#D94E1F]'
+                      : 'bg-[#A1A1AA]'
+                }`}
+              />
+              <span className="num-tabular">{openingHook.eyebrow}</span>
+            </span>
+            {openingHook.hookCase === 'not_synced' && onGoConnect && (
+              <button
+                type="button"
+                onClick={onGoConnect}
+                className="text-[11px] font-medium text-[#D94E1F] hover:underline shrink-0"
+              >
+                {pick('去连接 →', 'Connect →')}
+              </button>
+            )}
+          </div>
+          <p className="text-[13px] sm:text-sm text-[#18181B] leading-relaxed">
+            {openingHook.message}
+          </p>
 
-      {/* 3 Context-Aware 1-Tap Quick Reply Chips */}
-      <div className="flex flex-wrap items-center gap-2">
-        {openingHook.chips.map((chip) => {
-          const isMealActive = chip.action === 'focus_meal' && mealInputMode;
-          return (
-            <button
-              key={chip.id}
-              type="button"
-              disabled={sending}
-              onClick={() => handleChipClick(chip)}
-              className={`px-3 py-1.5 rounded-[10px] text-xs leading-snug transition-colors disabled:opacity-50 ${
-                isMealActive ? 'chip-selected' : 'chip-selectable'
-              }`}
-            >
-              {chip.label}
-            </button>
-          );
-        })}
-      </div>
+          {/* 1-Second Post-Ride Subjective Leg Feel Check-In */}
+          {openingHook.hookCase === 'recent_ride' && openingHook.latestRide && (() => {
+            const ride = openingHook.latestRide;
+            const currentFeel: 'fresh' | 'normal' | 'heavy' | null =
+              ride.subjectiveFeel ||
+              (typeof ride.feel === 'number'
+                ? ride.feel <= 2
+                  ? 'fresh'
+                  : ride.feel >= 4
+                    ? 'heavy'
+                    : 'normal'
+                : null);
+            const FEEL_OPTIONS: Array<{
+              id: 'fresh' | 'normal' | 'heavy';
+              labelZh: string;
+              labelEn: string;
+            }> = [
+              { id: 'fresh', labelZh: '轻松', labelEn: 'Fresh' },
+              { id: 'normal', labelZh: '刚好', labelEn: 'Solid' },
+              { id: 'heavy', labelZh: '偏沉', labelEn: 'Heavy' },
+            ];
+            return (
+              <div className="pt-2 border-t border-[#ECECE7] space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#71717A]">
+                    {currentFeel
+                      ? pick(
+                          `这场骑完腿感已记${ride.rpe ? ` · RPE ${ride.rpe}` : ''}：`,
+                          `Logged feel${ride.rpe ? ` · RPE ${ride.rpe}` : ''}:`
+                        )
+                      : pick('顺手记一下今天骑完的腿感：', 'Quick post-ride leg feel:')}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {FEEL_OPTIONS.map((opt) => {
+                      const selected = currentFeel === opt.id;
+                      const busy = savingFeel === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={Boolean(savingFeel)}
+                          onClick={() => handleQuickFeelCheckin(ride, opt.id)}
+                          className={`px-2.5 py-0.5 rounded-lg text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                            selected
+                              ? opt.id === 'heavy'
+                                ? 'bg-[#D94E1F] text-white'
+                                : 'bg-[#18181B] text-white'
+                              : 'bg-white text-[#52525B] hover:text-[#18181B]'
+                          }`}
+                        >
+                          {busy ? '…' : `${isEn ? opt.labelEn : opt.labelZh}${selected ? ' ✓' : ''}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {feelEcho && feelEcho.activityId === ride.id && (
+                  <p className="text-[11px] text-[#15803D] leading-relaxed">{feelEcho.text}</p>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
-      {/* Zero-Noise In-App Smart Supplement Micro-Reminder (1-Tap Check-In, disappears once logged) */}
-      {((!reminderSnoozedToday && pendingMicroReminders.length > 0) || reminderDoneToast) && (
+      {/* 3 Context-Aware 1-Tap Starter Chips (shown only before chat thread expands) */}
+      {!hasActiveThread && !showOnboardingCard && (
+        <div className="flex flex-wrap items-center gap-2">
+          {openingHook.chips.map((chip) => {
+            const isMealActive = chip.action === 'focus_meal' && mealInputMode;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                disabled={sending}
+                onClick={() => handleChipClick(chip)}
+                className={`px-3 py-1.5 rounded-[10px] text-xs leading-snug transition-colors disabled:opacity-50 ${
+                  isMealActive ? 'chip-selected' : 'chip-selectable'
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Zero-Noise In-App Smart Supplement Micro-Reminder (hidden during active chat or onboarding to prevent bloat) */}
+      {!hasActiveThread &&
+        !showOnboardingCard &&
+        ((!reminderSnoozedToday && pendingMicroReminders.length > 0) || reminderDoneToast) && (
         <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#71717A] shrink-0">
@@ -1306,8 +1394,9 @@ export function TodayCoachCard({
         </div>
       )}
 
-      {/* 7-Day Effort, Training Wins & Emotional Payoff Strip ("没白练 · 没白记") */}
-      {!firstSyncDiagnosis &&
+      {/* 7-Day Effort, Training Wins & Emotional Payoff Strip (shown only before chat thread expands; moves to header pill during chat) */}
+      {!showOnboardingCard &&
+        !hasActiveThread &&
         nutritionToday?.weeklyPayoff &&
         (nutritionToday.weeklyPayoff.activeRecordDays7d >= 1 ||
           nutritionToday.weeklyPayoff.rides7d >= 1) && (() => {
@@ -1315,7 +1404,7 @@ export function TodayCoachCard({
           const affirm = isEn ? p.coachAffirmationEn : p.coachAffirmationZh;
           if (!affirm) return null;
           return (
-            <div className="rounded-2xl bg-[#F7F7F5] px-4 py-3 space-y-1.5">
+            <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <div className="flex items-center gap-2 min-w-0 flex-wrap">
                   <span
@@ -1354,19 +1443,19 @@ export function TodayCoachCard({
                   </div>
                 )}
               </div>
-              <p className="text-xs text-[#3F3F46] leading-relaxed">{affirm}</p>
+              <p className="text-xs text-[#3F3F46] leading-relaxed line-clamp-2">{affirm}</p>
             </div>
           );
         })()}
 
-      {/* Lightweight Inline Chat Thread (only expands once a turn starts) */}
+      {/* Lightweight Inline Chat Thread (capped at 220-240px so card never bloats Dashboard!) */}
       {(messages.length > 0 || sending) && (
         <div
           ref={threadRef}
           role="log"
           aria-live="polite"
           aria-relevant="additions text"
-          className="max-h-[380px] overflow-y-auto space-y-3 pt-1 pr-0.5"
+          className="max-h-[220px] sm:max-h-[240px] overflow-y-auto space-y-2.5 pt-0.5 pr-1"
         >
           {messages.map((msg) => {
             if (msg.proGateCard) {
@@ -1377,7 +1466,7 @@ export function TodayCoachCard({
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="text-xs font-semibold text-[#D94E1F]">
-                      {pick('今日 2 次免费 AI 私教对话已用完', 'Today’s 2 free AI coach turns used')}
+                      {pick('今日 2 次免费私教对话已用完', 'Today’s 2 free coach turns used')}
                     </div>
                     <p className="text-[13px] text-[#52525B] leading-relaxed">
                       {pick(
@@ -1771,7 +1860,7 @@ export function TodayCoachCard({
                   'Ask your coach, or log a meal, strength, or supplement in one sentence…'
                 )
           }
-          aria-label={pick('向今日 AI 私教提问或一句话记餐', 'Message Daily AI Coach or log a meal')}
+          aria-label={pick('向今日私教提问或一句话记餐', 'Message Daily Coach or log a meal')}
           className="field min-w-0 flex-1 h-10 px-3.5 rounded-xl text-[13px]"
         />
         <button

@@ -1271,11 +1271,11 @@ export function HexagonRadarView({
           <div className="bg-white rounded-[20px] p-6 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="space-y-0.5 min-w-0">
-                <span className="text-sm font-semibold text-[#18181B]">{pick('AI 4 周补强方案', 'AI 4-Week Limiter Block')}</span>
+                <span className="text-sm font-semibold text-[#18181B]">{pick('4 周短板补强方案', '4-Week Limiter Block')}</span>
                 <p className="text-xs text-[#71717A] leading-relaxed">
                   {pick(
-                    `已定位第一短板「${displayLimiterLabel}」，前往 AI 教练结合近 90 天训练量定制 4 周结构化补强课表并一键排入日历`,
-                    `Primary limiter detected: ${displayLimiterLabel}. Open AI Coach to build a 4-week structured block matched to your last 90 days and add it to your calendar.`
+                    `已定位第一短板「${displayLimiterLabel}」，前往训练私教结合近 90 天训练量定制 4 周结构化补强课表并一键排入日历`,
+                    `Primary limiter detected: ${displayLimiterLabel}. Open Coach to build a 4-week structured block matched to your last 90 days and add it to your calendar.`
                   )}
                 </p>
               </div>
@@ -1284,7 +1284,7 @@ export function HexagonRadarView({
                 onClick={handleJumpToAiCoach}
                 className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 touch-manipulation"
               >
-                {pick('去 AI 教练 →', 'Open AI Coach →')}
+                {pick('去定制方案 →', 'Build Plan →')}
               </button>
             </div>
           </div>

@@ -53,15 +53,15 @@ function daysBetween(laterYmd: string, earlierYmd: string): number {
 const PR_WINDOWS: ReadonlyArray<{
   key: string;
   zh: string;
-  shortZh: string;
+  badgeWindowZh: string;
   en: string;
   minPctFtp: number;
 }> = [
-  { key: '1200', zh: '20 分钟', shortZh: '20m', en: '20m', minPctFtp: 0.78 },
-  { key: '300', zh: '5 分钟', shortZh: '5m', en: '5m', minPctFtp: 0.9 },
-  { key: '3600', zh: '60 分钟', shortZh: '60m', en: '60m', minPctFtp: 0.7 },
-  { key: '60', zh: '1 分钟', shortZh: '1m', en: '1m', minPctFtp: 1.15 },
-  { key: '5', zh: '5 秒冲刺', shortZh: '5s', en: '5s', minPctFtp: 1.75 },
+  { key: '1200', zh: '20 分钟', badgeWindowZh: '20分钟', en: '20m', minPctFtp: 0.78 },
+  { key: '300', zh: '5 分钟', badgeWindowZh: '5分钟', en: '5m', minPctFtp: 0.9 },
+  { key: '3600', zh: '60 分钟', badgeWindowZh: '1小时', en: '60m', minPctFtp: 0.7 },
+  { key: '60', zh: '1 分钟', badgeWindowZh: '1分钟', en: '1m', minPctFtp: 1.15 },
+  { key: '5', zh: '5 秒冲刺', badgeWindowZh: '5秒冲刺', en: '5s', minPctFtp: 1.75 },
 ];
 
 export function detectRideExecutionWins(
@@ -118,11 +118,11 @@ export function detectRideExecutionWins(
         wins.push({
           id: 'pr_90d',
           tone: 'gold',
-          badgeZh: `近90天${winSpec.shortZh}新高 ${curW}W`,
+          badgeZh: `近90天${winSpec.badgeWindowZh}新高 ${curW}W`,
           badgeEn: `90d ${winSpec.en} Best ${curW}W`,
-          praiseZh: `这场 ${winSpec.zh}持续功率轰到 ${curW}W（比近 90 天原纪录再涨 +${delta}W），这是实打实的硬实力突破！`,
+          praiseZh: `这场 ${winSpec.zh}持续功率达到 ${curW}W（比近 90 天原纪录再涨 +${delta}W），这是实打实的实力突破！`,
           praiseEn: `Hit a new 90-day ${winSpec.en} best of ${curW}W (+${delta}W over your prior peak) — real fitness gain in the bank!`,
-          openingClauseZh: `${winSpec.zh}轰出 ${curW}W 刷新你近 90 天新高（+${delta}W），这波涨功太漂亮了`,
+          openingClauseZh: `${winSpec.zh}输出 ${curW}W 刷新你近 90 天新高（+${delta}W），这波进步很扎实`,
           openingClauseEn: `smashed a new 90-day ${winSpec.en} peak at ${curW}W (+${delta}W)`,
         });
         break; // Highlight the single most prestigious PR window cleanly
@@ -158,11 +158,11 @@ export function detectRideExecutionWins(
         wins.push({
           id: 'ef_gain',
           tone: 'emerald',
-          badgeZh: `同瓦心率 −${hrDrop}bpm`,
-          badgeEn: `−${hrDrop}bpm @ ~${w}W`,
-          praiseZh: `同样 ~${w}W 有氧输出，这场均心率（${Math.round(act.avgHr)}bpm）比你近 90 天同功率常态低了 ${hrDrop} bpm，有氧底座正在肉眼可见变厚！`,
+          badgeZh: `同功率心率低 ${hrDrop} 次`,
+          badgeEn: `−${hrDrop} bpm @ ~${w}W`,
+          praiseZh: `同样 ~${w}W 有氧功率，这场平均心率（${Math.round(act.avgHr)} 次/分）比你近 90 天同强度常态低了 ${hrDrop} 次，有氧耐力正在肉眼可见变强！`,
           praiseEn: `At ~${w}W aerobic output, your HR (${Math.round(act.avgHr)} bpm) ran ${hrDrop} bpm lower than your 90-day norm — clear proof your aerobic engine is deepening!`,
-          openingClauseZh: `同样 ~${w}W 功率下心率比近期常态降了 ${hrDrop} bpm，有氧底子明显变厚了`,
+          openingClauseZh: `同样 ~${w}W 功率下心率比近期常态低了 ${hrDrop} 次/分，有氧底子明显更扎实了`,
           openingClauseEn: `heart rate ran ${hrDrop} bpm lower at ~${w}W than your recent norm — aerobic base is clearly growing`,
         });
       }
@@ -203,20 +203,20 @@ export function detectRideExecutionWins(
         id: 'interval_grit',
         tone: isNegSplit ? 'gold' : 'emerald',
         badgeZh: isNegSplit
-          ? `后组反超 ${firstW}→${lastW}W`
-          : `${qualityBlocks.length}组间歇零掉瓦`,
+          ? `${qualityBlocks.length}组间歇越踩越强`
+          : `${qualityBlocks.length}组间歇全程稳住`,
         badgeEn: isNegSplit
           ? `Negative Split ${firstW}→${lastW}W`
-          : `${qualityBlocks.length} Blocks Zero Fade`,
+          : `${qualityBlocks.length} Intervals Steady`,
         praiseZh: isNegSplit
-          ? `${qualityBlocks.length} 组主课从首组 ${firstW}W 一路顶到末组 ${lastW}W 不降反升，前半程沉得住气、后半程顶得住功率，执行含金量极高！`
-          : `${qualityBlocks.length} 组高质量做功从头顶到尾几乎零掉瓦（末组稳稳锁在 ${lastW}W），每一分钟有效刺激都吃满了！`,
+          ? `${qualityBlocks.length} 组主课从第一组 ${firstW}W 一路稳步升到最后一组 ${lastW}W，前半程沉得住气、后半程发得出功率，配速节奏非常成熟！`
+          : `${qualityBlocks.length} 组高强度间歇从头到尾功率都没掉（最后一组稳在 ${lastW}W），每一组训练效果都吃得很透！`,
         praiseEn: isNegSplit
           ? `Negative-split your ${qualityBlocks.length} key blocks from ${firstW}W up to ${lastW}W — disciplined early pacing and gritty late execution!`
           : `Held all ${qualityBlocks.length} quality blocks with virtually zero power fade (finishing at ${lastW}W) — high-value stimulus banked!`,
         openingClauseZh: isNegSplit
-          ? `${qualityBlocks.length} 组间歇从 ${firstW}W 越踩越稳顶到 ${lastW}W，配速与韧性太漂亮了`
-          : `${qualityBlocks.length} 组间歇全程零掉瓦（末组稳在 ${lastW}W），执行含金量拉满`,
+          ? `${qualityBlocks.length} 组间歇从 ${firstW}W 越踩越稳升到 ${lastW}W，配速与后程耐力很漂亮`
+          : `${qualityBlocks.length} 组间歇全程稳稳拿下没掉功率（末组稳在 ${lastW}W），完成质量很高`,
         openingClauseEn: isNegSplit
           ? `negative-split ${qualityBlocks.length} intervals from ${firstW}W to ${lastW}W`
           : `nailed all ${qualityBlocks.length} quality blocks with zero power fade (${lastW}W last set)`,
@@ -224,7 +224,7 @@ export function detectRideExecutionWins(
     }
   }
 
-  // 4. Textbook Steady Z2 Pacing Discipline (Low VI + Low HR Drift)
+  // 4. Textbook Steady Z2 Pacing Discipline (Low HR Drift, or Outdoor Smooth Power)
   const dec =
     typeof act.decouplingPct === 'number' && Number.isFinite(act.decouplingPct)
       ? Math.round(act.decouplingPct * 10) / 10
@@ -233,41 +233,40 @@ export function detectRideExecutionWins(
     act.avgWatts > 20 && act.npWatts > 20
       ? Math.round((act.npWatts / act.avgWatts) * 100) / 100
       : null;
-  if (
-    !act.countsAsQuality &&
-    act.movingSec >= 2400 &&
-    ((dec !== null && dec >= -3 && dec <= 3.5) ||
-      (vi !== null && vi <= 1.04 && act.intensityFactor >= 0.55 && act.intensityFactor <= 0.77))
-  ) {
-    const hasLowDec = dec !== null && dec >= -3 && dec <= 3.5;
+  const isLikelyIndoorErg = /\b(zwift|trainerroad|mywhoosh|rouvy|erg)\b/i.test(act.name || '');
+  const hasLowDec = dec !== null && dec >= -3 && dec <= 3.5;
+  const hasOutdoorSmoothPacing =
+    !isLikelyIndoorErg &&
+    vi !== null &&
+    vi <= 1.04 &&
+    act.movingSec >= 4500 &&
+    act.intensityFactor >= 0.55 &&
+    act.intensityFactor <= 0.77;
+  if (!act.countsAsQuality && act.movingSec >= 2700 && (hasLowDec || hasOutdoorSmoothPacing)) {
     const hasTightVi = vi !== null && vi <= 1.04;
     wins.push({
       id: 'z2_discipline',
       tone: 'emerald',
-      badgeZh: hasLowDec
-        ? `有氧极稳 · 漂移 ${dec}%`
-        : `控功定力 VI ${vi?.toFixed(2)}`,
-      badgeEn: hasLowDec
-        ? `Steady Base · Drift ${dec}%`
-        : `Steady Pacing VI ${vi?.toFixed(2)}`,
+      badgeZh: hasLowDec ? '有氧心率很稳' : '全程配速很稳',
+      badgeEn: hasLowDec ? 'Steady Aerobic HR' : 'Smooth Aerobic Pacing',
       praiseZh:
         hasLowDec && hasTightVi
-          ? `有氧课最难的就是克制住不乱冲——全程 VI 锁在 ${vi!.toFixed(2)}、心率漂移仅 ${dec}%，这种稳态定力是攒耐力最聪明也最难得的骑法。`
+          ? `有氧骑行最难的就是忍住不乱冲——这场全程功率平稳、后半程心率几乎没有漂移（仅 ${dec}%），是非常扎实的有氧耐力骑法。`
           : hasLowDec
-            ? `后半程功率心率漂移仅 ${dec}%，说明这档有氧强度在你脚下非常从容、耐力底盘相当扎实。`
-            : `全程功率波动极小（VI ${vi!.toFixed(2)}），没有无谓拉扯浪费糖原，把有氧课骑出了教科书水准。`,
+            ? `骑到后半程心率漂移仅 ${dec}%，说明这档有氧强度对你来说很从容，耐力底子相当扎实。`
+            : `户外长距离全程配速波动很小，没有忽快忽慢乱耗体力，有氧节奏控制得很成熟。`,
       praiseEn:
         hasLowDec && hasTightVi
-          ? `Holding back ego surges on endurance rides is a skill — VI ${vi!.toFixed(2)} with just ${dec}% HR drift is textbook aerobic discipline.`
+          ? `Holding back surges on endurance rides is a skill — smooth power with just ${dec}% HR drift is textbook aerobic discipline.`
           : hasLowDec
             ? `HR drift stayed rock-solid at ${dec}%, showing strong aerobic durability throughout.`
-            : `Locked in smooth, disciplined power (VI ${vi!.toFixed(2)}) without burning unnecessary matches.`,
+            : `Kept smooth, steady endurance power without burning unnecessary matches.`,
       openingClauseZh: hasLowDec
-        ? `全程心率漂移仅 ${dec}%${hasTightVi ? `（VI ${vi!.toFixed(2)}）` : ''}，控功定力非常漂亮`
-        : `全程功率稳稳锁住（VI ${vi!.toFixed(2)}），有氧定力非常漂亮`,
+        ? `全程心率非常平稳（漂移仅 ${dec}%），有氧节奏控制得很漂亮`
+        : `全程配速平稳不乱冲，有氧节奏控制得很扎实`,
       openingClauseEn: hasLowDec
-        ? `HR drift stayed rock-solid at ${dec}%${hasTightVi ? ` (VI ${vi!.toFixed(2)})` : ''} — textbook pacing discipline`
-        : `pacing stayed disciplined at VI ${vi!.toFixed(2)} throughout`,
+        ? `HR drift stayed rock-solid at ${dec}% — textbook aerobic pacing`
+        : `endurance pacing stayed smooth and disciplined throughout`,
     });
   }
 
@@ -291,11 +290,11 @@ export function detectRideExecutionWins(
       wins.push({
         id: 'late_hold',
         tone: 'emerald',
-        badgeZh: `后程顶住 ${mins}m@${pct}%`,
-        badgeEn: `Late Hold ${mins}m @ ${pct}%`,
-        praiseZh: `消耗一大半体力后，后半程依然能稳稳拉出 ${mins} 分钟 ${w}W（${pct}% FTP），抗疲劳续航相当扎实！`,
+        badgeZh: `后程${mins}分钟功率没掉`,
+        badgeEn: `Strong Late ${mins}m Hold`,
+        praiseZh: `骑到后半程消耗不少体力后，依然能稳稳维持 ${mins} 分钟 ${w}W（约 ${pct}% FTP）高输出，后程抗疲劳能力很扎实！`,
         praiseEn: `Deep into the ride you still held ${mins}m at ${w}W (${pct}% FTP) — serious late-ride durability!`,
-        openingClauseZh: `骑到后程还能稳稳顶住 ${mins} 分钟 ${w}W（${pct}% FTP），抗衰减韧性真不错`,
+        openingClauseZh: `骑到后半程还能稳稳维持 ${mins} 分钟 ${w}W 输出，后程耐力真不错`,
         openingClauseEn: `still held ${mins}m @ ${w}W (${pct}% FTP) late in the ride — strong durability`,
       });
     }
@@ -309,11 +308,11 @@ export function detectRideExecutionWins(
       wins.push({
         id: 'biggest_work_90d',
         tone: 'gold',
-        badgeZh: `近90天最大做功 ${kj}kJ`,
-        badgeEn: `90d Top Work ${kj} kJ`,
-        praiseZh: `单场实打实轰出 ${kj.toLocaleString()} kJ，刷新你近 90 天单次做功总量上限，耐力容量又往上扩了一圈！`,
+        badgeZh: `近90天单场消耗新高`,
+        badgeEn: `90d Highest Work (${kj} kJ)`,
+        praiseZh: `单场总消耗达到 ${kj.toLocaleString()} 千焦，刷新你近 90 天单次训练量新高，长距离耐力上限又往上扩了一圈！`,
         praiseEn: `Banked ${kj.toLocaleString()} kJ — your biggest single-ride work output in 90 days!`,
-        openingClauseZh: `单场轰出 ${kj.toLocaleString()} kJ 刷新近 90 天最大做功量，耐力上限又涨了一截`,
+        openingClauseZh: `单场消耗达 ${kj.toLocaleString()} 千焦刷新近 90 天新高，长距离耐力又涨了一截`,
         openingClauseEn: `put down ${kj.toLocaleString()} kJ — your biggest single-ride work output in 90 days`,
       });
     }
@@ -327,11 +326,11 @@ export function detectRideExecutionWins(
     wins.push({
       id: 'fresh_absorption',
       tone: 'emerald',
-      badgeZh: `${tss} TSS 腿感仍轻快`,
-      badgeEn: `Fresh Legs @ ${tss} TSS`,
-      praiseZh: `拿下 ${tss} TSS 体感依然觉得轻松，说明这档负荷已经被你的体能底盘彻底吃透了！`,
+      badgeZh: `骑完腿感依然轻松`,
+      badgeEn: `Fresh Legs After ${tss} TSS`,
+      praiseZh: `完成 ${tss} TSS 训练量后双腿依然觉得轻松，说明这档运动量已经被你的身体稳稳吸收了！`,
       praiseEn: `Finishing ${tss} TSS with fresh legs shows your fitness base is absorbing this load effortlessly!`,
-      openingClauseZh: `拿下 ${tss} TSS 腿感还这么轻松，说明底盘吸收得特别好`,
+      openingClauseZh: `完成 ${tss} TSS 腿感还这么轻松，说明身体吸收得特别好`,
       openingClauseEn: `knocked out ${tss} TSS with fresh legs — great load absorption`,
     });
   }

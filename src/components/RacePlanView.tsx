@@ -1153,8 +1153,8 @@ export function RacePlanView({
       setToast({
         type: 'ok',
         text: isEn
-          ? `Parsed "${parsed.routeName}" (${parsed.distanceKm} km / ↗${parsed.elevationGainM} m). AI Coach is analyzing climbs and pacing strategy.`
-          : `已解析路书「${parsed.routeName}」（${parsed.distanceKm} km / ↗${parsed.elevationGainM} m），AI 教练正在解读坡段与备赛策略`,
+          ? `Parsed "${parsed.routeName}" (${parsed.distanceKm} km / ↗${parsed.elevationGainM} m). Analyzing climbs and pacing strategy.`
+          : `已解析路书「${parsed.routeName}」（${parsed.distanceKm} km / ↗${parsed.elevationGainM} m），正在解读坡段与备赛策略`,
       });
       const gpxKey = `${parsed.routeName}_${parsed.distanceKm}_${parsed.elevationGainM}`;
       analyzedGpxKeyRef.current = gpxKey;
@@ -2053,7 +2053,7 @@ export function RacePlanView({
         {!embedded && (
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <h1 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">
-              {pick('AI 教练', 'AI Coach')}
+              {pick('训练私教', 'Training Coach')}
             </h1>
             {!isPro && (
               <button
@@ -2354,7 +2354,7 @@ export function RacePlanView({
           <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#F2F2EE]">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm font-semibold text-[#18181B]">
-                {pick('和 AI 教练沟通', 'Chat with AI Coach')}
+                {pick('和私教沟通', 'Chat with Coach')}
               </h2>
               <span className="text-[11px] text-[#A1A1AA] truncate hidden sm:inline">
                 {pick('用自然语言说想法，参数自动同步', 'Describe your schedule naturally — settings sync automatically')}
@@ -3461,7 +3461,7 @@ export function RacePlanView({
                   disabled={revisingPlan || !reviseInput.trim()}
                   className="btn-surface h-10 sm:h-9 px-3.5 sm:px-4 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-45 touch-manipulation"
                 >
-                  {revisingPlan ? pick('重排中…', 'Updating…') : pick('AI 联动调整', 'AI Adjust')}
+                  {revisingPlan ? pick('重排中…', 'Updating…') : pick('联动重排', 'Auto Adjust')}
                 </button>
               </form>
 

@@ -63,7 +63,8 @@ export function buildFirstSyncTakeoverDiagnosis(params: {
   const safeActs = (activities || []).filter((a) => a && a.originProvider !== 'demo_seed');
   if (safeActs.length === 0) return null;
   if (coachBrain?.onboardingTakeoverDone) return null;
-  if (coachBrain?.facts?.['goal.primary_focus']) return null;
+  if (coachBrain?.initialIcebreakerSeen) return null;
+  if (Object.keys(coachBrain?.facts || {}).length > 0) return null;
 
   const safeFtp = Math.max(80, profile.ftp || 200);
   const safeW = Math.max(40, profile.weightKg || 65);
@@ -115,22 +116,22 @@ export function buildFirstSyncTakeoverDiagnosis(params: {
   let diagnosisEn: string;
 
   if (pool.length >= 6 && avgWeeklyHours90d >= 4.5 && qualityPct90d <= 12) {
-    diagnosisZh = `看完了你的数据：目前 ${wKg} W/kg（FTP ${safeFtp}W），近 ${spanDays >= 60 ? '90' : spanDays} 天周均 ${avgWeeklyHours90d}h 有氧底子很厚，但阈值以上有效刺激只占 ${qualityPct90d}%。接下来 4 周你想主攻哪块？点一下我直接帮你把目标和饮食配好：`;
+    diagnosisZh = `看完了你的数据：目前 ${wKg} W/kg（FTP ${safeFtp}W），近 ${spanDays >= 60 ? '90' : spanDays} 天周均 ${avgWeeklyHours90d} 小时有氧底子很厚，但阈值以上高强度训练只占 ${qualityPct90d}%。接下来 4 周你想主攻哪块？点一下直接帮你把目标和饮食设好：`;
     diagnosisEn = `I reviewed your rides: ${wKg} W/kg (FTP ${safeFtp}W) with a solid ${avgWeeklyHours90d}h/wk aerobic base, but only ${qualityPct90d}% above threshold. Pick your 4-week focus and I’ll configure your training & nutrition in one tap:`;
   } else if (pool.length >= 6 && qualityPct90d >= 30) {
-    diagnosisZh = `看完了你的数据：目前 ${wKg} W/kg（FTP ${safeFtp}W），近期高强度占比达 ${qualityPct90d}%、冲劲很足，但缺少稳态 Z2 有氧底座把恢复和耐力托住。接下来 4 周你想主攻哪个方向？点一下直接帮你配好：`;
+    diagnosisZh = `看完了你的数据：目前 ${wKg} W/kg（FTP ${safeFtp}W），近期高强度占比达 ${qualityPct90d}%、冲劲很足，但缺少平稳有氧骑行把恢复和耐力托住。接下来 4 周你想主攻哪个方向？点一下直接帮你设好：`;
     diagnosisEn = `I reviewed your rides: ${wKg} W/kg (FTP ${safeFtp}W) with plenty of high-intensity punch (${qualityPct90d}%), but light on steady Z2 base to support recovery. Pick your 4-week focus to set everything up in one tap:`;
   } else if (pool.length < 5 || avgWeeklyHours90d < 3.5) {
-    diagnosisZh = `看完了你同步的 ${safeActs.length} 场骑行：目前 ${wKg} W/kg（FTP ${safeFtp}W），先把每周规律训练与吃练节奏立住，涨功重比会非常快。接下来 4 周你想主攻哪块？点一下直接帮你设好：`;
+    diagnosisZh = `看完了你同步的 ${safeActs.length} 场骑行：目前 ${wKg} W/kg（FTP ${safeFtp}W），先把每周规律训练与饮食节奏立住，功率体重比会涨得很快。接下来 4 周你想主攻哪块？点一下直接帮你设好：`;
     diagnosisEn = `Reviewed your ${safeActs.length} synced ride${safeActs.length === 1 ? '' : 's'}: currently ${wKg} W/kg (FTP ${safeFtp}W). Locking in weekly rhythm and fueling will move the needle fast — pick your 4-week focus:`;
   } else {
-    diagnosisZh = `看完了你的数据：目前 ${wKg} W/kg（FTP ${safeFtp}W），近 ${spanDays >= 60 ? '90' : spanDays} 天周均 ${avgWeeklyHours90d}h 耐力与强度结构挺均衡（阈值以上占 ${qualityPct90d}%）。接下来 4 周你想重点突破哪块？点一下我直接接管配置：`;
+    diagnosisZh = `看完了你的数据：目前 ${wKg} W/kg（FTP ${safeFtp}W），近 ${spanDays >= 60 ? '90' : spanDays} 天周均 ${avgWeeklyHours90d} 小时耐力与强度结构挺均衡（阈值以上占 ${qualityPct90d}%）。接下来 4 周你想重点突破哪块？点一下直接帮你设好：`;
     diagnosisEn = `Reviewed your data: ${wKg} W/kg (FTP ${safeFtp}W) with a balanced ${avgWeeklyHours90d}h/wk rhythm (${qualityPct90d}% threshold+). Pick what you want to target over the next 4 weeks:`;
   }
 
   return {
-    eyebrowZh: '私教初诊 · 一键接管定调',
-    eyebrowEn: 'First Read · 1-Tap Coach Setup',
+    eyebrowZh: '初诊建议 · 一键设好目标',
+    eyebrowEn: 'First Read · 1-Tap Goal Setup',
     diagnosisZh,
     diagnosisEn,
     wKg,
@@ -141,24 +142,24 @@ export function buildFirstSyncTakeoverDiagnosis(params: {
     options: [
       {
         id: 'boost_ftp',
-        labelZh: '主攻涨 FTP / 补阈值',
+        labelZh: '主攻涨 FTP',
         labelEn: 'Boost FTP & Threshold',
-        subZh: '0 缺口保恢复 · 垫高质量时长',
-        subEn: '0 deficit · build threshold TIZ',
+        subZh: '吃够保恢复 · 补甜区阈值',
+        subEn: 'Balanced calories · build threshold',
       },
       {
         id: 'watts_safe_fat_loss',
         labelZh: `保功率减 ${suggestedLossKg}kg`,
         labelEn: `Drop ${suggestedLossKg}kg, Keep Watts`,
-        subZh: '休息日刷脂 · 质量课 0 缺口喂满',
-        subEn: 'Rest-day deficit · fuel quality days',
+        subZh: '休息日减脂 · 强度课吃饱',
+        subEn: 'Rest-day deficit · fuel hard rides',
       },
       {
         id: 'race_prep',
-        labelZh: '备战比赛 / 拉长耐力',
+        labelZh: '备战比赛 / 长途耐力',
         labelEn: 'Prep for a Race',
-        subZh: '充碳抗衰减 · 周期化排课',
-        subEn: 'Endurance durability & race plan',
+        subZh: '充碳保耐力 · 按周期排课',
+        subEn: 'Endurance fueling & race plan',
       },
     ],
   };
@@ -347,7 +348,7 @@ export function buildWeeklyEffortPayoffSummary(params: {
     headlinePartsZh.push(weekTrainingWinBadgesZh[0]);
     headlinePartsEn.push(weekTrainingWinBadgesEn[0]);
   } else if (qualityRides7d > 0 && goal === 'fat_loss') {
-    headlinePartsZh.push(`${qualityRides7d} 节质量课满碳保瓦`);
+    headlinePartsZh.push(`${qualityRides7d} 节高强度课碳水吃够`);
     headlinePartsEn.push(`${qualityRides7d} quality session${qualityRides7d === 1 ? '' : 's'} fueled`);
   } else if (feelCheckinCount7d > 0) {
     headlinePartsZh.push(`${feelCheckinCount7d} 次腿感校准`);
@@ -376,9 +377,9 @@ export function buildWeeklyEffortPayoffSummary(params: {
     coachAffirmationZh = `看到你如实打了「腿感偏沉」并及时收住了次日强度——能把重课踩完是体能，疲劳时敢踩刹车才是真正成熟的车手，这波恢复正在转化成实打实的超量补偿。`;
     coachAffirmationEn = `You logged heavy legs honestly and backed off the next day — hammering intervals takes fitness, but knowing when to brake is what actually builds higher watts.`;
   } else if (isQualityZeroDeficitToday && activeRecordDays7d >= 2) {
-    coachAffirmationZh = `今天是质量课 0 缺口保护日，放心把碳水吃够去踩瓦数${
-      estimatedPureFatG7d >= 30 ? `（前几天你已稳攒 ~${estimatedPureFatG7d}g 纯脂缺口）` : ''
-    }——今天吃进去的是肌糖原和训练质量，不是肥肉。`;
+    coachAffirmationZh = `今天有高强度训练，已自动取消热量缺口，放心把碳水吃够去保住训练质量${
+      estimatedPureFatG7d >= 30 ? `（前几天你已稳稳攒下约 ${estimatedPureFatG7d}g 纯脂缺口）` : ''
+    }——今天吃进去的是肌糖原和功率表现，不是肥肉。`;
     coachAffirmationEn = `Today is a 0-deficit quality day — eat your carbs guilt-free to hit your watts${
       estimatedPureFatG7d >= 30 ? ` (you already banked ~${estimatedPureFatG7d}g fat loss earlier this week)` : ''
     }. Today’s carbs go straight to glycogen, not fat.`;

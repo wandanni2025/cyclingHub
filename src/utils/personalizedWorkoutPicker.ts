@@ -357,7 +357,7 @@ export function resolveDashboardWorkoutSlot(params: {
       calEntries.push({
         id: `plan_${activePlan.id}_${day.date}`,
         date: day.date,
-        sourceLabel: isEn ? `AI Coach · Week ${day.weekIndex}` : `AI 教练 · 第 ${day.weekIndex} 周`,
+        sourceLabel: isEn ? `Coach Plan · Week ${day.weekIndex}` : `训练方案 · 第 ${day.weekIndex} 周`,
         title: day.title || day.workout.name,
         purpose: day.purpose,
         status: completed ? 'completed' : 'planned',

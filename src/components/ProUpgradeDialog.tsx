@@ -106,8 +106,8 @@ const PLANS: PlanSpec[] = [
     unitEn: '/yr',
     badge: '最划算',
     badgeEn: 'Best Value',
-    desc: '折 ¥7.4/月 · 全年 AI 私教',
-    descEn: '≈ ¥7.4/mo · Year-round AI Coach',
+    desc: '折 ¥7.4/月 · 全年专属私教',
+    descEn: '≈ ¥7.4/mo · Year-round Coach',
   },
 ];
 
@@ -530,10 +530,10 @@ export function ProUpgradeDialog({
             {pick('✓ 六维细分分位 & 无水印卡', '✓ 6-Dim Percentiles & Clean Card')}
           </span>
           <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
-            {pick('✓ 每日推课 & AI 全周期私教', '✓ Daily Pick & AI Coach Plans')}
+            {pick('✓ 每日推课 & 全周期私教', '✓ Daily Pick & Coach Plans')}
           </span>
           <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
-            {pick('✓ AI 灵活营养师', '✓ AI Fueling & Nutrition')}
+            {pick('✓ 随餐营养顾问', '✓ Fueling & Nutrition')}
           </span>
         </div>
 
@@ -614,11 +614,11 @@ export function ProUpgradeDialog({
                 <p className="text-[#52525B] leading-relaxed">
                   {isEn ? (
                     <>
-                      <strong className="text-[#18181B] font-semibold">Full 6-Dimension Percentiles & Clean Rider Card</strong> · Unlock every Top X% cohort rank, AI limiter diagnosis, and watermark-free card exports.
+                      <strong className="text-[#18181B] font-semibold">Full 6-Dimension Percentiles & Clean Rider Card</strong> · Unlock every Top X% cohort rank, deep limiter diagnosis, and watermark-free card exports.
                     </>
                   ) : (
                     <>
-                      <strong className="text-[#18181B] font-semibold">六边形全国分位与纯净战力卡</strong> · 解锁全部 6 维细分分位（Top X%）、短板 AI 诊断与无水印成就卡导出。
+                      <strong className="text-[#18181B] font-semibold">六边形全国分位与纯净战力卡</strong> · 解锁全部 6 维细分分位（Top X%）、短板深度诊断与无水印成就卡导出。
                     </>
                   )}
                 </p>
@@ -628,11 +628,11 @@ export function ProUpgradeDialog({
                 <p className="text-[#52525B] leading-relaxed">
                   {isEn ? (
                     <>
-                      <strong className="text-[#18181B] font-semibold">Daily Adaptive Pick & Full-Cycle AI Coach</strong> · Dynamic workouts based on acute fatigue & 90-day limiters, GPX climb profiling, and race-week taper plans.
+                      <strong className="text-[#18181B] font-semibold">Daily Adaptive Pick & Full-Cycle Coach</strong> · Dynamic workouts based on acute fatigue & 90-day limiters, GPX climb profiling, and race-week taper plans.
                     </>
                   ) : (
                     <>
-                      <strong className="text-[#18181B] font-semibold">个性化每日推课与 AI 全周期私教</strong> · 按近期疲劳与 90 天短板动态排课、GPX 路书地形分析与赛前减量计划。
+                      <strong className="text-[#18181B] font-semibold">个性化每日推课与全周期私教</strong> · 按近期疲劳与 90 天短板动态排课、GPX 路书地形分析与赛前减量计划。
                     </>
                   )}
                 </p>
@@ -642,11 +642,11 @@ export function ProUpgradeDialog({
                 <p className="text-[#52525B] leading-relaxed">
                   {isEn ? (
                     <>
-                      <strong className="text-[#18181B] font-semibold">Flexible AI Nutrition & Stackable Passes</strong> · Next-meal ideas tailored to daily ride kJ. Every pass is one-time with no auto-renew — redeem again anytime to extend.
+                      <strong className="text-[#18181B] font-semibold">Flexible Fueling & Stackable Passes</strong> · Next-meal ideas tailored to daily ride kJ. Every pass is one-time with no auto-renew — redeem again anytime to extend.
                     </>
                   ) : (
                     <>
-                      <strong className="text-[#18181B] font-semibold">AI 灵活营养师 & 随时顺延</strong> · 结合当日骑行千焦动态分析下一顿吃什么；所有套餐单次买断不自动续费，叠加自动顺延天数。
+                      <strong className="text-[#18181B] font-semibold">随餐营养顾问 & 随时顺延</strong> · 结合当日骑行千焦动态分析下一顿吃什么；所有套餐单次买断不自动续费，叠加自动顺延天数。
                     </>
                   )}
                 </p>

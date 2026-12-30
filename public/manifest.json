@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "CyclingHub · AI 骑行私教与功率课表",
+  "name": "CyclingHub · 骑行私教与功率课表",
   "short_name": "CyclingHub",
-  "description": "面向严肃骑行者的功率分析、AI 私教、周期化营养与动态训练日历",
+  "description": "面向严肃骑行者的功率分析、专属私教、周期化营养与动态训练日历",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",

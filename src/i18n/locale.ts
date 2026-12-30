@@ -219,8 +219,8 @@ export function syncDocumentLocale(locale: Locale) {
   document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
   document.title =
     locale === 'en'
-      ? 'CyclingHub × AI Coach | Power Workouts & Adaptive Cycling Coach'
-      : 'CyclingHub × AI Coach｜功率课表与 AI 骑行私教';
+      ? 'CyclingHub | Power Workouts & Personal Cycling Coach'
+      : 'CyclingHub｜功率课表与骑行私教';
 }
 
 // Sync initial <html lang> and <title> immediately on browser boot

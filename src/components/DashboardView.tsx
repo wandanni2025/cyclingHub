@@ -102,8 +102,8 @@ function translateSlotSourceEn(label: string): string {
     已排课表: 'Scheduled',
   };
   if (exact[label]) return exact[label];
-  const wk = label.match(/AI\s*教练\s*·\s*第\s*(\d+)\s*周/);
-  if (wk) return `AI Coach · Wk ${wk[1]}`;
+  const wk = label.match(/(?:AI\s*)?(?:教练|私教|训练方案)\s*·\s*第\s*(\d+)\s*周/);
+  if (wk) return `Coach Plan · Wk ${wk[1]}`;
   return label;
 }
 
@@ -389,8 +389,8 @@ export function DashboardView({
               </h1>
               <p className="text-sm text-[#71717A] leading-relaxed max-w-lg">
                 {isEn
-                  ? `${totalCatalogCount.toLocaleString()} structured power workouts free to browse and export to your head unit. Connect Intervals.icu / Strava or drop .FIT files for your 6-dimension Power Radar, training calendar, and AI Coach plans.`
-                  : `${totalCatalogCount.toLocaleString()} 节结构化功率课表免费浏览与码表导出；连接 Intervals.icu / Strava 或导入 .fit 查看能力雷达、训练日历与 AI 教练定制计划。`}
+                  ? `${totalCatalogCount.toLocaleString()} structured power workouts free to browse and export to your head unit. Connect Intervals.icu / Strava or drop .FIT files for your 6-dimension Power Radar, training calendar, and personalized training plans.`
+                  : `${totalCatalogCount.toLocaleString()} 节结构化功率课表免费浏览与码表导出；连接 Intervals.icu / Strava 或导入 .fit 查看能力雷达、训练日历与私教定制计划。`}
               </p>
             </div>
 
@@ -482,7 +482,7 @@ export function DashboardView({
             onClick={() => onNavigate('calendar')}
             className="btn-surface h-8 px-3.5 rounded-[10px] text-xs font-medium"
           >
-            {pick('训练日历与 AI 教练', 'Calendar & AI Coach')}
+            {pick('训练日历与私教', 'Calendar & Coach')}
           </button>
         </div>
       </section>
@@ -784,7 +784,7 @@ export function DashboardView({
             <>
               <div className="divide-y divide-[#F2F2EE]">
                 {visibleActivities.map((act) => {
-                  const rideWins = detectRideExecutionWins(act, safeActivities, profile.ftp).wins.slice(0, 2);
+                  const rideWins = detectRideExecutionWins(act, safeActivities, profile.ftp).wins.slice(0, 1);
                   return (
                   <div
                     key={act.id}

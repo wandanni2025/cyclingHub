@@ -93,9 +93,9 @@ const SYNC_FAQ_ITEMS: SyncFaqItem[] = [
     questionZh: '没有功率计能同步吗？为什么同步后六维雷达数值偏低？',
     questionEn: 'Can I sync rides without a power meter? Why do my 6-axis scores look low?',
     answerZh:
-      '没有功率计也可以导入：纯心率 / GPS 的 .fit / .fit.gz 会按心率与时长估算训练负荷与热量消耗，训练日历、营养和 AI 教练都能正常使用。',
+      '没有功率计也可以导入：纯心率 / GPS 的 .fit / .fit.gz 会按心率与时长估算训练负荷与热量消耗，训练日历、营养和训练私教都能正常使用。',
     answerEn:
-      'Yes — HR/GPS-only .fit / .fit.gz files still estimate training load and calories so your Calendar, Fueling, and AI Coach all work smoothly.',
+      'Yes — HR/GPS-only .fit / .fit.gz files still estimate training load and calories so your Calendar, Fueling, and Coach all work smoothly.',
     tipZh:
       '若刚在 Intervals.icu 补齐了历史数据或刚开启 Zwift / 码表直连，点一次「同步骑行」即可自动补拉年度 1Hz 峰值功率流并刷新六维雷达。',
     tipEn:

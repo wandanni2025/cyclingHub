@@ -45,24 +45,24 @@ function getOriginLabel(origin: ActivityRecord['originProvider'], isEn: boolean)
 }
 
 function formatCalendarSourceLabel(entry: CalendarPlannedEntry, isEn: boolean): string {
-  const raw = entry.sourceLabel || '';
+  const raw = (entry.sourceLabel || '').replace(/^AI\s+/, '');
   if (!isEn || !/[\u4e00-\u9fa5]/.test(raw)) return raw;
   const exact: Record<string, string> = {
     课表库排课: 'Library Workout',
     自建课表: 'Custom Workout',
-    今日私教调课: 'AI Coach Swap',
+    今日私教调课: 'Coach Swap',
     调课替换: 'Rescheduled',
     'ICU 日历': 'Intervals.icu',
     手动排课: 'Manual',
-    'AI 本周排课': 'AI Weekly Plan',
+    本周排课: 'Weekly Plan',
   };
   if (exact[raw]) return exact[raw];
-  const limiterMatch = raw.match(/^AI 短板提升 · 第 (\d+) 周$/);
-  if (limiterMatch) return `AI Limiter Block · Wk ${limiterMatch[1]}`;
-  const raceMatch = raw.match(/^AI 备赛 · 第 (\d+) 周$/);
-  if (raceMatch) return `AI Race Plan · Wk ${raceMatch[1]}`;
+  const limiterMatch = raw.match(/^短板提升 · 第 (\d+) 周$/);
+  if (limiterMatch) return `Limiter Block · Wk ${limiterMatch[1]}`;
+  const raceMatch = raw.match(/^备赛 · 第 (\d+) 周$/);
+  if (raceMatch) return `Race Plan · Wk ${raceMatch[1]}`;
   if (entry.origin === 'race_plan') {
-    return entry.weekIndex ? `AI Plan · Wk ${entry.weekIndex}` : 'AI Plan';
+    return entry.weekIndex ? `Coach Plan · Wk ${entry.weekIndex}` : 'Coach Plan';
   }
   return 'Scheduled';
 }
@@ -811,8 +811,8 @@ export function CalendarHubView({
       setToast({
         tone: 'ok',
         text: pick(
-          `已从训练日历撤回「${res.plan.input.raceName}」（方案仍保留在 AI 教练）`,
-          `Removed "${res.plan.input.raceName}" from calendar (plan saved in AI Coach)`
+          `已从训练日历撤回「${res.plan.input.raceName}」（方案仍保留在训练私教）`,
+          `Removed "${res.plan.input.raceName}" from calendar (plan saved in Coach)`
         ),
       });
       await loadCalendar();
@@ -854,7 +854,7 @@ export function CalendarHubView({
 
           <div
             role="tablist"
-            aria-label={pick('日历与 AI 教练切换', 'Switch between Calendar and AI Coach')}
+            aria-label={pick('日历与训练私教切换', 'Switch between Calendar and Coach')}
             className="segmented-track relative inline-grid grid-cols-2 p-[3px] rounded-[10px] h-10 sm:h-9 items-center text-xs select-none shrink-0"
           >
             <span
@@ -884,7 +884,7 @@ export function CalendarHubView({
                 subtab === 'studio' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
               }`}
             >
-              <span>{pick('AI 教练', 'AI Coach')}</span>
+              <span>{pick('训练私教', 'Coach')}</span>
               {activePlan && !activePlan.appliedToCalendar && (
                 <span
                   aria-label={pick('有待应用的训练方案', 'Draft plan ready to apply')}
@@ -1132,7 +1132,7 @@ export function CalendarHubView({
                     </>
                   ) : (
                     <>
-                      AI 教练有一份待应用方案「
+                      有一份待应用的训练方案「
                       <strong className="text-[#18181B] font-semibold">
                         {activePlan.input.raceName}
                       </strong>

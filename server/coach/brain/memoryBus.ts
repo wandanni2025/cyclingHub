@@ -466,6 +466,78 @@ export function extractDeterministicNutritionMemoryOps(params: {
     });
   }
 
+  // 4b. In-App Daily Supplement Smart Reminders (e.g. "每天提醒我吃肌酸", "睡前提醒我吃镁", "不用提醒我吃肌酸了")
+  {
+    const isCancelReminder =
+      /(?:不用|不要|别再?|取消|关闭|停掉|停止).{0,6}(?:提醒|微提醒)|stop reminding|turn off.{0,12}reminder/i.test(
+        msg
+      );
+    const isSetReminder =
+      !isCancelReminder &&
+      (/(?:每天|每日|定时|帮我|请|以后|记得)?提醒我|设为?提醒|开启.{0,6}提醒|remind me (?:daily |every day )?to/i.test(
+        msg
+      ));
+    if (isCancelReminder || isSetReminder) {
+      const REMINDER_SPECS: ReadonlyArray<{
+        key: 'creatine' | 'vitamin_d' | 'magnesium' | 'iron' | 'sodium' | 'caffeine';
+        re: RegExp;
+        labelZh: string;
+        labelEn: string;
+        amt: string;
+      }> = [
+        { key: 'creatine', re: /肌酸|creatine/i, labelZh: '肌酸', labelEn: 'Creatine', amt: '5g' },
+        { key: 'vitamin_d', re: /维\s*d\s*3?|维生素\s*d|vd\s*3?|钙片|补钙|vit(?:amin)?\s*d/i, labelZh: '维D/钙', labelEn: 'Vit D / Ca', amt: '2000IU' },
+        { key: 'magnesium', re: /甘氨酸镁|柠檬酸镁|补镁|镁片|镁胶囊|吃镁|magnesium/i, labelZh: '镁', labelEn: 'Magnesium', amt: '200mg' },
+        { key: 'iron', re: /补铁|铁剂|铁片|吃铁|iron/i, labelZh: '铁', labelEn: 'Iron', amt: '1份' },
+        { key: 'sodium', re: /电解质|盐丸|补钠|sodium|electrolyte/i, labelZh: '钠/电解质', labelEn: 'Sodium', amt: '500mg' },
+        { key: 'caffeine', re: /咖啡因|caffeine/i, labelZh: '咖啡因', labelEn: 'Caffeine', amt: '100mg' },
+      ];
+      const timing: 'any' | 'morning' | 'evening' | 'post_ride' =
+        /睡前|晚上|晚间|bedtime|evening|night/i.test(msg)
+          ? 'evening'
+          : /早上|早晨|早餐|早起|morning|breakfast/i.test(msg)
+            ? 'morning'
+            : /骑完|练后|骑后|post[- ]?ride/i.test(msg)
+              ? 'post_ride'
+              : 'any';
+      const timingZh =
+        timing === 'evening'
+          ? '睡前'
+          : timing === 'morning'
+            ? '晨间'
+            : timing === 'post_ride'
+              ? '练后'
+              : '每日';
+      const timingEn =
+        timing === 'evening'
+          ? 'Evening'
+          : timing === 'morning'
+            ? 'Morning'
+            : timing === 'post_ride'
+              ? 'Post-ride'
+              : 'Daily';
+
+      for (const spec of REMINDER_SPECS) {
+        if (!spec.re.test(msg)) continue;
+        const factKey = `diet.reminder_${spec.key}`;
+        if (isCancelReminder) {
+          ops.push({ op: 'delete_fact', key: factKey });
+        } else {
+          ops.push({
+            op: 'upsert_fact',
+            key: factKey,
+            category: 'diet_micronutrient',
+            summaryZh: `${timingZh}提醒：${spec.labelZh} ${spec.amt}（未打卡时首页 1 秒提醒）`,
+            summaryEn: `${timingEn} reminder: ${spec.labelEn} ${spec.amt} (1-tap nudge if unlogged)`,
+            structuredValue: { microKey: spec.key, timing },
+            confidence: 'confirmed',
+            sourcePlugin: src,
+          });
+        }
+      }
+    }
+  }
+
   // 5. Caffeine Sensitivity
   if (/(?:咖啡因敏感|喝咖啡.{0,6}(?:睡不着|失眠|心慌|手抖)|下午.{0,6}咖啡.{0,6}睡不着)|caffeine sensitive/i.test(msg)) {
     ops.push({

@@ -569,8 +569,8 @@ function matchWorkoutFromCatalog(
   const targetPct = Math.round(((slot.minNp + slot.maxNp) / 2) * 100) / 100;
   return {
     id: `ai_synth_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    name: `AI 定制｜${Math.round(dur / 60)}m ${Math.round(targetPct * 100)}% 稳态`,
-    description: '由 CyclingHub AI 教练按目标配速生成的原生 %FTP 课表。',
+    name: `专属定制｜${Math.round(dur / 60)}m ${Math.round(targetPct * 100)}% 稳态`,
+    description: '由 CyclingHub 私教按目标配速生成的原生 %FTP 课表。',
     category: 'custom',
     source: 'CyclingHub AI',
     sportType: 'bike',
@@ -739,7 +739,7 @@ function resolveFlexibleDurationSec(
  * (duration, NxM intervals, @XX% FTP, watts) can NEVER contradict the rendered bar chart or coach notes.
  */
 export function reconcileWorkoutTitleWithBlocks(workout: Workout): string {
-  const rawName = String(workout.name || 'AI 定制课表').trim();
+  const rawName = String(workout.name || '专属定制课表').trim();
   const actualMin = Math.round((workout.duration_seconds || 0) / 60);
   if (actualMin <= 0 || !workout.blocks || workout.blocks.length === 0) return rawName;
 
@@ -806,7 +806,7 @@ export function reconcileWorkoutTitleWithBlocks(workout: Workout): string {
     .replace(/\(\s*\d+\s*W\s*\)/gi, '')
     .replace(/\d{2,3}\s*(?:m|min|分钟)/gi, '')
     .trim();
-  const safePrefix = prefix.length >= 2 ? prefix : 'AI 定制课';
+  const safePrefix = prefix.length >= 2 ? prefix : '专属定制课';
   const durLabel =
     actualMin >= 90 && actualMin % 30 === 0
       ? `${(actualMin / 60).toFixed(actualMin % 60 === 0 ? 0 : 1)}h`
@@ -1076,7 +1076,7 @@ export function sanitizeAiCustomWorkout(
                     ? 'recovery'
                     : 'endurance';
 
-  const rawName = String(spec.name || options?.fallbackName || 'AI 定制课表').trim().slice(0, 48);
+  const rawName = String(spec.name || options?.fallbackName || '专属定制课表').trim().slice(0, 48);
   const cleanTags = Array.isArray(spec.tags)
     ? Array.from(new Set(spec.tags.map((x) => String(x).trim()).filter(Boolean))).slice(0, 5)
     : [inferredCat];
@@ -1089,7 +1089,7 @@ export function sanitizeAiCustomWorkout(
     description:
       typeof spec.description === 'string' && spec.description.trim()
         ? spec.description.trim().slice(0, 220)
-        : `由 CyclingHub AI 教练按你的具体训练需求原创编排的原生 %FTP 课表（${Math.round(totalSec / 60)}m · NP ${Math.round(npPct * 100)}% FTP）。`,
+        : `由 CyclingHub 私教按你的具体训练需求原创编排的原生 %FTP 课表（${Math.round(totalSec / 60)}m · NP ${Math.round(npPct * 100)}% FTP）。`,
     category: inferredCat,
     source: 'CyclingHub AI',
     sportType: 'bike',
@@ -1133,7 +1133,7 @@ export function buildTailoredDurationWorkout(params: {
   if (params.allowStaticCustom && params.customWorkout) {
     const compiled = sanitizeAiCustomWorkout(params.customWorkout, {
       idPrefix: `ai_rule_w${wk}`,
-      fallbackName: params.label || `AI 定制｜${targetMin}m`,
+      fallbackName: params.label || `专属定制｜${targetMin}m`,
     });
     if (compiled && Math.abs(compiled.duration_seconds - targetSec) <= Math.max(600, targetSec * 0.15)) {
       return compiled;
@@ -3784,7 +3784,7 @@ export function applyPlanRevisionOps(params: {
       if (!target || target.stimulusTag === 'race_day') continue;
       const customW = sanitizeAiCustomWorkout(op.workout, {
         idPrefix: `ai_rev_${target.date.replace(/-/g, '')}`,
-        fallbackName: `AI 定制｜${target.date}`,
+        fallbackName: `专属定制｜${target.date}`,
       });
       if (!customW) continue;
       const nextDayType: DayType =
@@ -3801,7 +3801,7 @@ export function applyPlanRevisionOps(params: {
       target.purpose =
         op.focusNote?.trim() ||
         customW.description ||
-        `AI 按你的具体需求原创编排（${Math.round(customW.duration_seconds / 60)}m · NP ${Math.round(
+        `按你的具体需求原创编排（${Math.round(customW.duration_seconds / 60)}m · NP ${Math.round(
           customW.normalized_power_pct * 100
         )}% FTP）`;
       target.nutrition = recalcDayNutrition(target, nextPlan.input, gender);

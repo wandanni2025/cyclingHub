@@ -2435,7 +2435,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(
           res,
           403,
-          { error: 'AI 灵活营养师为 Pro 会员专属功能，请先升级 Pro 解锁', code: 'PRO_REQUIRED' },
+          { error: '随餐营养顾问为 Pro 会员专属功能，请先升级 Pro 解锁', code: 'PRO_REQUIRED' },
           allowOrigin
         );
       }
@@ -3356,8 +3356,8 @@ const server = http.createServer(async (req, res) => {
           ) || null;
         recommendedWorkout = hit ? hydrateWorkoutServerSide(hit) : null;
         replyText = isEn
-          ? `All set! I switched your nutrition to 0-deficit Maintenance so every key interval absorbs cleanly, and locked "Boost FTP & Threshold" into your Coach Brain. Here is a crisp starter threshold/sweet-spot session you can drop onto tomorrow’s calendar.`
-          : `接管完毕！已帮你把营养切到「0 缺口维持平衡」保恢复，并在私教大脑定调：接下来 4 周集中补齐阈值有效时长。先给你挑了一节很对症的甜区/阈值核心课，点一下就能排进日历。`;
+          ? `All set! Your next 4 weeks are focused on raising FTP and threshold endurance, and your daily nutrition is set to balanced calories (no calorie deficit) so every interval session recovers cleanly. Here is a great starter sweet-spot workout you can schedule for tomorrow.`
+          : `设好了！接下来 4 周我们主攻提升 FTP 与阈值耐力，日常饮食已同步调成「热量平衡（不刻意节食）」来保证训练恢复。给你挑了一节很适合起步的甜区阈值课，点下面按钮就能排进明天日历。`;
       } else if (body.focus === 'watts_safe_fat_loss') {
         st.nutritionGoal = 'fat_loss';
         st.customDeficitKcal = null; // standard -350 kcal
@@ -3394,8 +3394,8 @@ const server = http.createServer(async (req, res) => {
           ) || null;
         recommendedWorkout = hit ? hydrateWorkoutServerSide(hit) : null;
         replyText = isEn
-          ? `All set! Periodized Fat Loss is now active (target ${targetWeightKg} kg): rest & Z2 days run a clean -350 kcal high-protein deficit, while Threshold/VO2 quality days automatically switch to 0 deficit with full carbs so your watts never drop. Just tell me what you ate in one sentence anytime!`
-          : `接管完毕！已开启「周期化科学减脂」（阶段目标 ${targetWeightKg} kg）：休息和轻松 Z2 日自动执行 -350 kcal 高蛋白低碳刷脂；排了阈值/VO2 质量课那天自动切回 0 缺口喂满碳水，绝不饿掉你的 FTP。待会吃完饭直接在下面跟我说一句就能记账！`;
+          ? `All set! Periodized Fat Loss is now active (target ${targetWeightKg} kg): rest & easy days run a gentle 350 kcal high-protein deficit, while hard interval days automatically restore full carbs so your power stays strong. Just tell me what you ate in one sentence anytime!`
+          : `设好了！已帮你开启「保功率减重」（阶段目标 ${targetWeightKg} kg）：休息日和轻松骑行日每天少吃约 350 千卡、提高蛋白温和减脂；遇到高强度训练日自动补足碳水，不饿掉功率。平时吃完饭在下面随口说一句就能记下来。`;
       } else {
         st.nutritionGoal = 'performance';
         st.customDeficitKcal = null;
@@ -3411,8 +3411,8 @@ const server = http.createServer(async (req, res) => {
           sourcePlugin: 'coach:onboarding',
         });
         replyText = isEn
-          ? `Locked in! Nutrition is set to Performance Fueling so glycogen and recovery stay topped up. Tap below anytime to generate a tailored race-day & GPX periodized calendar.`
-          : `接管完毕！营养已切到「备赛充碳 / 恢复优先」保糖原满仓，私教大脑也会优先盯你的长距离抗衰减与赛前状态。你可以点下方按钮直接把比赛日期或赛段 GPX 交给我排周期课表。`;
+          ? `All set! Nutrition is switched to Performance Fueling so glycogen and recovery stay topped up for endurance and race prep. Tap below anytime to enter your event date or upload a course GPX to build your training calendar.`
+          : `设好了！饮食已调成「备赛充碳与恢复优先」，接下来重点帮你提升长距离耐力与赛前状态。点下面按钮填一下比赛日期或上传赛段路书（GPX），就能直接生成备赛课表。`;
       }
 
       const committed = commitGlobalMemoryOps({
@@ -3803,8 +3803,8 @@ const server = http.createServer(async (req, res) => {
               ok: false,
               code: 'pro_required',
               error: isEn
-                ? 'You’ve used today’s 2 free AI coach turns. Upgrade to Pro for unlimited daily coaching, 1-sentence meal logging, and training memory.'
-                : '今日 2 次免费 AI 私教对话已用完 · 升级 Pro 解锁每日深度私教问答、不限次一句话营养自动记录与长期训练记忆',
+                ? 'You’ve used today’s 2 free coach turns. Upgrade to Pro for unlimited daily coaching, 1-sentence meal logging, and training memory.'
+                : '今日 2 次免费私教对话已用完 · 升级 Pro 解锁每日深度私教问答、不限次一句话营养自动记录与长期训练记忆',
               quota: quotaBefore,
             },
             allowOrigin
@@ -4065,10 +4065,18 @@ const server = http.createServer(async (req, res) => {
         recommendedWorkout = det.recommendedWorkout;
         recommendedTargetDate = det.recommendedTargetDate;
       } else if (llmOut.recommendedWorkoutId) {
-        recommendedWorkout =
-          candidateWorkouts.find((w) => w.id === llmOut.recommendedWorkoutId) || null;
-        recommendedTargetDate =
-          llmOut.recommendedTargetDay === 'tomorrow' ? tomorrowYmd : dateYmd;
+        const asksForWorkout =
+          resolvedIntent === 'workout_recommend' ||
+          resolvedIntent === 'plan_adjust' ||
+          /课|练|骑|训练|换课|排课|排酸|酸痛|加班|压缩|明天|workout|ride|train|plan|sore/i.test(
+            userMessage
+          );
+        if (asksForWorkout && !isPureReminderSetup && resolvedIntent !== 'meal_log') {
+          recommendedWorkout =
+            candidateWorkouts.find((w) => w.id === llmOut.recommendedWorkoutId) || null;
+          recommendedTargetDate =
+            llmOut.recommendedTargetDay === 'tomorrow' ? tomorrowYmd : dateYmd;
+        }
       }
 
       // Global Unified Coach Brain write-back (deterministic ops + LLM memory notes + nutrition, strength & micronutrient plugins)
@@ -4964,7 +4972,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody<{ pushFirstWeekToIcu?: boolean }>(req);
       const st = getUserState(uid);
       if (!st.activePlan) {
-        return sendJson(res, 400, { error: '请先在 AI 备赛工坊生成一份备赛计划' }, allowOrigin);
+        return sendJson(res, 400, { error: '请先在训练私教页生成一份备赛计划' }, allowOrigin);
       }
       st.activePlan.appliedToCalendar = true;
       st.activePlan.appliedAt = new Date().toISOString();
@@ -5050,10 +5058,10 @@ const server = http.createServer(async (req, res) => {
               name: target.title,
               description: target.purpose,
               category: 'recovery',
-              source: 'CyclingHub AI 动态调课',
+              source: 'CyclingHub 动态调课',
               sportType: 'bike',
               tags: ['recovery', 'endurance'],
-              author: 'CyclingHub AI',
+              author: 'CyclingHub',
               duration_seconds: 3600,
               normalized_power_pct: 0.58,
               blocks: [

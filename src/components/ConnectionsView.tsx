@@ -61,13 +61,13 @@ const CUSTOM_TEMPLATE_STARTERS: Array<{ id: string; label: string; content: stri
   },
   {
     id: 'detailed',
-    label: 'AI点评',
+    label: '私教点评',
     content: [
       '⚡ NP {np} · IF {if} · TSS {tss} · 做功 {kj}',
       '🔥 连续峰值: {peaks}',
       '⛰ 真实做功块: {blocks}',
       '🧭 {stimulus} · 解耦 {decoupling}',
-      '🤖 AI 点评: {ai_comment}',
+      '🤖 私教点评: {coach}',
     ].join('\n'),
   },
   {
@@ -106,13 +106,13 @@ const CUSTOM_TEMPLATE_STARTERS_EN: Array<{ id: string; label: string; content: s
   },
   {
     id: 'detailed',
-    label: 'AI Note',
+    label: 'Coach Note',
     content: [
       '⚡ NP {np} · IF {if} · TSS {tss} · Work {kj}',
       '🔥 Peaks: {peaks}',
       '⛰ Work blocks: {blocks}',
       '🧭 {stimulus} · Decoupling {decoupling}',
-      '🤖 AI Coach: {ai_comment}',
+      '🤖 Coach Note: {coach}',
     ].join('\n'),
   },
   {
@@ -155,7 +155,7 @@ const CUSTOM_TEMPLATE_TOKENS: Array<{ label: string; labelEn: string; token: str
   { label: '单行分段', labelEn: 'Inline Blocks', token: '{blocks}' },
   { label: '多行分段', labelEn: 'Block List', token: '{blocks_list}' },
   { label: '训练刺激', labelEn: 'Stimulus', token: '{stimulus}' },
-  { label: 'AI短评', labelEn: 'AI Note', token: '{ai_comment}' },
+  { label: '私教短评', labelEn: 'Coach Note', token: '{coach}' },
 ];
 
 export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, stravaAtCapacity = false, icuOauth, onStateRefresh, onOpenPro, onGoLibrary }: ConnectionsViewProps) {
@@ -1370,7 +1370,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               {(
                 [
                   { id: 'compact', title: pick('极简指标', 'Compact'), desc: pick('NP / IF / TSS + 峰值', 'NP / IF / TSS + peaks') },
-                  { id: 'detailed', title: pick('详细 + 点评', 'Detailed + AI'), desc: pick('做功块 + AI 短评', 'Work blocks + AI note') },
+                  { id: 'detailed', title: pick('详细 + 点评', 'Detailed + Note'), desc: pick('分段 + 私教短评', 'Work blocks + coach note') },
                   { id: 'climb_blocks', title: pick('爬坡战报', 'Climb Report'), desc: pick('爬升与分段保持', 'Elevation & split holds') },
                   { id: 'social_minimal', title: pick('轻社交打卡', 'Social Summary'), desc: pick('距离爬升 + 消耗', 'Distance, elev & kJ') },
                 ] as const
@@ -1500,7 +1500,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   onChange={(e) => saveWritebackSetting({ includeCoachNote: e.target.checked })}
                   className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
                 />
-                <span>{pick('附 AI 私教点评', 'Include AI Coach note')}</span>
+                <span>{pick('附私教点评', 'Include Coach note')}</span>
               </label>
 
               <label className="inline-flex items-center gap-1.5 text-[11px] text-[#5E626B] cursor-pointer select-none">

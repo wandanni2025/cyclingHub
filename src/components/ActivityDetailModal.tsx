@@ -914,8 +914,8 @@ export function ActivityDetailModal({
             ) : (
               <div className="py-8 text-center text-xs text-[#A1A1AA] bg-[#F7F7F5] rounded-xl">
                 {pick(
-                  '本场暂无逐秒流数据（仍可查看下方已统计指标与 AI 复盘）。',
-                  'No 1Hz stream available for this ride — summary metrics and AI review are still available below.'
+                  '本场暂无逐秒流数据（仍可查看下方已统计指标与私教复盘）。',
+                  'No 1Hz stream available for this ride — summary metrics and coach review are still available below.'
                 )}
               </div>
             )}
@@ -1083,7 +1083,7 @@ export function ActivityDetailModal({
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
                 <h3 className="text-sm font-semibold text-[#18181B]">
-                  {pick('AI 教练单场点评', 'AI Coach Ride Readout')}
+                  {pick('单场私教点评', 'Coach Ride Readout')}
                 </h3>
                 <p className="text-[11px] text-[#A1A1AA] mt-0.5">
                   {pick(

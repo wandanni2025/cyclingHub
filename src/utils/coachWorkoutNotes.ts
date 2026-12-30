@@ -602,7 +602,7 @@ function isGenericOrEnglishDescription(desc: string | undefined): boolean {
   if (!s) return true;
   const cjkCount = (s.match(/[\u4e00-\u9fff]/g) || []).length;
   if (cjkCount < 8) return true;
-  if (/由 CyclingHub AI 教练按.*生成的原生 %FTP 课表/.test(s)) return true;
+  if (/由 CyclingHub (?:AI )?(?:教练|私教)按.*生成的原生 %FTP 课表/.test(s)) return true;
   if (/^按你(?:指定时长|需求|要求)(?:编排|定制)的 \d+ 分钟/.test(s) && !/\d+\s*W\b/.test(s)) return true;
   return false;
 }
@@ -945,7 +945,7 @@ export function enrichPlanWithCoachNotes(
           .replace(/\(\s*\d+\s*W\s*\)/gi, '')
           .replace(/\d{2,3}\s*(?:m|min|分钟)/gi, '')
           .trim();
-        const safePrefix = prefix.length >= 2 ? prefix : isEn ? 'AI Custom' : 'AI 定制课';
+        const safePrefix = prefix.length >= 2 ? prefix : isEn ? 'Custom' : '专属定制课';
         const durLabel =
           actualMin >= 90 && actualMin % 30 === 0
             ? `${(actualMin / 60).toFixed(actualMin % 60 === 0 ? 0 : 1)}h`
@@ -1048,10 +1048,10 @@ export function enrichTodayCoachWithNotes(
     recommendedWorkouts: rec.recommendedWorkouts.map((w) => {
       const struct = analyzeWorkoutStructureForNote(w, safeFtp, loc);
       const header = isEn
-        ? `Today's AI Coach | ${rec.readinessLabel} (RPE ${rec.difficultyScore}/10)${
+        ? `Today's Coach | ${rec.readinessLabel} (RPE ${rec.difficultyScore}/10)${
             hasSameDayStrength ? ' + Same-Day Strength' : ''
           }. `
-        : `今日 AI 私教｜${rec.readinessLabel}（体感难度 ${rec.difficultyScore}/10）${
+        : `今日私教｜${rec.readinessLabel}（体感难度 ${rec.difficultyScore}/10）${
             hasSameDayStrength ? ' + 力量同日' : ''
           }。`;
       const middle = isEn

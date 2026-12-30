@@ -671,7 +671,7 @@ export function buildCoachOpeningHook(params: {
         snap.cantRestCount >= 2 ? ', and you rarely keep recovery days truly easy' : '';
       const iceMsg = isEn
         ? `I scanned your last 90 days: solid ${avgH}h/wk aerobic base, but only ${snap.qualityTimePct}% above threshold — mostly cruising in the comfort zone${cantRestClauseEn}. That’s why watts stall. What’s your main goal right now?`
-        : `我翻完你近 90 天骑行：周均 ${avgH}h 有氧底子很厚，但阈值以上刺激(TIZ)只占 ${snap.qualityTimePct}%，大多在舒适区溜达${cantRestClauseZh}。想破瓶颈，先告诉我你近期的目标？`;
+        : `我翻完你近 90 天骑行：周均 ${avgH} 小时有氧底子很厚，但阈值以上高强度训练只占 ${snap.qualityTimePct}%，大多在舒适区巡航${cantRestClauseZh}。想破瓶颈，先告诉我你近期的目标？`;
       return {
         hookCase: 'rest_day',
         eyebrow: isEn
@@ -701,7 +701,7 @@ export function buildCoachOpeningHook(params: {
             action: 'send',
             prompt: isEn
               ? 'I want to drop weight without losing watts — how should we structure riding and carbs?'
-              : '我想边骑边健康减重又不掉瓦，训练和饮食怎么配合？',
+              : '我想边骑边健康减重又不掉功率，训练和饮食怎么配合？',
           },
         ],
         load,
@@ -724,7 +724,7 @@ export function buildCoachOpeningHook(params: {
             ? 'Connected · Ready to sync'
             : '已绑账号 · 待拉取骑行'
           : isEn
-            ? 'Daily AI Coach · Preview'
+            ? 'Daily Coach · Preview'
             : '每日私教 · 抢先体验',
       message: isEn
         ? `Sync Intervals.icu / Strava or drop a .FIT file and I'll analyze every ride, track fatigue, and suggest your next workout automatically. No rides synced yet? You can still tell me what you ate in one sentence to log calories & carbs right now.`
@@ -770,19 +770,11 @@ export function buildCoachOpeningHook(params: {
       ? 'e.g. Post-ride: latte, 2 eggs on toast, banana'
       : '例：练后喝了拿铁、2个水煮蛋、1根香蕉和一碗牛肉面';
 
-    const zhTimePrefix = daysAgo <= 0 ? '看到你刚完成了' : '看到你昨天完成了';
-    const enTimePrefix = daysAgo <= 0 ? 'Just saw you finished' : 'Following up on yesterday’s';
+    const zhTimePrefix = daysAgo <= 0 ? '刚骑完' : '昨天骑完';
+    const enTimePrefix = daysAgo <= 0 ? 'Finished' : 'Yesterday’s';
     const message = isEn
-      ? `${enTimePrefix} [${title} · ${dur} · ${powerOrDist}] — ${highlight}. ${
-          mealLoggedCount === 0
-            ? 'How are the legs feeling? You can also drop what you ate post-ride in one sentence.'
-            : 'How are the legs feeling? Ask for a breakdown or log your next meal anytime.'
-        }`
-      : `${zhTimePrefix}【${title} · ${dur} · ${powerOrDist}】，${highlight}。${
-          mealLoggedCount === 0
-            ? '今天腿感怎么样？也可以直接跟我说一句练后吃了啥～'
-            : '今天腿感怎么样？想细拆哪段或继续记下一餐都可以～'
-        }`;
+      ? `${enTimePrefix} ${title} (${dur} · ${powerOrDist}) — ${highlight}. How do the legs feel?`
+      : `${zhTimePrefix}「${title}」（${dur} · ${powerOrDist}），${highlight}。腿感如何？`;
 
     const eyebrowParts = [
       daysAgo <= 0 ? (isEn ? 'Today’s ride' : '刚完成') : isEn ? 'Yesterday’s ride' : '昨日骑行',
@@ -799,7 +791,7 @@ export function buildCoachOpeningHook(params: {
       chips: [
         {
           id: 'review_ride',
-          label: isEn ? 'Review this ride / any fade?' : '复盘这场表现 / 哪段掉功了',
+          label: isEn ? 'Review this ride' : '复盘这场表现',
           action: 'send',
           prompt: isEn
             ? `Review my latest ride "${title}" — did my power or HR fade, and what should I note for recovery?`
@@ -807,13 +799,13 @@ export function buildCoachOpeningHook(params: {
         },
         {
           id: 'log_post_ride_meal',
-          label: isEn ? 'Log post-ride meal in 1 line' : '一句话记练后饮食（自动算碳水）',
+          label: isEn ? 'Log meal in 1 line' : '一句话记餐',
           action: 'focus_meal',
           mealHint,
         },
         {
           id: 'recommend_tomorrow',
-          label: isEn ? "Suggest tomorrow's workout" : '按今天状态推荐明天课程',
+          label: isEn ? "Tomorrow's ride" : '明天怎么练',
           action: 'send',
           prompt: isEn
             ? 'Based on this recent ride and my current fatigue, what workout should I do tomorrow?'
@@ -829,60 +821,50 @@ export function buildCoachOpeningHook(params: {
   // ── Case B: Rest day / No ride within 48h ───────────────
   const daysSinceLast = latestRide ? Math.max(2, diffDaysYmd(todayYmd, latestRide.date.slice(0, 10))) : 0;
   const tsbStr = load.tsb >= 0 ? `+${load.tsb}` : `${load.tsb}`;
-  const formSuffixZh = load.formPct !== null ? `，占底盘 ${load.formPct >= 0 ? `+${load.formPct}` : load.formPct}%` : '';
-  const formSuffixEn = load.formPct !== null ? `, ${load.formPct >= 0 ? `+${load.formPct}` : load.formPct}% of CTL` : '';
 
   const formTagZh = load.hasEnoughLoadHistory
     ? recovery.readinessZone === 'high_fatigue'
-      ? `相对你的体能底盘疲劳偏高（CTL ${load.ctl} · TSB ${tsbStr}${formSuffixZh}），优先轻松排酸恢复`
+      ? `疲劳偏高（TSB ${tsbStr}），优先轻松恢复`
       : recovery.readinessZone === 'optimal_load'
-        ? `处于高效训练区间（CTL ${load.ctl} · TSB ${tsbStr}${formSuffixZh}），负荷在你日常承受范围内`
+        ? `高效训练区间（TSB ${tsbStr}）`
         : recovery.readinessZone === 'fresh'
-          ? `状态比较轻盈（CTL ${load.ctl} · TSB ${tsbStr}），随时可以上点质量刺激`
-          : `负荷节奏平稳（CTL ${load.ctl} · TSB ${tsbStr}）`
+          ? `状态轻盈（TSB ${tsbStr}），可上强度`
+          : `负荷平稳（TSB ${tsbStr}）`
     : load.tss7d > 0
-      ? `近 7 天累计 ${load.tss7d} TSS，恢复节奏挺稳`
-      : `距上一场骑行已休息 ${daysSinceLast} 天`;
+      ? `近 7 天 ${load.tss7d} TSS`
+      : `已休息 ${daysSinceLast} 天`;
 
   const formTagEn = load.hasEnoughLoadHistory
     ? recovery.readinessZone === 'high_fatigue'
-      ? `fatigue is high relative to your fitness base (CTL ${load.ctl} · TSB ${tsbStr}${formSuffixEn}) — lean toward easy recovery`
+      ? `fatigue is high (TSB ${tsbStr}) — keep it easy`
       : recovery.readinessZone === 'optimal_load'
-        ? `you’re in a productive training zone (CTL ${load.ctl} · TSB ${tsbStr}${formSuffixEn}), well within your normal capacity`
+        ? `productive load (TSB ${tsbStr})`
         : recovery.readinessZone === 'fresh'
-          ? `legs look fresh (CTL ${load.ctl} · TSB ${tsbStr}) — good window for quality work`
-          : `form is balanced (CTL ${load.ctl} · TSB ${tsbStr})`
+          ? `fresh legs (TSB ${tsbStr})`
+          : `balanced load (TSB ${tsbStr})`
     : load.tss7d > 0
-      ? `7-day load sits at ${load.tss7d} TSS`
-      : `it's been ${daysSinceLast} days since your last ride`;
+      ? `7d load ${load.tss7d} TSS`
+      : `${daysSinceLast}d since last ride`;
 
   const kcalClauseZh =
     targetKcal > 0
       ? mealLoggedCount > 0 && remainingKcal !== undefined
-        ? `今日热量目标 ${targetKcal} kcal（${
-            remainingKcal >= 0 ? `还剩 ${remainingKcal}` : `已超 ${Math.abs(remainingKcal)}`
-          } kcal）`
-        : `今日建议热量目标约 ${targetKcal} kcal`
+        ? `热量余 ${remainingKcal >= 0 ? remainingKcal : `-${Math.abs(remainingKcal)}`} / ${targetKcal} kcal`
+        : `目标 ${targetKcal} kcal`
       : '';
   const kcalClauseEn =
     targetKcal > 0
       ? mealLoggedCount > 0 && remainingKcal !== undefined
-        ? `today's target is ${targetKcal} kcal (${
-            remainingKcal >= 0 ? `${remainingKcal} left` : `${Math.abs(remainingKcal)} over`
-          })`
-        : `today's fueling target is ~${targetKcal} kcal`
+        ? `${remainingKcal >= 0 ? `${remainingKcal} left` : `${Math.abs(remainingKcal)} over`} of ${targetKcal} kcal`
+        : `${targetKcal} kcal target`
       : '';
 
-  const planClauseZh = todayPlannedTitle ? `，日历上今天排了「${todayPlannedTitle}」` : '';
-  const planClauseEn = todayPlannedTitle ? `, with "${todayPlannedTitle}" on today's calendar` : '';
+  const planClauseZh = todayPlannedTitle ? ` · 排课「${todayPlannedTitle}」` : '';
+  const planClauseEn = todayPlannedTitle ? ` · "${todayPlannedTitle}" planned` : '';
 
   const message = isEn
-    ? `${
-        load.yesterdayTss > 0 ? `Yesterday added ${load.yesterdayTss} TSS — ` : `Rest day check-in — `
-      }${formTagEn}${planClauseEn}${kcalClauseEn ? `, and ${kcalClauseEn}` : ''}. Want to pick today's ride or log what you ate in one sentence?`
-    : `${
-        load.yesterdayTss > 0 ? `昨天累计 ${load.yesterdayTss} TSS，当前` : `今天暂无骑行记录，当前`
-      }${formTagZh}${planClauseZh}${kcalClauseZh ? `，${kcalClauseZh}` : ''}。想选一节今天的课，还是直接说一句今天吃了啥？`;
+    ? `${formTagEn}${planClauseEn}${kcalClauseEn ? ` · ${kcalClauseEn}` : ''}. Pick a ride or log a meal?`
+    : `${formTagZh}${planClauseZh}${kcalClauseZh ? ` · ${kcalClauseZh}` : ''}。聊课表还是直接记餐？`;
 
   const eyebrowParts: string[] = [isEn ? 'Daily Check-In' : '今日状态'];
   if (load.hasEnoughLoadHistory) {
@@ -902,7 +884,7 @@ export function buildCoachOpeningHook(params: {
     chips: [
       {
         id: 'recommend_recovery',
-        label: isEn ? 'Pick an easy recovery ride' : '推荐一节轻松恢复课',
+        label: isEn ? 'Easy recovery ride' : '推荐恢复课',
         action: 'send',
         prompt: isEn
           ? 'Recommend an easy 45–60 minute recovery or Z2 ride for today based on my current load.'
@@ -910,13 +892,13 @@ export function buildCoachOpeningHook(params: {
       },
       {
         id: 'log_today_meal',
-        label: isEn ? 'Log meal & check calorie gap' : '记一下今天吃了啥，看热量缺口',
+        label: isEn ? 'Log meal in 1 line' : '一句话记餐',
         action: 'focus_meal',
         mealHint,
       },
       {
         id: 'adjust_week_plan',
-        label: isEn ? "Adjust this week's training" : '调整本周训练计划',
+        label: isEn ? "Adjust week's plan" : '调整本周计划',
         action: 'send',
         prompt: isEn
           ? 'Look at my recent load and help me structure the rest of this week’s key rides and recovery days.'

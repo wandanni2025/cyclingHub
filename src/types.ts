@@ -991,6 +991,10 @@ export interface DailyNutritionDashboard {
   micronutrients?: MicronutrientLogEntry[];
   inferredIronFromMeals?: boolean;
   yesterdayMicronutrientKeys?: MicronutrientKey[];
+  /** Distinct days each micronutrient was logged in the past 7 days (excluding current date) */
+  recentMicronutrientDays7d?: Partial<Record<MicronutrientKey, number>>;
+  /** Explicit daily in-app reminder keys active in global Coach Brain (`diet.reminder_<key>`) */
+  activeReminderKeys?: MicronutrientKey[];
   micronutrientHint?: string | null;
   /** User's saved dietary preferences, intolerances, fueling habits & body-comp goals from global Coach Brain */
   nutritionPreferences?: Array<{

@@ -5,9 +5,11 @@ import { DAY_TYPE_LABELS_I18N, NUTRITION_GOAL_LABELS_I18N, useI18n } from '../i1
 import type {
   ActivityRecord,
   AthleteProfile,
+  CoachBrainState,
   CustomFoodItem,
   DailyNutritionBudget,
   DailyNutritionDashboard,
+  FoodItemEstimate,
   MealSlot,
   MicronutrientKey,
   NutritionGapFillPlan,
@@ -17,15 +19,27 @@ import type {
   RaceCarbLoadPlan,
 } from '../types';
 import { formatDuration } from '../types';
+import {
+  buildCustomFoodPayloadFromItem,
+  normalizeFoodNameKey,
+} from '../utils/customFoodFromMealItem';
+import {
+  buildPendingSupplementReminders,
+  getMicroReminderMeta,
+  getReminderFactKey,
+  ROUTINE_REMINDER_KEYS,
+} from '../utils/supplementReminders';
 
 interface NutritionViewProps {
   profile: AthleteProfile;
   activities: ActivityRecord[];
+  coachBrain?: CoachBrainState;
   initialDate?: string;
   initialGoal?: NutritionGoal;
   initialCustomDeficit?: number | null;
   initialDynamicProtect?: boolean;
   refreshKey?: number;
+  onBrainUpdated?: (brain: CoachBrainState) => void;
   onOpenPro: (trigger?: string) => void;
 }
 
@@ -402,11 +416,13 @@ function formatGelScheduleLine(line: string, isEn: boolean): string {
 export function NutritionView({
   profile,
   activities,
+  coachBrain,
   initialDate,
   initialGoal,
   initialCustomDeficit,
   initialDynamicProtect,
   refreshKey = 0,
+  onBrainUpdated,
   onOpenPro,
 }: NutritionViewProps) {
   const { locale, isEn, pick } = useI18n();
@@ -466,6 +482,8 @@ export function NutritionView({
   const [loggingMeal, setLoggingMeal] = useState(false);
   const [togglingMicroKey, setTogglingMicroKey] = useState<MicronutrientKey | null>(null);
   const [copyingYesterdayMicro, setCopyingYesterdayMicro] = useState(false);
+  const [showMicroReminderConfig, setShowMicroReminderConfig] = useState(false);
+  const [togglingReminderKey, setTogglingReminderKey] = useState<MicronutrientKey | null>(null);
 
   // Custom Food Table state
   const [showCustomFoods, setShowCustomFoods] = useState(false);
@@ -477,6 +495,7 @@ export function NutritionView({
   const [foodProtein, setFoodProtein] = useState('');
   const [foodFat, setFoodFat] = useState('');
   const [savingFood, setSavingFood] = useState(false);
+  const [quickSavingFoodKey, setQuickSavingFoodKey] = useState<string | null>(null);
 
   // AI flexible coach (Pro) + Global dietary preference chips
   const [aiQuestion, setAiQuestion] = useState('');
@@ -732,10 +751,35 @@ export function NutritionView({
         includePlanned,
       });
       setDashboard(res.dashboard);
+      if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
     } catch (err: any) {
       setError(err?.message || pick('微量元素打卡失败', 'Failed to update micronutrient log'));
     } finally {
       setTogglingMicroKey(null);
+    }
+  };
+
+  const handleToggleDailyReminder = async (key: MicronutrientKey, currentlyEnabled: boolean) => {
+    if (togglingReminderKey) return;
+    setTogglingReminderKey(key);
+    setError(null);
+    try {
+      const factKey = getReminderFactKey(key);
+      if (currentlyEnabled) {
+        const res = await apiClient.deleteCoachBrainItem({ kind: 'fact', keyOrId: factKey });
+        if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
+        analytics.track('nutrition_micronutrient_reminder_toggle', { key, enabled: false });
+      } else {
+        const meta = getMicroReminderMeta(key);
+        const res = await apiClient.addCoachBrainItem(meta.promptZh, 'diet_micronutrient');
+        if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
+        analytics.track('nutrition_micronutrient_reminder_toggle', { key, enabled: true });
+      }
+      await loadDay(selectedDate, extraKj, effectiveExtraMin, includePlanned);
+    } catch (err: any) {
+      setError(err?.message || pick('更新补剂提醒失败', 'Failed to update supplement reminder'));
+    } finally {
+      setTogglingReminderKey(null);
     }
   };
 
@@ -827,6 +871,27 @@ export function NutritionView({
       if (editingFoodId === foodId) resetFoodForm();
     } catch (err: any) {
       setError(err.message);
+    }
+  };
+
+  const handleQuickSaveMealItem = async (item: FoodItemEstimate, mealId: string) => {
+    const payload = buildCustomFoodPayloadFromItem(item);
+    const key = `${mealId}:${normalizeFoodNameKey(payload.name)}`;
+    if (quickSavingFoodKey) return;
+    setQuickSavingFoodKey(key);
+    setError(null);
+    try {
+      const res = await apiClient.saveCustomFood(payload);
+      analytics.track('nutrition_custom_food_quick_save', {
+        surface: 'nutrition_meal_log',
+        kcal: payload.kcal,
+        unit: payload.unit,
+      });
+      setDashboard((prev) => (prev ? { ...prev, customFoods: res.customFoods } : prev));
+    } catch (err: any) {
+      setError(err?.message || pick('加入食物库失败', 'Failed to save to Food Library'));
+    } finally {
+      setQuickSavingFoodKey(null);
     }
   };
 
@@ -1373,6 +1438,28 @@ export function NutritionView({
               const yestKeys = dashboard.yesterdayMicronutrientKeys || [];
               const canCopyYesterday =
                 yestKeys.length > 0 && yestKeys.some((k) => !loggedByKey.has(k));
+              const activeReminderSet = new Set<MicronutrientKey>(
+                dashboard.activeReminderKeys || []
+              );
+              for (const k of Object.keys(coachBrain?.facts || {})) {
+                if (k.startsWith('diet.reminder_')) {
+                  activeReminderSet.add(k.slice('diet.reminder_'.length) as MicronutrientKey);
+                }
+              }
+              const pendingReminderMap = new Map(
+                (selectedDate === getTodayYmd()
+                  ? buildPendingSupplementReminders({
+                      coachBrain,
+                      nutritionToday: dashboard,
+                      activities,
+                      todayYmd: selectedDate,
+                    })
+                  : []
+                ).map((item) => [item.key, item])
+              );
+              const activeRoutineCount = ROUTINE_REMINDER_KEYS.filter((k) =>
+                activeReminderSet.has(k)
+              ).length;
               return (
                 <div className="pt-4 border-t border-[#F2F2EE] space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
@@ -1384,23 +1471,75 @@ export function NutritionView({
                         {loggedList.length}/6
                       </span>
                     </div>
-                    {canCopyYesterday && (
+                    <div className="flex items-center gap-3 shrink-0">
                       <button
                         type="button"
-                        disabled={copyingYesterdayMicro}
-                        onClick={handleCopyYesterdayMicronutrients}
-                        className="text-[11px] font-medium text-[#71717A] hover:text-[#18181B] transition-colors disabled:opacity-45"
+                        onClick={() => setShowMicroReminderConfig((v) => !v)}
+                        className={`text-[11px] font-medium transition-colors ${
+                          showMicroReminderConfig || activeRoutineCount > 0
+                            ? 'text-[#D94E1F] hover:opacity-80'
+                            : 'text-[#71717A] hover:text-[#18181B]'
+                        }`}
                       >
-                        {copyingYesterdayMicro
-                          ? pick('复刻中…', 'Copying…')
-                          : pick('复刻昨日补剂', 'Copy yesterday')}
+                        {showMicroReminderConfig
+                          ? pick('收起提醒', 'Done')
+                          : activeRoutineCount > 0
+                            ? pick(`每日提醒 · ${activeRoutineCount}`, `Reminders · ${activeRoutineCount}`)
+                            : pick('每日提醒', 'Reminders')}
                       </button>
-                    )}
+                      {canCopyYesterday && (
+                        <button
+                          type="button"
+                          disabled={copyingYesterdayMicro}
+                          onClick={handleCopyYesterdayMicronutrients}
+                          className="text-[11px] font-medium text-[#71717A] hover:text-[#18181B] transition-colors disabled:opacity-45"
+                        >
+                          {copyingYesterdayMicro
+                            ? pick('复刻中…', 'Copying…')
+                            : pick('复刻昨日补剂', 'Copy yesterday')}
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {showMicroReminderConfig && (
+                    <div className="rounded-xl bg-[#F7F7F5] px-3 py-2.5 space-y-2">
+                      <div className="text-[11px] text-[#71717A]">
+                        {pick(
+                          '点选后，每天打开首页若尚未打卡，私教区会轻提示 1 秒直打（也可直接对私教说“每天提醒我吃肌酸”）',
+                          'Selected items show a quiet 1-tap nudge on your Dashboard whenever unlogged for the day.'
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {ROUTINE_REMINDER_KEYS.map((rKey) => {
+                          const meta = getMicroReminderMeta(rKey);
+                          const enabled = activeReminderSet.has(rKey);
+                          const busy = togglingReminderKey === rKey;
+                          return (
+                            <button
+                              key={rKey}
+                              type="button"
+                              disabled={Boolean(togglingReminderKey)}
+                              onClick={() => void handleToggleDailyReminder(rKey, enabled)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                                enabled
+                                  ? 'bg-[#18181B] text-white'
+                                  : 'bg-white text-[#52525B] hover:text-[#18181B]'
+                              }`}
+                            >
+                              <span>{busy ? '…' : enabled ? '✓' : '+'}</span>
+                              <span>{isEn ? meta.labelEn : meta.labelZh}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {MICRONUTRIENT_PILLS.map((pill) => {
                       const logged = loggedByKey.get(pill.key);
+                      const pendingNudge = !logged ? pendingReminderMap.get(pill.key) : undefined;
                       const isIronMealInferred =
                         pill.key === 'iron' && !logged && Boolean(dashboard.inferredIronFromMeals);
                       const busy = togglingMicroKey === pill.key;
@@ -1409,7 +1548,13 @@ export function NutritionView({
                           key={pill.key}
                           type="button"
                           disabled={busy}
-                          title={isEn ? pill.tipEn : pill.tipZh}
+                          title={
+                            pendingNudge
+                              ? `${isEn ? pendingNudge.reasonEn : pendingNudge.reasonZh} · ${isEn ? pill.tipEn : pill.tipZh}`
+                              : isEn
+                                ? pill.tipEn
+                                : pill.tipZh
+                          }
                           onClick={() => handleToggleMicronutrient(pill.key)}
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors disabled:opacity-50 ${
                             logged
@@ -1423,6 +1568,8 @@ export function NutritionView({
                             <span className="text-[10.5px] leading-none">✓</span>
                           ) : isIronMealInferred ? (
                             <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                          ) : pendingNudge ? (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
                           ) : null}
                           <span>{isEn ? pill.labelEn : pill.labelZh}</span>
                           <span
@@ -1707,12 +1854,46 @@ export function NutritionView({
                     </div>
 
                     {m.items.length > 0 && (
-                      <div className="flex items-center gap-2 flex-wrap text-[11px] text-[#A1A1AA] num-tabular">
-                        {m.items.map((it, idx) => (
-                          <span key={idx}>
-                            {it.name}({it.portion}) {it.kcal}
-                          </span>
-                        ))}
+                      <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-[#71717A] num-tabular">
+                        {m.items.map((it, idx) => {
+                          const payload = buildCustomFoodPayloadFromItem(it);
+                          const nameKey = normalizeFoodNameKey(payload.name);
+                          const alreadySaved =
+                            it.source === 'custom' ||
+                            customFoods.some((f) => normalizeFoodNameKey(f.name) === nameKey);
+                          const busy = quickSavingFoodKey === `${m.id}:${nameKey}`;
+                          return (
+                            <span
+                              key={idx}
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#F7F7F5]"
+                            >
+                              <span>
+                                {it.name}({it.portion}) {it.kcal}
+                              </span>
+                              {alreadySaved ? (
+                                <span
+                                  className="text-[#15803D] font-medium"
+                                  title={pick('已在自定义食物库中', 'Already in your Food Library')}
+                                >
+                                  {pick('✓ 已入库', '✓ Saved')}
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(quickSavingFoodKey)}
+                                  onClick={() => void handleQuickSaveMealItem(it, m.id)}
+                                  className="text-[#D94E1F] hover:opacity-80 font-medium transition-opacity disabled:opacity-50"
+                                  title={pick(
+                                    `存入食物库（${payload.name} / ${payload.unit} · ${payload.kcal} kcal）`,
+                                    `Save to Food Library (${payload.name} / ${payload.unit} · ${payload.kcal} kcal)`
+                                  )}
+                                >
+                                  {busy ? '…' : pick('+ 存食物库', '+ Save')}
+                                </button>
+                              )}
+                            </span>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1812,7 +1993,7 @@ export function NutritionView({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-baseline gap-2">
                   <h2 className="text-sm font-semibold text-[#18181B]">
-                    {pick('AI 灵活营养师', 'AI Nutrition Coach')}
+                    {pick('随餐营养顾问', 'Nutrition Coach')}
                   </h2>
                   <span className="text-[11px] text-[#A1A1AA]">Pro</span>
                 </div>
@@ -1928,7 +2109,7 @@ export function NutritionView({
                   placeholder={
                     isPro
                       ? pick('如：我乳糖不耐受/常点外卖，今晚吃啥？', 'e.g. Lactose-free takeout dinner ideas tonight?')
-                      : pick('告诉 AI 忌口/外卖场景做精细化饮食调整（Pro）', 'Tailor meals to your diet preferences & lifestyle (Pro)')
+                      : pick('输入忌口或外卖场景做精细化饮食调整（Pro）', 'Tailor meals to your diet preferences & lifestyle (Pro)')
                   }
                   className="field flex-1 min-w-0 h-9 px-3.5 rounded-[10px] text-xs"
                 />
@@ -1937,7 +2118,7 @@ export function NutritionView({
                   disabled={askingAi}
                   className="btn-surface h-9 px-4 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-50"
                 >
-                  {isPro ? pick('问 AI', 'Ask AI') : pick('解锁', 'Unlock')}
+                  {isPro ? pick('咨询', 'Ask') : pick('解锁', 'Unlock')}
                 </button>
               </form>
             </div>

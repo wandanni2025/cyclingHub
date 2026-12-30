@@ -1629,7 +1629,7 @@ function App() {
                   />
                 ) : (
                   <AuthGateCard
-                    title={pick('训练日历与 AI 教练', 'Training Calendar & AI Coach')}
+                    title={pick('训练日历与专属私教', 'Training Calendar & Coach')}
                     description={pick(
                       '统一查看真实骑行、导入 ICU 日历、支持 GPX 路书地形分析与近 90 天短板个性化排课。',
                       'View completed rides, sync Intervals.icu calendars, analyze GPX course profiles, and build adaptive training blocks.'

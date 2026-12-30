@@ -44,6 +44,7 @@ import {
 } from '../racePlanEngine.ts';
 import { expandBlocks, getBlockPower } from '../../../src/types.ts';
 import { buildCustomFoodPayloadFromItem } from '../../../src/utils/customFoodFromMealItem.ts';
+import { buildPendingSupplementReminders } from '../../../src/utils/supplementReminders.ts';
 import { parseCoachNoteDirectives, parseFeedbackStimulusEmphasis } from '../goalWorkoutComposer.ts';
 import { enrichPlanWithCoachNotes } from '../../../src/utils/coachWorkoutNotes.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
@@ -2751,8 +2752,8 @@ await (async () => {
     });
     assert.ok(calFree.plannedEntries.length >= 3);
     assert.ok(
-      calFree.plannedEntries.every((e) => e.sourceLabel === 'AI 本周排课'),
-      `Expected 'AI 本周排课' sourceLabel for weekly_free plan, got: ${calFree.plannedEntries.map((e) => e.sourceLabel).join(', ')}`
+      calFree.plannedEntries.every((e) => e.sourceLabel === '本周排课'),
+      `Expected '本周排课' sourceLabel for weekly_free plan, got: ${calFree.plannedEntries.map((e) => e.sourceLabel).join(', ')}`
     );
 
     // Verify deterministic chat routing & proactive GPX recommendation across all 3 intents
@@ -4891,8 +4892,8 @@ await (async () => {
     ],
   };
   const prReport = detectRideExecutionWins(prIntervalRide, [prIntervalRide, ...priorPeers], 250);
-  assert.ok(prReport.wins.some((w) => w.id === 'pr_90d' && w.badgeZh.includes('245W')), 'Must spot 90d 20m PR');
-  assert.ok(prReport.wins.some((w) => w.id === 'interval_grit' && w.badgeZh.includes('240→248W')), 'Must spot negative-split interval grit');
+  assert.ok(prReport.wins.some((w) => w.id === 'pr_90d' && w.badgeZh.includes('20分钟新高 245W')), 'Must spot 90d 20m PR in plain Chinese');
+  assert.ok(prReport.wins.some((w) => w.id === 'interval_grit' && w.badgeZh.includes('3组间歇越踩越强')), 'Must spot negative-split interval grit in plain Chinese');
 
   // (b) Same-Watts Lower Heart Rate + Textbook Z2 Pacing Discipline
   const efRide: ActivityRecord = {
@@ -4907,8 +4908,9 @@ await (async () => {
     cpWindows: {},
   };
   const efReport = detectRideExecutionWins(efRide, [efRide, ...priorPeers], 275);
-  assert.ok(efReport.wins.some((w) => w.id === 'ef_gain' && w.badgeZh.includes('5bpm')), 'Must spot 5bpm lower HR at same aerobic watts');
-  assert.ok(efReport.wins.some((w) => w.id === 'z2_discipline'), 'Must spot textbook Z2 pacing discipline');
+  assert.ok(efReport.wins.some((w) => w.id === 'ef_gain' && w.badgeZh.includes('同功率心率低 5 次')), 'Must spot 5bpm lower HR in plain Chinese');
+  assert.ok(efReport.wins.some((w) => w.id === 'z2_discipline' && w.badgeZh === '有氧心率很稳'), 'Must spot steady aerobic HR without obscure abbreviations');
+  assert.ok(efReport.wins.every((w) => !w.badgeZh.includes('控功')), 'Never output obscure 控功 jargon');
 
   // (c) Guard: Knee-unloading / 14rpm cadence-collapse ride MUST NOT falsely win interval_grit!
   const kneeRiskRide: ActivityRecord = {
@@ -4925,5 +4927,87 @@ await (async () => {
   assert.ok(!kneeReport.wins.some((w) => w.id === 'interval_grit'), 'Cadence collapse / knee unloading must NOT celebrate interval grit');
 }
 
+// ── 58. In-App Smart Supplement Micro-Reminders (Conversational + 7d Habit + Evening Timing + No False Auto-Log) ──
+{
+  const falseLog = detectAndParseMicronutrientLog({
+    message: '每天提醒我吃肌酸',
+    todayYmd: '2026-12-30',
+    localHour: 10,
+    locale: 'zh',
+  });
+  assert.equal(falseLog, null, 'Reminder setup sentence must NOT auto-log intake today');
+
+  const setOps = extractDeterministicMemoryOps({
+    userMessage: '每天提醒我吃肌酸',
+    todayYmd: '2026-12-30',
+    sourcePlugin: 'coach_chat',
+  });
+  const setMagOps = extractDeterministicMemoryOps({
+    userMessage: '睡前提醒我吃镁',
+    todayYmd: '2026-12-30',
+    sourcePlugin: 'coach_chat',
+  });
+  const brainWithReminders = commitGlobalMemoryOps({
+    brain: ensureCoachBrain(null, null),
+    ops: [...setOps.ops, ...setMagOps.ops],
+    todayYmd: '2026-12-30',
+  }).brain;
+  assert.ok(brainWithReminders.facts['diet.reminder_creatine'], 'Must save diet.reminder_creatine');
+  assert.ok(brainWithReminders.facts['diet.reminder_magnesium'], 'Must save diet.reminder_magnesium');
+
+  // At 10:00 AM, creatine shows (timing=any) & magnesium (timing=evening) stays quiet
+  const morningReminders = buildPendingSupplementReminders({
+    coachBrain: brainWithReminders,
+    nutritionToday: {
+      date: '2026-12-30',
+      budget: {} as any,
+      meals: [],
+      customFoods: [],
+      consumed: { kcal: 0, carbG: 0, proteinG: 0, fatG: 0 },
+      remaining: { kcal: 0, carbG: 0, proteinG: 0, fatG: 0 },
+      dayActivities: [],
+      micronutrients: [],
+      recentMicronutrientDays7d: { vitamin_d: 3 },
+    },
+    todayYmd: '2026-12-30',
+    localHour: 10,
+  });
+  assert.ok(morningReminders.some((r) => r.key === 'creatine'), 'Creatine reminder must surface in morning');
+  assert.ok(!morningReminders.some((r) => r.key === 'magnesium'), 'Evening magnesium must stay quiet at 10:00 AM');
+  assert.ok(morningReminders.some((r) => r.key === 'vitamin_d' && r.source === 'habit'), '7d habit (>=2d) must auto-surface vitamin_d');
+
+  // At 20:00 PM, magnesium also surfaces
+  const eveningReminders = buildPendingSupplementReminders({
+    coachBrain: brainWithReminders,
+    nutritionToday: {
+      date: '2026-12-30',
+      budget: {} as any,
+      meals: [],
+      customFoods: [],
+      consumed: { kcal: 0, carbG: 0, proteinG: 0, fatG: 0 },
+      remaining: { kcal: 0, carbG: 0, proteinG: 0, fatG: 0 },
+      dayActivities: [],
+      micronutrients: [{ id: 'm1', date: '2026-12-30', key: 'creatine', label: '肌酸', amountText: '5g', source: 'tap', createdAt: '' }],
+    },
+    todayYmd: '2026-12-30',
+    localHour: 20,
+  });
+  assert.ok(!eveningReminders.some((r) => r.key === 'creatine'), 'Logged creatine must disappear immediately');
+  assert.ok(eveningReminders.some((r) => r.key === 'magnesium'), 'Evening magnesium must surface at 20:00');
+
+  // Natural-language cancel removes reminder
+  const cancelOps = extractDeterministicMemoryOps({
+    userMessage: '不用提醒我吃肌酸了',
+    todayYmd: '2026-12-30',
+    sourcePlugin: 'coach_chat',
+  });
+  const brainAfterCancel = commitGlobalMemoryOps({
+    brain: brainWithReminders,
+    ops: cancelOps.ops,
+    todayYmd: '2026-12-30',
+  }).brain;
+  assert.equal(brainAfterCancel.facts['diet.reminder_creatine'], undefined, 'Cancel phrase must remove diet.reminder_creatine');
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 57 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 58 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

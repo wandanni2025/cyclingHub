@@ -604,8 +604,8 @@ export function FtpEstimatorModal({
                     </div>
                     <div className="text-[11px] text-[#A1A1AA]">
                       {pick(
-                        '立即更新课表库目标瓦数、功率区间、营养消耗与 AI 备赛基准',
-                        'Updates workout wattage targets, Coggan zones, nutrition kJ, and AI Coach baseline.'
+                        '立即更新课表库目标瓦数、功率区间、营养消耗与训练计划基准',
+                        'Updates workout wattage targets, Coggan zones, nutrition kJ, and training plan baseline.'
                       )}
                     </div>
                   </div>

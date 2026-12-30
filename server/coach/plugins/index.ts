@@ -370,6 +370,16 @@ export function detectAndParseMicronutrientLog(params: {
 } | null {
   const msg = String(params.message || '').trim();
   if (!msg || msg.length > 260) return null;
+  // Pure reminder setup / cancel requests (e.g. "每天提醒我吃肌酸", "不用提醒我吃肌酸了") must NOT auto-log intake today!
+  const isReminderRequest =
+    /(?:每天|每日|定时|记得|帮我|请)?提醒我|(?:别|不要|不用|取消)(?:再)?提醒|remind me to|stop reminding/i.test(
+      msg
+    );
+  const hasExplicitPastIntake =
+    /(?:刚|刚才|刚刚|已经|今天|刚才|昨晚|昨天)(?:吃了|喝了|补了|服了|吞了|冲了|泡了)|just took|already took/i.test(
+      msg
+    );
+  if (isReminderRequest && !hasExplicitPastIntake) return null;
   if (MICRO_PURE_Q_RE.test(msg) && !MICRO_INTAKE_VERB_RE.test(msg)) return null;
   if (!MICRO_INTAKE_VERB_RE.test(msg)) return null;
 
@@ -519,8 +529,8 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
   const isAerobicHeavy =
     subjectiveFeel === 'heavy' && !activity.countsAsQuality && activity.intensityFactor < 0.78;
 
-  let coachingEchoZh = `收到！体感刚好符合预期节奏（RPE ${rpeNum}），已同步私教大脑持续追踪你的同瓦体感趋势。`;
-  let coachingEchoEn = `Got it — solid feel (RPE ${rpeNum}) logged to your Coach Brain to track effort-vs-watts trends.`;
+  let coachingEchoZh = `已记下这场腿感刚好（RPE ${rpeNum}），后续会结合你的功率与体感变化帮你调整训练强度。`;
+  let coachingEchoEn = `Got it — solid feel (RPE ${rpeNum}) saved to help calibrate your upcoming workouts.`;
 
   if (subjectiveFeel === 'heavy') {
     if (isRecentRide) {
@@ -528,10 +538,10 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
         op: 'set_active_state',
         stateKey: 'subjective_heavy_legs',
         labelZh: isAerobicHeavy
-          ? `有氧同瓦体感偏沉（${activity.date.slice(5)} ${activity.name} · RPE ${rpeNum}）：先补碳早睡，48h 内暂缓高强度`
+          ? `低强度骑行腿感偏沉（${activity.date.slice(5)} ${activity.name} · RPE ${rpeNum}）：先补足碳水早点休息，48 小时内暂缓高强度`
           : `上场骑行腿感偏沉（${activity.date.slice(5)} RPE ${rpeNum}）：次日优先安排轻松排酸或休息`,
         labelEn: isAerobicHeavy
-          ? `Heavy legs at aerobic watts (${activity.date.slice(5)} RPE ${rpeNum}) — prioritize sleep, carbs & easy spin`
+          ? `Heavy legs on an aerobic ride (${activity.date.slice(5)} RPE ${rpeNum}) — prioritize sleep, carbs & easy spin`
           : `Heavy post-ride leg feel (${activity.date.slice(5)} RPE ${rpeNum}) — keep tomorrow easy`,
         severity: isAerobicHeavy ? 'adjust' : 'info',
         expiresAtDate: addDaysYmd(todayYmd, isAerobicHeavy ? 2 : 1),
@@ -542,11 +552,11 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
         followUp: {
           targetDate: addDaysYmd(todayYmd, 1),
           priority: isAerobicHeavy ? 8 : 7,
-          eyebrowZh: '同瓦体感偏沉 · 次日腿感跟进',
+          eyebrowZh: '昨日腿感偏沉 · 今日状态跟进',
           eyebrowEn: 'Heavy legs check-in',
           questionZh: isAerobicHeavy
-            ? `昨天那场「${activity.name}」有氧功率下腿偏沉，今早起来松快点没？看今天腿感决定今晚正常练还是再轻松排酸一天。`
-            : `昨天「${activity.name}」骑完体感偏沉（RPE ${rpeNum}），今早腿感缓过来没？`,
+            ? `昨天那场「${activity.name}」平时挺轻松的功率踩着却腿沉，今早起来松快点没？看今天腿感决定今晚正常练还是再轻松恢复一天。`
+            : `昨天「${activity.name}」骑完觉得腿沉（RPE ${rpeNum}），今早缓过来没？`,
           questionEn: isAerobicHeavy
             ? `Your legs felt heavy at aerobic watts on "${activity.name}" yesterday. Feeling fresher this morning, or should we keep today easy?`
             : `Legs felt heavy (RPE ${rpeNum}) after "${activity.name}" yesterday — how are they feeling today?`,
@@ -557,17 +567,17 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
       });
     }
     coachingEchoZh = isAerobicHeavy
-      ? `收到！有氧功率下腿感偏沉（RPE ${rpeNum}）往往是隐性疲劳或糖原偏低的信号，已同步大脑：明天优先安排轻松恢复并早睡补碳。`
-      : `收到！这场体感偏沉（RPE ${rpeNum}）已记入大脑，明天会优先帮你盯恢复、不叠加额外高强度。`;
+      ? `已记下！平时不算累的功率踩着却腿沉（RPE ${rpeNum}），多半是没休息透或碳水没吃够，明天优先安排轻松恢复并早睡补碳。`
+      : `已记下这场腿感偏沉（RPE ${rpeNum}），明天优先安排恢复、不再叠加高强度。`;
     coachingEchoEn = isAerobicHeavy
-      ? `Logged — heavy legs at aerobic watts (RPE ${rpeNum}) often signal hidden fatigue or low glycogen. Coach Brain will favor easy recovery & carbs tomorrow.`
-      : `Logged — heavy legs (RPE ${rpeNum}) synced to Coach Brain so tomorrow prioritizes recovery.`;
+      ? `Saved — heavy legs on an aerobic ride (RPE ${rpeNum}) often mean hidden fatigue or low glycogen. Tomorrow will favor easy recovery & carbs.`
+      : `Saved — heavy legs (RPE ${rpeNum}) noted so tomorrow prioritizes recovery.`;
   } else if (subjectiveFeel === 'fresh') {
     if (isRecentRide) {
       ops.push({ op: 'clear_active_state', stateKey: 'subjective_heavy_legs' });
     }
-    coachingEchoZh = `收到！腿感轻松（RPE ${rpeNum}）说明这波负荷吸收得很好，已记入大脑，接下来可按节奏推进下一节质量课。`;
-    coachingEchoEn = `Logged — fresh legs (RPE ${rpeNum}) show strong absorption. Coach Brain cleared fatigue flags for your next key session.`;
+    coachingEchoZh = `已记下！腿感轻松（RPE ${rpeNum}）说明这场运动量吸收得很好，接下来可以按计划推进下一节重点课。`;
+    coachingEchoEn = `Saved — fresh legs (RPE ${rpeNum}) show strong recovery, ready for your next key workout.`;
   }
 
   return { feelNum, rpeNum, ops, coachingEchoZh, coachingEchoEn };
