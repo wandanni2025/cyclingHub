@@ -1,6 +1,7 @@
 import { memo, useState } from 'react';
 import { DurationFilter, IntensityLevel, SortMode, TagFilter } from '../hooks/useFilters';
 import { useI18n } from '../i18n';
+import { analytics } from '../services/analytics';
 
 interface FilterBarProps {
   selectedDurations: Set<DurationFilter>;
@@ -73,6 +74,7 @@ export const FilterBar = memo(function FilterBar({
   const toggleMobileCollapsed = (next?: boolean) => {
     setMobileCollapsed((prev) => {
       const val = typeof next === 'boolean' ? next : !prev;
+      analytics.track('library_filter_collapse_toggle', { collapsed: val });
       try {
         sessionStorage.setItem('chub_mobile_filter_collapsed', val ? '1' : '0');
       } catch {
@@ -107,6 +109,7 @@ export const FilterBar = memo(function FilterBar({
   }
 
   const handleResetAll = () => {
+    analytics.track('library_filter_reset', { clearedCount: activeFilterCount });
     selectedDurations.forEach((d) => onToggleDuration(d));
     selectedIntensities.forEach((i) => onToggleIntensity(i));
     selectedTags.forEach((t) => onToggleTag(t));
@@ -335,7 +338,10 @@ export const FilterBar = memo(function FilterBar({
           <button
             type="button"
             aria-expanded={showAdvanced}
-            onClick={() => setShowAdvanced((v) => !v)}
+            onClick={() => {
+              analytics.track('library_filter_advanced_toggle', { open: !showAdvanced, surface: 'desktop' });
+              setShowAdvanced((v) => !v);
+            }}
             title={pick('按 %FTP 范围过滤', 'Filter by %FTP range')}
             className={`min-h-9 px-2.5 py-1.5 text-xs rounded-lg border num-tabular transition-all ${
               showAdvanced || hasRange
@@ -379,7 +385,10 @@ export const FilterBar = memo(function FilterBar({
           <button
             type="button"
             aria-expanded={showAllMobileTags}
-            onClick={() => setShowAllMobileTags((v) => !v)}
+            onClick={() => {
+              analytics.track('library_filter_more_tags_toggle', { expanded: !showAllMobileTags });
+              setShowAllMobileTags((v) => !v);
+            }}
             className="sm:hidden min-h-9 px-3.5 py-1.5 text-xs rounded-full border border-dashed border-[#D0CEC7] bg-white text-[#111214] font-medium touch-manipulation active:bg-[#FAF9F6]"
           >
             {showAllMobileTags
@@ -406,7 +415,10 @@ export const FilterBar = memo(function FilterBar({
           <button
             type="button"
             aria-expanded={showAdvanced}
-            onClick={() => setShowAdvanced((v) => !v)}
+            onClick={() => {
+              analytics.track('library_filter_advanced_toggle', { open: !showAdvanced, surface: 'mobile' });
+              setShowAdvanced((v) => !v);
+            }}
             className={`min-h-10 px-3 py-1.5 text-xs rounded-xl border num-tabular transition-all touch-manipulation shrink-0 ${
               showAdvanced || hasRange
                 ? 'chip-selected'

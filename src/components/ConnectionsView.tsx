@@ -208,9 +208,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const [savingAccount, setSavingAccount] = useState(false);
   const [showStravaCapGuide, setShowStravaCapGuide] = useState(false);
   const [showZwiftExportGuide, setShowZwiftExportGuide] = useState(false);
+  const [showStravaArchiveGuide, setShowStravaArchiveGuide] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fitFileInputRef = useRef<HTMLInputElement>(null);
   const fitSectionRef = useRef<HTMLDivElement>(null);
+  const stravaGuideDialogRef = useRef<HTMLDialogElement>(null);
   const customTplTextareaRef = useRef<HTMLTextAreaElement>(null);
   const customDirtyRef = useRef(false);
   const customSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -260,6 +262,18 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       if (customSaveTimerRef.current) clearTimeout(customSaveTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    const dialog = stravaGuideDialogRef.current;
+    if (!dialog) return;
+    if (showStravaArchiveGuide && !dialog.open) dialog.showModal();
+    else if (!showStravaArchiveGuide && dialog.open) dialog.close();
+  }, [showStravaArchiveGuide]);
+
+  const openStravaArchiveGuide = (source: string) => {
+    analytics.track('strava_archive_guide_open', { source });
+    setShowStravaArchiveGuide(true);
+  };
 
   const buildEffectiveSettings = (
     base: StravaWritebackSettings = settings,
@@ -403,6 +417,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   };
 
   const insertCustomToken = (token: string) => {
+    analytics.track('strava_template_token_insert', { token });
     const el = customTplTextareaRef.current;
     const start = el ? el.selectionStart ?? customTemplateDraft.length : customTemplateDraft.length;
     const end = el ? el.selectionEnd ?? start : start;
@@ -858,6 +873,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   };
 
   const handleLocalDevSync = async () => {
+    analytics.track('sync_local_dev_click', { surface: 'connections' });
     setSyncingLocal(true);
     setStatusMsg(null);
     try {
@@ -1185,6 +1201,13 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 >
                   {pick('导入码表 .FIT / Strava 导出 .ZIP', 'Import .FIT / Strava .ZIP')}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => openStravaArchiveGuide('strava_cap_card')}
+                  className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium bg-white"
+                >
+                  {pick('查看 Strava .ZIP 导出图解', 'Strava .ZIP Export Guide')}
+                </button>
                 {!icuConnected ? (
                   <button
                     type="button"
@@ -1313,6 +1336,21 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                       'On strava.com go to Settings → My Account → Download or Delete Your Account → Get Started → Request Your Archive. Drop the received .zip straight here without unzipping.'
                     )}
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => openStravaArchiveGuide('zwift_card_guide')}
+                    className="mt-2 w-full rounded-xl overflow-hidden bg-white border border-[#EAEAE4] hover:border-[#D94E1F]/50 transition-colors text-left group"
+                  >
+                    <img
+                      src="/guides/strava-archive-export.png"
+                      alt={pick('Strava 一键导出 .ZIP 4 步图解', '4-Step Strava .ZIP Export Guide')}
+                      loading="lazy"
+                      className="w-full h-auto block"
+                    />
+                    <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#D94E1F] group-hover:underline">
+                      {pick('点击放大查看 4 步导出图解 / 保存图片 →', 'Tap to enlarge 4-step visual guide →')}
+                    </div>
+                  </button>
                 </div>
                 <div className="pt-2 border-t border-[#EAEAE4]">
                   <div className="font-semibold text-[#18181B]">
@@ -1336,12 +1374,21 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 )}
               </div>
             ) : (
-              <p className="text-xs text-[#71717A] leading-relaxed">
-                {pick(
-                  'Mac/Windows 历史文件在 Documents/Zwift/Activities（iPad/ATV 可从 Strava 导全量 .ZIP 直接拖入），点「导出指引」看详细步骤。',
-                  'Find desktop history in Documents/Zwift/Activities (or upload a Strava .ZIP archive for iPad/Apple TV). Tap Export Guide for step-by-step paths.'
-                )}
-              </p>
+              <div className="space-y-2">
+                <p className="text-xs text-[#71717A] leading-relaxed">
+                  {pick(
+                    'Mac/Windows 历史文件在 Documents/Zwift/Activities（iPad/ATV 可从 Strava 导全量 .ZIP 直接拖入），点「导出指引」看详细步骤。',
+                    'Find desktop history in Documents/Zwift/Activities (or upload a Strava .ZIP archive for iPad/Apple TV). Tap Export Guide for step-by-step paths.'
+                  )}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openStravaArchiveGuide('zwift_card_collapsed')}
+                  className="text-xs font-medium text-[#D94E1F] hover:underline"
+                >
+                  {pick('看图学：Strava 一键导出 Zwift & 全部历史 (.ZIP) →', 'Visual Guide: Export Zwift & Strava History (.ZIP) →')}
+                </button>
+              </div>
             )}
           </div>
 
@@ -1408,6 +1455,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           batchProgress={batchProgress}
           onUploadFiles={handleBatchFitUpload}
           onGoLibrary={onGoLibrary}
+          onOpenStravaZipGuide={() => openStravaArchiveGuide('batch_upload_header')}
           fileInputRef={fitFileInputRef}
         />
       </div>
@@ -1525,7 +1573,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                       <button
                         key={st.id}
                         type="button"
-                        onClick={() => handleCustomTemplateChange(st.content)}
+                        onClick={() => {
+                          analytics.track('strava_template_starter_select', { starterId: st.id });
+                          handleCustomTemplateChange(st.content);
+                        }}
                         className="px-2 py-0.5 rounded-md bg-white hover:bg-[#EAEAE4] text-[10px] text-[#71717A] hover:text-[#18181B] transition-colors"
                       >
                         {st.label}
@@ -1627,6 +1678,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   <button
                     type="button"
                     onClick={() => {
+                      analytics.track('strava_note_restore');
                       setUserNoteInput(originalStravaNote);
                       setNoteEditedByUser(false);
                     }}
@@ -1658,6 +1710,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               <select
                 value={selectedActivityId}
                 onChange={(e) => {
+                  analytics.track('strava_preview_ride_change', { activityId: e.target.value });
                   setSelectedActivityId(e.target.value);
                   setWritebackToast(null);
                 }}
@@ -1767,15 +1820,23 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             setSavingAccount(true);
             setStatusMsg(null);
             try {
+              const hasEmailUpdate = Boolean(bindEmailInput.trim());
+              const hasPasswordUpdate = Boolean(bindPasswordInput);
               await apiClient.setEmailPassword({
                 email: bindEmailInput.trim() || undefined,
                 password: bindPasswordInput || undefined,
+              });
+              analytics.track('account_set_email_password', {
+                hasEmailUpdate,
+                hasPasswordUpdate,
+                ok: true,
               });
               setBindEmailInput('');
               setBindPasswordInput('');
               onStateRefresh();
               setStatusMsg({ type: 'ok', text: pick('登录邮箱 / 密码已更新。', 'Email / password updated.') });
             } catch (err: any) {
+              analytics.track('account_set_email_password', { ok: false });
               setStatusMsg({ type: 'err', text: err.message });
             } finally {
               setSavingAccount(false);
@@ -1815,6 +1876,73 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           </button>
         </form>
       </section>
+
+      {/* Full-Size Strava .ZIP Visual Export Guide Modal */}
+      <dialog
+        ref={stravaGuideDialogRef}
+        {...({ closedby: 'any' } as any)}
+        onCancel={(e) => {
+          e.preventDefault();
+          setShowStravaArchiveGuide(false);
+        }}
+        onClose={() => {
+          if (showStravaArchiveGuide) setShowStravaArchiveGuide(false);
+        }}
+        onClick={(e) => {
+          if (e.target === stravaGuideDialogRef.current) {
+            setShowStravaArchiveGuide(false);
+          }
+        }}
+        className="m-auto w-[min(95vw,58rem)] rounded-[22px] border-0 bg-[#F7F7F5] p-0 text-[#18181B] shadow-2xl"
+      >
+        <div className="px-4 sm:px-6 py-3.5 bg-white border-b border-[#F2F2EE] flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm sm:text-base font-semibold text-[#18181B] truncate">
+              {pick('从 Strava 一键导出 Zwift & 全部骑行历史 (.ZIP) 图解', 'Visual Guide: Export Zwift & All Rides from Strava (.ZIP)')}
+            </h3>
+            <p className="text-[11px] text-[#71717A] mt-0.5">
+              {pick('下载官方压缩包后不用解压，直接拖入 CyclingHub 批量解析并去重', 'Drop the downloaded .zip straight into CyclingHub without unzipping')}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowStravaArchiveGuide(false)}
+            aria-label={pick('关闭', 'Close')}
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#71717A] hover:text-[#18181B] hover:bg-[#F5F5F2] shrink-0"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="p-3 sm:p-5 max-h-[calc(90dvh-7.5rem)] overflow-y-auto">
+          <img
+            src="/guides/strava-archive-export.png"
+            alt={pick('从 Strava 一键导出 Zwift 与全部骑行历史 4 步图解', '4-Step Strava Archive Export Visual Guide')}
+            className="w-full h-auto rounded-2xl bg-white shadow-xs select-auto"
+          />
+        </div>
+
+        <div className="px-4 sm:px-6 py-3 bg-white border-t border-[#F2F2EE] flex items-center justify-between gap-2 flex-wrap text-xs">
+          <a
+            href="/guides/strava-archive-export.png"
+            download="CyclingHub_Strava导出ZIP图解.png"
+            className="btn-surface h-9 px-3.5 rounded-[10px] font-medium inline-flex items-center"
+          >
+            {pick('保存高清图解', 'Save Guide Image')}
+          </a>
+          <button
+            type="button"
+            onClick={() => {
+              setShowStravaArchiveGuide(false);
+              fitSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              window.setTimeout(() => fitFileInputRef.current?.click(), 180);
+            }}
+            className="btn-primary h-9 px-4 rounded-[10px] font-medium"
+          >
+            {pick('已有 .ZIP / .FIT？立即导入 →', 'Have .ZIP / .FIT? Import Now →')}
+          </button>
+        </div>
+      </dialog>
     </div>
   );
 }

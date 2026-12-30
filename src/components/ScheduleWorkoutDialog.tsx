@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatDuration, type Workout } from '../types';
 import { useI18n, localizeWorkoutName } from '../i18n';
+import { analytics } from '../services/analytics';
 import { WorkoutBarChart } from './WorkoutBarChart';
 
 interface ScheduleWorkoutDialogProps {
@@ -41,6 +42,7 @@ export function ScheduleWorkoutDialog({
   const [cat, setCat] = useState('all');
   const [dateInput, setDateInput] = useState(targetDate);
   const [pickingId, setPickingId] = useState<string | null>(null);
+  const lastTrackedQueryRef = useRef('');
 
   useEffect(() => {
     setDateInput(targetDate);
@@ -107,6 +109,21 @@ export function ScheduleWorkoutDialog({
       .slice(0, 36);
   }, [workouts, query, cat, isFavorite]);
 
+  useEffect(() => {
+    if (!open) return;
+    const q = query.trim();
+    if (!q || q === lastTrackedQueryRef.current) return;
+    const t = window.setTimeout(() => {
+      lastTrackedQueryRef.current = q;
+      analytics.track('schedule_dialog_search', {
+        query: q.slice(0, 36),
+        queryLen: q.length,
+        resultCount: filtered.length,
+      });
+    }, 550);
+    return () => window.clearTimeout(t);
+  }, [open, query, filtered.length]);
+
   if (!open) {
     return <dialog ref={dialogRef} {...({ closedby: 'any' } as any)} className="hidden" />;
   }
@@ -135,7 +152,12 @@ export function ScheduleWorkoutDialog({
             <input
               type="date"
               value={dateInput}
-              onChange={(e) => setDateInput(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value) {
+                  analytics.track('schedule_dialog_date_change', { date: e.target.value });
+                }
+                setDateInput(e.target.value);
+              }}
               className="field px-2.5 py-1.5 rounded-lg text-xs num-tabular"
             />
             <button
@@ -165,7 +187,12 @@ export function ScheduleWorkoutDialog({
               <button
                 key={p.id}
                 type="button"
-                onClick={() => setCat(p.id)}
+                onClick={() => {
+                  if (cat !== p.id) {
+                    analytics.track('schedule_dialog_category_select', { category: p.id });
+                  }
+                  setCat(p.id);
+                }}
                 className={`px-2.5 py-1 rounded-full text-[11px] whitespace-nowrap shrink-0 ${
                   cat === p.id ? 'chip-selected' : 'chip-selectable'
                 }`}
@@ -215,6 +242,11 @@ export function ScheduleWorkoutDialog({
                     type="button"
                     disabled={busy || isPicking}
                     onClick={async () => {
+                      analytics.track('schedule_dialog_pick', {
+                        workoutId: w.id,
+                        category: cat,
+                        date: dateInput,
+                      });
                       setPickingId(w.id);
                       try {
                         await onPickWorkout(w, dateInput);

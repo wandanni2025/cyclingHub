@@ -1395,6 +1395,14 @@ const server = http.createServer(async (req, res) => {
         email: body.email,
         passwordHash: body.password ? hashPassword(body.password) : undefined,
       });
+      trackServerEvent('server_account_set_password', {
+        userId: uid,
+        path: pathname,
+        props: {
+          hasEmailUpdate: Boolean(body.email),
+          hasPasswordUpdate: Boolean(body.password),
+        },
+      });
       return sendJson(res, 200, { ok: true, user: getSafeAuthUser(updated) }, allowOrigin);
     }
 
@@ -1402,10 +1410,23 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const st = getUserState(uid);
       const allowed = ['nickname', 'gender', 'ageGroup', 'weightKg', 'province', 'ftp'] as const;
+      const updatedFields: string[] = [];
       for (const k of allowed) {
-        if (body[k] !== undefined) (st.profile as any)[k] = body[k];
+        if (body[k] !== undefined) {
+          (st.profile as any)[k] = body[k];
+          updatedFields.push(k);
+        }
       }
       saveUserState(uid, st);
+      trackServerEvent('server_profile_update', {
+        userId: uid,
+        path: pathname,
+        props: {
+          fields: updatedFields,
+          ftp: st.profile.ftp,
+          weightKg: st.profile.weightKg,
+        },
+      });
       return sendJson(res, 200, { profile: st.profile }, allowOrigin);
     }
 
@@ -1421,6 +1442,15 @@ const server = http.createServer(async (req, res) => {
         lookbackDays,
       });
       const icuStatus = await getIcuFtpSyncStatus(uid);
+      trackServerEvent('server_ftp_estimate', {
+        userId: uid,
+        path: pathname,
+        props: {
+          lookbackDays,
+          hasEstimate: report.estimatedFtp !== null,
+          confidence: report.confidence,
+        },
+      });
       return sendJson(
         res,
         200,
@@ -1969,6 +1999,11 @@ const server = http.createServer(async (req, res) => {
           saveUserState(uid, freshSt);
         }
       }
+      trackServerEvent('server_nutrition_micronutrient_copy', {
+        userId: uid,
+        path: pathname,
+        props: { date: dateYmd, copiedCount: clones.length },
+      });
       return sendJson(
         res,
         200,
@@ -2024,6 +2059,15 @@ const server = http.createServer(async (req, res) => {
         st.dynamicDeficitProtectQuality = body.dynamicDeficitProtectQuality;
       }
       saveUserState(uid, st);
+      trackServerEvent('server_nutrition_goal_change', {
+        userId: uid,
+        path: pathname,
+        props: {
+          goal: body.goal,
+          customDeficitKcal: st.customDeficitKcal ?? null,
+          dynamicProtect: st.dynamicDeficitProtectQuality !== false,
+        },
+      });
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const dateYmd = body.date || todayYmd;
       return sendJson(
@@ -2097,6 +2141,11 @@ const server = http.createServer(async (req, res) => {
         });
       }
       saveUserState(uid, st);
+      trackServerEvent('server_nutrition_custom_food_save', {
+        userId: uid,
+        path: pathname,
+        props: { isEdit: existingIdx >= 0, kcal },
+      });
       return sendJson(res, 200, { ok: true, customFoods: st.customFoods }, allowOrigin);
     }
 
@@ -2107,6 +2156,7 @@ const server = http.createServer(async (req, res) => {
         st.customFoods = st.customFoods.filter((f) => f.id !== body.foodId);
         saveUserState(uid, st);
       }
+      trackServerEvent('server_nutrition_custom_food_delete', { userId: uid, path: pathname });
       return sendJson(res, 200, { ok: true, customFoods: st.customFoods || [] }, allowOrigin);
     }
 
@@ -2268,6 +2318,11 @@ const server = http.createServer(async (req, res) => {
         st.nutritionLogs[dateYmd] = st.nutritionLogs[dateYmd].filter((m) => m.id !== body.mealId);
         saveUserState(uid, st);
       }
+      trackServerEvent('server_nutrition_meal_delete', {
+        userId: uid,
+        path: pathname,
+        props: { date: dateYmd },
+      });
       return sendJson(
         res,
         200,
@@ -3020,6 +3075,7 @@ const server = http.createServer(async (req, res) => {
       };
       st.coachMemory = next;
       saveUserState(uid, st);
+      trackServerEvent('server_coach_memory_save', { userId: uid, path: pathname });
       return sendJson(res, 200, { ok: true, coachMemory: next }, allowOrigin);
     }
 
@@ -3055,6 +3111,11 @@ const server = http.createServer(async (req, res) => {
         };
       }
       saveUserState(uid, st);
+      trackServerEvent('server_coach_memory_delete', {
+        userId: uid,
+        path: pathname,
+        props: { kind: body.kind },
+      });
       return sendJson(
         res,
         200,
@@ -3124,6 +3185,11 @@ const server = http.createServer(async (req, res) => {
         };
       }
       saveUserState(uid, st);
+      trackServerEvent('server_coach_memory_add', {
+        userId: uid,
+        path: pathname,
+        props: { charLen: cleanText.length, opCount: ops.length },
+      });
       return sendJson(
         res,
         200,
@@ -3832,6 +3898,11 @@ const server = http.createServer(async (req, res) => {
         });
       }
       saveUserState(uid, st);
+      trackServerEvent('server_coach_chat_undo', {
+        userId: uid,
+        path: pathname,
+        props: { kind: 'meal' },
+      });
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
       return sendJson(
         res,
@@ -3870,6 +3941,11 @@ const server = http.createServer(async (req, res) => {
         });
       }
       saveUserState(uid, st);
+      trackServerEvent('server_coach_chat_undo', {
+        userId: uid,
+        path: pathname,
+        props: { kind: 'strength' },
+      });
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
       return sendJson(
         res,
@@ -3906,6 +3982,11 @@ const server = http.createServer(async (req, res) => {
         });
       }
       saveUserState(uid, st);
+      trackServerEvent('server_coach_chat_undo', {
+        userId: uid,
+        path: pathname,
+        props: { kind: 'micronutrients', count: ids.length },
+      });
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
       return sendJson(
         res,
@@ -4641,6 +4722,11 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/icu/disconnect') {
       disconnectProvider(uid, 'icu');
+      trackServerEvent('server_provider_disconnect', {
+        userId: uid,
+        path: pathname,
+        props: { provider: 'icu' },
+      });
       return sendJson(res, 200, { ok: true }, allowOrigin);
     }
 
@@ -4695,6 +4781,11 @@ const server = http.createServer(async (req, res) => {
     // ── Strava Disconnect & Auto-Description Settings ─────
     if (req.method === 'POST' && pathname === '/api/strava/disconnect') {
       disconnectProvider(uid, 'strava');
+      trackServerEvent('server_provider_disconnect', {
+        userId: uid,
+        path: pathname,
+        props: { provider: 'strava' },
+      });
       return sendJson(res, 200, { ok: true }, allowOrigin);
     }
 
@@ -4712,6 +4803,11 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.customTemplate === 'string') patch.customTemplate = body.customTemplate.slice(0, 800);
       st.stravaWritebackSettings = { ...st.stravaWritebackSettings, ...patch };
       saveUserState(uid, st);
+      trackServerEvent('server_strava_writeback_settings', {
+        userId: uid,
+        path: pathname,
+        props: { fields: Object.keys(patch) },
+      });
       return sendJson(res, 200, { ok: true, settings: st.stravaWritebackSettings }, allowOrigin);
     }
 

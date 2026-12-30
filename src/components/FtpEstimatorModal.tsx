@@ -306,7 +306,12 @@ export function FtpEstimatorModal({
                   type="button"
                   aria-pressed={lookbackDays === d}
                   disabled={loading}
-                  onClick={() => setLookbackDays(d)}
+                  onClick={() => {
+                    if (lookbackDays !== d) {
+                      analytics.track('ftp_estimator_window_switch', { days: d });
+                      setLookbackDays(d);
+                    }
+                  }}
                   className={`min-h-8 px-3 py-1 rounded-[8px] transition-all touch-manipulation select-none ${
                     lookbackDays === d
                       ? 'segmented-btn-active'
@@ -524,9 +529,11 @@ export function FtpEstimatorModal({
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() =>
-                      setTargetFtpInput(String(Math.max(80, (parsedTargetFtp ?? profile.ftp) - 1)))
-                    }
+                    onClick={() => {
+                      const next = Math.max(80, (parsedTargetFtp ?? profile.ftp) - 1);
+                      analytics.track('ftp_estimator_finetune', { dir: 'down', ftp: next });
+                      setTargetFtpInput(String(next));
+                    }}
                     className="w-8 h-8 rounded-lg bg-white hover:bg-[#ECECE7] text-sm font-medium text-[#18181B] transition-colors"
                   >
                     −
@@ -546,9 +553,11 @@ export function FtpEstimatorModal({
                   </div>
                   <button
                     type="button"
-                    onClick={() =>
-                      setTargetFtpInput(String(Math.min(600, (parsedTargetFtp ?? profile.ftp) + 1)))
-                    }
+                    onClick={() => {
+                      const next = Math.min(600, (parsedTargetFtp ?? profile.ftp) + 1);
+                      analytics.track('ftp_estimator_finetune', { dir: 'up', ftp: next });
+                      setTargetFtpInput(String(next));
+                    }}
                     className="w-8 h-8 rounded-lg bg-white hover:bg-[#ECECE7] text-sm font-medium text-[#18181B] transition-colors"
                   >
                     +
@@ -609,7 +618,13 @@ export function FtpEstimatorModal({
                         type="checkbox"
                         checked={syncToIcu}
                         disabled={!icuHasWrite}
-                        onChange={(e) => setSyncToIcu(e.target.checked)}
+                        onChange={(e) => {
+                          analytics.track('ftp_estimator_target_toggle', {
+                            field: 'syncToIcu',
+                            checked: e.target.checked,
+                          });
+                          setSyncToIcu(e.target.checked);
+                        }}
                         className="mt-0.5 accent-[#D94E1F]"
                       />
                       <div className="flex-1">
@@ -641,7 +656,13 @@ export function FtpEstimatorModal({
                         <input
                           type="checkbox"
                           checked={syncIndoorFtp}
-                          onChange={(e) => setSyncIndoorFtp(e.target.checked)}
+                          onChange={(e) => {
+                            analytics.track('ftp_estimator_target_toggle', {
+                              field: 'syncIndoorFtp',
+                              checked: e.target.checked,
+                            });
+                            setSyncIndoorFtp(e.target.checked);
+                          }}
                           className="accent-[#D94E1F]"
                         />
                         <span>
@@ -685,6 +706,7 @@ export function FtpEstimatorModal({
                     <button
                       type="button"
                       onClick={() => {
+                        analytics.track('ftp_estimator_go_connect');
                         onClose();
                         onGoConnections();
                       }}

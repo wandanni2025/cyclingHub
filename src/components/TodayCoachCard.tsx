@@ -382,7 +382,19 @@ export function TodayCoachCard({
         onNutritionUpdated?.(res.nutritionDashboard);
       }
       if (res.loggedStrength) {
+        analytics.track('coach_chat_strength_autolog', {
+          focus: res.loggedStrength.focus,
+          durationMin: res.loggedStrength.durationMin,
+          action: 'log',
+        });
         onCalendarChanged?.();
+      }
+      if (res.loggedMicronutrients?.entries?.length) {
+        analytics.track('coach_chat_micronutrient_autolog', {
+          count: res.loggedMicronutrients.entries.length,
+          keys: res.loggedMicronutrients.entries.map((e) => e.key),
+          action: 'log',
+        });
       }
       if (res.coachBrain) {
         onBrainUpdated?.(res.coachBrain);
@@ -494,6 +506,7 @@ export function TodayCoachCard({
         strengthId,
         date: strengthDate,
       });
+      analytics.track('coach_chat_strength_autolog', { action: 'undo' });
       setMessages(res.messages);
       setQuota(res.quota);
       if (res.nutritionDashboard) {
@@ -517,6 +530,7 @@ export function TodayCoachCard({
         ids,
         date: microDate,
       });
+      analytics.track('coach_chat_micronutrient_autolog', { count: ids.length, action: 'undo' });
       setMessages(res.messages);
       setQuota(res.quota);
       if (res.nutritionDashboard) {
@@ -584,6 +598,7 @@ export function TodayCoachCard({
     setError(null);
     try {
       const res = await apiClient.addCoachBrainItem(clean);
+      analytics.track('coach_impression_add', { charLen: clean.length });
       onBrainUpdated?.(res.coachBrain);
       if (res.coachMemory) onMemoryUpdated?.(res.coachMemory);
       setNewNoteText('');
@@ -602,6 +617,7 @@ export function TodayCoachCard({
     setError(null);
     try {
       const res = await apiClient.deleteCoachBrainItem(note.deleteTarget);
+      analytics.track('coach_impression_delete', { kind: note.deleteTarget.kind });
       onBrainUpdated?.(res.coachBrain);
       if (res.coachMemory) onMemoryUpdated?.(res.coachMemory);
     } catch (err: unknown) {
@@ -644,7 +660,13 @@ export function TodayCoachCard({
 
         <button
           type="button"
-          onClick={() => setShowImpressions((v) => !v)}
+          onClick={() => {
+            analytics.track('coach_impressions_toggle', {
+              open: !showImpressions,
+              noteCount: impressionNotes.length,
+            });
+            setShowImpressions((v) => !v);
+          }}
           className="inline-flex items-center gap-1.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors shrink-0"
         >
           <span>{showImpressions ? pick('收起印象', 'Hide notes') : pick('教练印象', 'Coach Notes')}</span>
@@ -1076,6 +1098,7 @@ export function TodayCoachCard({
               key={sample}
               type="button"
               onClick={() => {
+                analytics.track('coach_chat_meal_sample_click');
                 setInputText(sample);
                 inputRef.current?.focus();
               }}

@@ -695,6 +695,11 @@ function App() {
     setSavingMetrics(true);
     try {
       const r = await apiClient.updateProfile(patch);
+      analytics.track('profile_metrics_save', {
+        ftp: r.profile.ftp,
+        weightKg: r.profile.weightKg,
+        gender: r.profile.gender,
+      });
       setAppState((prev) => (prev ? { ...prev, profile: r.profile } : prev));
       setFtpInput(String(r.profile.ftp));
       setWeightInput(String(r.profile.weightKg));
@@ -708,6 +713,7 @@ function App() {
   };
 
   const handleLogout = async () => {
+    analytics.track('auth_logout_click');
     setShowUserMenu(false);
     try {
       await apiClient.logout();
@@ -719,6 +725,27 @@ function App() {
     applyAuthenticatedState(null, null, false);
     oauth.syncFromStorage();
   };
+
+  const handleToggleFavoriteTracked = useCallback(
+    (workoutId: string, surface: 'library_card' | 'workout_modal') => {
+      const nextFavorited = !isFavorite(workoutId);
+      analytics.track('workout_favorite_toggle', {
+        workoutId,
+        favorited: nextFavorited,
+        surface,
+      });
+      toggleFavorite(workoutId);
+    },
+    [isFavorite, toggleFavorite]
+  );
+
+  const handleDeleteCustomTracked = useCallback(
+    (workoutId: string) => {
+      analytics.track('custom_workout_delete', { workoutId });
+      deleteCustomWorkout(workoutId);
+    },
+    [deleteCustomWorkout]
+  );
 
   const handleJumpToWorkoutsByTags = useCallback(
     (tags: string[]) => {
@@ -1010,7 +1037,10 @@ function App() {
                       setFtpInput(String(profile.ftp));
                       setWeightInput(String(profile.weightKg));
                       setGenderInput(profile.gender);
-                      setShowMetricsEditor((v) => !v);
+                      setShowMetricsEditor((v) => {
+                        if (!v) analytics.track('profile_metrics_open', { ftp: profile.ftp, weightKg: profile.weightKg });
+                        return !v;
+                      });
                     }}
                     title={pick('点击修改 FTP、体重与性别', 'Edit FTP, weight & gender')}
                     className={`flex items-center gap-1 sm:gap-1.5 text-xs num-tabular rounded-lg px-2 sm:px-2.5 py-1.5 transition-colors ${
@@ -1143,7 +1173,10 @@ function App() {
                     type="button"
                     onClick={() => {
                       setShowMetricsEditor(false);
-                      setShowUserMenu((v) => !v);
+                      setShowUserMenu((v) => {
+                        if (!v) analytics.track('user_menu_open');
+                        return !v;
+                      });
                     }}
                     className="flex items-center gap-2 px-1.5 sm:px-2 py-1 rounded-lg hover:bg-[#F4F4F0] text-xs font-medium text-[#18181B] transition-colors"
                   >
@@ -1260,7 +1293,10 @@ function App() {
             <span>{pick('离线模式 · 展示本地缓存', 'Offline mode · Showing cached data')}</span>
             <button
               type="button"
-              onClick={() => refreshBackendState()}
+              onClick={() => {
+                analytics.track('offline_refresh_click');
+                refreshBackendState();
+              }}
               className="text-[#D94E1F] font-medium hover:underline shrink-0"
             >
               {pick('刷新', 'Refresh')}
@@ -1442,9 +1478,9 @@ function App() {
                             ftp={activeFtp}
                             onSelect={(sel) => openWorkout(sel, 'library')}
                             isFavorite={isFavorite(w.id)}
-                            onToggleFavorite={toggleFavorite}
+                            onToggleFavorite={(id) => handleToggleFavoriteTracked(id, 'library_card')}
                             isCustom={w.source === 'custom'}
-                            onDeleteCustom={deleteCustomWorkout}
+                            onDeleteCustom={handleDeleteCustomTracked}
                           />
                         </div>
                       ))}
@@ -1454,11 +1490,15 @@ function App() {
                       <div ref={libraryLoadMoreRef} className="py-4 flex justify-center">
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            analytics.track('library_load_more', {
+                              shown: visibleLibraryItems.length,
+                              total: deferredFiltered.length,
+                            });
                             setVisibleLibraryCount((prev) =>
                               Math.min(deferredFiltered.length, prev + LIBRARY_BATCH_STEP * 2)
-                            )
-                          }
+                            );
+                          }}
                           className="btn-surface px-4 py-2 rounded-xl text-xs font-medium text-[#71717A] num-tabular"
                         >
                           {pick(
@@ -1718,7 +1758,7 @@ function App() {
             setSelectedWorkoutDate(undefined);
           }}
           isFavorite={isFavorite(selectedWorkout.id)}
-          onToggleFavorite={toggleFavorite}
+          onToggleFavorite={(id) => handleToggleFavoriteTracked(id, 'workout_modal')}
           onCopyAndEdit={handleCopyAndEdit}
           onGoConnect={() => (isAuthenticated ? navigate('connections', 'workout_modal') : openAuthModal('workout_modal'))}
           onGoCalendar={() => navigate('calendar', 'workout_modal')}

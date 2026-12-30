@@ -414,7 +414,11 @@ export function DashboardView({
           <div className="lg:col-span-5 flex flex-col">
             {featuredWorkout && (
               <div
-                onClick={() => (onSelectWorkout ? onSelectWorkout(featuredWorkout) : onNavigate('library'))}
+                onClick={() => {
+                  analytics.track('dashboard_featured_workout_click', { workoutId: featuredWorkout.id });
+                  if (onSelectWorkout) onSelectWorkout(featuredWorkout);
+                  else onNavigate('library');
+                }}
                 className="bg-white rounded-[20px] p-6 flex-1 flex flex-col justify-between gap-5 cursor-pointer group"
               >
                 <div className="space-y-3">
@@ -584,7 +588,10 @@ export function DashboardView({
 
         <button
           type="button"
-          onClick={() => onNavigate(hasSourceOrRides ? 'radar' : 'connections')}
+          onClick={() => {
+            analytics.track('dashboard_kpi_click', { card: hasSourceOrRides ? 'radar' : 'sync_connect' });
+            onNavigate(hasSourceOrRides ? 'radar' : 'connections');
+          }}
           className="text-left bg-white hover:bg-[#FCFCFA] rounded-[20px] p-5 sm:p-6 flex flex-col justify-between transition-colors group"
         >
           <div className="flex items-center justify-between gap-1 w-full">
@@ -674,7 +681,10 @@ export function DashboardView({
               )}
               <button
                 type="button"
-                onClick={() => onNavigate('connections')}
+                onClick={() => {
+                  analytics.track('dashboard_import_fit_click');
+                  onNavigate('connections');
+                }}
                 className="h-8 px-2.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors"
               >
                 + .FIT
@@ -825,7 +835,13 @@ export function DashboardView({
                 <div className="pt-4 border-t border-[#F2F2EE] text-center">
                   <button
                     type="button"
-                    onClick={() => setShowAllActivities((v) => !v)}
+                    onClick={() => {
+                      analytics.track('dashboard_activities_expand', {
+                        expanded: !showAllActivities,
+                        totalRides: safeActivities.length,
+                      });
+                      setShowAllActivities((v) => !v);
+                    }}
                     className="btn-surface px-4 py-1.5 rounded-[9px] text-xs font-medium num-tabular"
                   >
                     {showAllActivities
@@ -913,7 +929,10 @@ export function DashboardView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onNavigate('calendar')}
+                  onClick={() => {
+                    analytics.track('dashboard_slot_go_calendar', { date: workoutSlot.date });
+                    onNavigate('calendar');
+                  }}
                   className="px-3 py-2 text-xs text-[#71717A] hover:text-[#18181B] shrink-0"
                 >
                   {pick('打开日历 →', 'Calendar →')}
@@ -947,7 +966,15 @@ export function DashboardView({
                       {workoutSlot.candidates.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => setCandidateIdx((i) => i + 1)}
+                          onClick={() => {
+                            const nextIdx = (candidateIdx + 1) % workoutSlot.candidates.length;
+                            analytics.track('dashboard_workout_swap', {
+                              nextIdx,
+                              workoutId: workoutSlot.candidates[nextIdx]?.id,
+                              focusBadge: workoutSlot.focusBadge,
+                            });
+                            setCandidateIdx((i) => i + 1);
+                          }}
                           title={pick('切换备选个性化课表', 'Next recommended workout')}
                           aria-label={pick('切换备选个性化课表', 'Next recommended workout')}
                           className="w-6 h-6 rounded-md hover:bg-[#F4F4F0] text-[#71717A] hover:text-[#18181B] flex items-center justify-center"
@@ -1054,7 +1081,10 @@ export function DashboardView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onNavigate('library')}
+                  onClick={() => {
+                    analytics.track('dashboard_slot_go_library');
+                    onNavigate('library');
+                  }}
                   className="btn-surface px-3.5 py-2 rounded-[10px] text-xs font-medium num-tabular shrink-0"
                 >
                   {isEn ? `Library (${totalCatalogCount}) →` : `课表库 (${totalCatalogCount}) →`}

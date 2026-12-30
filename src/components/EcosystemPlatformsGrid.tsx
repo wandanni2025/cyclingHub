@@ -1,5 +1,6 @@
 import { type RefObject, useState } from 'react';
 import { useI18n } from '../i18n';
+import { analytics } from '../services/analytics';
 import {
   DEVICE_ECOSYSTEMS,
   getLocalizedEcosystem,
@@ -35,6 +36,7 @@ interface EcosystemPlatformsGridProps {
   batchProgress?: BatchFitProgress | null;
   onUploadFiles: (files: FileList | File[]) => void;
   onGoLibrary?: () => void;
+  onOpenStravaZipGuide?: () => void;
   fileInputRef?: RefObject<HTMLInputElement | null>;
 }
 
@@ -43,6 +45,7 @@ export function EcosystemPlatformsGrid({
   batchProgress,
   onUploadFiles,
   onGoLibrary,
+  onOpenStravaZipGuide,
   fileInputRef,
 }: EcosystemPlatformsGridProps) {
   const { locale, isEn, pick } = useI18n();
@@ -89,27 +92,38 @@ export function EcosystemPlatformsGrid({
           </p>
         </div>
 
-        <label className="btn-primary h-9 px-4.5 rounded-[10px] text-[13px] font-medium cursor-pointer shrink-0 inline-flex items-center justify-center">
-          {uploadingFit
-            ? batchProgress && batchProgress.total > 1
-              ? pick(`批量解析中 (${batchProgress.done}/${batchProgress.total})…`, `Parsing (${batchProgress.done}/${batchProgress.total})…`)
-              : pick('正在解析记录…', 'Parsing rides…')
-            : pick('导入 .FIT / .ZIP', 'Import .FIT / .ZIP')}
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept=".fit,.FIT,.gz,.GZ,.zip,.ZIP"
-            className="hidden"
-            disabled={uploadingFit}
-            onChange={(e) => {
-              if (e.target.files && e.target.files.length > 0) {
-                onUploadFiles(e.target.files);
-              }
-              e.target.value = '';
-            }}
-          />
-        </label>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {onOpenStravaZipGuide && (
+            <button
+              type="button"
+              onClick={onOpenStravaZipGuide}
+              className="btn-surface h-9 px-3.5 rounded-[10px] text-xs font-medium shrink-0"
+            >
+              {pick('Strava 导出 .ZIP 图解', 'Strava .ZIP Guide')}
+            </button>
+          )}
+          <label className="btn-primary h-9 px-4.5 rounded-[10px] text-[13px] font-medium cursor-pointer shrink-0 inline-flex items-center justify-center">
+            {uploadingFit
+              ? batchProgress && batchProgress.total > 1
+                ? pick(`批量解析中 (${batchProgress.done}/${batchProgress.total})…`, `Parsing (${batchProgress.done}/${batchProgress.total})…`)
+                : pick('正在解析记录…', 'Parsing rides…')
+              : pick('导入 .FIT / .ZIP', 'Import .FIT / .ZIP')}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".fit,.FIT,.gz,.GZ,.zip,.ZIP"
+              className="hidden"
+              disabled={uploadingFit}
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  onUploadFiles(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
+          </label>
+        </div>
       </div>
 
       {/* Live Batch Import Progress & Deduplication Summary */}
@@ -172,7 +186,13 @@ export function EcosystemPlatformsGrid({
             <div>
               <button
                 type="button"
-                onClick={() => setShowBatchDetails((v) => !v)}
+                onClick={() => {
+                  analytics.track('fit_batch_details_toggle', {
+                    open: !showBatchDetails,
+                    fileCount: batchProgress.items.length,
+                  });
+                  setShowBatchDetails((v) => !v);
+                }}
                 className="text-[11px] text-[#71717A] hover:text-[#18181B] underline underline-offset-2"
               >
                 {showBatchDetails
@@ -221,6 +241,10 @@ export function EcosystemPlatformsGrid({
               aria-pressed={isSelected}
               onClick={() => {
                 const next = isSelected ? null : item.id;
+                analytics.track('device_ecosystem_select', {
+                  ecosystemId: next || 'none',
+                  previousId: selectedId || 'none',
+                });
                 setSelectedId(next);
                 if (next) savePreferredEcosystem(next);
               }}
@@ -277,7 +301,10 @@ export function EcosystemPlatformsGrid({
             {selected.supportsZwo && onGoLibrary && (
               <button
                 type="button"
-                onClick={onGoLibrary}
+                onClick={() => {
+                  analytics.track('device_guide_go_library', { ecosystemId: selected.id });
+                  onGoLibrary();
+                }}
                 className="pt-1 text-xs font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
               >
                 {pick('前往课表库导出 .ZWO / .FIT →', 'Open Workout Library to export .ZWO / .FIT →')}

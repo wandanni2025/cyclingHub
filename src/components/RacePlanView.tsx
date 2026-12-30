@@ -1037,6 +1037,9 @@ export function RacePlanView({
   }, [chatMessages, chatBusy]);
 
   const switchMode = (nextMode: CoachGoalMode) => {
+    if (goalMode !== nextMode) {
+      analytics.track('plan_mode_switch', { mode: nextMode });
+    }
     setGoalMode(nextMode);
     if (nextMode === 'weekly_free') {
       const meta = WEEKLY_FREE_FOCUSES.find((f) => f.key === weeklyFocus);
@@ -1074,6 +1077,7 @@ export function RacePlanView({
   };
 
   const applyPreset = (p: (typeof RACE_PRESETS)[number]) => {
+    analytics.track('plan_race_preset_select', { raceType: p.type });
     setGoalMode('race');
     setRaceType(p.type);
     if (!gpxProfile) {
@@ -1085,6 +1089,7 @@ export function RacePlanView({
 
   const selectImprovementLimiter = (limKey: HexagonDimensionKey, weeks = durationWeeks) => {
     const clamped = weeks >= 4 && weeks <= 8 ? weeks : 6;
+    analytics.track('plan_limiter_select', { limiter: limKey, durationWeeks: clamped });
     setGoalMode('improvement');
     setTargetLimiter(limKey);
     setDurationWeeks(clamped);
@@ -1171,11 +1176,13 @@ export function RacePlanView({
         }
       );
     } catch (err: any) {
+      analytics.track('coach_gpx_error', { reason: analytics.classifyError(err) });
       setGpxError(localizeErrorMsg(err?.message, 'Failed to parse GPX file. Please check the format.', isEn) || 'GPX 解析失败，请检查文件格式');
     }
   };
 
   const clearGpxProfile = () => {
+    analytics.track('coach_gpx_remove');
     rawGpxXmlRef.current = null;
     analyzedGpxKeyRef.current = null;
     setGpxProfile(null);
@@ -2134,7 +2141,10 @@ export function RacePlanView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setAuditExpanded((v) => !v)}
+                  onClick={() => {
+                    analytics.track('plan_audit_details_toggle', { open: !auditExpanded });
+                    setAuditExpanded((v) => !v);
+                  }}
                   className="text-[11px] text-[#A1A1AA] hover:text-[#18181B] shrink-0 py-0.5 touch-manipulation"
                 >
                   {auditExpanded ? pick('收起 ▴', 'Hide ▴') : pick('详情 ▾', 'Details ▾')}
@@ -2270,7 +2280,10 @@ export function RacePlanView({
         {activePlan && (
           <button
             type="button"
-            onClick={() => setMobileStudioTab('plan')}
+            onClick={() => {
+              if (mobileStudioTab !== 'plan') analytics.track('plan_mobile_tab_switch', { tab: 'plan' });
+              setMobileStudioTab('plan');
+            }}
             className={`min-h-[38px] px-2 rounded-[9px] text-xs font-medium flex items-center justify-center gap-1 touch-manipulation ${
               mobileStudioTab === 'plan' ? 'segmented-btn-active' : 'text-[#5E626B]'
             }`}
@@ -2281,7 +2294,10 @@ export function RacePlanView({
         )}
         <button
           type="button"
-          onClick={() => setMobileStudioTab('params')}
+          onClick={() => {
+            if (mobileStudioTab !== 'params') analytics.track('plan_mobile_tab_switch', { tab: 'params' });
+            setMobileStudioTab('params');
+          }}
           className={`min-h-[38px] px-2 rounded-[9px] text-xs font-medium flex items-center justify-center gap-1 touch-manipulation ${
             mobileStudioTab === 'params' ? 'segmented-btn-active' : 'text-[#5E626B]'
           }`}
@@ -2294,6 +2310,7 @@ export function RacePlanView({
         <button
           type="button"
           onClick={() => {
+            if (mobileStudioTab !== 'chat') analytics.track('plan_mobile_tab_switch', { tab: 'chat' });
             setMobileStudioTab('chat');
             setHasUnreadCoachAnalysis(false);
           }}
@@ -2356,6 +2373,7 @@ export function RacePlanView({
                 <button
                   type="button"
                   onClick={() => {
+                    analytics.track('plan_chat_clear', { msgCount: chatMessages.length });
                     analyzedGpxKeyRef.current = null;
                     setChatMessages([buildWelcomeMsg(audit30d, goalMode, Boolean(gpxProfile), locale)]);
                     setSyncedFromChat(false);
@@ -2562,6 +2580,7 @@ export function RacePlanView({
                         key={f.key}
                         type="button"
                         onClick={() => {
+                          analytics.track('plan_weekly_focus_select', { focus: f.key });
                           setWeeklyFocus(f.key);
                           setRaceName(isEn ? f.planNameEn : f.planName);
                         }}
@@ -2903,6 +2922,10 @@ export function RacePlanView({
                           <button
                             type="button"
                             onClick={() => {
+                              analytics.track('plan_use_90d_habit_click', {
+                                typicalHours: hp.typicalWeeklyHours,
+                                dayCount: hp.inferredAvailableDays.length,
+                              });
                               userTouchedScheduleRef.current = true;
                               setAvailableDays(hp.inferredAvailableDays);
                               if (hp.typicalWeeklyHours >= 3) {
@@ -3144,7 +3167,13 @@ export function RacePlanView({
 
                     <button
                       type="button"
-                      onClick={() => onSelectWorkout?.(rec.workout)}
+                      onClick={() => {
+                        analytics.track('coach_gpx_workout_open', {
+                          workoutId: rec.workout.id,
+                          isSimulation: Boolean(rec.isGpxSimulation),
+                        });
+                        onSelectWorkout?.(rec.workout);
+                      }}
                       className="block w-full rounded-xl bg-white px-2.5 py-2 text-left"
                     >
                       <WorkoutBarChart workout={rec.workout} compact height={50} ftp={profile.ftp} />
@@ -3154,7 +3183,13 @@ export function RacePlanView({
                   <div className="flex items-center justify-end pt-2 border-t border-[#EAEAE4] text-xs">
                     <button
                       type="button"
-                      onClick={() => onSelectWorkout?.(rec.workout)}
+                      onClick={() => {
+                        analytics.track('coach_gpx_workout_open', {
+                          workoutId: rec.workout.id,
+                          isSimulation: Boolean(rec.isGpxSimulation),
+                        });
+                        onSelectWorkout?.(rec.workout);
+                      }}
                       className="btn-surface bg-white hover:bg-[#EFEFED] min-h-[36px] sm:min-h-0 sm:h-7.5 px-3 rounded-[8px] font-medium touch-manipulation"
                     >
                       {pick('查看 / 导出', 'View / Export')}
@@ -3275,7 +3310,13 @@ export function RacePlanView({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setShowApplyDialog(true)}
+                    onClick={() => {
+                      analytics.track('plan_apply_dialog_open', {
+                        totalWeeks: activePlan.totalWeeks,
+                        goalMode: activePlan.input.goalMode,
+                      });
+                      setShowApplyDialog(true);
+                    }}
                     className="btn-primary w-full sm:w-auto h-11 sm:h-9 px-4 rounded-[11px] sm:rounded-[10px] text-xs font-semibold touch-manipulation"
                   >
                     {pick('应用到训练日历', 'Apply to Calendar')}
@@ -3479,7 +3520,12 @@ export function RacePlanView({
                   <button
                     key={weekNum}
                     type="button"
-                    onClick={() => setSelectedWeek(weekNum)}
+                    onClick={() => {
+                      if (selectedWeek !== weekNum) {
+                        analytics.track('plan_week_switch', { week: weekNum, locked });
+                      }
+                      setSelectedWeek(weekNum);
+                    }}
                     className={`min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-lg text-xs shrink-0 num-tabular touch-manipulation ${
                       selectedWeek === weekNum ? 'chip-selected' : 'chip-selectable'
                     }`}
@@ -3635,7 +3681,10 @@ export function RacePlanView({
                       {icuConnected && (
                         <button
                           type="button"
-                          onClick={() => setPendingPushDay({ day, kind: 'note' })}
+                          onClick={() => {
+                            analytics.track('plan_nutrition_note_open', { date: day.date });
+                            setPendingPushDay({ day, kind: 'note' });
+                          }}
                           className="min-h-[34px] sm:min-h-0 text-[#A1A1AA] hover:text-[#18181B] touch-manipulation"
                         >
                           {pick('营养 NOTE', 'Nutrition NOTE')}

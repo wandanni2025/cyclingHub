@@ -371,6 +371,7 @@ export function ProUpgradeDialog({
   };
 
   const handlePasteFromClipboard = async () => {
+    analytics.track('pro_redeem_paste_click', { selectedSku });
     if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
       redeemInputRef.current?.focus();
       return;

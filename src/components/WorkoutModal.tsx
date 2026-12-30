@@ -296,6 +296,7 @@ export function WorkoutModal({
                 <button
                   type="button"
                   onClick={() => {
+                    analytics.track('workout_modal_go_calendar', { workoutId: hydrated.id });
                     onClose();
                     onGoCalendar();
                   }}
@@ -353,7 +354,15 @@ export function WorkoutModal({
             <input
               type="date"
               value={syncDate}
-              onChange={(e) => setSyncDate(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value) {
+                  analytics.track('workout_schedule_date_change', {
+                    workoutId: hydrated.id,
+                    date: e.target.value,
+                  });
+                }
+                setSyncDate(e.target.value);
+              }}
               className="field h-8.5 px-2.5 text-xs rounded-[9px] num-tabular"
             />
             <button

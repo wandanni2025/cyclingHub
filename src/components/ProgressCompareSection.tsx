@@ -220,7 +220,10 @@ export function ProgressCompareSection({
             <button
               type="button"
               disabled={syncingReal}
-              onClick={onSyncYearData}
+              onClick={() => {
+                analytics.track('progress_sync_year_click', { preset });
+                void onSyncYearData();
+              }}
               className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50"
             >
               {syncingReal

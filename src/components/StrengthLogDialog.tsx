@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
+import { analytics } from '../services/analytics';
 import type { StrengthActivityRecord } from '../types';
 
 interface StrengthLogDialogProps {
@@ -115,6 +116,7 @@ export function StrengthLogDialog({
     focus !== 'upper_core' && daysToRace >= 0 && daysToRace <= 10;
 
   const handleFocusPick = (opt: (typeof FOCUS_OPTIONS)[number]) => {
+    analytics.track('strength_focus_select', { focus: opt.id });
     setFocus(opt.id);
     setDurationMin(opt.defaultMin);
   };
@@ -214,7 +216,10 @@ export function StrengthLogDialog({
                 <button
                   key={m}
                   type="button"
-                  onClick={() => setDurationMin(m)}
+                  onClick={() => {
+                    analytics.track('strength_duration_select', { durationMin: m });
+                    setDurationMin(m);
+                  }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs num-tabular transition-colors ${
                     durationMin === m ? 'chip-selected' : 'chip-selectable'
                   }`}
@@ -234,7 +239,10 @@ export function StrengthLogDialog({
                 <button
                   key={f.id}
                   type="button"
-                  onClick={() => setFeel(f.id)}
+                  onClick={() => {
+                    analytics.track('strength_feel_select', { feel: f.id });
+                    setFeel(f.id);
+                  }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
                     feel === f.id ? 'chip-selected' : 'chip-selectable'
                   }`}
@@ -259,7 +267,10 @@ export function StrengthLogDialog({
         <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 text-xs">
           <button
             type="button"
-            onClick={() => setShowGuide((v) => !v)}
+            onClick={() => {
+              analytics.track('strength_guide_toggle', { open: !showGuide });
+              setShowGuide((v) => !v);
+            }}
             className="w-full flex items-center justify-between text-[#52525B] hover:text-[#18181B] font-medium"
           >
             <span>{pick('骑友 30m 高效力量参考动作（大重量低次数 · 不增废重）', '30m Cyclist Strength Template (Heavy, Low-Rep)')}</span>

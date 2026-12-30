@@ -1062,7 +1062,10 @@ export function HexagonRadarView({
             <button
               type="button"
               disabled={syncingReal}
-              onClick={onSyncYearData}
+              onClick={() => {
+                analytics.track('radar_refresh_peaks_click');
+                void onSyncYearData();
+              }}
               className="h-9 px-3.5 rounded-[10px] bg-white hover:bg-[#FAF9F6] border border-[#E7E5DF] text-xs font-medium text-[#52525B] hover:text-[#18181B] shadow-[0_1px_2px_rgba(17,18,20,0.03)] active:scale-[0.98] transition-all disabled:opacity-50 touch-manipulation"
             >
               {syncingReal ? pick('同步中…', 'Syncing…') : pick('刷新峰值', 'Refresh Peaks')}
@@ -1250,7 +1253,13 @@ export function HexagonRadarView({
               </div>
               <button
                 type="button"
-                onClick={() => onJumpToWorkoutsByTags(report.limiter.recommendedTags)}
+                onClick={() => {
+                  analytics.track('radar_train_limiter_click', {
+                    limiter: report.limiter.key,
+                    tags: report.limiter.recommendedTags,
+                  });
+                  onJumpToWorkoutsByTags(report.limiter.recommendedTags);
+                }}
                 className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium shrink-0"
               >
                 {pick('去练补强课表 →', 'Train Limiter →')}

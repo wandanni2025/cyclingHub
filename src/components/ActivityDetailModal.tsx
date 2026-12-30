@@ -666,7 +666,10 @@ export function ActivityDetailModal({
                   <input
                     type="checkbox"
                     checked={showHr}
-                    onChange={(e) => setShowHr(e.target.checked)}
+                    onChange={(e) => {
+                      analytics.track('activity_chart_layer_toggle', { layer: 'hr', visible: e.target.checked });
+                      setShowHr(e.target.checked);
+                    }}
                     className="accent-[#B42318]"
                   />
                   {pick('心率', 'HR')}
@@ -675,7 +678,10 @@ export function ActivityDetailModal({
                   <input
                     type="checkbox"
                     checked={showAlt}
-                    onChange={(e) => setShowAlt(e.target.checked)}
+                    onChange={(e) => {
+                      analytics.track('activity_chart_layer_toggle', { layer: 'alt', visible: e.target.checked });
+                      setShowAlt(e.target.checked);
+                    }}
                     className="accent-[#D94E1F]"
                   />
                   {pick('海拔', 'Elevation')}
@@ -942,6 +948,10 @@ export function ActivityDetailModal({
             <button
               type="button"
               onClick={() => {
+                analytics.track('activity_go_nutrition_click', {
+                  activityId: act.id,
+                  workKj: act.workKj,
+                });
                 onClose();
                 onGoNutrition();
               }}
@@ -952,6 +962,10 @@ export function ActivityDetailModal({
             <button
               type="button"
               onClick={() => {
+                analytics.track('activity_jump_workouts_click', {
+                  activityId: act.id,
+                  tags: suggestedTags,
+                });
                 onClose();
                 onJumpWorkoutsByTags(suggestedTags);
               }}

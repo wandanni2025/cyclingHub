@@ -414,8 +414,21 @@ export function CalendarHubView({
   }, [coachPreset?.nonce]);
 
   const switchSubtab = (next: 'calendar' | 'studio') => {
+    if (subtab !== next) {
+      analytics.track('calendar_subtab_switch', { subtab: next });
+    }
     if (next === 'studio') setVisitedStudio(true);
     setSubtab(next);
+  };
+
+  const openScheduleDialog = (dateYmd: string, surface: string) => {
+    analytics.track('schedule_dialog_open', { date: dateYmd, surface });
+    setScheduleDate(dateYmd);
+  };
+
+  const openStrengthDialog = (dateYmd: string, surface: string) => {
+    analytics.track('strength_dialog_open', { date: dateYmd, surface });
+    setStrengthDate(dateYmd);
   };
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -516,6 +529,12 @@ export function CalendarHubView({
     setSavingStrength(true);
     try {
       const res = await apiClient.logCalendarStrength(input);
+      analytics.track('calendar_strength_log', {
+        date: input.date,
+        focus: input.focus,
+        durationMin: input.durationMin,
+        feel: input.feel,
+      });
       setStrengthDate(null);
       setToast({
         tone: 'ok',
@@ -538,6 +557,7 @@ export function CalendarHubView({
   const handleDeleteStrength = async (rec: StrengthActivityRecord) => {
     try {
       await apiClient.deleteCalendarStrength(rec.id);
+      analytics.track('calendar_strength_delete', { date: rec.date, focus: rec.focus });
       setToast({
         tone: 'ok',
         text: isEn ? `Removed "${rec.name}"` : `已删除「${rec.name}」`,
@@ -559,6 +579,7 @@ export function CalendarHubView({
   }, [payload, anchorDate]);
 
   const shiftRange = (dir: -1 | 1) => {
+    analytics.track('calendar_period_nav', { action: dir < 0 ? 'prev' : 'next', mode: calMode });
     if (calMode === 'week') {
       setAnchorDate((prev) => addDays(prev, dir * 7));
     } else {
@@ -694,6 +715,7 @@ export function CalendarHubView({
     setApplyingDynamic(true);
     try {
       const res = await apiClient.applyPlanReplacement();
+      analytics.track('calendar_dynamic_adjustment', { action: 'apply' });
       onPlanUpdated(res.plan);
       setToast({
         tone: 'ok',
@@ -714,6 +736,7 @@ export function CalendarHubView({
     setApplyingDynamic(true);
     try {
       const res = await apiClient.dismissPlanReplacement();
+      analytics.track('calendar_dynamic_adjustment', { action: 'dismiss' });
       onPlanUpdated(res.plan);
     } catch (err: any) {
       setToast({ tone: 'err', text: err?.message || pick('关闭建议失败', 'Failed to dismiss suggestion') });
@@ -901,6 +924,7 @@ export function CalendarHubView({
             <button
               type="button"
               onClick={() => {
+                analytics.track('calendar_period_nav', { action: 'today', mode: calMode });
                 setAnchorDate(today);
                 setMobileDay(today);
               }}
@@ -912,7 +936,10 @@ export function CalendarHubView({
             <div className="segmented-track hidden md:inline-flex p-[3px] rounded-[9px] h-9 items-center text-xs gap-0.5">
               <button
                 type="button"
-                onClick={() => setCalMode('week')}
+                onClick={() => {
+                  if (calMode !== 'week') analytics.track('calendar_mode_switch', { mode: 'week' });
+                  setCalMode('week');
+                }}
                 className={`px-3 h-full rounded-[7px] transition-all flex items-center ${
                   calMode === 'week' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
@@ -921,7 +948,10 @@ export function CalendarHubView({
               </button>
               <button
                 type="button"
-                onClick={() => setCalMode('month')}
+                onClick={() => {
+                  if (calMode !== 'month') analytics.track('calendar_mode_switch', { mode: 'month' });
+                  setCalMode('month');
+                }}
                 className={`px-3 h-full rounded-[7px] transition-all flex items-center ${
                   calMode === 'month' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
@@ -956,7 +986,7 @@ export function CalendarHubView({
 
             <button
               type="button"
-              onClick={() => setStrengthDate(mobileDay || today)}
+              onClick={() => openStrengthDialog(mobileDay || today, 'toolbar')}
               className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium"
             >
               {pick('+ 记力量', '+ Strength')}
@@ -964,7 +994,7 @@ export function CalendarHubView({
 
             <button
               type="button"
-              onClick={() => setScheduleDate(mobileDay || today)}
+              onClick={() => openScheduleDialog(mobileDay || today, 'toolbar')}
               className="btn-primary h-9 px-4 rounded-[9px] text-xs font-medium"
             >
               {pick('+ 排入课表', '+ Schedule')}
@@ -1113,7 +1143,7 @@ export function CalendarHubView({
               </div>
               <button
                 type="button"
-                onClick={() => setSubtab('studio')}
+                onClick={() => switchSubtab('studio')}
                 className="font-semibold text-[#D94E1F] hover:underline shrink-0"
               >
                 {pick('去预览并应用 →', 'Review & Apply →')}
@@ -1208,7 +1238,10 @@ export function CalendarHubView({
                       <button
                         key={ymd}
                         type="button"
-                        onClick={() => setMobileDay(ymd)}
+                        onClick={() => {
+                          analytics.track('calendar_mobile_day_select', { date: ymd });
+                          setMobileDay(ymd);
+                        }}
                         className={`py-2 rounded-xl flex flex-col items-center gap-0.5 transition-colors ${
                           active ? 'bg-[#F2F2EE] text-[#18181B]' : 'text-[#71717A]'
                         }`}
@@ -1368,14 +1401,14 @@ export function CalendarHubView({
                     <div className="flex items-center justify-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setScheduleDate(mobileDay)}
+                        onClick={() => openScheduleDialog(mobileDay, 'mobile_rest')}
                         className="btn-surface px-4 py-2 rounded-xl text-xs font-medium"
                       >
                         {pick('+ 排入课表', '+ Schedule Workout')}
                       </button>
                       <button
                         type="button"
-                        onClick={() => setStrengthDate(mobileDay)}
+                        onClick={() => openStrengthDialog(mobileDay, 'mobile_rest')}
                         className="btn-surface px-4 py-2 rounded-xl text-xs font-medium"
                       >
                         {pick('+ 记力量', '+ Strength')}
@@ -1388,7 +1421,10 @@ export function CalendarHubView({
                   <button
                     type="button"
                     title={formatWorkSourceLabel(mobileNut.workSource, isEn)}
-                    onClick={() => onOpenNutritionDate(mobileDay)}
+                    onClick={() => {
+                      analytics.track('calendar_nutrition_day_click', { date: mobileDay, surface: 'mobile' });
+                      onOpenNutritionDate(mobileDay);
+                    }}
                     className="w-full text-left bg-white rounded-2xl p-4 flex items-center justify-between gap-2 text-xs"
                   >
                     <div>
@@ -1513,7 +1549,7 @@ export function CalendarHubView({
                                 </div>
                                 <button
                                   type="button"
-                                  onClick={() => setScheduleDate(ymd)}
+                                  onClick={() => openScheduleDialog(ymd, 'week_col_plus')}
                                   title={pick(`向 ${ymd} 排入课表`, `Schedule workout on ${ymd}`)}
                                   aria-label={pick(`向 ${ymd} 排入课表`, `Schedule workout on ${ymd}`)}
                                   className="text-[#D4D4D8] hover:text-[#18181B] text-base leading-none px-1 transition-colors"
@@ -1598,14 +1634,14 @@ export function CalendarHubView({
                                     <div className="flex flex-col items-center gap-1.5">
                                       <button
                                         type="button"
-                                        onClick={() => setScheduleDate(ymd)}
+                                        onClick={() => openScheduleDialog(ymd, 'week_rest')}
                                         className="text-[11px] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
                                       >
                                         {pick('+ 排入课表', '+ Schedule')}
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => setStrengthDate(ymd)}
+                                        onClick={() => openStrengthDialog(ymd, 'week_rest')}
                                         className="text-[11px] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
                                       >
                                         {pick('+ 记力量', '+ Strength')}
@@ -1620,7 +1656,10 @@ export function CalendarHubView({
                               <button
                                 type="button"
                                 title={formatWorkSourceLabel(nut.workSource, isEn)}
-                                onClick={() => onOpenNutritionDate(ymd)}
+                                onClick={() => {
+                                  analytics.track('calendar_nutrition_day_click', { date: ymd, surface: 'desktop' });
+                                  onOpenNutritionDate(ymd);
+                                }}
                                 className="mt-6 pt-3 border-t border-[#F5F5F2] text-left hover:opacity-75 transition-opacity space-y-0.5 text-[11px] text-[#A1A1AA] num-tabular"
                               >
                                 <div>
@@ -1693,7 +1732,7 @@ export function CalendarHubView({
                                       </span>
                                       <button
                                         type="button"
-                                        onClick={() => setScheduleDate(ymd)}
+                                        onClick={() => openScheduleDialog(ymd, 'month_cell_plus')}
                                         aria-label={pick(`排入 ${ymd}`, `Schedule on ${ymd}`)}
                                         className="text-[#D4D4D8] hover:text-[#18181B] text-sm leading-none"
                                       >

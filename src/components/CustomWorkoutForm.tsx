@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Workout, WorkoutBlock, formatDuration, getZone, ZONE_COLORS, expandBlocks, previewBarsToBlocks } from '../types';
 import { useI18n, type Locale } from '../i18n';
+import { analytics } from '../services/analytics';
 import { hydrateWorkoutDetail } from '../services/workoutCatalog';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import {
@@ -198,6 +199,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
   }, [name, description, totalDuration, normalizedPowerPct, workoutBlocks, pick]);
 
   const insertBlock = (afterIndex: number) => {
+    analytics.track('custom_workout_block_add', { via: 'insert', blockCount: blocks.length + 1 });
     setBlocks(prev => {
       const next = [...prev];
       next.splice(afterIndex + 1, 0, { ...EMPTY_BLOCK });
@@ -206,6 +208,9 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
   };
 
   const moveBlock = (fromIndex: number, toIndex: number) => {
+    if (fromIndex !== toIndex) {
+      analytics.track('custom_workout_block_move', { fromIndex, toIndex });
+    }
     setBlocks(prev => {
       if (fromIndex === toIndex) return prev;
       const next = [...prev];
@@ -216,10 +221,12 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
   };
 
   const addBlock = () => {
+    analytics.track('custom_workout_block_add', { via: 'append', blockCount: blocks.length + 1 });
     setBlocks(prev => [...prev, { ...EMPTY_BLOCK }]);
   };
 
   const removeBlock = (index: number) => {
+    analytics.track('custom_workout_block_remove', { blockCount: Math.max(0, blocks.length - 1) });
     setBlocks(prev => {
       const removed = prev[index];
       const next = prev.filter((_, i) => i !== index);
@@ -244,6 +251,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
 
   // Group consecutive blocks into a repeat group
   const groupBlocks = (startIndex: number, endIndex: number) => {
+    analytics.track('custom_workout_group_repeat', { size: endIndex - startIndex + 1 });
     const groupId = `grp_${Date.now()}`;
     setBlocks(prev => {
       const next = [...prev];
@@ -261,16 +269,20 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
 
   // Ungroup blocks in a group
   const ungroupBlocks = (groupId: string) => {
+    analytics.track('custom_workout_ungroup_repeat');
     setBlocks(prev => prev.map(b => b.groupId === groupId ? { ...b, groupId: '', repeat: '' } : b));
   };
 
   // Set repeat count for a group
   const setGroupRepeat = (groupId: string, repeat: number) => {
-    setBlocks(prev => prev.map(b => b.groupId === groupId ? { ...b, repeat: Math.max(2, repeat) } : b));
+    const nextRep = Math.max(2, repeat);
+    analytics.track('custom_workout_repeat_count_change', { repeat: nextRep });
+    setBlocks(prev => prev.map(b => b.groupId === groupId ? { ...b, repeat: nextRep } : b));
   };
 
   // Duplicate a single block and append to the end of the workout
   const duplicateBlock = (index: number) => {
+    analytics.track('custom_workout_block_duplicate', { kind: 'single' });
     setBlocks(prev => {
       const copy = { ...prev[index] };
       // Generate a new groupId for the copy so it doesn't conflict
@@ -283,6 +295,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
 
   // Duplicate a group (all blocks with the same groupId) and append to the end of the workout
   const duplicateGroup = (groupId: string) => {
+    analytics.track('custom_workout_block_duplicate', { kind: 'group' });
     setBlocks(prev => {
       const groupBlocks = prev.filter(b => b.groupId === groupId);
       if (groupBlocks.length === 0) return prev;

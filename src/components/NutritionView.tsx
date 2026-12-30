@@ -545,6 +545,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
 
   const handleToggleIncludePlanned = () => {
     const next = !includePlanned;
+    analytics.track('nutrition_planned_preview_toggle', { includePlanned: next });
     setIncludePlanned(next);
     void loadDay(selectedDate, extraKj, extraMin, next);
   };
@@ -581,6 +582,10 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
       patch.customDeficitKcal !== undefined
         ? patch.customDeficitKcal
         : dashboard?.budget.customDeficitKcal ?? null;
+    analytics.track('nutrition_fatloss_setting_change', {
+      dynamicProtect: nextProtect,
+      customDeficit: nextCustom ?? -350,
+    });
     try {
       const res = await apiClient.updateNutritionGoal({
         goal: 'fat_loss',
@@ -631,6 +636,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
   };
 
   const handleDeleteMeal = async (mealId: string) => {
+    analytics.track('nutrition_meal_delete', { date: selectedDate });
     try {
       const res = await apiClient.deleteNutritionMeal({
         date: selectedDate,
@@ -647,6 +653,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
 
   const handleToggleMicronutrient = async (key: MicronutrientKey) => {
     if (togglingMicroKey) return;
+    analytics.track('nutrition_micronutrient_toggle', { key, date: selectedDate });
     setTogglingMicroKey(key);
     setError(null);
     try {
@@ -667,6 +674,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
 
   const handleCopyYesterdayMicronutrients = async () => {
     if (copyingYesterdayMicro) return;
+    analytics.track('nutrition_micronutrient_copy_yesterday', { date: selectedDate });
     setCopyingYesterdayMicro(true);
     setError(null);
     try {
@@ -695,6 +703,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
   };
 
   const handlePrefillFood = (preset: Omit<CustomFoodItem, 'id' | 'updatedAt'>) => {
+    analytics.track('nutrition_custom_food_preset', { presetName: preset.name });
     setEditingFoodId(null);
     setFoodName(preset.name);
     setFoodUnit(preset.unit);
@@ -744,6 +753,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
   };
 
   const handleDeleteCustomFood = async (foodId: string) => {
+    analytics.track('nutrition_custom_food_delete');
     try {
       const res = await apiClient.deleteCustomFood(foodId);
       setDashboard((prev) => (prev ? { ...prev, customFoods: res.customFoods } : prev));
@@ -786,7 +796,8 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
     }
   };
 
-  const appendChip = (chip: string) => {
+  const appendChip = (chip: string, source: 'custom' | 'preset' = 'preset') => {
+    analytics.track('nutrition_quick_chip_click', { source, slot });
     const sep = isEn ? ', ' : '、';
     setMealText((prev) => (prev.trim() ? `${prev.trim()}${sep}${chip}` : chip));
   };
@@ -841,7 +852,10 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
           <div className="inline-flex items-center gap-1 bg-white rounded-[9px] px-1.5 h-8.5">
             <button
               type="button"
-              onClick={() => setSelectedDate((d) => shiftDate(d, -1))}
+              onClick={() => {
+                analytics.track('nutrition_date_change', { via: 'prev' });
+                setSelectedDate((d) => shiftDate(d, -1));
+              }}
               aria-label={pick('前一天', 'Previous day')}
               className="w-7 h-7 rounded-md hover:bg-[#F5F5F2] text-xs text-[#71717A] hover:text-[#18181B]"
             >
@@ -850,12 +864,20 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
             <input
               type="date"
               value={selectedDate}
-              onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value) {
+                  analytics.track('nutrition_date_change', { via: 'picker', date: e.target.value });
+                  setSelectedDate(e.target.value);
+                }
+              }}
               className="px-1.5 h-7 bg-transparent text-xs text-[#18181B] num-tabular focus:outline-none"
             />
             <button
               type="button"
-              onClick={() => setSelectedDate((d) => shiftDate(d, 1))}
+              onClick={() => {
+                analytics.track('nutrition_date_change', { via: 'next' });
+                setSelectedDate((d) => shiftDate(d, 1));
+              }}
               aria-label={pick('后一天', 'Next day')}
               className="w-7 h-7 rounded-md hover:bg-[#F5F5F2] text-xs text-[#71717A] hover:text-[#18181B]"
             >
@@ -865,7 +887,10 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
           {selectedDate !== getTodayYmd() && (
             <button
               type="button"
-              onClick={() => setSelectedDate(getTodayYmd())}
+              onClick={() => {
+                analytics.track('nutrition_date_change', { via: 'today' });
+                setSelectedDate(getTodayYmd());
+              }}
               className="btn-surface px-3 h-8.5 rounded-[9px] text-xs font-medium shrink-0"
             >
               {pick('今天', 'Today')}
@@ -950,7 +975,10 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
             <button
               key={r.date}
               type="button"
-              onClick={() => setSelectedDate(r.date)}
+              onClick={() => {
+                analytics.track('nutrition_date_change', { via: 'ride_chip', date: r.date, kj: r.kj });
+                setSelectedDate(r.date);
+              }}
               className={`px-3 py-1 rounded-lg shrink-0 num-tabular ${
                 selectedDate === r.date ? 'chip-selected' : 'chip-selectable'
               }`}
@@ -1034,7 +1062,10 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowExtraRide((v) => !v)}
+                  onClick={() => {
+                    analytics.track('nutrition_extra_ride_toggle', { open: !showExtraRide });
+                    setShowExtraRide((v) => !v);
+                  }}
                   className="text-xs text-[#71717A] hover:text-[#18181B] transition-colors"
                 >
                   {showExtraRide
@@ -1074,7 +1105,10 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                 </label>
                 <button
                   type="button"
-                  onClick={() => loadDay(selectedDate, extraKj, extraMin, includePlanned)}
+                  onClick={() => {
+                    analytics.track('nutrition_extra_ride_recalc', { extraKj, extraMin });
+                    void loadDay(selectedDate, extraKj, extraMin, includePlanned);
+                  }}
                   className="btn-primary px-3.5 py-1.5 rounded-lg font-medium"
                 >
                   {pick('重算', 'Recalc')}
@@ -1266,7 +1300,10 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                     <button
                       key={id}
                       type="button"
-                      onClick={() => setSlot(id)}
+                      onClick={() => {
+                        if (slot !== id) analytics.track('nutrition_slot_switch', { slot: id });
+                        setSlot(id);
+                      }}
                       className={`px-3 py-1 rounded-lg text-xs shrink-0 ${
                         slot === id ? 'chip-selected' : 'chip-selectable'
                       }`}
@@ -1278,7 +1315,13 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
 
                 <button
                   type="button"
-                  onClick={() => setShowCustomFoods((v) => !v)}
+                  onClick={() => {
+                    analytics.track('nutrition_custom_food_panel_toggle', {
+                      open: !showCustomFoods,
+                      count: customFoods.length,
+                    });
+                    setShowCustomFoods((v) => !v);
+                  }}
                   className="text-xs text-[#71717A] hover:text-[#18181B] shrink-0 num-tabular"
                 >
                   {pick(`食物表 (${customFoods.length})`, `Foods (${customFoods.length})`)}
@@ -1397,7 +1440,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                           <div className="flex items-center gap-2 shrink-0 text-[11px]">
                             <button
                               type="button"
-                              onClick={() => appendChip(formatCustomFoodChip(f, isEn))}
+                              onClick={() => appendChip(formatCustomFoodChip(f, isEn), 'custom')}
                               className="font-medium text-[#18181B] hover:text-[#D94E1F]"
                             >
                               {pick('+记', '+Add')}
@@ -1447,7 +1490,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                     <button
                       key={f.id}
                       type="button"
-                      onClick={() => appendChip(formatCustomFoodChip(f, isEn))}
+                      onClick={() => appendChip(formatCustomFoodChip(f, isEn), 'custom')}
                       className="chip-selectable px-3 py-1 rounded-lg text-[#18181B] font-medium num-tabular shrink-0"
                     >
                       + {formatCustomFoodChip(f, isEn)}
@@ -1457,7 +1500,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                     <button
                       key={c}
                       type="button"
-                      onClick={() => appendChip(c)}
+                      onClick={() => appendChip(c, 'preset')}
                       className="chip-selectable px-3 py-1 rounded-lg shrink-0"
                     >
                       + {c}
