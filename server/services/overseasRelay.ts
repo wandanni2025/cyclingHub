@@ -222,8 +222,7 @@ export async function exchangeIcuOAuthCode(
       if (typeof profile.email === 'string' && profile.email.includes('@')) {
         fetchedEmail = profile.email;
       }
-      const ftp = profile.ftp ?? profile.threshold_power;
-      if (typeof ftp === 'number' && ftp > 50) fetchedFtp = Math.round(ftp);
+      fetchedFtp = extractIcuProfileFtp(profile);
       const w = Number(profile.icu_weight || profile.weight || 0);
       if (w >= 35 && w <= 150) fetchedWeight = Math.round(w * 10) / 10;
       const sx = String(profile.sex || '').toUpperCase();
@@ -280,6 +279,27 @@ export async function exchangeIcuOAuthCode(
   return result;
 }
 
+export function extractIcuProfileFtp(profile: any): number | undefined {
+  if (!profile || typeof profile !== 'object') return undefined;
+  const sportSettings = Array.isArray(profile.sportSettings) ? profile.sportSettings : [];
+  const rideSetting =
+    sportSettings.find((s: any) => Array.isArray(s?.types) && s.types.includes('Ride')) ||
+    sportSettings.find(
+      (s: any) =>
+        Array.isArray(s?.types) &&
+        s.types.some((t: any) => /ride|cycling|bike/i.test(String(t)))
+    );
+  const raw = Number(
+    rideSetting?.ftp ||
+      rideSetting?.indoor_ftp ||
+      profile.ftp ||
+      profile.icu_ftp ||
+      profile.threshold_power ||
+      0
+  );
+  return Number.isFinite(raw) && raw >= 60 && raw <= 600 ? Math.round(raw) : undefined;
+}
+
 /**
  * 1-click sign-in (or account creation) using an Intervals.icu Personal API Key.
  */
@@ -299,10 +319,7 @@ export async function loginWithIcuApiKey(apiKey: string, athleteIdInput?: string
   const resolvedId = String(profile.id || slug);
   const athleteName = String(profile.name || 'Intervals 骑友');
   const athleteEmail = typeof profile.email === 'string' && profile.email.includes('@') ? profile.email : undefined;
-  const rideSettings = Array.isArray(profile.sportSettings)
-    ? profile.sportSettings.find((s: any) => Array.isArray(s.types) && s.types.includes('Ride'))
-    : null;
-  const ftp = Math.round(Number(rideSettings?.ftp || profile.ftp || profile.threshold_power || 0));
+  const ftp = extractIcuProfileFtp(profile) || 0;
   const weight = Number(profile.icu_weight || profile.weight || 0);
   const sexRaw = String(profile.sex || '').toUpperCase();
   const gender: 'M' | 'F' | undefined = sexRaw === 'M' || sexRaw === 'F' ? sexRaw : undefined;
@@ -607,25 +624,46 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     const oldest = new Date(nowChinaMs - days * 86400000).toISOString().slice(0, 10);
     const wellnessOldest = new Date(nowChinaMs - 30 * 86400000).toISOString().slice(0, 10);
 
-    // Fetch wellness + 365-day activities list IN PARALLEL (saves 1 full overseas RTT!)
+    // Fetch wellness + athlete profile (if still on default 200W FTP) + 365-day activities list IN PARALLEL
     stage = 'fetch_activities';
-    const [wResult, resp] = await Promise.all([
+    const preSyncState = getUserState(userId);
+    const needsFtpBackfill = !preSyncState.profile.ftp || preSyncState.profile.ftp === 200;
+    const [wResult, pResult, resp] = await Promise.all([
       relayFetch(`${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${wellnessOldest}&newest=${newest}`, { headers }, 8000).catch(() => null),
+      needsFtpBackfill
+        ? relayFetch(`${ICU_BASE}/athlete/${athleteId}`, { headers }, 6000).catch(() => null)
+        : Promise.resolve(null),
       relayFetch(`${ICU_BASE}/athlete/${athleteId}/activities?oldest=${oldest}&newest=${newest}`, { headers }, 18000),
     ]);
 
     const st = getUserState(userId);
+    let profileMutated = false;
     if (wResult?.ok) {
       try {
         const wList: any[] = await wResult.json();
         const latestW = [...wList].reverse().find((x) => Number(x.weight) > 35);
         if (latestW) {
           st.profile.weightKg = Math.round(Number(latestW.weight) * 10) / 10;
-          saveUserState(userId, st);
+          profileMutated = true;
         }
       } catch {
         // non-fatal
       }
+    }
+    if (pResult?.ok) {
+      try {
+        const pJson: any = await pResult.json();
+        const realFtp = extractIcuProfileFtp(pJson);
+        if (realFtp && realFtp !== st.profile.ftp) {
+          st.profile.ftp = realFtp;
+          profileMutated = true;
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+    if (profileMutated) {
+      saveUserState(userId, st);
     }
 
     if (!resp.ok) {
@@ -634,6 +672,15 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     }
     stage = 'parse_activities';
     const rawList: any[] = await resp.json();
+    // Also fallback to latest activity's icu_ftp if still on default 200W placeholder
+    if (getUserState(userId).profile.ftp === 200) {
+      const latestWithFtp = rawList.find((a) => Number(a?.icu_ftp) >= 80 && Number(a?.icu_ftp) <= 600);
+      if (latestWithFtp) {
+        const cur = getUserState(userId);
+        cur.profile.ftp = Math.round(Number(latestWithFtp.icu_ftp));
+        saveUserState(userId, cur);
+      }
+    }
     const safeFtp = getUserState(userId).profile.ftp || 200;
 
     const eligible = rawList

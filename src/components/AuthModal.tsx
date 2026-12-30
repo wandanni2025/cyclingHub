@@ -20,6 +20,7 @@ const OAUTH_RETURN_KEY = 'chub_oauth_return_to';
 
 export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const emailInputRef = useRef<HTMLInputElement>(null);
   const [emailMode, setEmailMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -27,6 +28,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
 
   // Optional Intervals.icu API Key sign-in box
   const [showIcuKeyForm, setShowIcuKeyForm] = useState(false);
+  const [showStravaCapGuide, setShowStravaCapGuide] = useState(false);
   const [icuApiKey, setIcuApiKey] = useState('');
   const [icuAthleteId, setIcuAthleteId] = useState('');
 
@@ -39,6 +41,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
     if (!el) return;
     if (open && !el.open) {
       setError(null);
+      setShowStravaCapGuide(false);
       el.showModal();
     } else if (!open && el.open) {
       el.close();
@@ -47,6 +50,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
 
   const icuClientId = oauthConfig?.icuClientId || (import.meta as any).env?.VITE_INTERVALS_ICU_CLIENT_ID || '';
   const stravaClientId = oauthConfig?.stravaClientId || (import.meta as any).env?.VITE_STRAVA_CLIENT_ID || '';
+  const isStravaAtCapacity = Boolean(oauthConfig?.stravaAtCapacity);
 
   const handleIcuOAuthLogin = () => {
     setError(null);
@@ -73,10 +77,27 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
     window.location.href = `https://intervals.icu/oauth/authorize?${params.toString()}`;
   };
 
-  const handleStravaOAuthLogin = () => {
+  const handleStravaOAuthLogin = async () => {
     setError(null);
-    analytics.trackImmediate('auth_click_strava', { surface: 'auth_modal', configured: Boolean(stravaClientId) });
-    if (!stravaClientId) {
+    let atCapacity = isStravaAtCapacity;
+    let resolvedClientId = stravaClientId;
+    if (oauthConfig === undefined) {
+      const liveHealth = await apiClient.getHealth().catch(() => null);
+      if (liveHealth?.oauth) {
+        atCapacity = Boolean(liveHealth.oauth.stravaAtCapacity);
+        resolvedClientId = resolvedClientId || liveHealth.oauth.stravaClientId || '';
+      }
+    }
+    if (atCapacity) {
+      analytics.track('strava_capacity_intercept', {
+        surface: 'auth_modal',
+        limit: oauthConfig?.stravaAthleteLimit ?? 10,
+      });
+      setShowStravaCapGuide(true);
+      return;
+    }
+    analytics.trackImmediate('auth_click_strava', { surface: 'auth_modal', configured: Boolean(resolvedClientId) });
+    if (!resolvedClientId) {
       setError('当前环境未配置 STRAVA_CLIENT_ID，请使用 Intervals.icu 或邮箱登录');
       return;
     }
@@ -84,7 +105,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
     localStorage.setItem(OAUTH_RETURN_KEY, '/');
     const redirectUri = `${window.location.origin}/oauth/strava/callback`;
     const params = new URLSearchParams({
-      client_id: stravaClientId,
+      client_id: resolvedClientId,
       redirect_uri: redirectUri,
       response_type: 'code',
       approval_prompt: 'auto',
@@ -221,9 +242,59 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             onClick={handleStravaOAuthLogin}
           />
 
-          <p className="text-[11px] text-[#A1A1AA] text-center">
-            Strava 扩容审核中，如遇满额请用上方 Intervals.icu 登录
-          </p>
+          {showStravaCapGuide ? (
+            <div
+              role="status"
+              className="p-3.5 rounded-2xl bg-[#FFF8F5] ring-1 ring-[#F3DFD6] space-y-2.5 text-xs text-left"
+            >
+              <div className="font-semibold text-[#18181B] flex items-center justify-between gap-2">
+                <span>Strava 首批 10/10 直连名额已满（官方扩容审核中）</span>
+                <button
+                  type="button"
+                  aria-label="收起说明"
+                  onClick={() => setShowStravaCapGuide(false)}
+                  className="text-[#A1A1AA] hover:text-[#18181B]"
+                >
+                  ✕
+                </button>
+              </div>
+              <p className="text-[#52525B] leading-relaxed">
+                Strava 官方对新上线应用默认锁死 <strong>10 人</strong> 授权上限，我们已提交官方扩容申请等待批复（现阶段直接跳转会被 Strava 报错拦截）。无需等待，推荐用以下任一方式直接同步全部骑行：
+              </p>
+              <div className="flex flex-col gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={handleIcuOAuthLogin}
+                  className="btn-primary w-full py-2 px-3 rounded-xl text-xs font-semibold"
+                >
+                  ① 改用 Intervals.icu 一键登录（免费 · 无人数上限）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    analytics.track('strava_capacity_fallback_click', {
+                      surface: 'auth_modal',
+                      action: 'email_register_fit',
+                    });
+                    setEmailMode('register');
+                    setShowStravaCapGuide(false);
+                    window.setTimeout(() => {
+                      emailInputRef.current?.focus();
+                    }, 60);
+                  }}
+                  className="btn-surface w-full py-2 px-3 rounded-xl text-xs font-medium bg-white"
+                >
+                  ② 邮箱 5 秒注册 → 批量拖入码表 .FIT 或 Strava 导出 .ZIP
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-[11px] text-[#71717A] text-center">
+              {isStravaAtCapacity
+                ? 'Strava 首批 10/10 名额已满（官方扩容审核中）· 请用 Intervals.icu 或下方邮箱登录传 .FIT/.ZIP'
+                : 'Strava 扩容审核中，如遇满额请用上方 Intervals.icu 登录'}
+            </p>
+          )}
 
           <div className="flex items-center justify-between pt-0.5 text-[11px]">
             <button
@@ -309,6 +380,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
           </div>
 
           <input
+            ref={emailInputRef}
             type="email"
             required
             value={email}

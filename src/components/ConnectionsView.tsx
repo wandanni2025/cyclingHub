@@ -11,6 +11,7 @@ interface ConnectionsViewProps {
   appState: ClientAppState;
   localDevAvailable?: boolean;
   stravaClientId?: string;
+  stravaAtCapacity?: boolean;
   icuOauth: {
     connected: boolean;
     athlete: { id: string; name: string; ftp?: number } | null;
@@ -97,7 +98,7 @@ const CUSTOM_TEMPLATE_TOKENS: Array<{ label: string; token: string }> = [
   { label: 'AI短评', token: '{ai_comment}' },
 ];
 
-export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, icuOauth, onStateRefresh, onOpenPro, onGoLibrary }: ConnectionsViewProps) {
+export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, stravaAtCapacity = false, icuOauth, onStateRefresh, onOpenPro, onGoLibrary }: ConnectionsViewProps) {
   const [settings, setSettings] = useState<StravaWritebackSettings>(appState.stravaWritebackSettings);
   const [customTemplateDraft, setCustomTemplateDraft] = useState<string>(
     appState.stravaWritebackSettings.customTemplate || DEFAULT_CUSTOM_TEMPLATE
@@ -138,8 +139,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const [bindEmailInput, setBindEmailInput] = useState('');
   const [bindPasswordInput, setBindPasswordInput] = useState('');
   const [savingAccount, setSavingAccount] = useState(false);
+  const [showStravaCapGuide, setShowStravaCapGuide] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fitFileInputRef = useRef<HTMLInputElement>(null);
+  const fitSectionRef = useRef<HTMLDivElement>(null);
   const customTplTextareaRef = useRef<HTMLTextAreaElement>(null);
   const customDirtyRef = useRef(false);
   const customSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -379,7 +382,19 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     }
   };
 
-  const handleStravaConnect = () => {
+  const handleStravaConnect = async () => {
+    if (!appState.connections.strava.connected) {
+      let atCap = Boolean(stravaAtCapacity);
+      if (!stravaAtCapacity) {
+        const liveHealth = await apiClient.getHealth().catch(() => null);
+        if (liveHealth?.oauth?.stravaAtCapacity) atCap = true;
+      }
+      if (atCap) {
+        analytics.track('strava_capacity_intercept', { surface: 'connections' });
+        setShowStravaCapGuide(true);
+        return;
+      }
+    }
     const clientId = stravaClientId || (import.meta as any).env?.VITE_STRAVA_CLIENT_ID;
     analytics.trackImmediate('auth_click_strava', { surface: 'connections', configured: Boolean(clientId) });
     if (!clientId) {
@@ -847,11 +862,17 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           {icuOauth.error && <div className="text-xs text-[#D94E1F]">{icuOauth.error}</div>}
         </div>
 
-        <div className="bg-white rounded-[20px] p-6 sm:p-7 flex flex-col justify-between gap-5">
+        <div className="bg-white rounded-[20px] p-6 sm:p-7 flex flex-col justify-between gap-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-baseline gap-2">
+            <div className="flex items-baseline gap-2 flex-wrap">
               <h2 className="text-base font-semibold text-[#18181B] tracking-tight">Strava</h2>
-              <span className="text-[11px] text-[#A1A1AA]">骑行与回写</span>
+              {!appState.connections.strava.connected && stravaAtCapacity ? (
+                <span className="text-[11px] font-medium text-[#D94E1F]">
+                  首批 10/10 名额已满 · 官方扩容审核中
+                </span>
+              ) : (
+                <span className="text-[11px] text-[#A1A1AA]">骑行与回写</span>
+              )}
             </div>
             {appState.connections.strava.connected ? (
               <div className="flex items-center gap-1.5 shrink-0">
@@ -866,6 +887,14 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 <button
                   type="button"
                   onClick={async () => {
+                    if (
+                      stravaAtCapacity &&
+                      !window.confirm(
+                        '当前 Strava 官方 10/10 直连名额已满（扩容审核中），断开后在审核通过前可能无法重新绑定，确定要断开吗？'
+                      )
+                    ) {
+                      return;
+                    }
                     analytics.track('provider_disconnect', { provider: 'strava' });
                     await apiClient.disconnectStrava();
                     onStateRefresh();
@@ -880,20 +909,80 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             )}
           </div>
 
-          {!appState.connections.strava.connected && (
-            <p className="text-xs text-[#A1A1AA]">
-              官方扩容审核中 · 若遇名额上限请优先用 Intervals.icu 或导入 .FIT
-            </p>
+          {!appState.connections.strava.connected && (showStravaCapGuide || stravaAtCapacity) ? (
+            <div
+              role="status"
+              className={`rounded-2xl p-3.5 space-y-2.5 text-xs ${
+                showStravaCapGuide ? 'bg-[#FFF8F5] ring-1 ring-[#F3DFD6]' : 'bg-[#F7F7F5]'
+              }`}
+            >
+              <p className="text-[#52525B] leading-relaxed">
+                <strong className="text-[#18181B] font-semibold">为什么暂时无法直连？</strong> Strava 官方对新上线应用默认限制最多{' '}
+                <strong className="text-[#18181B]">10 位</strong> 骑友授权（当前 10/10 已满，官方扩容审核排队中，直接跳转会触发 Strava 报错）。无需等待，用以下方式即可完整导入：
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    analytics.track('strava_capacity_fallback_click', {
+                      surface: 'connections',
+                      action: 'upload_fit_zip',
+                    });
+                    fitSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    fitFileInputRef.current?.click();
+                  }}
+                  className="btn-primary px-3 py-1.5 rounded-lg text-xs font-medium"
+                >
+                  导入码表 .FIT / Strava 导出 .ZIP
+                </button>
+                {!icuConnected ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      analytics.track('strava_capacity_fallback_click', {
+                        surface: 'connections',
+                        action: 'connect_icu',
+                      });
+                      icuOauth.connect();
+                    }}
+                    className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium bg-white"
+                  >
+                    连接 Intervals.icu（无上限）
+                  </button>
+                ) : (
+                  <a
+                    href="https://intervals.icu/settings"
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() =>
+                      analytics.track('strava_capacity_fallback_click', {
+                        surface: 'connections',
+                        action: 'icu_bind_device',
+                      })
+                    }
+                    className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium bg-white"
+                  >
+                    去 Intervals.icu 绑码表直连 ↗
+                  </a>
+                )}
+              </div>
+            </div>
+          ) : (
+            !appState.connections.strava.connected && (
+              <p className="text-xs text-[#A1A1AA]">
+                官方扩容审核中 · 若遇名额上限请优先用 Intervals.icu 或导入 .FIT
+              </p>
+            )
           )}
 
-          <div className="text-xs text-[#A1A1AA] pt-4 border-t border-[#F3F3F0] flex items-center justify-between gap-2 flex-wrap">
+          <div className="text-xs text-[#A1A1AA] pt-3.5 border-t border-[#F3F3F0] flex items-center justify-between gap-2 flex-wrap">
             {appState.connections.strava.connected ? (
               <span className="inline-flex items-center gap-2 text-[#18181B] font-medium">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
                 {appState.connections.strava.athleteName || 'Strava 骑友'}
               </span>
             ) : (
-              <span>未连接</span>
+              <span>{stravaAtCapacity ? '排队扩容中（已保护免跳 403）' : '未连接'}</span>
             )}
             <PoweredByStravaBadge compact />
           </div>
@@ -905,7 +994,9 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           skippedStravaStubs={icuSkippedStravaStubs}
           surface="connections"
           onTriggerUpload={() => fitFileInputRef.current?.click()}
-          onConnectStrava={!appState.connections.strava.connected ? handleStravaConnect : undefined}
+          onConnectStrava={
+            !appState.connections.strava.connected && !stravaAtCapacity ? handleStravaConnect : undefined
+          }
         />
       ) : (
         shouldShowPartialStravaStubNotice({
@@ -925,13 +1016,15 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       )}
 
       {/* Unified Batch .FIT / .ZIP Upload & 9-Brand Device Ecosystem Card */}
-      <EcosystemPlatformsGrid
-        uploadingFit={uploadingFit}
-        batchProgress={batchProgress}
-        onUploadFiles={handleBatchFitUpload}
-        onGoLibrary={onGoLibrary}
-        fileInputRef={fitFileInputRef}
-      />
+      <div ref={fitSectionRef}>
+        <EcosystemPlatformsGrid
+          uploadingFit={uploadingFit}
+          batchProgress={batchProgress}
+          onUploadFiles={handleBatchFitUpload}
+          onGoLibrary={onGoLibrary}
+          fileInputRef={fitFileInputRef}
+        />
+      </div>
 
       {/* Riduck-style Auto Description Settings — borderless pure white sheet */}
       <section className="bg-white rounded-[20px] p-5 sm:p-8 space-y-6">

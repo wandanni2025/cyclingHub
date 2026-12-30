@@ -62,6 +62,7 @@ export interface ServerConfig {
   localDevIcuAthleteId: string;
   stravaClientId: string;
   stravaClientSecret: string;
+  stravaAthleteLimit: number;
   localDevStravaAccessToken: string;
   localDevStravaRefreshToken: string;
   stravaWebhookVerifyToken: string;
@@ -152,6 +153,12 @@ export function getServerConfig(): ServerConfig {
       localMcpEnv.STRAVA_CLIENT_SECRET ||
       localAgentEnv.STRAVA_CLIENT_SECRET ||
       '',
+    stravaAthleteLimit: (() => {
+      const approved = (process.env.STRAVA_QUOTA_APPROVED || '').trim().toLowerCase();
+      if (approved === 'true' || approved === '1') return 999_999;
+      const parsed = Number(process.env.STRAVA_ATHLETE_LIMIT || 10);
+      return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 10;
+    })(),
     localDevStravaAccessToken:
       process.env.NODE_ENV === 'production'
         ? ''

@@ -67,6 +67,8 @@ export interface ServerHealth {
     icuClientId?: string;
     stravaConfigured: boolean;
     stravaClientId?: string;
+    stravaAtCapacity?: boolean;
+    stravaAthleteLimit?: number | null;
     overseasRelayEnabled: boolean;
     localDevCredentialsAvailable?: boolean;
   };

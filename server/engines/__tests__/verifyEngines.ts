@@ -87,6 +87,7 @@ import { classifyErrorCategory } from '../../services/analytics.ts';
 import { classifyClientError } from '../../../src/services/analytics.ts';
 import {
   addScheduledWorkout,
+  countConnectedStravaAthletes,
   createSessionForUser,
   createUserAccount,
   deleteScheduledWorkout,
@@ -105,6 +106,7 @@ import {
   upsertRealActivities,
 } from '../../services/store.ts';
 import { sanitizeClientActivities, sanitizeClientAppState } from '../../../src/services/offlineCache.ts';
+import { extractIcuProfileFtp } from '../../services/overseasRelay.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -3521,5 +3523,48 @@ await (async () => {
   assert.ok(estHrOnly.tss >= 50 && estHrOnly.tss <= 95);
 })();
 
+// 43. Strava 10/10 Capacity Athlete Counter & Intervals.icu sportSettings.ftp Extraction Regression
+{
+  // Intervals.icu v1 stores cycling FTP inside sportSettings[{ types: ['Ride', ...], ftp }] with top-level ftp=null
+  assert.equal(
+    extractIcuProfileFtp({
+      id: 'i12345',
+      ftp: null,
+      sportSettings: [
+        { types: ['Run'], ftp: 310 },
+        { types: ['Ride', 'VirtualRide'], ftp: 248 },
+      ],
+    }),
+    248
+  );
+  assert.equal(
+    extractIcuProfileFtp({
+      id: 'i67890',
+      ftp: null,
+      sportSettings: [{ types: ['VirtualRide'], indoor_ftp: 225 }],
+    }),
+    225
+  );
+  assert.equal(extractIcuProfileFtp({ id: 'i999', ftp: 265 }), 265);
+  assert.equal(extractIcuProfileFtp({ id: 'i000', ftp: null, sportSettings: [] }), undefined);
+
+  const prevDataDir = process.env.DATA_DIR;
+  const capDir = path.join(tmpDir, 'strava-cap-store');
+  process.env.DATA_DIR = capDir;
+  resetMultiUserDbCache();
+  try {
+    assert.equal(countConnectedStravaAthletes(), 0);
+    const u1 = findOrCreateOAuthUser({ provider: 'strava', athleteId: 's_1001', nickname: 'R1' });
+    saveConnectionTokens(u1.user.id, 'strava', { accessToken: 'tok1', athleteId: 's_1001', athleteName: 'R1' });
+    const u2 = findOrCreateOAuthUser({ provider: 'strava', athleteId: 's_1002', nickname: 'R2' });
+    saveConnectionTokens(u2.user.id, 'strava', { accessToken: 'tok2', athleteId: 's_1002', athleteName: 'R2' });
+    assert.equal(countConnectedStravaAthletes(), 2);
+  } finally {
+    if (prevDataDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDataDir;
+    resetMultiUserDbCache();
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 42 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, GPX PHYSICS, CALENDAR ENGINE & PRO CHECKOUT ASSERTIONS PASSED!');
+console.log('✅ ALL 43 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, STRAVA CAPACITY GUARD & PRO CHECKOUT ASSERTIONS PASSED!');

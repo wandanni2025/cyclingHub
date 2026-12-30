@@ -32,6 +32,7 @@ import {
   checkRedeemRateLimit,
   computeStackedMembership,
   consumeRedeemCode,
+  countConnectedStravaAthletes,
   createSessionForUser,
   createUserAccount,
   deleteScheduledWorkout,
@@ -324,6 +325,12 @@ const server = http.createServer(async (req, res) => {
 
     // ── Public: Health & Runtime Info (never exposes keys) ─
     if (req.method === 'GET' && pathname === '/api/health') {
+      const stravaConnectedCount = countConnectedStravaAthletes();
+      const stravaAtCapacity = Boolean(
+        cfg.stravaClientId &&
+          cfg.stravaAthleteLimit > 0 &&
+          stravaConnectedCount >= cfg.stravaAthleteLimit
+      );
       return sendJson(
         res,
         200,
@@ -341,6 +348,8 @@ const server = http.createServer(async (req, res) => {
             icuClientId: cfg.icuClientId || undefined,
             stravaConfigured: Boolean(cfg.stravaClientId && cfg.stravaClientSecret),
             stravaClientId: cfg.stravaClientId || undefined,
+            stravaAtCapacity,
+            stravaAthleteLimit: cfg.stravaAthleteLimit < 100_000 ? cfg.stravaAthleteLimit : null,
             overseasRelayEnabled: Boolean(cfg.overseasRelayUrl),
             localDevCredentialsAvailable: Boolean(
               cfg.localDevIcuApiKey || cfg.localDevStravaRefreshToken || cfg.localDevStravaAccessToken

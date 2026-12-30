@@ -1471,6 +1471,7 @@ function App() {
                     appState={appState}
                     localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
                     stravaClientId={health?.oauth.stravaClientId}
+                    stravaAtCapacity={Boolean(health?.oauth.stravaAtCapacity)}
                     icuOauth={oauth}
                     onStateRefresh={refreshBackendState}
                     onOpenPro={(trigger = 'connections') => openProDialog(trigger)}

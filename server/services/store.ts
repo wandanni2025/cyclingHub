@@ -406,6 +406,20 @@ export function findUserIdByStravaAthleteId(stravaAthleteId: string): string | n
   return null;
 }
 
+export function countConnectedStravaAthletes(): number {
+  const db = loadMultiUserDb();
+  const ids = new Set<string>();
+  let fallbackCount = 0;
+  for (const user of Object.values(db.users)) {
+    const conn = user.state?.connections?.strava;
+    if (conn?.connected) {
+      if (conn.athleteId) ids.add(String(conn.athleteId));
+      else fallbackCount++;
+    }
+  }
+  return ids.size + fallbackCount;
+}
+
 export function findUserByProviderAthleteId(
   provider: 'icu' | 'strava',
   athleteId: string
