@@ -6,8 +6,10 @@ import type {
   CoachBrainState,
   CoachMemoryProfile,
   DailyNutritionDashboard,
+  FatigueDowngradeRecord,
   HexagonDimensionKey,
   ScheduledWorkoutItem,
+  StrengthActivityRecord,
   TrainingPlan,
   WellnessSnapshot,
   Workout,
@@ -22,6 +24,7 @@ import { useFuelingSpec } from '../hooks/useFuelingSpec';
 import { calculateOnBikeFueling } from '../utils/onBikeFueling';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
+import type { FatigueDowngradeUpdatePayload } from './coach/CoachFatigueDowngradeBar';
 import { detectRideExecutionWins } from '../utils/rideWinsEngine';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
 import { StravaStubNoticeCard } from './StravaStubNoticeCard';
@@ -38,8 +41,11 @@ interface DashboardViewProps {
   profile: AthleteProfile | null;
   coachMemory?: CoachMemoryProfile;
   coachBrain?: CoachBrainState;
+  dismissedFatigueTriggerKeys?: string[];
+  activeFatigueDowngrade?: FatigueDowngradeRecord | null;
   wellnessRecent?: WellnessSnapshot[];
   activities: ActivityRecord[];
+  strengthActivities?: StrengthActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
   catalogWorkouts?: Workout[];
@@ -59,6 +65,8 @@ interface DashboardViewProps {
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onSelectActivity?: (a: ActivityRecord) => void;
   onActivityUpdated?: (updated: ActivityRecord) => void;
+  onStrengthActivitiesUpdated?: (items: StrengthActivityRecord[]) => void;
+  onFatigueDowngradeUpdated?: (payload: FatigueDowngradeUpdatePayload) => void;
   onQuickSyncConnected?: () => Promise<void>;
   onQuickSyncLocalDev?: () => Promise<void>;
   onCalendarChanged?: () => void;
@@ -188,8 +196,11 @@ export function DashboardView({
   profile,
   coachMemory,
   coachBrain,
+  dismissedFatigueTriggerKeys = [],
+  activeFatigueDowngrade = null,
   wellnessRecent,
   activities,
+  strengthActivities = [],
   scheduledWorkouts = [],
   activePlan = null,
   catalogWorkouts = [],
@@ -209,6 +220,8 @@ export function DashboardView({
   onSelectWorkout,
   onSelectActivity,
   onActivityUpdated,
+  onStrengthActivitiesUpdated,
+  onFatigueDowngradeUpdated,
   onQuickSyncConnected,
   onQuickSyncLocalDev,
   onCalendarChanged,
@@ -640,12 +653,15 @@ export function DashboardView({
       <TodayCoachCard
         profile={profile}
         activities={safeActivities}
+        strengthActivities={strengthActivities}
         scheduledWorkouts={scheduledWorkouts}
         activePlan={activePlan}
         nutritionToday={nutritionToday}
         wellnessRecent={wellnessRecent}
         coachMemory={coachMemory}
         coachBrain={coachBrain}
+        dismissedFatigueTriggerKeys={dismissedFatigueTriggerKeys}
+        activeFatigueDowngrade={activeFatigueDowngrade}
         icuConnected={icuConnected}
         stravaConnected={stravaConnected}
         todayYmd={getTodayYmdLocal()}
@@ -654,6 +670,8 @@ export function DashboardView({
         onMemoryUpdated={onMemoryUpdated}
         onBrainUpdated={onBrainUpdated}
         onActivityUpdated={onActivityUpdated}
+        onStrengthActivitiesUpdated={onStrengthActivitiesUpdated}
+        onFatigueDowngradeUpdated={onFatigueDowngradeUpdated}
         onNutritionUpdated={(dash) => {
           setNutritionToday(dash);
           onNutritionChanged?.();

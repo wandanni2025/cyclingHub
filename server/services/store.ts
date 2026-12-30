@@ -17,6 +17,7 @@ import type {
   CoachChatMessage,
   CoachMemoryProfile,
   CustomFoodItem,
+  FatigueDowngradeRecord,
   MealLogEntry,
   MicronutrientKey,
   MicronutrientLogEntry,
@@ -114,6 +115,8 @@ export interface UserTenantState {
   customFoods?: CustomFoodItem[];
   coachMemory?: CoachMemoryProfile;
   coachBrain?: CoachBrainState;
+  dismissedFatigueTriggerKeys?: string[];
+  activeFatigueDowngrade?: FatigueDowngradeRecord | null;
   strengthActivities?: StrengthActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   coachChat?: {
@@ -1394,6 +1397,8 @@ export function getSafeClientState(userId: string) {
     scheduledWorkouts: st.scheduledWorkouts || [],
     coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
     coachBrain: st.coachBrain || null,
+    dismissedFatigueTriggerKeys: (st.dismissedFatigueTriggerKeys || []).slice(-40),
+    activeFatigueDowngrade: st.activeFatigueDowngrade || null,
     strengthActivities: (st.strengthActivities || []).slice(0, 20),
     wellnessRecent: (st.wellnessRecent || []).slice(-14),
     nutritionGoal: st.nutritionGoal || 'maintain',

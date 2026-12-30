@@ -94,6 +94,12 @@ import {
   enrichPlanWithCoachNotes,
   enrichTodayCoachWithNotes,
 } from '../src/utils/coachWorkoutNotes.ts';
+import {
+  applyFatigueDowngradeToScheduled,
+  buildRecoveryZ2Workout,
+  detectFatigueScheduleConflict,
+  undoFatigueDowngradeFromScheduled,
+} from '../src/utils/fatigueDowngrade.ts';
 import { buildLast30DaysAudit } from './engines/trainingAudit.ts';
 import { estimateCurrentFtp } from './engines/ftpEstimator.ts';
 import { buildProgressCompareReport } from './engines/progressCompare.ts';
@@ -4907,6 +4913,253 @@ const server = http.createServer(async (req, res) => {
           scheduledWorkouts: st.scheduledWorkouts || [],
           nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
         },
+        allowOrigin
+      );
+    }
+
+    // ── Fatigue -> Schedule Conflict Guard (1-Tap 45m Z2 Downgrade + ICU Sync + Undo) ──
+    if (req.method === 'POST' && pathname === '/api/coach/fatigue-downgrade/apply') {
+      const body = await readJsonBody<{
+        targetDate?: string;
+        triggerKey?: string;
+        date?: string;
+        locale?: 'zh' | 'en';
+      }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      const todayYmd = resolveSafeCoachDate(body.date);
+      const stSnapshot = getUserState(uid);
+      const conflict = detectFatigueScheduleConflict({
+        todayYmd,
+        activities: stSnapshot.activities || [],
+        strengthActivities: stSnapshot.strengthActivities || [],
+        scheduledWorkouts: stSnapshot.scheduledWorkouts || [],
+        activePlan: stSnapshot.activePlan || null,
+        ftp: stSnapshot.profile.ftp,
+        dismissedTriggerKeys: stSnapshot.dismissedFatigueTriggerKeys || [],
+        locale,
+      });
+      if (!conflict) {
+        return sendJson(
+          res,
+          409,
+          {
+            error: isEn
+              ? 'No fatigue-schedule conflict found for today or tomorrow.'
+              : '当前未检测到需要降阶的高负荷排课冲突',
+          },
+          allowOrigin
+        );
+      }
+
+      const recoveryWorkout = hydrateWorkoutServerSide(
+        buildRecoveryZ2Workout(conflict.targetDate, locale)
+      );
+      const icuConnected = Boolean(
+        stSnapshot.connections.icu.connected && stSnapshot.connections.icu.encryptedAccessToken
+      );
+      const overrideBearer = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+
+      let icuSynced = false;
+      let icuEventId: string | null = conflict.icuSyncedWorkoutId || null;
+      let icuError: string | null = null;
+      if (icuConnected) {
+        try {
+          const synced = await syncNativeWorkoutToIcu(uid, {
+            workout: recoveryWorkout,
+            dateYmd: conflict.targetDate,
+            existingEventId: conflict.icuSyncedWorkoutId || undefined,
+            overrideBearer,
+          });
+          icuSynced = true;
+          if (synced.event?.id !== undefined && synced.event?.id !== null) {
+            icuEventId = String(synced.event.id);
+          }
+        } catch (err: unknown) {
+          icuError = err instanceof Error ? err.message.slice(0, 180) : 'ICU sync failed';
+        }
+      }
+
+      const st = getUserState(uid);
+      const noteText = isEn
+        ? `Fatigue guard downgrade (${conflict.triggerLabel}) — replaced "${conflict.targetTitle}"`
+        : `疲劳护航降阶（${conflict.triggerLabel}），原排「${conflict.targetTitle}」`;
+      const applied = applyFatigueDowngradeToScheduled({
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        conflict,
+        recoveryWorkout,
+        note: noteText,
+        icuEventId,
+        icuSynced,
+        icuError,
+      });
+      st.scheduledWorkouts = applied.nextScheduledWorkouts;
+      st.activeFatigueDowngrade = applied.record;
+
+      const committed = commitGlobalMemoryOps({
+        brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+        legacyMemory: st.coachMemory,
+        ops: [
+          {
+            op: 'append_episode',
+            date: conflict.targetDate,
+            tag: 'plan_change',
+            summary: `[fatigue-guard] 因${conflict.triggerLabel}，已将「${conflict.targetTitle}」一键降阶为 45m Z2 排酸${icuSynced ? '（已同步 ICU）' : ''}`,
+            sourcePlugin: 'plugin:fatigue-guard',
+          },
+        ],
+        todayYmd,
+      });
+      st.coachBrain = committed.brain;
+      saveUserState(uid, st);
+
+      trackServerEvent('server_fatigue_downgrade_apply', {
+        userId: uid,
+        path: pathname,
+        props: {
+          triggerKind: conflict.triggerKind,
+          originalCategory: conflict.targetCategory,
+          targetOrigin: conflict.targetOrigin,
+          targetDate: conflict.targetDate,
+          isTomorrow: conflict.isTomorrow,
+          icuSynced,
+        },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          downgrade: applied.record,
+          icuSynced,
+          icuError,
+          scheduledWorkouts: st.scheduledWorkouts,
+          coachBrain: st.coachBrain,
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/fatigue-downgrade/undo') {
+      const body = await readJsonBody<{
+        downgradeId?: string;
+        date?: string;
+        locale?: 'zh' | 'en';
+      }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      const todayYmd = resolveSafeCoachDate(body.date);
+      const stSnapshot = getUserState(uid);
+      const rec = stSnapshot.activeFatigueDowngrade;
+      if (!rec || (body.downgradeId && rec.id !== body.downgradeId)) {
+        return sendJson(
+          res,
+          404,
+          { error: isEn ? 'No downgrade record to restore.' : '未找到可撤销的降阶记录' },
+          allowOrigin
+        );
+      }
+
+      const icuConnected = Boolean(
+        stSnapshot.connections.icu.connected && stSnapshot.connections.icu.encryptedAccessToken
+      );
+      const targetIcuEventId = rec.downgradedIcuEventId || rec.originalIcuSyncedWorkoutId || null;
+      const overrideBearer = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+
+      let icuSynced = false;
+      let restoredIcuEventId: string | null = targetIcuEventId;
+      let icuError: string | null = null;
+      if (icuConnected && targetIcuEventId && rec.originalWorkout) {
+        try {
+          const restoredWorkout = hydrateWorkoutServerSide(rec.originalWorkout);
+          const synced = await syncNativeWorkoutToIcu(uid, {
+            workout: restoredWorkout,
+            dateYmd: rec.targetDate,
+            existingEventId: targetIcuEventId,
+            overrideBearer,
+          });
+          icuSynced = true;
+          if (synced.event?.id !== undefined && synced.event?.id !== null) {
+            restoredIcuEventId = String(synced.event.id);
+          }
+        } catch (err: unknown) {
+          icuError = err instanceof Error ? err.message.slice(0, 180) : 'ICU restore failed';
+        }
+      }
+
+      const st = getUserState(uid);
+      st.scheduledWorkouts = undoFatigueDowngradeFromScheduled({
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        record: rec,
+        restoredIcuEventId: icuSynced ? restoredIcuEventId : null,
+      });
+      st.activeFatigueDowngrade = null;
+
+      const committed = commitGlobalMemoryOps({
+        brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+        legacyMemory: st.coachMemory,
+        ops: [
+          {
+            op: 'append_episode',
+            date: rec.targetDate,
+            tag: 'plan_change',
+            summary: `[fatigue-guard] 已撤销 45m Z2 降阶，恢复原定课表「${rec.originalTitle}」${icuSynced ? '（已同步 ICU）' : ''}`,
+            sourcePlugin: 'plugin:fatigue-guard',
+          },
+        ],
+        todayYmd,
+      });
+      st.coachBrain = committed.brain;
+      saveUserState(uid, st);
+
+      trackServerEvent('server_fatigue_downgrade_undo', {
+        userId: uid,
+        path: pathname,
+        props: {
+          triggerKind: rec.triggerKind,
+          originalCategory: rec.originalCategory,
+          targetOrigin: rec.targetOrigin,
+          targetDate: rec.targetDate,
+          icuSynced,
+        },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          restoredTitle: rec.originalTitle,
+          targetDate: rec.targetDate,
+          icuSynced,
+          icuError,
+          scheduledWorkouts: st.scheduledWorkouts,
+          coachBrain: st.coachBrain,
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/fatigue-downgrade/dismiss') {
+      const body = await readJsonBody<{ triggerKey?: string }>(req);
+      const triggerKey = String(body.triggerKey || '').trim().slice(0, 180);
+      if (!triggerKey) {
+        return sendJson(res, 400, { error: 'Missing triggerKey' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      st.dismissedFatigueTriggerKeys = Array.from(
+        new Set([...(st.dismissedFatigueTriggerKeys || []), triggerKey])
+      ).slice(-40);
+      saveUserState(uid, st);
+
+      trackServerEvent('server_fatigue_downgrade_dismiss', {
+        userId: uid,
+        path: pathname,
+        props: { triggerKey },
+      });
+      return sendJson(
+        res,
+        200,
+        { ok: true, dismissedFatigueTriggerKeys: st.dismissedFatigueTriggerKeys },
         allowOrigin
       );
     }

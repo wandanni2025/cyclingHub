@@ -832,6 +832,30 @@ function App() {
     });
   }, []);
 
+  const handleStrengthActivitiesUpdated = useCallback((strengthActivities: import('./types').StrengthActivityRecord[]) => {
+    setAppState((prev) => (prev ? { ...prev, strengthActivities } : prev));
+  }, []);
+
+  const handleFatigueDowngradeUpdated = useCallback(
+    (payload: import('./components/coach/CoachFatigueDowngradeBar').FatigueDowngradeUpdatePayload) => {
+      setAppState((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          activeFatigueDowngrade: payload.activeFatigueDowngrade,
+          ...(payload.dismissedFatigueTriggerKeys !== undefined
+            ? { dismissedFatigueTriggerKeys: payload.dismissedFatigueTriggerKeys }
+            : {}),
+          ...(payload.scheduledWorkouts !== undefined
+            ? { scheduledWorkouts: payload.scheduledWorkouts }
+            : {}),
+          ...(payload.coachBrain !== undefined ? { coachBrain: payload.coachBrain } : {}),
+        };
+      });
+    },
+    []
+  );
+
   const featuredWorkout = useMemo(() => {
     return (
       catalogWorkouts.find(
@@ -1365,8 +1389,11 @@ function App() {
                 profile={profile}
                 coachMemory={appState?.coachMemory}
                 coachBrain={appState?.coachBrain}
+                dismissedFatigueTriggerKeys={appState?.dismissedFatigueTriggerKeys || []}
+                activeFatigueDowngrade={appState?.activeFatigueDowngrade || null}
                 wellnessRecent={appState?.wellnessRecent}
                 activities={appState?.activities || []}
+                strengthActivities={appState?.strengthActivities || []}
                 scheduledWorkouts={appState?.scheduledWorkouts || []}
                 activePlan={appState?.activePlan || null}
                 catalogWorkouts={workouts}
@@ -1390,6 +1417,8 @@ function App() {
                 onSelectWorkout={(w, defaultDate) => openWorkout(w, 'dashboard', defaultDate)}
                 onSelectActivity={openActivity}
                 onActivityUpdated={handleActivityUpdated}
+                onStrengthActivitiesUpdated={handleStrengthActivitiesUpdated}
+                onFatigueDowngradeUpdated={handleFatigueDowngradeUpdated}
                 featuredWorkout={featuredWorkout}
                 totalCatalogCount={catalogWorkouts.length}
                 onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}

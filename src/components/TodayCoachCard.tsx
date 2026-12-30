@@ -23,13 +23,19 @@ import {
 import { CoachOpeningSlot } from './coach/CoachOpeningSlot';
 import { CoachPreChatExtras } from './coach/CoachPreChatExtras';
 import { CoachChatThread } from './coach/CoachChatThread';
+import {
+  CoachFatigueDowngradeBar,
+  type FatigueDowngradeUpdatePayload,
+} from './coach/CoachFatigueDowngradeBar';
 import type {
   ActivityRecord,
   AthleteProfile,
   CoachBrainState,
   CoachMemoryProfile,
   DailyNutritionDashboard,
+  FatigueDowngradeRecord,
   ScheduledWorkoutItem,
+  StrengthActivityRecord,
   TrainingPlan,
   WellnessSnapshot,
   Workout,
@@ -38,12 +44,15 @@ import type {
 export interface TodayCoachCardProps {
   profile: AthleteProfile;
   activities: ActivityRecord[];
+  strengthActivities?: StrengthActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
   nutritionToday?: DailyNutritionDashboard | null;
   wellnessRecent?: WellnessSnapshot[];
   coachMemory?: CoachMemoryProfile;
   coachBrain?: CoachBrainState;
+  dismissedFatigueTriggerKeys?: string[];
+  activeFatigueDowngrade?: FatigueDowngradeRecord | null;
   icuConnected: boolean;
   stravaConnected?: boolean;
   todayYmd: string;
@@ -52,6 +61,8 @@ export interface TodayCoachCardProps {
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onActivityUpdated?: (updated: ActivityRecord) => void;
+  onStrengthActivitiesUpdated?: (items: StrengthActivityRecord[]) => void;
+  onFatigueDowngradeUpdated?: (payload: FatigueDowngradeUpdatePayload) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onGoConnect?: () => void;
   onGoCalendar?: (focusDate?: string) => void;
@@ -83,12 +94,15 @@ const MEAL_SAMPLES_EN = [
 export function TodayCoachCard({
   profile,
   activities,
+  strengthActivities = [],
   scheduledWorkouts = [],
   activePlan = null,
   nutritionToday = null,
   wellnessRecent,
   coachMemory,
   coachBrain,
+  dismissedFatigueTriggerKeys = [],
+  activeFatigueDowngrade = null,
   icuConnected,
   stravaConnected = false,
   todayYmd,
@@ -97,6 +111,8 @@ export function TodayCoachCard({
   onMemoryUpdated,
   onBrainUpdated,
   onActivityUpdated,
+  onStrengthActivitiesUpdated,
+  onFatigueDowngradeUpdated,
   onNutritionUpdated,
   onGoConnect,
   onGoCalendar,
@@ -209,6 +225,7 @@ export function TodayCoachCard({
     onGoConnect,
     onNutritionUpdated,
     onCalendarChanged,
+    onStrengthActivitiesUpdated,
     onBrainUpdated,
     onMemoryUpdated,
   });
@@ -322,6 +339,24 @@ export function TodayCoachCard({
           notes={impressionNotes}
           onBrainUpdated={onBrainUpdated}
           onMemoryUpdated={onMemoryUpdated}
+          onError={session.setError}
+        />
+      )}
+
+      {/* Fatigue -> Schedule Conflict Guard (1-tap 45m Z2 downgrade + ICU sync + Undo) */}
+      {slotMode !== 'onboarding' && (
+        <CoachFatigueDowngradeBar
+          todayYmd={todayYmd}
+          ftp={profile.ftp}
+          icuConnected={icuConnected}
+          activities={activities}
+          strengthActivities={strengthActivities}
+          scheduledWorkouts={scheduledWorkouts}
+          activePlan={activePlan}
+          dismissedFatigueTriggerKeys={dismissedFatigueTriggerKeys}
+          activeFatigueDowngrade={activeFatigueDowngrade}
+          onUpdated={onFatigueDowngradeUpdated}
+          onCalendarChanged={onCalendarChanged}
           onError={session.setError}
         />
       )}

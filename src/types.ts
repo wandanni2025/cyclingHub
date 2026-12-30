@@ -1193,6 +1193,27 @@ export interface CoachChatScheduledCalendar {
   undone?: boolean;
 }
 
+export type FatigueTriggerKind = 'high_rpe' | 'strength_legs';
+
+export interface FatigueDowngradeRecord {
+  id: string;
+  triggerKey: string;
+  triggerKind: FatigueTriggerKind;
+  targetDate: string; // YYYY-MM-DD
+  isTomorrow: boolean;
+  targetOrigin: 'scheduled' | 'race_plan';
+  appliedScheduledId: string;
+  previousScheduledItem?: ScheduledWorkoutItem | null;
+  originalTitle: string;
+  originalCategory: string;
+  originalWorkout: Workout;
+  originalIcuSyncedWorkoutId?: string | null;
+  downgradedIcuEventId?: string | null;
+  icuSynced: boolean;
+  icuError?: string | null;
+  appliedAt: string;
+}
+
 export interface CoachChatMessage {
   id: string;
   role: 'user' | 'assistant';

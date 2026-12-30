@@ -12,6 +12,7 @@ import type {
   CoachMemoryProfile,
   CustomFoodItem,
   DailyNutritionDashboard,
+  FatigueDowngradeRecord,
   FtpEstimateReport,
   FtpSyncResponse,
   FtpSyncTargetsStatus,
@@ -118,6 +119,8 @@ export interface ClientAppState {
   scheduledWorkouts?: ScheduledWorkoutItem[];
   coachMemory?: CoachMemoryProfile;
   coachBrain?: CoachBrainState;
+  dismissedFatigueTriggerKeys?: string[];
+  activeFatigueDowngrade?: FatigueDowngradeRecord | null;
   strengthActivities?: StrengthActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   nutritionGoal?: NutritionGoal;
@@ -363,6 +366,42 @@ export const apiClient = {
       scheduledWorkouts?: ScheduledWorkoutItem[];
       nutritionDashboard?: DailyNutritionDashboard | null;
     }>('/api/coach/chat/undo-calendar', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  applyFatigueDowngrade: (payload: { targetDate?: string; triggerKey?: string; date?: string }) =>
+    apiFetch<{
+      ok: boolean;
+      downgrade: FatigueDowngradeRecord;
+      icuSynced: boolean;
+      icuError?: string | null;
+      scheduledWorkouts: ScheduledWorkoutItem[];
+      coachBrain?: CoachBrainState;
+    }>('/api/coach/fatigue-downgrade/apply', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
+    }),
+
+  undoFatigueDowngrade: (payload?: { downgradeId?: string; date?: string }) =>
+    apiFetch<{
+      ok: boolean;
+      restoredTitle: string;
+      targetDate: string;
+      icuSynced: boolean;
+      icuError?: string | null;
+      scheduledWorkouts: ScheduledWorkoutItem[];
+      coachBrain?: CoachBrainState;
+    }>('/api/coach/fatigue-downgrade/undo', {
+      method: 'POST',
+      body: JSON.stringify({ ...(payload || {}), locale: getCurrentLocale() }),
+    }),
+
+  dismissFatigueDowngrade: (payload: { triggerKey: string }) =>
+    apiFetch<{
+      ok: boolean;
+      dismissedFatigueTriggerKeys: string[];
+    }>('/api/coach/fatigue-downgrade/dismiss', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

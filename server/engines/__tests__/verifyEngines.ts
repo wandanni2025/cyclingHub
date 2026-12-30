@@ -53,6 +53,13 @@ import {
   readFuelingSpec,
   writeFuelingSpec,
 } from '../../../src/utils/onBikeFueling.ts';
+import {
+  applyFatigueDowngradeToScheduled,
+  buildRecoveryZ2Workout,
+  detectFatigueScheduleConflict,
+  isQualityTargetWorkout,
+  undoFatigueDowngradeFromScheduled,
+} from '../../../src/utils/fatigueDowngrade.ts';
 import { parseCoachNoteDirectives, parseFeedbackStimulusEmphasis } from '../goalWorkoutComposer.ts';
 import { enrichPlanWithCoachNotes } from '../../../src/utils/coachWorkoutNotes.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
@@ -5833,5 +5840,293 @@ await (async () => {
   assert.equal(rxZero.bottles, 0);
 }
 
+// ── 64. Fatigue-to-Schedule Conflict Guard & 45m Z2 Downgrade/Undo ──
+{
+  const makeWorkout = (overrides: Partial<Workout> = {}): Workout => ({
+    id: 'w_thr_test',
+    name: '阈值进阶 3×15m',
+    description: 'Threshold test workout',
+    category: 'threshold',
+    source: 'library',
+    sportType: 'bike',
+    tags: ['threshold'],
+    author: 'test',
+    duration_seconds: 3600,
+    normalized_power_pct: 0.85,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.7 },
+      { type: 'SteadyState', duration: 2400, power: 0.92 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.65, powerHigh: 0.45 },
+    ],
+    raw_zwo_file: '',
+    ...overrides,
+  });
+
+  const makeAct = (overrides: Partial<ActivityRecord> = {}): ActivityRecord => ({
+    id: 'act_today_1',
+    name: '晚间阈值骑',
+    date: '2026-12-30',
+    sportType: 'VirtualRide',
+    originProvider: 'icu_zwift',
+    isStravaDerived: false,
+    movingSec: 3600,
+    distanceKm: 35,
+    elevationM: 200,
+    avgWatts: 185,
+    npWatts: 205,
+    intensityFactor: 0.85,
+    tss: 72,
+    workKj: 660,
+    cpWindows: {},
+    workBlocks: [],
+    stimulusClass: 'tempo_threshold',
+    countsAsQuality: true,
+    ...overrides,
+  });
+
+  const tomorrowThr = {
+    id: 'sched_tmrw_thr',
+    date: '2026-12-31',
+    source: 'library' as const,
+    workoutId: 'w_thr_test',
+    workout: makeWorkout(),
+    title: '阈值进阶 3×15m',
+    status: 'planned' as const,
+    icuSyncedWorkoutId: 'icu_ev_777',
+    createdAt: '2026-12-30T08:00:00Z',
+    updatedAt: '2026-12-30T08:00:00Z',
+  };
+
+  // Recovery Z2 workout invariants
+  const z2Zh = buildRecoveryZ2Workout('2026-12-31', 'zh');
+  assert.equal(z2Zh.duration_seconds, 2700, 'Recovery Z2 must be exact 45m (2700s)');
+  assert.equal(z2Zh.category, 'recovery');
+  assert.ok(z2Zh.normalized_power_pct < 0.72);
+  assert.equal(isQualityTargetWorkout(z2Zh), false, 'Recovery Z2 must never re-trigger conflict');
+
+  // Target classification rules
+  assert.equal(isQualityTargetWorkout(makeWorkout({ category: 'sweetspot', normalized_power_pct: 0.78 })), true);
+  assert.equal(isQualityTargetWorkout(makeWorkout({ category: 'vo2max', normalized_power_pct: 0.76 })), true);
+  assert.equal(isQualityTargetWorkout(makeWorkout({ category: 'anaerobic', normalized_power_pct: 0.74 })), true);
+  assert.equal(isQualityTargetWorkout(makeWorkout({ category: 'sprint', normalized_power_pct: 0.72 })), true);
+  assert.equal(isQualityTargetWorkout(makeWorkout({ category: 'endurance', tags: [], normalized_power_pct: 0.80, duration_seconds: 2400 })), true);
+  assert.equal(isQualityTargetWorkout(makeWorkout({ category: 'endurance', tags: [], normalized_power_pct: 0.72, duration_seconds: 6000 })), true, 'High TSS >= 85 long endurance ride must trigger');
+  assert.equal(isQualityTargetWorkout(makeWorkout({ category: 'endurance', tags: [], normalized_power_pct: 0.65, duration_seconds: 3600 })), false, 'Easy 60m Z2 must not trigger');
+
+  // Signal A: High RPE >= 8 & high fatigue feels
+  const cRpe8Zh = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ rpe: 8, subjectiveFeel: 'heavy', checkinAt: '2026-12-30T12:00:00Z' })],
+    scheduledWorkouts: [tomorrowThr],
+    locale: 'zh',
+  });
+  assert.ok(cRpe8Zh);
+  assert.equal(cRpe8Zh.triggerKind, 'high_rpe');
+  assert.equal(cRpe8Zh.isTomorrow, true);
+  assert.equal(cRpe8Zh.targetDate, '2026-12-31');
+  assert.ok(cRpe8Zh.message.includes('RPE 8') && cRpe8Zh.message.includes('阈值进阶 3×15m'));
+
+  // Extended feel label 'exhausted' in English
+  const cExhaustedEn = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ subjectiveFeel: 'exhausted' as any, rpe: 9, checkinAt: '2026-12-30T12:00:00Z' })],
+    scheduledWorkouts: [tomorrowThr],
+    locale: 'en',
+  });
+  assert.ok(cExhaustedEn);
+  assert.ok(cExhaustedEn.message.includes('exhausted') && cExhaustedEn.message.includes('tomorrow'));
+
+  // Newer 'fresh' check-in today supersedes yesterday's heavy ride
+  const cSuperseded = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [
+      makeAct({ id: 'act_yest', date: '2026-12-29', rpe: 9, subjectiveFeel: 'heavy', checkinAt: '2026-12-29T12:00:00Z' }),
+      makeAct({ id: 'act_today', date: '2026-12-30', rpe: 4, subjectiveFeel: 'fresh', checkinAt: '2026-12-30T12:00:00Z' }),
+    ],
+    scheduledWorkouts: [tomorrowThr],
+    locale: 'zh',
+  });
+  assert.equal(cSuperseded, null, 'Fresh check-in today must clear yesterday high-RPE signal');
+
+  // Stale 2-day-old heavy ride must NOT trigger
+  const cStale = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ id: 'act_old', date: '2026-12-28', rpe: 9, subjectiveFeel: 'heavy' })],
+    scheduledWorkouts: [tomorrowThr],
+    locale: 'zh',
+  });
+  assert.equal(cStale, null);
+
+  // Signal B: lower_body / full_body strength (including chat auto-log); upper_core ignored
+  const cUpper = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [],
+    strengthActivities: [{ id: 's_up', date: '2026-12-30', durationMin: 30, name: '核心力量', focus: 'upper_core', source: 'chat' }],
+    scheduledWorkouts: [tomorrowThr],
+    locale: 'zh',
+  });
+  assert.equal(cUpper, null, 'upper_core strength must not trigger lower-body downgrade');
+
+  const cLegs = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [],
+    strengthActivities: [{ id: 's_leg', date: '2026-12-30', durationMin: 40, name: '深蹲硬拉', focus: 'lower_body', feel: 'sore', source: 'chat' }],
+    scheduledWorkouts: [tomorrowThr],
+    locale: 'zh',
+  });
+  assert.ok(cLegs);
+  assert.equal(cLegs.triggerKind, 'strength_legs');
+  assert.ok(cLegs.message.includes('下肢力量') && cLegs.message.includes('腿酸'));
+
+  // Dismissed trigger key suppresses that signal, without hiding a brand-new strength signal
+  const cDismissed = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ rpe: 8, subjectiveFeel: 'heavy', checkinAt: '2026-12-30T12:00:00Z' })],
+    scheduledWorkouts: [tomorrowThr],
+    dismissedTriggerKeys: [cRpe8Zh.triggerKey],
+    locale: 'zh',
+  });
+  assert.equal(cDismissed, null);
+
+  const cNewSignalAfterDismiss = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ rpe: 8, subjectiveFeel: 'heavy', checkinAt: '2026-12-30T12:00:00Z' })],
+    strengthActivities: [{ id: 's_full', date: '2026-12-30', durationMin: 35, name: '全身力量', focus: 'full_body', source: 'manual' }],
+    scheduledWorkouts: [tomorrowThr],
+    dismissedTriggerKeys: [cRpe8Zh.triggerKey],
+    locale: 'zh',
+  });
+  assert.ok(cNewSignalAfterDismiss);
+  assert.equal(cNewSignalAfterDismiss.triggerKind, 'strength_legs');
+
+  // Today fallback: allowed when today is un-ridden, blocked when today already has >=15m ride
+  const todayThr = { ...tomorrowThr, id: 'sched_today_thr', date: '2026-12-30' };
+  const cTodayFallback = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [],
+    strengthActivities: [{ id: 's_yest_leg', date: '2026-12-29', durationMin: 40, name: '腿日', focus: 'lower_body', source: 'manual' }],
+    scheduledWorkouts: [todayThr],
+    locale: 'zh',
+  });
+  assert.ok(cTodayFallback);
+  assert.equal(cTodayFallback.isTomorrow, false);
+  assert.equal(cTodayFallback.targetDate, '2026-12-30');
+
+  const cTodayAlreadyRidden = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ date: '2026-12-30', movingSec: 1800, subjectiveFeel: 'normal', rpe: 6 })],
+    strengthActivities: [{ id: 's_yest_leg', date: '2026-12-29', durationMin: 40, name: '腿日', focus: 'lower_body', source: 'manual' }],
+    scheduledWorkouts: [todayThr],
+    locale: 'zh',
+  });
+  assert.equal(cTodayAlreadyRidden, null, 'Already-ridden today must not be downgraded');
+
+  // Apply & Undo round-trip for scheduled item (preserves original workout & ICU ID)
+  const appliedSched = applyFatigueDowngradeToScheduled({
+    scheduledWorkouts: [tomorrowThr],
+    conflict: cRpe8Zh,
+    recoveryWorkout: z2Zh,
+    note: 'test downgrade',
+    icuEventId: 'icu_ev_777',
+    icuSynced: true,
+    nowIso: '2026-12-30T13:00:00Z',
+  });
+  assert.equal(appliedSched.nextScheduledWorkouts.length, 1);
+  assert.equal(appliedSched.nextScheduledWorkouts[0].workout.duration_seconds, 2700);
+  assert.equal(appliedSched.record.icuSynced, true);
+  assert.equal(appliedSched.record.originalWorkout.id, 'w_thr_test');
+
+  const restoredSched = undoFatigueDowngradeFromScheduled({
+    scheduledWorkouts: appliedSched.nextScheduledWorkouts,
+    record: appliedSched.record,
+    restoredIcuEventId: 'icu_ev_777',
+    nowIso: '2026-12-30T13:05:00Z',
+  });
+  assert.equal(restoredSched.length, 1);
+  assert.equal(restoredSched[0].workout.id, 'w_thr_test');
+  assert.equal(restoredSched[0].title, '阈值进阶 3×15m');
+  assert.equal(restoredSched[0].icuSyncedWorkoutId, 'icu_ev_777');
+
+  // Apply & Undo round-trip for activePlan (appliedToCalendar: true -> plan_override -> restore)
+  const mockPlan = {
+    id: 'plan_1',
+    createdAt: '2026-12-28T00:00:00Z',
+    appliedToCalendar: true,
+    totalWeeks: 4,
+    phases: [],
+    input: {} as any,
+    days: [
+      {
+        date: '2026-12-31',
+        weekday: 4,
+        weekIndex: 1,
+        phase: 'Capacity' as const,
+        dayType: 'quality' as const,
+        title: '甜区强化 2×20m',
+        purpose: 'SS build',
+        stimulusTag: 'sweetspot',
+        workout: makeWorkout({ id: 'w_ss_plan', name: '甜区强化 2×20m', category: 'sweetspot', normalized_power_pct: 0.84 }),
+        icuSyncedWorkoutId: 'icu_plan_99',
+        nutrition: {} as any,
+      },
+    ],
+  };
+  const cPlan = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ rpe: 8, subjectiveFeel: 'heavy', checkinAt: '2026-12-30T12:00:00Z' })],
+    activePlan: mockPlan,
+    locale: 'zh',
+  });
+  assert.ok(cPlan);
+  assert.equal(cPlan.targetOrigin, 'race_plan');
+  assert.equal(cPlan.icuSyncedWorkoutId, 'icu_plan_99');
+
+  const appliedPlan = applyFatigueDowngradeToScheduled({
+    scheduledWorkouts: [],
+    conflict: cPlan,
+    recoveryWorkout: z2Zh,
+    note: 'override test',
+    icuEventId: 'icu_plan_99',
+    icuSynced: true,
+    overrideItemId: 'sched_override_1',
+  });
+  assert.equal(appliedPlan.nextScheduledWorkouts.length, 1);
+  assert.equal(appliedPlan.nextScheduledWorkouts[0].source, 'plan_override');
+  // Once overridden, conflict engine must see Z2 override and NOT re-trigger
+  const cAfterOverride = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ rpe: 8, subjectiveFeel: 'heavy', checkinAt: '2026-12-30T12:00:00Z' })],
+    scheduledWorkouts: appliedPlan.nextScheduledWorkouts,
+    activePlan: mockPlan,
+    locale: 'zh',
+  });
+  assert.equal(cAfterOverride, null, 'plan_override with 45m Z2 must suppress original activePlan conflict');
+
+  // Undo removes plan_override so original activePlan day reappears
+  const restoredPlanSched = undoFatigueDowngradeFromScheduled({
+    scheduledWorkouts: appliedPlan.nextScheduledWorkouts,
+    record: appliedPlan.record,
+  });
+  assert.equal(restoredPlanSched.length, 0);
+  const cAfterPlanUndo = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ rpe: 8, subjectiveFeel: 'heavy', checkinAt: '2026-12-30T12:00:00Z' })],
+    scheduledWorkouts: restoredPlanSched,
+    activePlan: mockPlan,
+    locale: 'zh',
+  });
+  assert.ok(cAfterPlanUndo);
+  assert.equal(cAfterPlanUndo.targetTitle, '甜区强化 2×20m');
+
+  // Unapplied draft activePlan must NOT trigger
+  const cDraft = detectFatigueScheduleConflict({
+    todayYmd: '2026-12-30',
+    activities: [makeAct({ rpe: 8, subjectiveFeel: 'heavy' })],
+    activePlan: { ...mockPlan, appliedToCalendar: false },
+    locale: 'zh',
+  });
+  assert.equal(cDraft, null);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 63 TRAINING SCIENCE, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 64 TRAINING SCIENCE, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

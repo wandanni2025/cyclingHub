@@ -9,6 +9,7 @@ import type {
   CoachChatQuota,
   CoachMemoryProfile,
   DailyNutritionDashboard,
+  StrengthActivityRecord,
 } from '../../types';
 
 const QUICK_MEAL_HINT_RE =
@@ -22,6 +23,7 @@ export interface UseCoachChatSessionParams {
   onGoConnect?: () => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onCalendarChanged?: () => void;
+  onStrengthActivitiesUpdated?: (items: StrengthActivityRecord[]) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
 }
@@ -34,6 +36,7 @@ export function useCoachChatSession({
   onGoConnect,
   onNutritionUpdated,
   onCalendarChanged,
+  onStrengthActivitiesUpdated,
   onBrainUpdated,
   onMemoryUpdated,
 }: UseCoachChatSessionParams) {
@@ -193,6 +196,9 @@ export function useCoachChatSession({
           durationMin: res.loggedStrength.durationMin,
           action: 'log',
         });
+        if (res.strengthActivities) {
+          onStrengthActivitiesUpdated?.(res.strengthActivities);
+        }
         onCalendarChanged?.();
       }
       if (res.loggedMicronutrients?.entries?.length) {
