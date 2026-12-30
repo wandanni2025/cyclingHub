@@ -508,6 +508,7 @@ function selectPriorityStreamIds<T>(
     getId: (r: T) => string;
     getDateYmd: (r: T) => string;
     hasPower: (r: T) => boolean;
+    hasHr?: (r: T) => boolean;
     alreadyCached: (id: string) => boolean;
     getPeakWatts: (r: T) => number;
     getNpWatts: (r: T) => number;
@@ -556,12 +557,13 @@ function selectPriorityStreamIds<T>(
       if (opts.getAvgWatts) {
         const steadyLong = inBucket
           .filter((r) => {
+            if (opts.hasHr && !opts.hasHr(r)) return false;
             const avgW = opts.getAvgWatts!(r);
             const npW = opts.getNpWatts(r);
             return opts.getMovingSec(r) >= 4500 && avgW >= 50 && npW >= 50 && npW / avgW <= 1.12;
           })
           .sort((a, b) => opts.getMovingSec(b) - opts.getMovingSec(a));
-        addFrom(steadyLong, 2);
+        addFrom(steadyLong, 3);
       }
     }
   }
@@ -741,6 +743,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       getId: (a) => `icu_${a.id}`,
       getDateYmd: (a) => String(a.start_date_local || '').slice(0, 10),
       hasPower: (a) => Number(a.icu_average_watts || a.average_watts || 0) > 20,
+      hasHr: (a) => Number(a.average_heartrate || 0) >= 95,
       alreadyCached: (id) => {
         const p = existingById.get(id);
         return Boolean(p && Object.keys(p.cpWindows || {}).length >= 4 && p.streamPreview?.length);
@@ -750,10 +753,13 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       getAvgWatts: (a) => Number(a.icu_average_watts || a.average_watts || 0),
       getElevationM: (a) => Number(a.total_elevation_gain || 0),
       getMovingSec: (a) => Number(a.moving_time || 0),
-      maxToFetch: 28,
+      maxToFetch: 36,
     });
 
-    const toStream = yearRides.filter((a) => priorityStreamIds.has(`icu_${a.id}`));
+    const icuById = new Map(yearRides.map((a) => [`icu_${a.id}`, a]));
+    const toStream = Array.from(priorityStreamIds)
+      .map((id) => icuById.get(id))
+      .filter((x): x is any => Boolean(x));
     const enrichedRecords: ActivityRecord[] = [];
     const streamDeadline = syncStartedAt + 22_000;
     let deferredStreamCount = 0;
@@ -1081,6 +1087,7 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
       getId: (a) => `strava_${a.id}`,
       getDateYmd: (a) => String(a.start_date_local || '').slice(0, 10),
       hasPower: (a) => Boolean(a.device_watts) && Number(a.average_watts || 0) > 20,
+      hasHr: (a) => Number(a.average_heartrate || 0) >= 95,
       alreadyCached: (id) => {
         const p = existingById.get(id);
         return Boolean(p && Object.keys(p.cpWindows || {}).length >= 4 && p.streamPreview?.length);
@@ -1090,10 +1097,13 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
       getAvgWatts: (a) => Number(a.average_watts || 0),
       getElevationM: (a) => Number(a.total_elevation_gain || 0),
       getMovingSec: (a) => Number(a.moving_time || 0),
-      maxToFetch: 24,
+      maxToFetch: 32,
     });
 
-    const toStream = yearRides.filter((a) => priorityStreamIds.has(`strava_${a.id}`));
+    const stravaById = new Map(yearRides.map((a) => [`strava_${a.id}`, a]));
+    const toStream = Array.from(priorityStreamIds)
+      .map((id) => stravaById.get(id))
+      .filter((x): x is any => Boolean(x));
     const enrichedRecords: ActivityRecord[] = [];
     const streamDeadline = syncStartedAt + 22_000;
     stage = 'fetch_streams';
