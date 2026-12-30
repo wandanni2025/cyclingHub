@@ -201,11 +201,25 @@ export function compileCoachContext(params: {
     }
   }
 
-  // Global Facts (strength days, sweat salt, knee history, custom food prep)
+  // Global Facts: surface dietary/nutrition & goal preferences first (critical for nutrition & fueling safety!)
   const factEntries = Object.values(brain.facts || {});
-  if (factEntries.length > 0) {
+  const dietaryAndGoalFacts = factEntries.filter(
+    (f) => f.category === 'diet_micronutrient' || f.category === 'goal' || f.key.startsWith('diet.')
+  );
+  const otherFacts = factEntries.filter(
+    (f) => !(f.category === 'diet_micronutrient' || f.category === 'goal' || f.key.startsWith('diet.'))
+  );
+  if (dietaryAndGoalFacts.length > 0) {
     zhLines.push(
-      `【全局个人特征】：${factEntries
+      `【用户饮食禁忌、偏好与个性化营养诉求（必须严格遵守，严禁推荐忌口/过敏食材）】：${dietaryAndGoalFacts
+        .slice(0, 8)
+        .map((f) => f.summaryZh)
+        .join('；')}`
+    );
+  }
+  if (otherFacts.length > 0) {
+    zhLines.push(
+      `【全局个人特征】：${otherFacts
         .slice(0, 6)
         .map((f) => f.summaryZh)
         .join('；')}`
@@ -246,6 +260,28 @@ export function compileCoachContext(params: {
     `- 90d Structure: ${dossier.structure.bottleneckHeadlineEn}`,
     `- 3D Chrono-Habits: ${dossier.chrono.weeklyRhythmSummaryEn} | ${dossier.chrono.dailyWindowSummaryEn} | ${dossier.chrono.sleepSummaryEn}`,
   ];
+  if (activeCorrections.length > 0) {
+    enLines.push('[Active Retraction Ledger — strictly obey]');
+    for (const c of activeCorrections.slice(0, 4)) {
+      enLines.push(`- ${c.verifiedTruth} (retracted: ${c.retractedClaim})`);
+    }
+  }
+  if (dietaryAndGoalFacts.length > 0) {
+    enLines.push(
+      `[User Dietary Restrictions, Preferences & Nutrition Goals — strictly obey, NEVER suggest allergens/dislikes]: ${dietaryAndGoalFacts
+        .slice(0, 8)
+        .map((f) => f.summaryEn || f.summaryZh)
+        .join('; ')}`
+    );
+  }
+  if (otherFacts.length > 0) {
+    enLines.push(
+      `[Personal Profile Facts]: ${otherFacts
+        .slice(0, 6)
+        .map((f) => f.summaryEn || f.summaryZh)
+        .join('; ')}`
+    );
+  }
   if (constraints.length > 0) {
     enLines.push('[Priority Arbitration Rules]');
     for (const c of constraints) {

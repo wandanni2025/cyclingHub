@@ -437,10 +437,14 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
   const [foodFat, setFoodFat] = useState('');
   const [savingFood, setSavingFood] = useState(false);
 
-  // AI flexible coach (Pro)
+  // AI flexible coach (Pro) + Global dietary preference chips
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiAdvice, setAiAdvice] = useState('');
+  const [aiSavedMemories, setAiSavedMemories] = useState<string[]>([]);
   const [askingAi, setAskingAi] = useState(false);
+  const [addingNutrPref, setAddingNutrPref] = useState(false);
+  const [nutrPrefDraft, setNutrPrefDraft] = useState('');
+  const [savingNutrPref, setSavingNutrPref] = useState(false);
 
   // Reverse macro gap-filler & Race 3-day gram-level carb load card
   const [gapFill, setGapFill] = useState<NutritionGapFillPlan | null>(null);
@@ -535,6 +539,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
     setIncludePlanned(defaultIncludePlanned);
     loadDay(selectedDate, extraKj, extraMin, defaultIncludePlanned);
     setAiAdvice('');
+    setAiSavedMemories([]);
   }, [selectedDate, profile.weightKg, profile.ftp, profile.gender]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -782,6 +787,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
       });
       analytics.track('nutrition_ai_advice', { isQuickQuestion: Boolean(customQ), isPro: true, ok: true });
       setAiAdvice(res.advice);
+      setAiSavedMemories(res.memorySavedSummaries || []);
       setDashboard(res.dashboard);
       if (!customQ) setAiQuestion('');
     } catch (err: any) {
@@ -793,6 +799,42 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
       }
     } finally {
       setAskingAi(false);
+    }
+  };
+
+  const handleAddNutrPref = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = nutrPrefDraft.trim();
+    if (!clean || savingNutrPref) return;
+    setSavingNutrPref(true);
+    setError(null);
+    try {
+      await apiClient.addCoachBrainItem(clean, 'diet_micronutrient');
+      analytics.track('nutrition_preference_add', { charLen: clean.length });
+      setNutrPrefDraft('');
+      setAddingNutrPref(false);
+      await loadDay(selectedDate, extraKj, extraMin, includePlanned);
+    } catch (err: any) {
+      setError(err?.message || pick('保存饮食偏好失败', 'Failed to save dietary preference'));
+    } finally {
+      setSavingNutrPref(false);
+    }
+  };
+
+  const handleDeleteNutrPref = async (key: string) => {
+    try {
+      await apiClient.deleteCoachBrainItem({ kind: 'fact', keyOrId: key });
+      analytics.track('nutrition_preference_delete', { key });
+      setDashboard((prev) =>
+        prev
+          ? {
+              ...prev,
+              nutritionPreferences: (prev.nutritionPreferences || []).filter((p) => p.key !== key),
+            }
+          : prev
+      );
+    } catch (err: any) {
+      setError(err?.message || pick('删除饮食偏好失败', 'Failed to remove dietary preference'));
     }
   };
 
@@ -1680,9 +1722,73 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                 </button>
               </div>
 
+              {/* Saved Dietary Preferences / Intolerances / Goals (Synced with Global Coach Brain) */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(dashboard.nutritionPreferences || []).map((pref) => {
+                    const label = isEn ? pref.summaryEn : pref.summaryZh;
+                    return (
+                      <span
+                        key={pref.key}
+                        title={label}
+                        className="inline-flex items-center gap-1 max-w-full px-2.5 py-1 rounded-lg bg-[#F7F7F5] text-[11px] text-[#52525B]"
+                      >
+                        <span className="truncate max-w-[210px]">{label}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteNutrPref(pref.key)}
+                          aria-label={pick('移除该饮食偏好', 'Remove preference')}
+                          className="text-[#A1A1AA] hover:text-[#D94E1F] leading-none shrink-0 ml-0.5"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setAddingNutrPref((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-dashed border-[#D4D4D8] text-[11px] text-[#71717A] hover:text-[#18181B] hover:border-[#A1A1AA] transition-colors"
+                  >
+                    {addingNutrPref ? pick('取消', 'Cancel') : pick('+ 饮食偏好', '+ Diet pref')}
+                  </button>
+                </div>
+
+                {addingNutrPref && (
+                  <form onSubmit={handleAddNutrPref} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={nutrPrefDraft}
+                      onChange={(e) => setNutrPrefDraft(e.target.value)}
+                      placeholder={pick(
+                        '如：乳糖不耐受 / 不吃海鲜 / 吃胶易胃胀 / 目标 62kg',
+                        'e.g. Lactose-free / No shellfish / Gels upset stomach / Goal 62kg'
+                      )}
+                      className="field flex-1 min-w-0 h-8.5 px-3 rounded-[9px] text-xs"
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingNutrPref || !nutrPrefDraft.trim()}
+                      className="btn-primary h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-45"
+                    >
+                      {savingNutrPref ? pick('保存中…', 'Saving…') : pick('记住', 'Save')}
+                    </button>
+                  </form>
+                )}
+              </div>
+
               {aiAdvice && (
-                <div className="p-4 rounded-2xl bg-[#F7F7F5] text-[13px] text-[#3F3F46] leading-relaxed whitespace-pre-line">
-                  {aiAdvice}
+                <div className="p-4 rounded-2xl bg-[#F7F7F5] space-y-2.5">
+                  <div className="text-[13px] text-[#3F3F46] leading-relaxed whitespace-pre-line">
+                    {aiAdvice}
+                  </div>
+                  {aiSavedMemories.length > 0 && (
+                    <div className="pt-2 border-t border-[#EAEAE5] text-[11px] text-[#15803D] leading-snug">
+                      {pick('✓ 已记住你的饮食偏好：', '✓ Saved to your nutrition profile: ')}
+                      {aiSavedMemories.join(' · ')}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1713,8 +1819,8 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                   onChange={(e) => setAiQuestion(e.target.value)}
                   placeholder={
                     isPro
-                      ? pick('如：今晚吃清汤火锅怎么点？', 'e.g. What should I order for a light dinner out?')
-                      : pick('提问下一顿外卖 / 聚餐搭配（Pro）', 'Ask about your next meal or recovery fueling (Pro)')
+                      ? pick('如：我乳糖不耐受/常点外卖，今晚吃啥？', 'e.g. Lactose-free takeout dinner ideas tonight?')
+                      : pick('告诉 AI 忌口/外卖场景做精细化饮食调整（Pro）', 'Tailor meals to your diet preferences & lifestyle (Pro)')
                   }
                   className="field flex-1 min-w-0 h-9 px-3.5 rounded-[10px] text-xs"
                 />

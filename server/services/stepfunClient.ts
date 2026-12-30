@@ -623,6 +623,62 @@ export async function parseMealWithAi(
  * Flexible AI nutrition coach combining real-time clock window, whether today's ride is ALREADY completed
  * vs still planned, goal (fat_loss / maintain / performance), eaten macros, tomorrow's schedule, and user question.
  */
+/**
+ * Parses and cleanly strips the optional `<<<MEMORY_JSON>>>...` trailer emitted by AI Nutritionist
+ * when the rider states a durable dietary preference, restriction, fueling quirk, or weight goal.
+ */
+export function parseAndStripNutritionMemoryTrailer(rawText: string): {
+  text: string;
+  memoryOps: CoachMemoryOp[];
+} {
+  const raw = String(rawText || '');
+  const markerRe = /\n?\s*<<<\s*MEMORY_JSON\s*>>>\s*/i;
+  const match = raw.match(markerRe);
+  if (!match || match.index === undefined) {
+    return { text: raw.trim(), memoryOps: [] };
+  }
+  const cleanText = raw.slice(0, match.index).trim();
+  const tail = raw
+    .slice(match.index + match[0].length)
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const memoryOps: CoachMemoryOp[] = [];
+  if (tail) {
+    try {
+      const parsed = JSON.parse(tail);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      for (const item of list.slice(0, 3)) {
+        if (!item || typeof item !== 'object') continue;
+        const summaryZh = String((item as any).summaryZh || (item as any).summary || '').trim().slice(0, 120);
+        const summaryEn = String((item as any).summaryEn || summaryZh).trim().slice(0, 120);
+        if (summaryZh.length < 3) continue;
+        const rawKey = String((item as any).key || '').trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+        const safeKey =
+          rawKey && (rawKey.startsWith('diet.') || rawKey.startsWith('goal.'))
+            ? rawKey.slice(0, 48)
+            : `diet.custom_${Math.abs(
+                Array.from(summaryZh).reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) | 0, 7)
+              ).toString(36)}`;
+        const rawCat = String((item as any).category || '');
+        const category: 'diet_micronutrient' | 'goal' = rawCat === 'goal' ? 'goal' : 'diet_micronutrient';
+        memoryOps.push({
+          op: 'upsert_fact',
+          key: safeKey,
+          category,
+          summaryZh,
+          summaryEn,
+          confidence: 'confirmed',
+          sourcePlugin: 'plugin:nutrition',
+        });
+      }
+    } catch {
+      // Malformed trailer JSON: still strip trailer cleanly so UI never sees raw JSON!
+    }
+  }
+  return { text: cleanText, memoryOps };
+}
+
 export async function generateNutritionAiAdvice(params: {
   dashboard: DailyNutritionDashboard;
   weightKg: number;
@@ -637,7 +693,7 @@ export async function generateNutritionAiAdvice(params: {
   nutritionLogs?: Record<string, MealLogEntry[]>;
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   locale?: 'zh' | 'en';
-}): Promise<{ text: string; model: string; live: boolean }> {
+}): Promise<{ text: string; model: string; live: boolean; memoryOps?: CoachMemoryOp[] }> {
   const {
     dashboard,
     weightKg,
@@ -744,8 +800,14 @@ export async function generateNutritionAiAdvice(params: {
         'Hard rules:',
         '1. Do NOT parrot back the dashboard target/consumed/remaining numbers verbatim.',
         '2. If today’s ride is ALREADY COMPLETED, never suggest pre-ride meals or on-bike g/h intake (unless the athlete asks to review it).',
-        `3. Respect time of day and digestion: in the evening with a large apparent deficit (>1000 kcal), assume earlier meals or gels were missed; recommend one comfortable recovery meal (~${dinnerComfortLow}–${dinnerComfortHigh} kcal), or a light 200–350 kcal snack after 21:30.`,
-        `4. Keep your response to 60–110 words in 2–3 short paragraphs with concrete foods and portions. ${EN_ONLY_GUARD}`,
+        '3. Strictly honor ALL user dietary restrictions, allergies, intolerances, eating-scene constraints, and body-comp goals listed in the Coach Brain brief — NEVER recommend allergens or disliked foods!',
+        `4. Respect time of day and digestion: in the evening with a large apparent deficit (>1000 kcal), assume earlier meals or gels were missed; recommend one comfortable recovery meal (~${dinnerComfortLow}–${dinnerComfortHigh} kcal), or a light 200–350 kcal snack after 21:30.`,
+        `5. Keep your response to 60–110 words in 2–3 short paragraphs with concrete foods and portions. ${EN_ONLY_GUARD}`,
+        ...(question?.trim()
+          ? [
+              '6. ONLY if the athlete’s current message expresses a DURABLE personal dietary preference, allergy/intolerance, fueling sensitivity, eating-lifestyle constraint, or weight goal (NOT a one-off meal question), append on a final new line: <<<MEMORY_JSON>>>{"key":"diet.custom_short_slug","category":"diet_micronutrient","summaryZh":"简短中文偏好","summaryEn":"Concise English preference"}. Otherwise omit the marker completely.',
+            ]
+          : []),
       ].join('\n'),
       user: [
         isToday ? `Time: ${dashboard.date} ${hhmm} (${timePeriodEn})` : `Date: ${dashboard.date}`,
@@ -765,7 +827,10 @@ export async function generateNutritionAiAdvice(params: {
       timeoutMs: 16000,
       reasoningEffort: 'low',
     });
-    if (resEn.live && resEn.text) return { text: resEn.text, model: resEn.model, live: true };
+    if (resEn.live && resEn.text) {
+      const parsedEn = parseAndStripNutritionMemoryTrailer(resEn.text);
+      return { text: parsedEn.text, model: resEn.model, live: true, memoryOps: parsedEn.memoryOps };
+    }
 
     const remKcal = dashboard.remaining.kcal;
     const isEvening = isToday && hour >= 18;
@@ -862,10 +927,15 @@ export async function generateNutritionAiAdvice(params: {
     '硬性禁令与专业营养法则（必须严格执行）：',
     '1. 【严禁复读面板数字】界面上方已展示目标热量、已吃热量、剩余热量和碳蛋脂余量，绝对不要写“今日已摄入 X kcal，距离目标还剩 Y kcal”这种抄面板的废话！',
     '2. 【严禁马后炮】当训练状态标注【今日骑行已完成】时，车手今天已经骑完下车了！绝对禁止再写“课前 2–3h 吃多少碳水”或“骑行中建议 60–90g/h”（除非用户主动追问晚课安排或复盘今天骑中补给）。',
-    '3. 【遵守时间生物钟、晚课禁咖啡因与胃容量常识】严格服从下方【主私教大脑】的时间生物钟与仲裁指令：若车手是 19:00–21:00 晚课党，务必拆成「17:00 左右易消化碳水加餐 + 晚课严禁咖啡因胶/黑咖啡护睡眠 + 21:00 收工后按体重给低脂快吸收恢复餐」；若明早有阈值/VO2 质量课，今晚严禁完全断碳（必须垫够肝糖原）；若出现衣服白盐渍/高盐汗必给定量补钠(400–800mg/h)，半夜小腿发紧必给镁/深绿叶菜实操。',
+    '3. 【遵守个人饮食禁忌、时间生物钟、晚课禁咖啡因与胃容量常识】必须最高优先级遵守下方【用户饮食禁忌、偏好与个性化营养诉求】与【主私教大脑】仲裁指令，严禁推荐车手忌口或过敏食材（如乳糖不耐忌纯牛奶、痛风忌老火汤内脏、外卖党给外卖可点菜品）；若车手是 19:00–21:00 晚课党，务必拆成「17:00 左右易消化碳水加餐 + 晚课严禁咖啡因胶/黑咖啡护睡眠 + 21:00 收工后按体重给低脂快吸收恢复餐」；若明早有阈值/VO2 质量课，今晚严禁完全断碳（必须垫够肝糖原）；若出现衣服白盐渍/高盐汗必给定量补钠(400–800mg/h)，半夜小腿发紧必给镁/深绿叶菜实操。',
     '4. 若当前已是晚间（17:30 后）且账面剩余缺口很大（> 1000 kcal），按车手体重给舒适恢复餐（单餐 ' +
       `${dinnerComfortLow}–${dinnerComfortHigh} kcal），别勉强塞两千大卡撑胃。`,
     '5. 说话自然通俗，严禁使用“硬压/硬踩/硬顶/硬塞/硬扛”等生硬别扭词汇；回答控制在 110–210 字，最多分 2–3 个清晰短段，每句都是可直接执行的食物克重或时间节点，不提及任何模型名。',
+    ...(question?.trim()
+      ? [
+          '6. 【长期饮食偏好记录】仅当车手本次提问中明确表达了长期有效的饮食禁忌/过敏、口味偏好、补给肠胃耐受、就餐环境（如外卖/食堂/轻断食）或体重目标时（注意：一次性偶发提问如“今晚清汤火锅怎么点”不要记！），请在回复正文结束后另起一行输出：<<<MEMORY_JSON>>>{"key":"diet.custom_short_slug","category":"diet_micronutrient","summaryZh":"15-35字精炼记忆","summaryEn":"Concise English note"}；无长期偏好则绝不要输出该标记。',
+        ]
+      : []),
   ].join('\n');
 
   const userPrompt = [
@@ -897,7 +967,13 @@ export async function generateNutritionAiAdvice(params: {
   });
 
   if (res.live && res.text) {
-    return { text: sanitizeRideReviewText(res.text), model: res.model, live: true };
+    const parsedZh = parseAndStripNutritionMemoryTrailer(res.text);
+    return {
+      text: sanitizeRideReviewText(parsedZh.text),
+      model: res.model,
+      live: true,
+      memoryOps: parsedZh.memoryOps,
+    };
   }
 
   // Context-aware deterministic fallback (respects completed ride + evening clock + stomach comfort)

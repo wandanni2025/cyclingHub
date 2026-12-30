@@ -243,12 +243,15 @@ export const apiClient = {
       body: JSON.stringify(patch),
     }),
 
-  addCoachBrainItem: (text: string) =>
+  addCoachBrainItem: (
+    text: string,
+    category?: 'chrono_schedule' | 'health_injury' | 'diet_micronutrient' | 'strength' | 'gear_sensor' | 'preference' | 'goal'
+  ) =>
     apiFetch<{ ok: boolean; coachBrain: CoachBrainState; coachMemory?: CoachMemoryProfile }>(
       '/api/coach/brain/item',
       {
         method: 'POST',
-        body: JSON.stringify({ text, locale: getCurrentLocale() }),
+        body: JSON.stringify({ text, category, locale: getCurrentLocale() }),
       }
     ),
 
@@ -707,7 +710,12 @@ export const apiClient = {
     extraMin?: number;
     includePlanned?: boolean;
   }) =>
-    apiFetch<{ ok: boolean; advice: string; dashboard: DailyNutritionDashboard }>('/api/nutrition/ai-advice', {
+    apiFetch<{
+      ok: boolean;
+      advice: string;
+      dashboard: DailyNutritionDashboard;
+      memorySavedSummaries?: string[];
+    }>('/api/nutrition/ai-advice', {
       method: 'POST',
       body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
     }),

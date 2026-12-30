@@ -254,9 +254,259 @@ const WEEKDAY_REGEX_MAP: Array<[RegExp, number, string, string]> = [
 ];
 
 /**
+ * Deterministic zero-miss dietary, allergy, fueling-gut, and body-comp goal extractor.
+ * Writes strictly into the ONE Global Memory Store (`st.coachBrain`) under stable `diet.*` / `goal.*` keys
+ * so both AI Nutritionist and Dashboard AI Coach honor user dietary needs permanently.
+ */
+export function extractDeterministicNutritionMemoryOps(params: {
+  userMessage: string;
+  sourcePlugin?: string;
+}): CoachMemoryOp[] {
+  const msg = String(params.userMessage || '').trim();
+  if (!msg) return [];
+  const src = params.sourcePlugin || 'plugin:nutrition';
+  const ops: CoachMemoryOp[] = [];
+  const isPureHypotheticalQ =
+    /^(?:减脂期|平时|今天|今晚|晚上)?\s*(?:能不能|可以|要不要|适合|该不该|是不是).{0,20}(?:吗|行吗|好吗|\?|？)\s*$/.test(
+      msg
+    );
+
+  // 1. Allergies & Intolerances (distinct sub-keys so multiple intolerances coexist cleanly)
+  if (/乳糖不耐|喝牛奶.{0,4}(?:拉肚|腹泻|胀气|不舒服)|牛奶过敏|lactose\s*intoleran|dairy[- ]?free/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.intolerance_lactose',
+      category: 'diet_micronutrient',
+      summaryZh: '乳糖不耐受（忌纯牛奶，改用无乳糖奶/无糖豆浆/舒化奶/分离乳清）',
+      summaryEn: 'Lactose intolerant (avoid regular milk; use lactose-free milk, soy milk, or whey isolate)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/(?:坚果|花生|核桃|杏仁).{0,4}过敏|nut\s*allerg|peanut\s*allerg/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.intolerance_nuts',
+      category: 'diet_micronutrient',
+      summaryZh: '坚果/花生过敏（严禁推荐坚果与花生酱类加餐）',
+      summaryEn: 'Nut/peanut allergy (never recommend nuts or peanut butter)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/(?:海鲜|鱼虾|虾蟹|贝类|水产).{0,4}过敏|seafood\s*allerg|shellfish\s*allerg/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.intolerance_seafood',
+      category: 'diet_micronutrient',
+      summaryZh: '海鲜/虾蟹过敏（蛋白来源严禁推荐海鲜水产）',
+      summaryEn: 'Seafood/shellfish allergy (never suggest fish or shellfish)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/麸质.{0,4}(?:不耐|过敏)|无麸质|gluten[- ]?free|celiac/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.intolerance_gluten',
+      category: 'diet_micronutrient',
+      summaryZh: '麸质不耐受（主食优先米饭/米粉/土豆/燕麦，避开小麦面食）',
+      summaryEn: 'Gluten intolerant (prefer rice, potatoes, rice noodles; avoid wheat)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/痛风|高尿酸|尿酸偏?高|gout|high uric/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.intolerance_uric_acid',
+      category: 'diet_micronutrient',
+      summaryZh: '高尿酸/痛风体质（忌内脏/老火汤/海鲜浓汤，蛋白优选蛋奶/去皮禽肉，足量饮水）',
+      summaryEn: 'High uric acid / gout (avoid organ meats, rich broths, shellfish; prefer eggs, dairy, lean poultry & hydrate)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+
+  // 2. Durable Dietary Restrictions & Dislikes
+  if (/蛋奶素|全素|纯素|吃素|素食主义|vegetarian|vegan/i.test(msg) && !isPureHypotheticalQ) {
+    const isVegan = /全素|纯素|vegan/i.test(msg);
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.pref_vegetarian',
+      category: 'diet_micronutrient',
+      summaryZh: isVegan
+        ? '纯素食（蛋白依赖豆制品/豆类/植物蛋白粉，重点留意铁/B12/维D）'
+        : '素食/蛋奶素（蛋白依赖鸡蛋/乳制品/豆制品，重点留意补铁）',
+      summaryEn: isVegan
+        ? 'Vegan diet (tofu, legumes, plant protein; watch iron/B12/Vit D)'
+        : 'Vegetarian diet (eggs, dairy, soy protein; monitor iron intake)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/(?:不吃|忌|戒)猪肉|清真|halal|no pork/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.pref_no_pork',
+      category: 'diet_micronutrient',
+      summaryZh: '不吃猪肉/清真饮食（蛋白优选牛肉/鸡肉/鱼虾/蛋豆）',
+      summaryEn: 'No pork / Halal (use beef, poultry, fish, eggs, tofu)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/(?:不吃|不爱吃|忌口)(?:牛肉|牛羊肉|红肉)|no red meat|no beef/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.pref_no_red_meat',
+      category: 'diet_micronutrient',
+      summaryZh: '不吃牛肉/红肉（蛋白改禽肉/鱼虾/蛋豆，并留意补铁方案）',
+      summaryEn: 'No beef/red meat (use poultry, fish, eggs, tofu; monitor iron)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/(?:不吃|不爱吃|忌口)(?:海鲜|鱼虾|鱼|虾)|no seafood|no fish/i.test(msg) && !ops.some((o) => o.op === 'upsert_fact' && o.key === 'diet.intolerance_seafood')) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.pref_no_seafood',
+      category: 'diet_micronutrient',
+      summaryZh: '不吃海鲜/鱼虾（蛋白避开水产类）',
+      summaryEn: 'Dislikes seafood/fish (avoid fish & shellfish)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/(?:不吃|不爱吃|接受不了)(?:内脏|动物内脏|猪肝|鸭血|肝)/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.pref_no_offal',
+      category: 'diet_micronutrient',
+      summaryZh: '不吃内脏/猪肝鸭血（补铁改用瘦牛肉/铁剂+维C）',
+      summaryEn: 'No organ meats/liver (use lean beef or iron + Vit C instead)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/(?:不能吃辣|不吃辣|忌辣|清淡口|肠胃怕辣)|no spicy/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.pref_no_spicy',
+      category: 'diet_micronutrient',
+      summaryZh: '饮食偏清淡不吃辣',
+      summaryEn: 'Prefers mild/non-spicy meals',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+
+  // 3. Cycling Gut & On-Bike Fuelling Tolerance
+  if (
+    /(?:能量胶|吃胶|喝胶|补胶).{0,10}(?:胃胀|反酸|恶心|拉肚|不舒服|太甜|喝不下|吐)|(?:不爱吃|讨厌|吃不了)能量胶|gels? upset my stomach|hate energy gels/i.test(
+      msg
+    )
+  ) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.gut_fueling',
+      category: 'diet_micronutrient',
+      summaryZh: '吃能量胶易肠胃不适/嫌腻（骑中补碳优先低渗运动饮料、果泥、软糖或饭团/香蕉）',
+      summaryEn: 'Sensitive to energy gels (prefer isotonic drink mix, chews, puree, or real-food carbs)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+
+  // 4. Salty Sweater / Electrolyte Need
+  if (/白盐渍|盐渍|汗特别咸|出汗很咸|高盐汗|salty sweater|salt stains/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.sweat_sodium',
+      category: 'diet_micronutrient',
+      summaryZh: '高盐汗体质（≥60m 或室内台子骑行需重点补钠 500–800mg/h）',
+      summaryEn: 'Salty sweater (prioritize 500–800 mg/h sodium on ≥60m or indoor rides)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+
+  // 5. Caffeine Sensitivity
+  if (/(?:咖啡因敏感|喝咖啡.{0,6}(?:睡不着|失眠|心慌|手抖)|下午.{0,6}咖啡.{0,6}睡不着)|caffeine sensitive/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.caffeine_sensitive',
+      category: 'diet_micronutrient',
+      summaryZh: '咖啡因敏感（下午 14:00 后及晚课严禁咖啡因胶、咖啡与浓茶）',
+      summaryEn: 'Caffeine sensitive (no caffeine gels, coffee, or strong tea after 2pm)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+
+  // 6. Eating Scene / Lifestyle Constraints
+  if (/(?:平时|基本|主要|经常|天天).{0,6}(?:外卖|点外卖)|没条件自己?做饭|不会做饭|mostly takeout/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.lifestyle_takeout',
+      category: 'diet_micronutrient',
+      summaryZh: '日常以外卖/外食为主（建议需优先给好买易点的外卖菜品与避油技巧）',
+      summaryEn: 'Mostly eats takeout/dining out (give practical takeout ordering swaps)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  } else if (/(?:平时|工作日|中午|主要).{0,6}(?:食堂|单位饭堂|学校食堂)|office canteen/i.test(msg)) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.lifestyle_canteen',
+      category: 'diet_micronutrient',
+      summaryZh: '工作日以食堂就餐为主（建议贴合食堂打菜控油配比）',
+      summaryEn: 'Eats mainly at workplace/school canteen',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+  if (/16\s*[+＋:/]\s*8|轻断食|平时不吃早[餐饭]|intermittent fasting|skip breakfast/i.test(msg) && !isPureHypotheticalQ) {
+    ops.push({
+      op: 'upsert_fact',
+      key: 'diet.lifestyle_if',
+      category: 'diet_micronutrient',
+      summaryZh: '日常习惯轻断食/不吃早餐（注意有晨间质量课时务必打破断食垫碳）',
+      summaryEn: 'Practices IF / skips breakfast (must still pre-fuel morning quality workouts)',
+      confidence: 'confirmed',
+      sourcePlugin: src,
+    });
+  }
+
+  // 7. Explicit Weight / Body-Comp Target (kg or 斤)
+  const kgTargetM = msg.match(
+    /(?:想(?:减|瘦|降|控制)到|目标体重(?:是|定在|想)?|降到|减到|瘦到|target\s*weight(?:\s*is)?)\s*(\d{2,3}(?:\.\d)?)\s*(kg|公斤|千克|斤)?/i
+  );
+  if (kgTargetM && !isPureHypotheticalQ) {
+    const rawNum = Number(kgTargetM[1]);
+    const unit = (kgTargetM[2] || 'kg').toLowerCase();
+    const targetKg = unit === '斤' ? Math.round((rawNum / 2) * 10) / 10 : Math.round(rawNum * 10) / 10;
+    if (targetKg >= 38 && targetKg <= 120) {
+      ops.push({
+        op: 'upsert_fact',
+        key: 'goal.weight_target',
+        category: 'goal',
+        summaryZh: `体重管理目标：${targetKg} kg（优先保 FTP 瓦数、靠休息/轻松日渐进掉脂）`,
+        summaryEn: `Weight target: ${targetKg} kg (preserve FTP watts; drop fat on rest/easy days)`,
+        structuredValue: { targetWeightKg: targetKg },
+        confidence: 'confirmed',
+        sourcePlugin: src,
+      });
+    }
+  }
+
+  return ops;
+}
+
+/**
  * Deterministic zero-miss memory/correction extractor from user chat messages.
  * Guarantees that explicit user corrections ("别再说我60分钟续航偏弱..."), strength days ("周三固定练腿"),
- * chrono-habits ("19:00-21:00结束", "习惯睡6.5小时"), and acute leg DOMS / knee soreness ALWAYS persist!
+ * chrono-habits ("19:00-21:00结束", "习惯睡6.5小时"), dietary preferences, and acute leg DOMS / knee soreness ALWAYS persist!
  */
 export function extractDeterministicMemoryOps(params: {
   userMessage: string;
@@ -275,6 +525,9 @@ export function extractDeterministicMemoryOps(params: {
   const legacyPatch: Partial<CoachMemoryProfile> = {};
 
   if (!msg) return { ops, legacyPatch };
+
+  // 0. Dietary preferences, intolerances, fueling tolerance & weight goals (Global!)
+  ops.push(...extractDeterministicNutritionMemoryOps({ userMessage: msg, sourcePlugin: src }));
 
   // 1. User Retraction / Correction Ledger (e.g., 60m endurance window boundary pollution!)
   if (

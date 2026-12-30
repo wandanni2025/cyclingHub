@@ -1858,6 +1858,19 @@ const server = http.createServer(async (req, res) => {
         micronutrientHint = '今日有力量训练，晚间可补镁（深绿叶菜/坚果或甘氨酸镁）助放松恢复';
       }
 
+      const brainForNutr = ensureCoachBrain(st.coachBrain, st.coachMemory);
+      const nutritionPreferences = Object.values(brainForNutr.facts || {})
+        .filter(
+          (f) => f.category === 'diet_micronutrient' || f.category === 'goal' || f.key.startsWith('diet.')
+        )
+        .slice(0, 8)
+        .map((f) => ({
+          key: f.key,
+          category: (f.category === 'goal' ? 'goal' : 'diet_micronutrient') as 'diet_micronutrient' | 'goal',
+          summaryZh: f.summaryZh,
+          summaryEn: f.summaryEn || f.summaryZh,
+        }));
+
       return {
         date: dateYmd,
         budget,
@@ -1887,6 +1900,7 @@ const server = http.createServer(async (req, res) => {
         inferredIronFromMeals,
         yesterdayMicronutrientKeys,
         micronutrientHint,
+        nutritionPreferences,
       };
     };
 
@@ -2369,7 +2383,41 @@ const server = http.createServer(async (req, res) => {
         );
       }
       const startedAt = Date.now();
-      const dashboard = buildNutritionDashboardForDate(
+      // Track A: Extract & immediately commit deterministic dietary preferences / intolerances / weight goals
+      // BEFORE generating advice so even this very first reply honors what the rider just shared!
+      const memorySavedSummaries: string[] = [];
+      let brainDirty = false;
+      const preDet = body.question?.trim()
+        ? extractDeterministicMemoryOps({
+            userMessage: body.question.trim(),
+            todayYmd: dateYmd,
+            existingStrengthDays: st.coachMemory?.strengthDays,
+            sourcePlugin: 'plugin:nutrition',
+          })
+        : { ops: [], legacyPatch: {} };
+      if (preDet.ops.length > 0) {
+        const committedPre = commitGlobalMemoryOps({
+          brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+          legacyMemory: st.coachMemory,
+          ops: preDet.ops,
+          todayYmd: dateYmd,
+        });
+        st.coachBrain = committedPre.brain;
+        if (Object.keys(committedPre.legacyPatch).length > 0) {
+          st.coachMemory = {
+            ...getDefaultCoachMemory(),
+            ...(st.coachMemory || {}),
+            ...committedPre.legacyPatch,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        memorySavedSummaries.push(
+          ...(locale === 'en' ? committedPre.savedSummariesEn : committedPre.savedSummariesZh)
+        );
+        brainDirty = true;
+      }
+
+      let dashboard = buildNutritionDashboardForDate(
         dateYmd,
         body.extraKj || 0,
         body.extraMin || 0,
@@ -2412,6 +2460,33 @@ const server = http.createServer(async (req, res) => {
         micronutrientLogs: st.micronutrientLogs,
         locale,
       });
+
+      // Track B: Commit any long-tail dietary preference extracted by the LLM into the ONE Global Coach Brain!
+      if (advice.memoryOps && advice.memoryOps.length > 0) {
+        const committedLlm = commitGlobalMemoryOps({
+          brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+          legacyMemory: st.coachMemory,
+          ops: advice.memoryOps,
+          todayYmd: dateYmd,
+        });
+        st.coachBrain = committedLlm.brain;
+        memorySavedSummaries.push(
+          ...(locale === 'en' ? committedLlm.savedSummariesEn : committedLlm.savedSummariesZh)
+        );
+        brainDirty = true;
+      }
+
+      if (brainDirty) {
+        saveUserState(uid, st);
+        dashboard = buildNutritionDashboardForDate(
+          dateYmd,
+          body.extraKj || 0,
+          body.extraMin || 0,
+          Boolean(body.includePlanned)
+        );
+      }
+
+      const uniqueSavedSummaries = Array.from(new Set(memorySavedSummaries.filter(Boolean)));
       trackServerEvent('server_ai_nutrition_advice', {
         userId: uid,
         path: pathname,
@@ -2420,9 +2495,15 @@ const server = http.createServer(async (req, res) => {
           hasQuestion: Boolean(body.question?.trim()),
           hasCompletedRide: dashboard.dayActivities.length > 0,
           live: advice.live,
+          memorySavedCount: uniqueSavedSummaries.length,
         },
       });
-      return sendJson(res, 200, { ok: true, advice: advice.text, dashboard }, allowOrigin);
+      return sendJson(
+        res,
+        200,
+        { ok: true, advice: advice.text, dashboard, memorySavedSummaries: uniqueSavedSummaries },
+        allowOrigin
+      );
     }
 
     if (req.method === 'POST' && pathname === '/api/nutrition/gap-fill') {
@@ -3132,7 +3213,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/coach/brain/item') {
-      const body = await readJsonBody<{ text?: string; locale?: 'zh' | 'en' }>(req);
+      const body = await readJsonBody<{
+        text?: string;
+        category?: 'chrono_schedule' | 'health_injury' | 'diet_micronutrient' | 'strength' | 'gear_sensor' | 'preference' | 'goal';
+        locale?: 'zh' | 'en';
+      }>(req);
       const locale = resolveRequestLocale(req, parsedUrl, body);
       const isEn = locale === 'en';
       const cleanText = String(body.text || '').trim().slice(0, 140);
@@ -3150,30 +3235,47 @@ const server = http.createServer(async (req, res) => {
         userMessage: cleanText,
         todayYmd,
         existingStrengthDays: st.coachMemory?.strengthDays,
-        sourcePlugin: 'user:impression',
+        sourcePlugin: body.category === 'diet_micronutrient' ? 'user:nutrition_pref' : 'user:impression',
       });
       const ops: CoachMemoryOp[] = [...det.ops];
       const hasVisibleFactOrCorrection = ops.some(
         (o) => o.op === 'upsert_fact' || o.op === 'retract_claim' || o.op === 'set_active_state'
       );
       if (!hasVisibleFactOrCorrection) {
-        const category = /深蹲|练腿|力量|硬拉|撸铁|squat|lift|strength/i.test(cleanText)
-          ? 'strength'
-          : /点|小时|睡|周一|周二|周三|周四|周五|周六|周日|晚课|早起|sleep|pm|am/i.test(cleanText)
-            ? 'chrono_schedule'
-            : /膝|腰|伤|痛|生理期|黄体|经期|出汗|盐|knee|injury|cycle/i.test(cleanText)
-              ? 'health_injury'
-              : /减脂|肌酸|吃素|牛肉|红肉|咖啡|饮食|diet|creatine|iron/i.test(cleanText)
-                ? 'diet_micronutrient'
-                : 'preference';
+        const validCats = new Set([
+          'chrono_schedule',
+          'health_injury',
+          'diet_micronutrient',
+          'strength',
+          'gear_sensor',
+          'preference',
+          'goal',
+        ]);
+        const category =
+          body.category && validCats.has(body.category)
+            ? body.category
+            : /深蹲|练腿|力量|硬拉|撸铁|squat|lift|strength/i.test(cleanText)
+              ? 'strength'
+              : /点|小时|睡|周一|周二|周三|周四|周五|周六|周日|晚课|早起|sleep|pm|am/i.test(cleanText)
+                ? 'chrono_schedule'
+                : /膝|腰|伤|痛|生理期|黄体|经期|出汗|盐|knee|injury|cycle/i.test(cleanText)
+                  ? 'health_injury'
+                  : /减脂|肌酸|吃素|牛肉|红肉|咖啡|饮食|忌口|过敏|乳糖|外卖|食堂|能量胶|diet|creatine|iron|lactose|vegan/i.test(
+                        cleanText
+                      )
+                    ? 'diet_micronutrient'
+                    : 'preference';
         ops.push({
           op: 'upsert_fact',
-          key: `user.note_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          key:
+            category === 'diet_micronutrient'
+              ? `diet.note_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`
+              : `user.note_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           category,
           summaryZh: cleanText,
           summaryEn: cleanText,
           confidence: 'confirmed',
-          sourcePlugin: 'user:impression',
+          sourcePlugin: category === 'diet_micronutrient' ? 'user:nutrition_pref' : 'user:impression',
         });
       }
       const committed = commitGlobalMemoryOps({

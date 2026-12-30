@@ -963,6 +963,13 @@ export interface DailyNutritionDashboard {
   inferredIronFromMeals?: boolean;
   yesterdayMicronutrientKeys?: MicronutrientKey[];
   micronutrientHint?: string | null;
+  /** User's saved dietary preferences, intolerances, fueling habits & body-comp goals from global Coach Brain */
+  nutritionPreferences?: Array<{
+    key: string;
+    category: 'diet_micronutrient' | 'goal' | 'preference';
+    summaryZh: string;
+    summaryEn: string;
+  }>;
 }
 
 export interface StravaWritebackSettings {

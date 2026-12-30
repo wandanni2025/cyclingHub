@@ -55,6 +55,14 @@ import {
 import { scanNutritionAndMicronutrientSignals } from '../../coach/brain/diagnostics.ts';
 import { buildAthleteDossier } from '../../coach/brain/athleteDossier.ts';
 import {
+  commitGlobalMemoryOps,
+  ensureCoachBrain,
+  extractDeterministicMemoryOps,
+  extractDeterministicNutritionMemoryOps,
+} from '../../coach/brain/memoryBus.ts';
+import { compileCoachContext } from '../../coach/brain/contextCompiler.ts';
+import { parseAndStripNutritionMemoryTrailer } from '../../services/stepfunClient.ts';
+import {
   deleteMicronutrientEntries,
   deleteStrengthActivity,
   toggleMicronutrientEntry,
@@ -4501,5 +4509,79 @@ await (async () => {
   assert.ok((scheduledQualityFL.proteinGPerKg || 0) > 0 && (scheduledQualityFL.fatGPerKg || 0) > 0);
 }
 
+// 52. AI Nutritionist User Dietary Preferences & Specialization Memory (Global Coach Brain)
+{
+  const ops1 = extractDeterministicNutritionMemoryOps({
+    userMessage: '我乳糖不耐受不能喝牛奶，平时主要点外卖，想减到 116 斤，而且吃能量胶容易胃胀',
+  });
+  const keys1 = ops1.filter((o) => o.op === 'upsert_fact').map((o) => (o as any).key);
+  assert.ok(keys1.includes('diet.intolerance_lactose'), 'Must capture lactose intolerance');
+  assert.ok(keys1.includes('diet.lifestyle_takeout'), 'Must capture takeout lifestyle');
+  assert.ok(keys1.includes('diet.gut_fueling'), 'Must capture energy-gel stomach sensitivity');
+  assert.ok(keys1.includes('goal.weight_target'), 'Must capture weight goal');
+  const weightOp = ops1.find((o) => o.op === 'upsert_fact' && o.key === 'goal.weight_target') as any;
+  assert.equal(weightOp?.structuredValue?.targetWeightKg, 58, '116 斤 must convert cleanly to 58 kg');
+
+  // Coexistence: adding seafood allergy later must NOT overwrite lactose intolerance!
+  const detAll = extractDeterministicMemoryOps({
+    userMessage: '对了我也对海鲜过敏，不吃虾蟹',
+    todayYmd: '2026-12-30',
+    sourcePlugin: 'plugin:nutrition',
+  });
+  const committed1 = commitGlobalMemoryOps({
+    brain: ensureCoachBrain(null, null),
+    ops: ops1,
+    todayYmd: '2026-12-30',
+  });
+  const committed2 = commitGlobalMemoryOps({
+    brain: committed1.brain,
+    ops: detAll.ops,
+    todayYmd: '2026-12-30',
+  });
+  assert.ok(committed2.brain.facts['diet.intolerance_lactose'], 'Lactose fact must persist');
+  assert.ok(committed2.brain.facts['diet.intolerance_seafood'], 'Seafood allergy fact must coexist');
+
+  // Pure hypothetical question must NOT falsely save dietary restriction
+  const hypoOps = extractDeterministicNutritionMemoryOps({
+    userMessage: '减脂期能不能吃素吗？',
+  });
+  assert.equal(hypoOps.length, 0, 'Pure hypothetical diet question must not save a permanent restriction');
+
+  // LLM trailer parser cleanly strips <<<MEMORY_JSON>>> and never leaks JSON to prose
+  const trailerGood = parseAndStripNutritionMemoryTrailer(
+    '今晚推荐清炒时蔬配鸡腿肉和米饭。\n<<<MEMORY_JSON>>>{"key":"diet.custom_no_sweetener","category":"diet_micronutrient","summaryZh":"对蛋白粉甜味剂反胃，偏好无糖豆浆和鸡蛋","summaryEn":"Dislikes artificial sweetener in protein powder"}'
+  );
+  assert.equal(trailerGood.text, '今晚推荐清炒时蔬配鸡腿肉和米饭。');
+  assert.equal(trailerGood.memoryOps.length, 1);
+  assert.equal((trailerGood.memoryOps[0] as any).key, 'diet.custom_no_sweetener');
+
+  const trailerBroken = parseAndStripNutritionMemoryTrailer('先吃碗米饭加瘦牛肉。\n<<<MEMORY_JSON>>>{bad json');
+  assert.equal(trailerBroken.text, '先吃碗米饭加瘦牛肉。', 'Malformed trailer must still be stripped cleanly');
+  assert.equal(trailerBroken.memoryOps.length, 0);
+
+  // Context compiler surfaces dietary constraints in dedicated high-priority section (both zh & en)
+  const compiledZh = compileCoachContext({
+    surface: 'nutrition_advice',
+    todayYmd: '2026-12-30',
+    ftp: 240,
+    weightKg: 62,
+    gender: 'M',
+    activities: [],
+    coachBrain: committed2.brain,
+    locale: 'zh',
+  });
+  assert.ok(
+    compiledZh.promptBriefZh.includes('用户饮食禁忌、偏好与个性化营养诉求') &&
+      compiledZh.promptBriefZh.includes('乳糖不耐受') &&
+      compiledZh.promptBriefZh.includes('58 kg'),
+    'Compiled zh brief must prioritize dietary constraints and weight goal'
+  );
+  assert.ok(
+    compiledZh.promptBriefEn.includes('User Dietary Restrictions') &&
+      compiledZh.promptBriefEn.includes('Lactose intolerant'),
+    'Compiled en brief must also include dietary restrictions'
+  );
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 51 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 52 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
