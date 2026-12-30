@@ -13,6 +13,9 @@ interface HexagonRadarViewProps {
   hasConnectedSource?: boolean;
   syncingReal?: boolean;
   onSyncYearData?: () => Promise<void>;
+  syncFeedback?: { tone: 'ok' | 'warn' | 'err'; text: string; actionLabel?: string } | null;
+  onDismissSyncFeedback?: () => void;
+  onGoConnections?: () => void;
   onJumpToWorkoutsByTags: (tags: string[]) => void;
   onOpenAiCoach?: (limiter: HexagonDimensionKey) => void;
   onOpenPro: (trigger?: string) => void;
@@ -369,6 +372,9 @@ export function HexagonRadarView({
   hasConnectedSource = false,
   syncingReal = false,
   onSyncYearData,
+  syncFeedback = null,
+  onDismissSyncFeedback,
+  onGoConnections,
   onJumpToWorkoutsByTags,
   onOpenAiCoach,
   onOpenPro,
@@ -892,6 +898,52 @@ export function HexagonRadarView({
           )}
         </div>
       </section>
+
+      {syncFeedback && (
+        <div
+          className={`px-4 py-3 rounded-[14px] text-xs leading-relaxed flex items-start justify-between gap-2.5 ${
+            syncFeedback.tone === 'err'
+              ? 'bg-[#FEF2F2] text-[#991B1B]'
+              : syncFeedback.tone === 'warn'
+                ? 'bg-white text-[#52525B]'
+                : 'bg-white text-[#52525B]'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <span
+              className={`w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 ${
+                syncFeedback.tone === 'err'
+                  ? 'bg-[#DC2626]'
+                  : syncFeedback.tone === 'warn'
+                    ? 'bg-[#D94E1F]'
+                    : 'bg-[#16A34A]'
+              }`}
+            />
+            <span>
+              {syncFeedback.text}
+              {syncFeedback.actionLabel && onGoConnections && (
+                <button
+                  type="button"
+                  onClick={onGoConnections}
+                  className="ml-1.5 font-semibold text-[#D94E1F] hover:underline"
+                >
+                  {syncFeedback.actionLabel} →
+                </button>
+              )}
+            </span>
+          </div>
+          {onDismissSyncFeedback && (
+            <button
+              type="button"
+              onClick={onDismissSyncFeedback}
+              aria-label="关闭同步提示"
+              className="text-[#A1A1AA] hover:text-[#52525B] shrink-0 px-1"
+            >
+              ×
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main 2-Column Borderless Gallery Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

@@ -782,7 +782,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     // Phase 1: Immediately save all 365d activity summaries so Dashboard populates in ~2s!
     stage = 'save_summaries';
     const baseRecords = yearRides.map((a) => buildRecord(a));
-    upsertRealActivities(userId, baseRecords);
+    const phase1Stats = upsertRealActivities(userId, baseRecords);
 
     // Phase 2: Concurrently fetch 1Hz streams (concurrency = 6, ~4-5s instead of 53s!)
     stage = 'fetch_streams';
@@ -881,6 +881,13 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     saveUserState(userId, freshSt);
     refreshEmpiricalBenchmarkForUser(userId);
 
+    const latestDate = yearRides[0] ? String(yearRides[0].start_date_local || '').slice(0, 10) : null;
+    const staleDays =
+      latestDate && /^\d{4}-\d{2}-\d{2}$/.test(latestDate)
+        ? Math.max(0, Math.floor((Date.parse(`${newest}T00:00:00Z`) - Date.parse(`${latestDate}T00:00:00Z`)) / 86400_000))
+        : 0;
+    const totalAdded = phase1Stats.added + mergeStats.added;
+
     const syncDurationMs = Date.now() - syncStartedAt;
     trackServerEvent('server_sync_icu_complete', {
       userId,
@@ -890,9 +897,10 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
         fetched: yearRides.length,
         streamFetched: enrichedRecords.length,
         skippedStravaStubs,
-        added: mergeStats.added,
+        added: totalAdded,
         updated: mergeStats.updated,
         totalReal: mergeStats.totalReal,
+        ...(latestDate ? { latestDate, staleDays } : {}),
       },
     });
     if (yearRides.length === 0 && skippedStravaStubs > 0) {
@@ -908,7 +916,10 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       streamFetched: enrichedRecords.length,
       deferredStreams: deferredStreamCount,
       skippedStravaStubs,
+      latestDate,
+      staleDays,
       ...mergeStats,
+      added: totalAdded,
     };
   } catch (err) {
     trackServerEvent('server_sync_icu_error', {
@@ -1127,7 +1138,7 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
     };
 
     // Phase 1: Save all 365-day summaries immediately so Dashboard shows rides right away!
-    upsertRealActivities(userId, yearRides.map((a) => buildStravaRecord(a)));
+    const phase1Stats = upsertRealActivities(userId, yearRides.map((a) => buildStravaRecord(a)));
 
     // Phase 2: Concurrently fetch priority 1Hz streams (concurrency = 5, ~4-6s!)
     const priorityStreamIds = selectPriorityStreamIds(yearRides, {
@@ -1211,6 +1222,8 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
     freshSt.connections.strava.lastSyncAt = new Date().toISOString();
     saveUserState(userId, freshSt);
 
+    const totalAdded = phase1Stats.added + mergeStats.added;
+
     trackServerEvent('server_sync_strava_complete', {
       userId,
       durationMs: Date.now() - syncStartedAt,
@@ -1218,17 +1231,32 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
         days,
         fetched: yearRides.length,
         streamFetched: enrichedRecords.length,
-        added: mergeStats.added,
+        added: totalAdded,
         updated: mergeStats.updated,
         totalReal: mergeStats.totalReal,
       },
     });
 
+    const newestStravaYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    const latestStravaDate = yearRides[0] ? String(yearRides[0].start_date_local || '').slice(0, 10) : null;
+    const staleStravaDays =
+      latestStravaDate && /^\d{4}-\d{2}-\d{2}$/.test(latestStravaDate)
+        ? Math.max(
+            0,
+            Math.floor(
+              (Date.parse(`${newestStravaYmd}T00:00:00Z`) - Date.parse(`${latestStravaDate}T00:00:00Z`)) / 86400_000
+            )
+          )
+        : 0;
+
     return {
       provider: 'strava' as const,
       fetched: yearRides.length,
       streamFetched: enrichedRecords.length,
+      latestDate: latestStravaDate,
+      staleDays: staleStravaDays,
       ...mergeStats,
+      added: totalAdded,
     };
   } catch (err) {
     trackServerEvent('server_sync_strava_error', {

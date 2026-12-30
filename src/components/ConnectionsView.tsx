@@ -653,10 +653,23 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         Date.now() - startedAt
       );
       onStateRefresh();
-      setStatusMsg({
-        type: 'ok',
-        text: `Intervals.icu 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
-      });
+      const latestDate: string | null = res.sync.latestDate || null;
+      const staleDays: number = Number(res.sync.staleDays || 0);
+      if (res.sync.added === 0 && res.sync.streamFetched === 0 && res.sync.fetched > 0 && latestDate && staleDays >= 14) {
+        setStatusMsg({
+          type: 'ok',
+          text: `Intervals.icu 已同步全部 ${res.sync.fetched} 场近 1 年骑行（最新日期 ${latestDate}，距今 ${staleDays} 天暂无更新）。若之后仍有骑行，请检查 Intervals.icu 账户内 Garmin / 高驰 / Wahoo / Zwift 自动同步是否已断开，或在下方直接批量上传 .FIT 补全。`,
+        });
+      } else {
+        setStatusMsg({
+          type: 'ok',
+          text: `Intervals.icu 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（${
+            res.sync.added > 0 ? `新增 ${res.sync.added} 场，` : ''
+          }新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录${
+            latestDate ? `，最新 ${latestDate}` : ''
+          }）`,
+        });
+      }
     } catch (e: any) {
       analytics.track('sync_complete', { provider: 'icu', surface: 'connections', ok: false }, Date.now() - startedAt);
       setStatusMsg({ type: 'err', text: e.message });

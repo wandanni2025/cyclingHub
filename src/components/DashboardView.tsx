@@ -52,6 +52,8 @@ interface DashboardViewProps {
   onQuickSyncLocalDev?: () => Promise<void>;
   onCalendarChanged?: () => void;
   syncingReal?: boolean;
+  syncFeedback?: { tone: 'ok' | 'warn' | 'err'; text: string; actionLabel?: string } | null;
+  onDismissSyncFeedback?: () => void;
 }
 
 const ORIGIN_LABEL: Record<ActivityRecord['originProvider'], string> = {
@@ -91,6 +93,8 @@ export function DashboardView({
   onQuickSyncLocalDev,
   onCalendarChanged,
   syncingReal = false,
+  syncFeedback = null,
+  onDismissSyncFeedback,
 }: DashboardViewProps) {
   const [showAllActivities, setShowAllActivities] = useState(false);
   const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(null);
@@ -514,6 +518,52 @@ export function DashboardView({
               </button>
             </div>
           </div>
+
+          {syncFeedback && (
+            <div
+              className={`mt-3.5 px-3.5 py-2.5 rounded-[12px] text-xs leading-relaxed flex items-start justify-between gap-2.5 ${
+                syncFeedback.tone === 'err'
+                  ? 'bg-[#FEF2F2] text-[#991B1B]'
+                  : syncFeedback.tone === 'warn'
+                    ? 'bg-[#FAF6F2] text-[#52525B]'
+                    : 'bg-[#F7F7F5] text-[#52525B]'
+              }`}
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 ${
+                    syncFeedback.tone === 'err'
+                      ? 'bg-[#DC2626]'
+                      : syncFeedback.tone === 'warn'
+                        ? 'bg-[#D94E1F]'
+                        : 'bg-[#16A34A]'
+                  }`}
+                />
+                <span>
+                  {syncFeedback.text}
+                  {syncFeedback.actionLabel && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('connections')}
+                      className="ml-1.5 font-semibold text-[#D94E1F] hover:underline"
+                    >
+                      {syncFeedback.actionLabel} →
+                    </button>
+                  )}
+                </span>
+              </div>
+              {onDismissSyncFeedback && (
+                <button
+                  type="button"
+                  onClick={onDismissSyncFeedback}
+                  aria-label="关闭同步提示"
+                  className="text-[#A1A1AA] hover:text-[#52525B] shrink-0 px-1"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
 
           {safeActivities.length === 0 ? (
             icuConnected && icuSkippedStravaStubs > 0 ? (

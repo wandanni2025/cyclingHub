@@ -281,6 +281,12 @@ function App() {
   const [libraryStatusText, setLibraryStatusText] = useState('');
   const [health, setHealth] = useState<ServerHealth | null>(null);
   const [syncingReal, setSyncingReal] = useState(false);
+  const [quickSyncFeedback, setQuickSyncFeedback] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    text: string;
+    actionLabel?: string;
+    surface: 'dashboard' | 'radar';
+  } | null>(null);
   const lastSearchTrackedRef = useRef('');
   const mainStageRef = useRef<HTMLElement>(null);
   const libraryLoadMoreRef = useRef<HTMLDivElement>(null);
@@ -815,21 +821,85 @@ function App() {
     const startedAt = Date.now();
     analytics.track('sync_trigger', { provider: 'all', surface });
     setSyncingReal(true);
+    setQuickSyncFeedback(null);
     try {
-      const jobs: Promise<any>[] = [];
-      if (appState.connections.strava.connected) jobs.push(apiClient.syncStravaActivities(365).catch(() => null));
-      if (oauth.connected || appState.connections.icu.connected) jobs.push(apiClient.syncIcuActivities(365).catch(() => null));
+      const jobs: Array<Promise<{ ok: true; sync: any } | { ok: false; error: string }>> = [];
+      if (appState.connections.strava.connected) {
+        jobs.push(
+          apiClient
+            .syncStravaActivities(365)
+            .then((r) => ({ ok: true as const, sync: r.sync }))
+            .catch((e: any) => ({ ok: false as const, error: e?.message || 'Strava 同步失败' }))
+        );
+      }
+      if (oauth.connected || appState.connections.icu.connected) {
+        jobs.push(
+          apiClient
+            .syncIcuActivities(365)
+            .then((r) => ({ ok: true as const, sync: r.sync }))
+            .catch((e: any) => ({ ok: false as const, error: e?.message || 'Intervals.icu 同步失败' }))
+        );
+      }
       const results = await Promise.all(jobs);
-      const icuRes = results.find((r) => r?.sync?.provider === 'icu')?.sync;
+      const okSyncs = results.filter((r): r is { ok: true; sync: any } => r.ok).map((r) => r.sync);
+      const errors = results.filter((r): r is { ok: false; error: string } => !r.ok).map((r) => r.error);
+      const icuRes = okSyncs.find((s) => s?.provider === 'icu');
+      const totalFetched = okSyncs.reduce((s, x) => s + (x?.fetched || 0), 0);
+      const totalAdded = okSyncs.reduce((s, x) => s + (x?.added || 0), 0);
+      const totalStreams = okSyncs.reduce((s, x) => s + (x?.streamFetched || 0), 0);
+      const latestDates = okSyncs
+        .map((s) => s?.latestDate)
+        .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+        .sort()
+        .reverse();
+      const latestDate = latestDates[0] || null;
+      const staleDays = latestDate
+        ? Math.max(0, Math.floor((Date.now() - Date.parse(`${latestDate}T00:00:00Z`)) / 86400_000))
+        : 0;
+
       analytics.track('sync_complete', {
         provider: 'all',
         surface,
-        ok: results.some(Boolean),
-        fetched: results.reduce((s, r) => s + (r?.sync?.fetched || 0), 0),
+        ok: okSyncs.length > 0,
+        fetched: totalFetched,
         skippedStravaStubs: icuRes?.skippedStravaStubs ?? 0,
         durationMs: Date.now() - startedAt,
       });
       await refreshBackendState();
+
+      if (okSyncs.length === 0) {
+        setQuickSyncFeedback({
+          tone: 'err',
+          surface,
+          text: `同步失败：${errors[0] || '请检查网络连接或重新授权数据源'}`,
+          actionLabel: '检查连接',
+        });
+      } else if (totalAdded === 0 && totalStreams === 0 && totalFetched > 0 && latestDate && staleDays >= 14) {
+        setQuickSyncFeedback({
+          tone: 'warn',
+          surface,
+          text: `已同步平台全部 ${totalFetched} 场记录（最新日期 ${latestDate}，距今 ${staleDays} 天无新数据）。若之后仍有骑行，说明你的 Intervals.icu 账户本身未收到码表或平台新记录，请先在 Intervals.icu 绑定码表直连，或直接批量上传 .FIT 补全。`,
+          actionLabel: '去导入 .FIT',
+        });
+      } else if (totalAdded === 0 && totalStreams === 0) {
+        setQuickSyncFeedback({
+          tone: 'ok',
+          surface,
+          text:
+            totalFetched > 0
+              ? `已是最新 · 已同步近 1 年 ${totalFetched} 场骑行${latestDate ? `（最新 ${latestDate}）` : ''}`
+              : '同步完成 · 暂未检测到新的骑行记录',
+        });
+      } else {
+        const parts: string[] = [`拉取 ${totalFetched} 场近 1 年骑行`];
+        if (totalAdded > 0) parts.push(`新增 ${totalAdded} 场`);
+        if (totalStreams > 0) parts.push(`解析 ${totalStreams} 场 1Hz 功率流`);
+        setQuickSyncFeedback({
+          tone: 'ok',
+          surface,
+          text: `同步完成 · ${parts.join('，')}${latestDate ? `（最新 ${latestDate}）` : ''}`,
+        });
+      }
     } finally {
       setSyncingReal(false);
     }
@@ -1207,6 +1277,8 @@ function App() {
                 onQuickSyncLocalDev={handleQuickSyncLocalDev}
                 onCalendarChanged={refreshBackendState}
                 syncingReal={syncingReal || isBackgroundSyncing}
+                syncFeedback={quickSyncFeedback?.surface === 'dashboard' ? quickSyncFeedback : null}
+                onDismissSyncFeedback={() => setQuickSyncFeedback(null)}
               />
             </div>
           )}
@@ -1395,6 +1467,9 @@ function App() {
                     }
                     syncingReal={syncingReal || isBackgroundSyncing}
                     onSyncYearData={() => handleQuickSyncConnected('radar')}
+                    syncFeedback={quickSyncFeedback?.surface === 'radar' ? quickSyncFeedback : null}
+                    onDismissSyncFeedback={() => setQuickSyncFeedback(null)}
+                    onGoConnections={() => navigate('connections', 'radar_sync_feedback')}
                     onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
                     onOpenAiCoach={(limiterKey) => {
                       setCoachPreset({ limiter: limiterKey, durationWeeks: 4, nonce: Date.now() });
