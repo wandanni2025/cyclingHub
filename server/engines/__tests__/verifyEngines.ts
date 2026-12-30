@@ -180,7 +180,12 @@ import {
   updateScheduledWorkout,
   upsertImportedIcuScheduledWorkouts,
   upsertRealActivities,
+  upsertScheduledWorkout,
 } from '../../services/store.ts';
+import {
+  dedupeScheduledWorkouts,
+  findScheduledWorkoutOnDate,
+} from '../../../src/utils/scheduledWorkoutDedup.ts';
 import { sanitizeClientActivities, sanitizeClientAppState } from '../../../src/services/offlineCache.ts';
 import { extractIcuProfileFtp, extractIcuUpstreamSyncFlags } from '../../services/overseasRelay.ts';
 import {
@@ -6649,5 +6654,213 @@ await (async () => {
   );
 }
 
+// ── 67. Idempotent scheduled workout deduplication & legacy self-healing ─
+{
+  const isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chub-sched-dedup-'));
+  const prevDataDir = process.env.DATA_DIR;
+  process.env.DATA_DIR = isoDir;
+  resetMultiUserDbCache();
+  try {
+    const fondoWorkout: any = {
+      id: 'Fondo_W1D2_Intervals',
+      name: '格兰芬多间歇 55m · 节奏切换',
+      category: 'threshold',
+      duration_seconds: 3300,
+      normalized_power_pct: 0.88,
+      blocks: [
+        { type: 'warmup', duration_seconds: 600, start_power_pct: 0.55, end_power_pct: 0.7 },
+        { type: 'steady', duration_seconds: 1200, start_power_pct: 0.88, end_power_pct: 0.88 },
+      ],
+    };
+
+    const u = createUserAccount({
+      account: 'm4yhow@test.local',
+      accountKind: 'email',
+      nickname: 'M4YHOW',
+      weightKg: 68,
+      ftp: 260,
+    });
+
+    // (a) First schedule via today_coach with ICU event ID & note
+    const first = upsertScheduledWorkout(u.id, {
+      date: '2026-12-31',
+      source: 'today_coach',
+      workoutId: fondoWorkout.id,
+      workout: fondoWorkout,
+      title: fondoWorkout.name,
+      notes: '来自首页私教初诊推荐',
+      icuSyncedWorkoutId: 'icu_ev_fondo_1',
+    });
+    assert.equal(first.deduplicated, false);
+    assert.equal(getUserState(u.id).scheduledWorkouts.length, 1);
+
+    // (b) Second schedule 20s later via library without notes or ICU event ID -> idempotent merge
+    const second = upsertScheduledWorkout(u.id, {
+      date: '2026-12-31',
+      source: 'library',
+      workoutId: fondoWorkout.id,
+      workout: fondoWorkout,
+      title: fondoWorkout.name,
+    });
+    assert.equal(second.deduplicated, true);
+    assert.equal(second.item.id, first.item.id);
+    assert.equal(second.item.source, 'today_coach');
+    assert.equal(second.item.icuSyncedWorkoutId, 'icu_ev_fondo_1');
+    assert.equal(second.item.notes, '来自首页私教初诊推荐');
+    assert.equal(getUserState(u.id).scheduledWorkouts.length, 1);
+
+    // (c) Mark completed, then re-schedule same workout with new note -> preserves completed & merges note
+    updateScheduledWorkout(u.id, first.item.id, {
+      status: 'completed',
+      completedActivityId: 'act_fondo_done',
+    });
+    const third = upsertScheduledWorkout(u.id, {
+      date: '2026-12-31',
+      source: 'library',
+      workoutId: fondoWorkout.id,
+      workout: fondoWorkout,
+      title: fondoWorkout.name,
+      notes: '补做说明',
+    });
+    assert.equal(third.deduplicated, true);
+    assert.equal(third.item.id, first.item.id);
+    assert.equal(third.item.status, 'completed');
+    assert.equal(third.item.completedActivityId, 'act_fondo_done');
+    assert.equal(third.item.icuSyncedWorkoutId, 'icu_ev_fondo_1');
+    assert.ok(third.item.notes?.includes('来自首页私教初诊推荐') && third.item.notes?.includes('补做说明'));
+
+    // (d) Same workout on a different date creates a distinct entry
+    const nextDay = addScheduledWorkout(u.id, {
+      date: '2027-01-01',
+      source: 'library',
+      workoutId: fondoWorkout.id,
+      workout: fondoWorkout,
+      title: fondoWorkout.name,
+    });
+    assert.notEqual(nextDay.id, first.item.id);
+    assert.equal(getUserState(u.id).scheduledWorkouts.length, 2);
+
+    // (e) No standard workout ID: normalized title dedupes, while skipped row does NOT block new planned row
+    const noIdWorkoutA: any = { id: '', name: 'Sweet Spot 2x20m', category: 'sweetspot', duration_seconds: 3600, normalized_power_pct: 0.88, blocks: [] };
+    const noIdWorkoutB: any = { id: '', name: '  sweet   spot 2x20m ', category: 'sweetspot', duration_seconds: 3600, normalized_power_pct: 0.88, blocks: [] };
+    const noIdFirst = upsertScheduledWorkout(u.id, {
+      date: '2027-01-02',
+      source: 'custom',
+      workoutId: '',
+      workout: noIdWorkoutA,
+      title: 'Sweet Spot 2x20m',
+    });
+    const noIdSecond = upsertScheduledWorkout(u.id, {
+      date: '2027-01-02',
+      source: 'custom',
+      workoutId: '',
+      workout: noIdWorkoutB,
+      title: '  sweet   spot 2x20m ',
+      icuSyncedWorkoutId: 'icu_noid_88',
+    });
+    assert.equal(noIdSecond.deduplicated, true);
+    assert.equal(noIdSecond.item.id, noIdFirst.item.id);
+    assert.equal(noIdSecond.item.icuSyncedWorkoutId, 'icu_noid_88');
+
+    // Mark skipped, then add same workout again -> creates fresh planned item without touching skipped
+    updateScheduledWorkout(u.id, noIdFirst.item.id, { status: 'skipped' });
+    const afterSkipped = upsertScheduledWorkout(u.id, {
+      date: '2027-01-02',
+      source: 'custom',
+      workoutId: '',
+      workout: noIdWorkoutA,
+      title: 'Sweet Spot 2x20m',
+    });
+    assert.equal(afterSkipped.deduplicated, false);
+    assert.notEqual(afterSkipped.item.id, noIdFirst.item.id);
+    assert.equal(afterSkipped.item.status, 'planned');
+
+    // (f) Legacy dirty DB self-healing via loadMultiUserDb / getSafeClientState persists to disk across cache reset
+    const dirtySt = getUserState(u.id);
+    dirtySt.activities = [
+      {
+        id: 'act_legacy_done',
+        name: '格兰芬多间歇 55m · 节奏切换',
+        date: '2026-12-31',
+        sportType: 'VirtualRide',
+        originProvider: 'icu_zwift',
+        isStravaDerived: false,
+        movingSec: 3300,
+        distanceKm: 32,
+        elevationM: 220,
+        avgWatts: 215,
+        npWatts: 229,
+        intensityFactor: 0.88,
+        tss: 71,
+        workKj: 710,
+        avgHr: 158,
+        decouplingPct: 2.1,
+        cpWindows: {},
+        workBlocks: [],
+        stimulusClass: 'tempo_threshold',
+        countsAsQuality: true,
+      },
+    ];
+    dirtySt.scheduledWorkouts = [
+      {
+        id: 'sched_legacy_lib',
+        date: '2026-12-31',
+        source: 'library',
+        workoutId: 'Fondo_W1D2_Intervals',
+        workout: fondoWorkout,
+        title: fondoWorkout.name,
+        status: 'planned',
+        icuSyncedWorkoutId: 'icu_legacy_999',
+        createdAt: '2026-12-31T00:01:00.000Z',
+        updatedAt: '2026-12-31T00:01:00.000Z',
+      },
+      {
+        id: 'sched_legacy_coach',
+        date: '2026-12-31',
+        source: 'today_coach',
+        workoutId: 'Fondo_W1D2_Intervals',
+        workout: fondoWorkout,
+        title: fondoWorkout.name,
+        notes: '保留原备注',
+        status: 'completed',
+        completedActivityId: 'act_legacy_done',
+        createdAt: '2026-12-31T00:00:40.000Z',
+        updatedAt: '2026-12-31T00:00:40.000Z',
+      },
+    ];
+    saveUserState(u.id, dirtySt);
+    resetMultiUserDbCache();
+
+    const healed = getSafeClientState(u.id);
+    assert.equal(healed.scheduledWorkouts.length, 1);
+    assert.equal(healed.scheduledWorkouts[0].id, 'sched_legacy_coach');
+    assert.equal(healed.scheduledWorkouts[0].status, 'completed');
+    assert.equal(healed.scheduledWorkouts[0].completedActivityId, 'act_legacy_done');
+    assert.equal(healed.scheduledWorkouts[0].icuSyncedWorkoutId, 'icu_legacy_999');
+    assert.equal(healed.scheduledWorkouts[0].notes, '保留原备注');
+
+    // Confirm persisted to disk
+    resetMultiUserDbCache();
+    assert.equal(getUserState(u.id).scheduledWorkouts.length, 1);
+    assert.equal(getUserState(u.id).scheduledWorkouts[0].icuSyncedWorkoutId, 'icu_legacy_999');
+
+    // (g) Frontend lookup helper & pure dedupe check
+    assert.ok(findScheduledWorkoutOnDate(healed.scheduledWorkouts, '2026-12-31', fondoWorkout));
+    assert.equal(findScheduledWorkoutOnDate(healed.scheduledWorkouts, '2027-01-05', fondoWorkout), null);
+    assert.equal(
+      dedupeScheduledWorkouts([
+        { ...healed.scheduledWorkouts[0], id: 'dup_1', status: 'skipped' },
+        { ...healed.scheduledWorkouts[0], id: 'dup_2', status: 'planned' },
+      ]).removedCount,
+      0
+    );
+  } finally {
+    if (prevDataDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDataDir;
+    resetMultiUserDbCache();
+    fs.rmSync(isoDir, { recursive: true, force: true });
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 66 TRAINING SCIENCE, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 67 TRAINING SCIENCE, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT, SCHEDULED WORKOUT IDEMPOTENT DEDUP & E2E REGRESSION ASSERTIONS PASSED!');

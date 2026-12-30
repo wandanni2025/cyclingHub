@@ -1316,6 +1316,8 @@ export function ConnectionsView({
         <StravaStubNoticeCard
           skippedStravaStubs={icuSkippedStravaStubs}
           surface="connections"
+          syncing={syncingIcu}
+          onResync={handleSyncIcu}
           onTriggerUpload={() => fitFileInputRef.current?.click()}
           onConnectStrava={
             !appState.connections.strava.connected && !stravaAtCapacity ? handleStravaConnect : undefined

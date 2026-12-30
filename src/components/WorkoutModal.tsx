@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
-import { Workout, formatDuration, getIntensityLevel, expandBlocks } from '../types';
+import { Workout, ScheduledWorkoutItem, formatDuration, getIntensityLevel, expandBlocks } from '../types';
+import { findScheduledWorkoutOnDate } from '../utils/scheduledWorkoutDedup';
 import { useI18n, localizeWorkoutName, localizeWorkoutDescription } from '../i18n';
 import { useFuelingSpec } from '../hooks/useFuelingSpec';
 import { calculateOnBikeFueling, type FuelingGelSpec } from '../utils/onBikeFueling';
@@ -31,6 +32,7 @@ interface WorkoutModalProps {
   defaultDate?: string;
   authenticated?: boolean;
   icuConnected?: boolean;
+  scheduledWorkouts?: ScheduledWorkoutItem[];
   onClose: () => void;
   isFavorite: boolean;
   onToggleFavorite: (id: string) => void;
@@ -48,6 +50,7 @@ export function WorkoutModal({
   defaultDate,
   authenticated = false,
   icuConnected = false,
+  scheduledWorkouts = [],
   onClose,
   isFavorite,
   onToggleFavorite,
@@ -62,6 +65,7 @@ export function WorkoutModal({
   const [loadingDetail, setLoadingDetail] = useState(workout.blocks.length === 0);
   const [scheduling, setScheduling] = useState(false);
   const [syncDate, setSyncDate] = useState(defaultDate || toLocalDateString(new Date()));
+  const [locallyScheduledDates, setLocallyScheduledDates] = useState<string[]>([]);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error'; showCalendarCta?: boolean } | null>(null);
   const trackedFuelingViewRef = useRef<string | null>(null);
 
@@ -126,6 +130,12 @@ export function WorkoutModal({
     });
   };
 
+  const existingScheduledOnDate = useMemo(
+    () => findScheduledWorkoutOnDate(scheduledWorkouts, syncDate, hydrated),
+    [scheduledWorkouts, syncDate, hydrated]
+  );
+  const isAlreadyScheduled = Boolean(existingScheduledOnDate) || locallyScheduledDates.includes(syncDate);
+
   // One unified button: schedules to CyclingHub calendar AND auto-syncs to Intervals.icu when connected
   const handleScheduleToCalendar = async () => {
     if (!authenticated) {
@@ -135,23 +145,30 @@ export function WorkoutModal({
     setScheduling(true);
     setToast(null);
     try {
-      await apiClient.scheduleCalendarItem({
+      const schedRes = await apiClient.scheduleCalendarItem({
         date: syncDate,
         source: hydrated.source === 'custom' ? 'custom' : 'library',
         workout: hydrated,
         workoutId: hydrated.id,
         title: hydrated.name,
       });
+      const existingEventId =
+        schedRes.existingEventId ||
+        schedRes.item?.icuSyncedWorkoutId ||
+        existingScheduledOnDate?.icuSyncedWorkoutId ||
+        undefined;
+      setLocallyScheduledDates((prev) => (prev.includes(syncDate) ? prev : [...prev, syncDate]));
       analytics.track('calendar_schedule_workout', {
         workoutId: hydrated.id,
         date: syncDate,
         surface: 'workout_modal',
+        deduplicated: Boolean(schedRes.deduplicated),
       });
       onScheduled?.();
 
       if (icuConnected) {
         try {
-          const res = await syncToIntervals(hydrated, ftp, syncDate, true);
+          const res = await syncToIntervals(hydrated, ftp, syncDate, true, existingEventId);
           analytics.track('workout_icu_sync', {
             workoutId: hydrated.id,
             date: syncDate,
@@ -160,10 +177,15 @@ export function WorkoutModal({
             surface: 'workout_modal_auto',
           });
           setToast({
-            message: pick(
-              `已排入日历并自动同步至 Intervals.icu（${syncDate}）`,
-              `Scheduled & synced to Intervals.icu (${syncDate})`
-            ),
+            message: schedRes.deduplicated
+              ? pick(
+                  `当日已排入，已同步更新 Intervals.icu（${syncDate}）`,
+                  `Already scheduled — updated Intervals.icu (${syncDate})`
+                )
+              : pick(
+                  `已排入日历并自动同步至 Intervals.icu（${syncDate}）`,
+                  `Scheduled & synced to Intervals.icu (${syncDate})`
+                ),
             type: 'success',
             showCalendarCta: true,
           });
@@ -185,7 +207,9 @@ export function WorkoutModal({
         }
       } else {
         setToast({
-          message: pick(`已排入训练日历（${syncDate}）`, `Scheduled on calendar (${syncDate})`),
+          message: schedRes.deduplicated
+            ? pick(`当日已排入，未重复创建（${syncDate}）`, `Already scheduled (${syncDate})`)
+            : pick(`已排入训练日历（${syncDate}）`, `Scheduled on calendar (${syncDate})`),
           type: 'success',
           showCalendarCta: true,
         });
@@ -496,9 +520,17 @@ export function WorkoutModal({
               type="button"
               disabled={loadingDetail || scheduling}
               onClick={handleScheduleToCalendar}
-              className="btn-primary flex-1 sm:flex-none h-8.5 px-4 text-xs font-medium rounded-[9px] disabled:opacity-50"
+              className={`flex-1 sm:flex-none h-8.5 px-4 text-xs font-medium rounded-[9px] disabled:opacity-50 transition-colors ${
+                isAlreadyScheduled
+                  ? 'bg-[#EEF6F0] text-[#15803D] hover:bg-[#E2EFE6]'
+                  : 'btn-primary'
+              }`}
             >
-              {scheduling ? pick('同步中…', 'Syncing…') : pick('排入日历', 'Schedule')}
+              {scheduling
+                ? pick('同步中…', 'Syncing…')
+                : isAlreadyScheduled
+                  ? pick('✓ 当日已排入', '✓ Scheduled')
+                  : pick('排入日历', 'Schedule')}
             </button>
           </div>
         </div>

@@ -1682,6 +1682,7 @@ function App() {
                     focusRequest={calendarFocusReq}
                     icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
                     workouts={workouts}
+                    scheduledWorkouts={appState?.scheduledWorkouts || []}
                     isFavorite={isFavorite}
                     initialSubtab={route === 'plan' ? 'studio' : 'calendar'}
                     coachPreset={coachPreset}
@@ -1839,6 +1840,7 @@ function App() {
           defaultDate={selectedWorkoutDate}
           authenticated={isAuthenticated}
           icuConnected={isAuthenticated && (oauth.connected || Boolean(appState?.connections.icu.connected))}
+          scheduledWorkouts={appState?.scheduledWorkouts || []}
           onClose={() => {
             setSelectedWorkout(null);
             setSelectedWorkoutDate(undefined);
@@ -1948,6 +1950,10 @@ function App() {
         open={Boolean(icuStubRescue)}
         skippedStravaStubs={icuStubRescue?.skippedStravaStubs ?? 0}
         surface={icuStubRescue?.surface ?? 'dashboard'}
+        syncing={syncingReal}
+        onResync={() =>
+          handleQuickSyncConnected(icuStubRescue?.surface === 'radar' ? 'radar' : 'dashboard')
+        }
         onUploadFitZip={() => {
           if (activeTab === 'connections' && connectionsFitUploaderRef.current) {
             connectionsFitUploaderRef.current();

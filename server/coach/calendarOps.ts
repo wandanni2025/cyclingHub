@@ -24,6 +24,7 @@ import type {
   Workout,
 } from '../../src/types.ts';
 import { buildTailoredDurationWorkout } from '../engines/racePlanEngine.ts';
+import { dedupeScheduledWorkouts } from '../../src/utils/scheduledWorkoutDedup.ts';
 
 export type CalendarOpFocus =
   | 'recovery'
@@ -1257,18 +1258,22 @@ export function executeCoachCalendarOps(params: {
     });
   });
 
-  if (addedItems.length === 0 && clearedDates.length === 0) {
+  const dedupedCreated = dedupeScheduledWorkouts(createdRecords).items;
+  const keptItemIds = new Set(dedupedCreated.map((r) => r.id));
+  const dedupedAddedItems = addedItems.filter((a) => keptItemIds.has(a.itemId));
+
+  if (dedupedAddedItems.length === 0 && clearedDates.length === 0) {
     return { nextScheduledWorkouts: scheduledWorkouts, receipt: null };
   }
 
-  const nextScheduledWorkouts = [...untouchedItems, ...createdRecords].sort((a, b) =>
+  const nextScheduledWorkouts = [...untouchedItems, ...dedupedCreated].sort((a, b) =>
     a.date.localeCompare(b.date)
   );
 
   return {
     nextScheduledWorkouts,
     receipt: {
-      addedItems,
+      addedItems: dedupedAddedItems,
       clearedDates,
       previousItems,
     },

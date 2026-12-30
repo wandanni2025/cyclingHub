@@ -560,7 +560,7 @@ export function InlineWorkoutCard({
     setScheduling(true);
     onError(null);
     try {
-      await apiClient.scheduleCalendarItem({
+      const schedRes = await apiClient.scheduleCalendarItem({
         date: dateYmd,
         source: 'today_coach',
         workout,
@@ -568,21 +568,27 @@ export function InlineWorkoutCard({
         title: workout.name,
         notes: pick('来自首页私教对话推荐', 'Suggested by Daily Coach'),
       });
+      const existingEventId = schedRes.existingEventId || schedRes.item?.icuSyncedWorkoutId || undefined;
       analytics.track('calendar_schedule_workout', {
         workoutId: workout.id,
         date: dateYmd,
         surface: 'dashboard_coach_chat',
+        deduplicated: Boolean(schedRes.deduplicated),
       });
       if (icuConnected) {
         try {
-          await syncToIntervals(workout, ftp, dateYmd, true);
+          await syncToIntervals(workout, ftp, dateYmd, true, existingEventId);
           setScheduledNotice(pick('已排入并同步 ICU ✓', 'Added & synced to ICU ✓'));
         } catch {
           setScheduledNotice(pick('已排入日历（ICU 同步失败）', 'Added (ICU sync failed)'));
         }
       } else {
         setScheduledNotice(
-          isEn ? `Added to ${dateYmd.slice(5)} ✓` : `已排入 ${dateYmd.slice(5)} 日历 ✓`
+          schedRes.deduplicated
+            ? pick('✓ 当日已排入', '✓ Already scheduled')
+            : isEn
+              ? `Added to ${dateYmd.slice(5)} ✓`
+              : `已排入 ${dateYmd.slice(5)} 日历 ✓`
         );
       }
       onCalendarChanged?.();

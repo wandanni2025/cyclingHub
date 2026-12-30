@@ -335,7 +335,7 @@ export function DashboardView({
     setSchedulingPersonalized(true);
     setScheduleToast(null);
     try {
-      await apiClient.scheduleCalendarItem({
+      const schedRes = await apiClient.scheduleCalendarItem({
         date: dateYmd,
         source: 'today_coach',
         workout,
@@ -343,18 +343,22 @@ export function DashboardView({
         title: workout.name,
         notes: rationale.slice(0, 200),
       });
+      const existingEventId = schedRes.existingEventId || schedRes.item?.icuSyncedWorkoutId || undefined;
       analytics.track('calendar_schedule_workout', {
         workoutId: workout.id,
         date: dateYmd,
         surface: 'dashboard_personalized_card',
+        deduplicated: Boolean(schedRes.deduplicated),
       });
       if (icuConnected) {
         try {
-          await syncToIntervals(workout, profile.ftp, dateYmd, true);
+          await syncToIntervals(workout, profile.ftp, dateYmd, true, existingEventId);
           setScheduleToast(
-            isEn
-              ? `Scheduled for ${dateYmd.slice(5)} & synced to ICU ✓`
-              : `已排入 ${dateYmd.slice(5)} 日历并同步 ICU ✓`
+            schedRes.deduplicated
+              ? pick(`当日已排入，已更新 ICU ✓`, `Updated ${dateYmd.slice(5)} on ICU ✓`)
+              : isEn
+                ? `Scheduled for ${dateYmd.slice(5)} & synced to ICU ✓`
+                : `已排入 ${dateYmd.slice(5)} 日历并同步 ICU ✓`
           );
         } catch {
           setScheduleToast(
@@ -363,7 +367,11 @@ export function DashboardView({
         }
       } else {
         setScheduleToast(
-          isEn ? `Scheduled for ${dateYmd.slice(5)} ✓` : `已排入 ${dateYmd.slice(5)} 日历 ✓`
+          schedRes.deduplicated
+            ? pick('✓ 当日已排入', '✓ Already scheduled')
+            : isEn
+              ? `Scheduled for ${dateYmd.slice(5)} ✓`
+              : `已排入 ${dateYmd.slice(5)} 日历 ✓`
         );
       }
       onCalendarChanged?.();
@@ -773,6 +781,8 @@ export function DashboardView({
                 <StravaStubNoticeCard
                   skippedStravaStubs={icuSkippedStravaStubs}
                   surface="dashboard"
+                  syncing={syncingReal}
+                  onResync={onQuickSyncConnected}
                   onGoConnections={() => onNavigate('connections')}
                 />
               </div>

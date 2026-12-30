@@ -27,6 +27,7 @@ import {
   type CalendarPlannedEntry,
   type CalendarRangePayload,
   type HexagonDimensionKey,
+  type ScheduledWorkoutItem,
   type StrengthActivityRecord,
   type TrainingPlan,
   type Workout,
@@ -404,6 +405,7 @@ interface CalendarHubViewProps {
   focusRequest?: { date: string; nonce: number } | null;
   icuConnected: boolean;
   workouts: Workout[];
+  scheduledWorkouts?: ScheduledWorkoutItem[];
   isFavorite: (id: string) => boolean;
   initialSubtab?: 'calendar' | 'studio';
   coachPreset?: {
@@ -429,6 +431,7 @@ export function CalendarHubView({
   focusRequest = null,
   icuConnected,
   workouts,
+  scheduledWorkouts = [],
   isFavorite,
   initialSubtab = 'calendar',
   coachPreset = null,
@@ -675,24 +678,34 @@ export function CalendarHubView({
   const handleSchedulePick = async (workout: Workout, dateYmd: string) => {
     setMutating(true);
     try {
-      await apiClient.scheduleCalendarItem({
+      const schedRes = await apiClient.scheduleCalendarItem({
         date: dateYmd,
         source: workout.source === 'custom' ? 'custom' : 'library',
         workout,
         workoutId: workout.id,
         title: workout.name,
       });
-      analytics.track('calendar_schedule_workout', { date: dateYmd, workoutId: workout.id });
+      const existingEventId = schedRes.existingEventId || schedRes.item?.icuSyncedWorkoutId || undefined;
+      analytics.track('calendar_schedule_workout', {
+        date: dateYmd,
+        workoutId: workout.id,
+        deduplicated: Boolean(schedRes.deduplicated),
+      });
       setScheduleDate(null);
       if (icuConnected) {
         try {
-          await syncToIntervals(workout, profile.ftp, dateYmd, true);
+          await syncToIntervals(workout, profile.ftp, dateYmd, true, existingEventId);
           setToast({
             tone: 'ok',
-            text: pick(
-              `已将「${workout.name}」排入 ${dateYmd} 并同步至 Intervals.icu`,
-              `Scheduled "${workout.name}" on ${dateYmd} and synced to Intervals.icu`
-            ),
+            text: schedRes.deduplicated
+              ? pick(
+                  `当日已排入「${workout.name}」，已同步更新 Intervals.icu`,
+                  `"${workout.name}" already scheduled on ${dateYmd} — updated Intervals.icu`
+                )
+              : pick(
+                  `已将「${workout.name}」排入 ${dateYmd} 并同步至 Intervals.icu`,
+                  `Scheduled "${workout.name}" on ${dateYmd} and synced to Intervals.icu`
+                ),
           });
         } catch (icuErr: any) {
           setToast({
@@ -706,10 +719,15 @@ export function CalendarHubView({
       } else {
         setToast({
           tone: 'ok',
-          text: pick(
-            `已将「${workout.name}」排入 ${dateYmd}`,
-            `Scheduled "${workout.name}" on ${dateYmd}`
-          ),
+          text: schedRes.deduplicated
+            ? pick(
+                `当日已排入「${workout.name}」（${dateYmd}）`,
+                `"${workout.name}" already scheduled on ${dateYmd}`
+              )
+            : pick(
+                `已将「${workout.name}」排入 ${dateYmd}`,
+                `Scheduled "${workout.name}" on ${dateYmd}`
+              ),
         });
       }
       await loadCalendar();
@@ -2037,6 +2055,7 @@ export function CalendarHubView({
         open={scheduleDate !== null}
         targetDate={scheduleDate || today}
         workouts={workouts}
+        scheduledWorkouts={scheduledWorkouts}
         ftp={profile.ftp}
         isFavorite={isFavorite}
         busy={mutating}

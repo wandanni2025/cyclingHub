@@ -35,6 +35,7 @@ import {
   countConnectedStravaAthletes,
   createSessionForUser,
   createUserAccount,
+  dedupeUserScheduledWorkouts,
   deleteMicronutrientEntries,
   deleteScheduledWorkout,
   deleteSessionByToken,
@@ -48,6 +49,7 @@ import {
   getSafeAuthUser,
   getSafeClientState,
   getUserState,
+  upsertScheduledWorkout,
   issueSmsOtp,
   loadMultiUserDb,
   MEMBERSHIP_SKUS,
@@ -99,6 +101,7 @@ import {
   enrichPlanWithCoachNotes,
   enrichTodayCoachWithNotes,
 } from '../src/utils/coachWorkoutNotes.ts';
+import { findMatchingScheduledWorkoutIndex } from '../src/utils/scheduledWorkoutDedup.ts';
 import {
   applyFatigueDowngradeToScheduled,
   buildRecoveryZ2Workout,
@@ -2915,6 +2918,7 @@ const server = http.createServer(async (req, res) => {
 
     // ── Native Training Calendar API (Unified Activities + RacePlan + ScheduledWorkouts + Nutrition) ─
     if (req.method === 'GET' && pathname === '/api/calendar') {
+      dedupeUserScheduledWorkouts(uid);
       const st = getUserState(uid);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const defaultFrom = getMondayOfWeekYmd(todayYmd);
@@ -3091,7 +3095,7 @@ const server = http.createServer(async (req, res) => {
         ? (body.source as ScheduledWorkoutSource)
         : 'library';
 
-      const item = addScheduledWorkout(uid, {
+      const { item, deduplicated } = upsertScheduledWorkout(uid, {
         date: dateYmd,
         source,
         workoutId: hydrated.id,
@@ -3108,12 +3112,36 @@ const server = http.createServer(async (req, res) => {
         });
       }
       const latestItem = getUserState(uid).scheduledWorkouts.find((x) => x.id === item.id) || item;
-      trackServerEvent('server_calendar_item_add', {
-        userId: uid,
-        path: pathname,
-        props: { date: dateYmd, source, workoutId: hydrated.id },
-      });
-      return sendJson(res, 200, { ok: true, item: latestItem, scheduledWorkouts: getUserState(uid).scheduledWorkouts }, allowOrigin);
+      if (deduplicated) {
+        trackServerEvent('server_calendar_item_dedup', {
+          userId: uid,
+          path: pathname,
+          props: {
+            date: dateYmd,
+            source,
+            workoutId: hydrated.id,
+            hasIcuEventId: Boolean(latestItem.icuSyncedWorkoutId),
+          },
+        });
+      } else {
+        trackServerEvent('server_calendar_item_add', {
+          userId: uid,
+          path: pathname,
+          props: { date: dateYmd, source, workoutId: hydrated.id },
+        });
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          item: latestItem,
+          deduplicated,
+          existingEventId: latestItem.icuSyncedWorkoutId || undefined,
+          scheduledWorkouts: getUserState(uid).scheduledWorkouts,
+        },
+        allowOrigin
+      );
     }
 
     if (req.method === 'PATCH' && pathname.startsWith('/api/calendar/items/')) {
@@ -6076,19 +6104,42 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: '写入日历属于外部变更，请先通过确认弹窗明确确认' }, allowOrigin);
       }
       const hydrated = hydrateWorkoutServerSide(workout);
+      const stForSync = getUserState(uid);
+      const matchedIdx = findMatchingScheduledWorkoutIndex(stForSync.scheduledWorkouts || [], {
+        date,
+        status: 'planned',
+        workoutId: hydrated.id,
+        workout: hydrated,
+        title: hydrated.name,
+      });
+      const matchedScheduled = matchedIdx >= 0 ? stForSync.scheduledWorkouts[matchedIdx] : null;
+      const resolvedExistingEventId =
+        (existingEventId && String(existingEventId).trim()) ||
+        (matchedScheduled?.icuSyncedWorkoutId ? String(matchedScheduled.icuSyncedWorkoutId) : '') ||
+        undefined;
       const overrideBearer = req.headers.authorization?.replace(/^Bearer\s+/i, '');
       const result = await syncNativeWorkoutToIcu(uid, {
         workout: hydrated,
         dateYmd: date,
-        existingEventId,
+        existingEventId: resolvedExistingEventId,
         overrideBearer,
       });
+      if (matchedScheduled && result.event?.id) {
+        const syncedEventId = String(result.event.id);
+        if (matchedScheduled.icuSyncedWorkoutId !== syncedEventId) {
+          updateScheduledWorkout(uid, matchedScheduled.id, {
+            icuSyncedWorkoutId: syncedEventId,
+            lastSyncedAt: new Date().toISOString(),
+          });
+        }
+      }
       trackServerEvent('server_icu_sync_workout', {
         userId: uid,
         path: pathname,
         props: {
           date,
           allPctFtp: Boolean(result.verification?.allStepsUsePctFtp),
+          dedupUpdate: Boolean(resolvedExistingEventId),
         },
       });
       return sendJson(res, 200, { ok: true, ...result }, allowOrigin);

@@ -561,7 +561,13 @@ export const apiClient = {
     title?: string;
     notes?: string;
   }) =>
-    apiFetch<{ ok: boolean; item: ScheduledWorkoutItem; scheduledWorkouts: ScheduledWorkoutItem[] }>(
+    apiFetch<{
+      ok: boolean;
+      item: ScheduledWorkoutItem;
+      deduplicated?: boolean;
+      existingEventId?: string;
+      scheduledWorkouts: ScheduledWorkoutItem[];
+    }>(
       '/api/calendar/items',
       {
         method: 'POST',
@@ -581,7 +587,13 @@ export const apiClient = {
       lastExportedFormat?: 'fit' | 'zwo' | 'mrc' | 'erg';
     }
   ) =>
-    apiFetch<{ ok: boolean; item: ScheduledWorkoutItem; scheduledWorkouts: ScheduledWorkoutItem[] }>(
+    apiFetch<{
+      ok: boolean;
+      item: ScheduledWorkoutItem;
+      deduplicated?: boolean;
+      existingEventId?: string;
+      scheduledWorkouts: ScheduledWorkoutItem[];
+    }>(
       `/api/calendar/items/${encodeURIComponent(itemId)}`,
       {
         method: 'PATCH',
@@ -851,10 +863,15 @@ export const apiClient = {
     }),
 
   // ── Platform Connections & Sync ───────────────────────
-  syncWorkoutToIcu: (workout: Workout, date: string, confirmed: boolean) =>
+  syncWorkoutToIcu: (workout: Workout, date: string, confirmed: boolean, existingEventId?: string) =>
     apiFetch<{ ok: boolean; event: any; verification: any }>('/api/icu/sync-workout', {
       method: 'POST',
-      body: JSON.stringify({ workout, date, confirmed }),
+      body: JSON.stringify({
+        workout,
+        date,
+        confirmed,
+        ...(existingEventId ? { existingEventId } : {}),
+      }),
     }),
 
   syncNoteToIcu: (note: NutritionDayPlan, confirmed: boolean) =>

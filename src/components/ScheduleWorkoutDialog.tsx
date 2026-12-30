@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { formatDuration, type Workout } from '../types';
+import { formatDuration, type ScheduledWorkoutItem, type Workout } from '../types';
+import { findScheduledWorkoutOnDate } from '../utils/scheduledWorkoutDedup';
 import { useI18n, localizeWorkoutName } from '../i18n';
 import { analytics } from '../services/analytics';
 import { WorkoutBarChart } from './WorkoutBarChart';
@@ -9,6 +10,7 @@ interface ScheduleWorkoutDialogProps {
   targetDate: string;
   ftp: number;
   workouts: Workout[];
+  scheduledWorkouts?: ScheduledWorkoutItem[];
   isFavorite: (id: string) => boolean;
   busy?: boolean;
   onClose: () => void;
@@ -31,6 +33,7 @@ export function ScheduleWorkoutDialog({
   targetDate,
   ftp,
   workouts,
+  scheduledWorkouts = [],
   isFavorite,
   busy = false,
   onClose,
@@ -216,6 +219,7 @@ export function ScheduleWorkoutDialog({
               const ifv = w.normalized_power_pct || 0.7;
               const estTss = Math.round((w.duration_seconds * ifv * ifv) / 36);
               const isPicking = pickingId === w.id;
+              const alreadyScheduled = Boolean(findScheduledWorkoutOnDate(scheduledWorkouts, dateInput, w));
               return (
                 <div
                   key={w.id}
@@ -254,11 +258,17 @@ export function ScheduleWorkoutDialog({
                         setPickingId(null);
                       }
                     }}
-                    className="btn-surface bg-white hover:bg-[#ECECE7] w-full py-1.5 rounded-lg text-xs font-medium disabled:opacity-50"
+                    className={`w-full py-1.5 rounded-lg text-xs font-medium disabled:opacity-50 transition-colors ${
+                      alreadyScheduled
+                        ? 'bg-[#EEF6F0] text-[#15803D] hover:bg-[#E2EFE6]'
+                        : 'btn-surface bg-white hover:bg-[#ECECE7]'
+                    }`}
                   >
                     {isPicking
                       ? pick('排入中…', 'Scheduling…')
-                      : pick(`排入 ${dateInput.slice(5)}`, `Schedule ${dateInput.slice(5)}`)}
+                      : alreadyScheduled
+                        ? pick('✓ 当日已排入', '✓ Scheduled')
+                        : pick(`排入 ${dateInput.slice(5)}`, `Schedule ${dateInput.slice(5)}`)}
                   </button>
                 </div>
               );

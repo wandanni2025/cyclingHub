@@ -25,7 +25,8 @@ export async function syncToIntervals(
   workout: Workout,
   _ftp: number = 200,
   date?: string,
-  confirmed: boolean = true
+  confirmed: boolean = true,
+  existingEventId?: string
 ): Promise<{
   event: any;
   verification: {
@@ -38,6 +39,6 @@ export async function syncToIntervals(
   };
 }> {
   const dateStr = date || toLocalDateString(new Date());
-  const res = await apiClient.syncWorkoutToIcu(workout, dateStr, confirmed);
+  const res = await apiClient.syncWorkoutToIcu(workout, dateStr, confirmed, existingEventId);
   return { event: res.event, verification: res.verification };
 }

@@ -38,6 +38,11 @@ import {
   reconcileScheduledWorkoutsWithActivities,
   type ReconcileScheduledWorkoutsResult,
 } from '../../src/utils/workoutCompletionMatch.ts';
+import {
+  dedupeScheduledWorkouts,
+  findMatchingScheduledWorkoutIndex,
+  mergeScheduledWorkoutPair,
+} from '../../src/utils/scheduledWorkoutDedup.ts';
 import type { BenchmarkSample } from '../engines/hexagonBenchmark.ts';
 import { encryptSecret, decryptSecret } from './tokenVault.ts';
 import {
@@ -393,6 +398,11 @@ export function loadMultiUserDb(): MultiUserDb {
                   healedCorruptRecords++;
                 }
               }
+            }
+            const dedup = dedupeScheduledWorkouts(user.state.scheduledWorkouts);
+            if (dedup.removedCount > 0) {
+              user.state.scheduledWorkouts = dedup.items;
+              healedCorruptRecords += dedup.removedCount;
             }
             const rec = reconcileScheduledWorkoutsWithActivities(user.state);
             if (rec.changed) healedCorruptRecords += rec.reconciledCount + rec.revertedCount;
@@ -850,6 +860,10 @@ export function mergeUserAccounts(userIdA: string, userIdB: string): StoredUserA
       seenSched.add(item.id);
     }
   }
+  const mergedSchedDedup = dedupeScheduledWorkouts(survivor.state.scheduledWorkouts);
+  if (mergedSchedDedup.removedCount > 0) {
+    survivor.state.scheduledWorkouts = mergedSchedDedup.items;
+  }
   if (!Array.isArray(survivor.state.customFoods)) survivor.state.customFoods = [];
   const seenFoodNames = new Set(survivor.state.customFoods.map((f) => f.name.trim().toLowerCase()));
   for (const f of absorbed.state.customFoods || []) {
@@ -1117,12 +1131,31 @@ export function upsertRealActivities(
   return { added, updated, skippedDuplicates, totalReal: existingReal.length };
 }
 
-export function addScheduledWorkout(
+export function upsertScheduledWorkout(
   userId: string,
   item: Omit<ScheduledWorkoutItem, 'id' | 'createdAt' | 'updatedAt'>
-): ScheduledWorkoutItem {
+): { item: ScheduledWorkoutItem; deduplicated: boolean } {
   const state = getUserState(userId);
   const nowIso = new Date().toISOString();
+  const existingDedup = dedupeScheduledWorkouts(state.scheduledWorkouts || []);
+  state.scheduledWorkouts = existingDedup.items;
+
+  const matchIdx =
+    item.status === 'skipped'
+      ? -1
+      : findMatchingScheduledWorkoutIndex(state.scheduledWorkouts, {
+          ...item,
+          status: item.status || 'planned',
+        });
+
+  if (matchIdx >= 0) {
+    const merged = mergeScheduledWorkoutPair(state.scheduledWorkouts[matchIdx], item, nowIso);
+    state.scheduledWorkouts[matchIdx] = merged;
+    state.scheduledWorkouts.sort((a, b) => a.date.localeCompare(b.date));
+    saveUserState(userId, state);
+    return { item: merged, deduplicated: true };
+  }
+
   const created: ScheduledWorkoutItem = {
     ...item,
     id: `sched_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -1133,7 +1166,24 @@ export function addScheduledWorkout(
   state.scheduledWorkouts.push(created);
   state.scheduledWorkouts.sort((a, b) => a.date.localeCompare(b.date));
   saveUserState(userId, state);
-  return created;
+  return { item: created, deduplicated: existingDedup.removedCount > 0 };
+}
+
+export function addScheduledWorkout(
+  userId: string,
+  item: Omit<ScheduledWorkoutItem, 'id' | 'createdAt' | 'updatedAt'>
+): ScheduledWorkoutItem {
+  return upsertScheduledWorkout(userId, item).item;
+}
+
+export function dedupeUserScheduledWorkouts(userId: string): { removedCount: number } {
+  const state = getUserState(userId);
+  const res = dedupeScheduledWorkouts(state.scheduledWorkouts || []);
+  if (res.removedCount > 0) {
+    state.scheduledWorkouts = res.items;
+    saveUserState(userId, state);
+  }
+  return { removedCount: res.removedCount };
 }
 
 export function updateScheduledWorkout(
@@ -1368,8 +1418,12 @@ export function getSafeClientState(userId: string) {
   const user = findUserById(userId);
   if (!user) throw new Error('用户不存在');
   const st = getUserState(userId);
+  const dedup = dedupeScheduledWorkouts(st.scheduledWorkouts || []);
+  if (dedup.removedCount > 0) {
+    st.scheduledWorkouts = dedup.items;
+  }
   const rec = reconcileScheduledWorkoutsWithActivities(st);
-  if (rec.changed) saveUserState(userId, st);
+  if (dedup.removedCount > 0 || rec.changed) saveUserState(userId, st);
   return {
     user: getSafeAuthUser(user),
     profile: st.profile,

@@ -1,5 +1,6 @@
 import { useI18n } from '../i18n';
 import { analytics } from '../services/analytics';
+import { MobileStubRescueTabs } from './StravaStubNoticeCard';
 
 interface SyncFaqCardProps {
   onUploadFit?: () => void;
@@ -29,14 +30,9 @@ const SYNC_FAQ_ITEMS: SyncFaqItem[] = [
     questionZh: '为什么同步 Intervals.icu 后单单丢了 Zwift 骑行，或跳过了很多记录？',
     questionEn: 'Why are my Zwift rides missing or skipped when syncing from Intervals.icu?',
     answerZh:
-      '通常有两个原因：① Garmin 官方不向第三方转发非佳明设备录制的活动（如 Zwift）；② Strava API 协议锁死第三方转发，Intervals.icu 里的 Strava 记录只返回空占位，同步时会被自动跳过。',
+      'Garmin 官方不向第三方转发非佳明设备录制的活动（如 Zwift）；Strava API 限制第三方转发功率流，Intervals.icu 内的 Strava 记录仅返回空占位。',
     answerEn:
-      'Two common causes: (1) Strava API restrictions block third-party relaying, so Strava-sourced entries in Intervals.icu appear as empty placeholder stubs without power data and are automatically skipped; (2) Zwift rides aren\'t always forwarded automatically unless direct sync is enabled.',
-    tipZh:
-      '30 秒根治：打开 Intervals.icu → Settings → Zwift 点 Connect，勾选 Download activities 与 Upload planned workouts，今后每次骑完自动同步。注：ICU 点 Zwift「Download Old Data」下载历史常报错，旧历史可直接上传本地 Documents/Zwift/Activities 或 Strava 官方 .ZIP 压缩包一次补齐。',
-    tipEn:
-      '30-second fix: Open Intervals.icu → Settings → Zwift, click Connect, and check Download activities & Upload planned workouts so every future ride syncs automatically. Note: downloading old Zwift history in ICU often errors — backfill past rides by dropping local Documents/Zwift/Activities files or your official Strava .ZIP archive above.',
-    action: 'icu_settings',
+      'Garmin does not forward third-party activities (like Zwift), and Strava API terms restrict forwarding power streams so Strava entries in Intervals.icu appear as empty stubs.',
   },
   {
     id: 'stale_date',
@@ -185,6 +181,22 @@ export function SyncFaqCard({
 
             <div className="pt-2.5 pb-1 pl-0 sm:pl-1 space-y-2.5 text-xs text-[#52525B] leading-relaxed">
               <p>{isEn ? item.answerEn : item.answerZh}</p>
+              {item.id === 'zwift_missing' && (
+                <MobileStubRescueTabs
+                  surface="sync_faq"
+                  compact
+                  syncing={syncingIcu}
+                  onResync={icuConnected && onSyncIcu ? () => {
+                    analytics.track('sync_faq_action', { itemId: item.id, action: 'resync_icu' });
+                    onSyncIcu();
+                  } : undefined}
+                  onUploadFit={onUploadFit ? () => {
+                    analytics.track('sync_faq_action', { itemId: item.id, action: 'upload_fit' });
+                    onUploadFit();
+                  } : undefined}
+                  uploadLabel={pick('上传 .FIT / .ZIP', 'Upload .FIT / .ZIP')}
+                />
+              )}
               {(isEn ? item.tipEn : item.tipZh) && (
                 <p className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 text-[#3F3F46]">
                   {isEn ? item.tipEn : item.tipZh}

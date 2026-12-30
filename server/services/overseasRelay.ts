@@ -1733,7 +1733,7 @@ export async function syncNativeWorkoutToIcu(
     ? `${ICU_BASE}/athlete/${athleteId}/events/${params.existingEventId}`
     : `${ICU_BASE}/athlete/${athleteId}/events`;
 
-  const resp = await relayFetch(
+  let resp = await relayFetch(
     url,
     {
       method: params.existingEventId ? 'PUT' : 'POST',
@@ -1742,6 +1742,19 @@ export async function syncNativeWorkoutToIcu(
     },
     20000
   );
+
+  // Fallback once if a previously recorded ICU event ID was deleted manually on Intervals.icu
+  if (!resp.ok && resp.status === 404 && params.existingEventId) {
+    resp = await relayFetch(
+      `${ICU_BASE}/athlete/${athleteId}/events`,
+      {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      20000
+    );
+  }
 
   if (!resp.ok) {
     const errText = await resp.text();
