@@ -511,6 +511,7 @@ function selectPriorityStreamIds<T>(
     alreadyCached: (id: string) => boolean;
     getPeakWatts: (r: T) => number;
     getNpWatts: (r: T) => number;
+    getAvgWatts?: (r: T) => number;
     getElevationM: (r: T) => number;
     getMovingSec: (r: T) => number;
     maxToFetch: number;
@@ -552,6 +553,16 @@ function selectPriorityStreamIds<T>(
         [...inBucket].sort((a, b) => opts.getNpWatts(b) - opts.getNpWatts(a)),
         2
       );
+      if (opts.getAvgWatts) {
+        const steadyLong = inBucket
+          .filter((r) => {
+            const avgW = opts.getAvgWatts!(r);
+            const npW = opts.getNpWatts(r);
+            return opts.getMovingSec(r) >= 4500 && avgW >= 50 && npW >= 50 && npW / avgW <= 1.12;
+          })
+          .sort((a, b) => opts.getMovingSec(b) - opts.getMovingSec(a));
+        addFrom(steadyLong, 2);
+      }
     }
   }
   // 3) Peak sprint / anaerobic rides of the year
@@ -736,6 +747,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       },
       getPeakWatts: (a) => Number(a.max_watts || a.icu_pm_p_max || a.icu_weighted_avg_watts || 0),
       getNpWatts: (a) => Number(a.icu_weighted_avg_watts || a.weighted_average_watts || a.icu_average_watts || 0),
+      getAvgWatts: (a) => Number(a.icu_average_watts || a.average_watts || 0),
       getElevationM: (a) => Number(a.total_elevation_gain || 0),
       getMovingSec: (a) => Number(a.moving_time || 0),
       maxToFetch: 28,
@@ -1075,6 +1087,7 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
       },
       getPeakWatts: (a) => Number(a.max_watts || a.weighted_average_watts || a.average_watts || 0),
       getNpWatts: (a) => Number(a.weighted_average_watts || a.average_watts || 0),
+      getAvgWatts: (a) => Number(a.average_watts || 0),
       getElevationM: (a) => Number(a.total_elevation_gain || 0),
       getMovingSec: (a) => Number(a.moving_time || 0),
       maxToFetch: 24,

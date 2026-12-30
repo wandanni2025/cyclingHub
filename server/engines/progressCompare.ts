@@ -6,8 +6,11 @@
  *   3. `3m_vs_6m_ago`  : 近 3 个月 vs 半年前 (last 90d vs days 181–270 ago)
  *
  * Strictly zero-hallucination:
- * - Never estimates eFTP from low-confidence summary NP without 1Hz continuous streams.
- * - Filters out sensor-glitch decoupling outliers (outside -15%..+20%).
+ * - Never estimates eFTP from low-confidence summary NP without 1Hz streams.
+ * - Uses outlier-resistant MEDIAN (never single-ride or raw mean) for Aerobic EF & Decoupling.
+ * - Filters decoupling strictly to steady-state long rides (>=75m, VI <= 1.12, -5%..+15%) and
+ *   requires >=2 rides (30d) or >=3 rides (90d) so 1 noisy ride or high-VI mountain climb
+ *   can never distort a period comparison.
  * - Explicitly flags `baselineInsufficient` when the baseline period has sparse/unstreamed rides
  *   so we never show bogus "+84W" or "+23% EF" comparisons against 3 unsynced boundary rides.
  */
@@ -51,28 +54,54 @@ function hasRealStreams(r: ActivityRecord): boolean {
   return Object.values(r.cpWindows || {}).some((v) => Boolean(v && v.watts > 0));
 }
 
-function calcAerobicEf(rides: ActivityRecord[], minCount = 1): number | null {
-  const valid = rides
-    .filter((r) => r.movingSec >= 2400 && r.npWatts > 70 && r.avgHr && r.avgHr >= 105 && r.avgHr <= 190)
-    .map((r) => r.npWatts / (r.avgHr as number));
-  if (valid.length < minCount) return null;
-  return Math.round((valid.reduce((s, v) => s + v, 0) / valid.length) * 100) / 100;
+function calcMedian(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function calcAvgDecoupling(rides: ActivityRecord[], minCount = 1): number | null {
-  // Reject sensor glitches / stop-and-go artifacts outside [-15%, +20%]
+function calcMedianAerobicEf(
+  rides: ActivityRecord[],
+  minCount = 2
+): { value: number | null; count: number } {
   const valid = rides
-    .filter(
-      (r) =>
-        r.movingSec >= 2700 &&
-        typeof r.decouplingPct === 'number' &&
-        Number.isFinite(r.decouplingPct) &&
-        r.decouplingPct >= -15 &&
-        r.decouplingPct <= 20
-    )
+    .filter((r) => {
+      if (r.movingSec < 2400 || r.npWatts <= 70 || !r.avgHr || r.avgHr < 105 || r.avgHr > 190) {
+        return false;
+      }
+      // Exclude extreme stochastic sprint/criterium rides (VI > 1.20) where NP inflates EF
+      if (r.avgWatts > 0 && r.npWatts / r.avgWatts > 1.2) return false;
+      return true;
+    })
+    .map((r) => r.npWatts / (r.avgHr as number));
+  if (valid.length < minCount) return { value: null, count: valid.length };
+  return {
+    value: Math.round(calcMedian(valid) * 100) / 100,
+    count: valid.length,
+  };
+}
+
+function calcMedianDecoupling(
+  rides: ActivityRecord[],
+  minCount = 2
+): { value: number | null; count: number } {
+  // Aerobic decoupling (Pw:Hr) is only physiologically valid on steady-state long rides:
+  // >= 75m moving duration, VI = NP / avgWatts <= 1.12 (rejects mountain climb+coast & interval rides),
+  // and within [-5%, +15%] (rejects HR dropouts / extreme downhill or bonk spikes).
+  const valid = rides
+    .filter((r) => {
+      if (r.movingSec < 4500) return false;
+      if (r.avgWatts < 50 || r.npWatts < 50) return false;
+      if (r.npWatts / r.avgWatts > 1.12) return false;
+      if (typeof r.decouplingPct !== 'number' || !Number.isFinite(r.decouplingPct)) return false;
+      return r.decouplingPct >= -5 && r.decouplingPct <= 15;
+    })
     .map((r) => r.decouplingPct as number);
-  if (valid.length < minCount) return null;
-  return Math.round((valid.reduce((s, v) => s + v, 0) / valid.length) * 10) / 10;
+  if (valid.length < minCount) return { value: null, count: valid.length };
+  return {
+    value: Math.round(calcMedian(valid) * 10) / 10,
+    count: valid.length,
+  };
 }
 
 function resolveWindowSpec(preset: ProgressComparePreset, nowMs: number) {
@@ -191,16 +220,25 @@ export function buildProgressCompareReport(params: {
       ? recentEFtp - baselineEFtp
       : null;
 
-  const minMetricRides = spec.windowDays >= 90 ? 2 : 1;
-  const recentEf = calcAerobicEf(recentRides, 1);
-  const baselineEf = baselineInsufficient ? null : calcAerobicEf(baselineRides, minMetricRides);
+  // Never let a single ride represent an entire month or quarter (median requires >=2 rides in 30d, >=3 in 90d)
+  const minMetricRides = spec.windowDays >= 90 ? 3 : 2;
+  const recentEfStat = calcMedianAerobicEf(recentRides, minMetricRides);
+  const baselineEfStat = baselineInsufficient
+    ? { value: null, count: 0 }
+    : calcMedianAerobicEf(baselineRides, minMetricRides);
+  const recentEf = recentEfStat.value;
+  const baselineEf = baselineEfStat.value;
   const efDeltaPct =
     recentEf !== null && baselineEf !== null && baselineEf > 0
       ? Math.round(((recentEf - baselineEf) / baselineEf) * 1000) / 10
       : null;
 
-  const recentAvgDecoupling = calcAvgDecoupling(recentRides, 1);
-  const baselineAvgDecoupling = baselineInsufficient ? null : calcAvgDecoupling(baselineRides, minMetricRides);
+  const recentDecStat = calcMedianDecoupling(recentRides, minMetricRides);
+  const baselineDecStat = baselineInsufficient
+    ? { value: null, count: 0 }
+    : calcMedianDecoupling(baselineRides, minMetricRides);
+  const recentAvgDecoupling = recentDecStat.value;
+  const baselineAvgDecoupling = baselineDecStat.value;
 
   const cpRows: ProgressCpComparisonRow[] = COMPARE_BANDS.map(({ key, label }) => {
     const rec = bestWindowHit(recentRides, key);
@@ -236,7 +274,7 @@ export function buildProgressCompareReport(params: {
       highlights.push(`估算 eFTP 较${spec.baselineLabel}提升 +${eFtpDeltaWatts}W（${baselineEFtp}W → ${recentEFtp}W）`);
     }
     if (efDeltaPct !== null && efDeltaPct >= 1.5) {
-      highlights.push(`有氧效率 EF 提升 +${efDeltaPct}%（同等功率下心率更低更稳）`);
+      highlights.push(`有氧效率 EF 中位数提升 +${efDeltaPct}%（同等功率下心率更低更稳）`);
     }
     if (
       recentAvgDecoupling !== null &&
@@ -244,7 +282,7 @@ export function buildProgressCompareReport(params: {
       recentAvgDecoupling < baselineAvgDecoupling - 0.8
     ) {
       highlights.push(
-        `长骑后程解耦从 ${baselineAvgDecoupling}% 降至 ${recentAvgDecoupling}%，抗衰减明显变强`
+        `长骑后程解耦中位数从 ${baselineAvgDecoupling}% 降至 ${recentAvgDecoupling}%（${baselineDecStat.count} 场 vs ${recentDecStat.count} 场稳态长骑），抗衰减明显变强`
       );
     }
   }
@@ -279,8 +317,13 @@ export function buildProgressCompareReport(params: {
     recentEf,
     baselineEf,
     efDeltaPct,
+    recentEfCount: recentEfStat.count,
+    baselineEfCount: baselineEfStat.count,
     recentAvgDecoupling,
     baselineAvgDecoupling,
+    recentDecouplingCount: recentDecStat.count,
+    baselineDecouplingCount: baselineDecStat.count,
+    decouplingMinSamples: minMetricRides,
     highlights,
     summary,
     cpRows,

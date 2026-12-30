@@ -162,13 +162,19 @@ export function ProgressCompareSection({
           </div>
         </div>
 
-        <div className="p-4 rounded-2xl bg-[#F7F7F5]">
-          <div className="text-[11px] text-[#A1A1AA]">有氧效率 EF</div>
+        <div
+          className="p-4 rounded-2xl bg-[#F7F7F5]"
+          title="统计 ≥40m 且功率相对平稳（VI ≤ 1.20）骑行的有氧效率 EF = NP / 均心率中位数，排除单次心率漂移异常"
+        >
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[#A1A1AA]">
+            <span>有氧效率 EF</span>
+            <span>中位数</span>
+          </div>
           <div className="mt-2 flex items-baseline gap-1.5 num-tabular">
             <span className="text-xl font-bold text-[#18181B]">
               {report.recentEf !== null ? report.recentEf.toFixed(2) : '—'}
             </span>
-            {report.efDeltaPct !== null && (
+            {report.efDeltaPct !== null ? (
               <span
                 className={`text-[11px] font-semibold ${
                   report.efDeltaPct > 0
@@ -180,26 +186,48 @@ export function ProgressCompareSection({
               >
                 {report.efDeltaPct > 0 ? `+${report.efDeltaPct}%` : `${report.efDeltaPct}%`}
               </span>
+            ) : (
+              report.recentEf !== null &&
+              typeof report.recentEfCount === 'number' && (
+                <span className="text-[11px] text-[#A1A1AA]">{report.recentEfCount} 场</span>
+              )
             )}
           </div>
           <div className="text-[11px] text-[#A1A1AA] mt-1.5 num-tabular">
             {report.baselineInsufficient
               ? '前期样本不足'
-              : `前期 ${report.baselineEf !== null ? report.baselineEf.toFixed(2) : '暂无'}`}
+              : report.baselineEf !== null
+                ? `前期 ${report.baselineEf.toFixed(2)}${typeof report.baselineEfCount === 'number' ? `（${report.baselineEfCount}场）` : ''}`
+                : `前期样本不足${typeof report.baselineEfCount === 'number' ? `（${report.baselineEfCount}场）` : ''}`}
           </div>
         </div>
 
-        <div className="p-4 rounded-2xl bg-[#F7F7F5]">
-          <div className="text-[11px] text-[#A1A1AA]">长骑后程解耦</div>
+        <div
+          className="p-4 rounded-2xl bg-[#F7F7F5]"
+          title="仅统计 ≥75m 且功率平稳（VI ≤ 1.12）长骑的后程解耦中位数，自动排除高爬升变速与单次异常样本"
+        >
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[#A1A1AA]">
+            <span>长骑后程解耦</span>
+            <span>中位数</span>
+          </div>
           <div className="mt-2 flex items-baseline gap-1.5 num-tabular">
             <span className="text-xl font-bold text-[#18181B]">
               {report.recentAvgDecoupling !== null ? `${report.recentAvgDecoupling}%` : '—'}
             </span>
+            {report.recentAvgDecoupling !== null && typeof report.recentDecouplingCount === 'number' ? (
+              <span className="text-[11px] text-[#A1A1AA]">{report.recentDecouplingCount} 场稳态</span>
+            ) : (
+              <span className="text-[11px] text-[#A1A1AA]">
+                需 ≥{report.decouplingMinSamples || 2} 场稳态
+              </span>
+            )}
           </div>
           <div className="text-[11px] text-[#A1A1AA] mt-1.5 num-tabular">
             {report.baselineInsufficient
               ? '前期样本不足'
-              : `前期 ${report.baselineAvgDecoupling !== null ? `${report.baselineAvgDecoupling}%` : '暂无'}`}
+              : report.baselineAvgDecoupling !== null
+                ? `前期 ${report.baselineAvgDecoupling}%${typeof report.baselineDecouplingCount === 'number' ? `（${report.baselineDecouplingCount}场）` : ''}`
+                : `前期稳态样本不足${typeof report.baselineDecouplingCount === 'number' ? `（${report.baselineDecouplingCount}场）` : ''}`}
           </div>
         </div>
 

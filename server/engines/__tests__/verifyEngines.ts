@@ -421,12 +421,30 @@ const olderActivity: ActivityRecord = {
   id: 'act_old',
   name: '上月有氧爬坡',
   date: '2026-11-15',
+  avgWatts: 175,
+  npWatts: 184,
   avgHr: 158,
   decouplingPct: 5.2,
   cpWindows: {
     '300': { durationSec: 300, watts: 242, startSec: 0, endSec: 300, activityId: 'act_old', activityDate: '2026-11-15', activityName: '上月有氧爬坡' },
     '1200': { durationSec: 1200, watts: 200, startSec: 0, endSec: 1200, activityId: 'act_old', activityDate: '2026-11-15', activityName: '上月有氧爬坡' },
   },
+};
+const olderActivity2: ActivityRecord = {
+  ...olderActivity,
+  id: 'act_old_2',
+  date: '2026-11-22',
+  avgHr: 160,
+  decouplingPct: 5.8,
+};
+const olderHighViMountain: ActivityRecord = {
+  ...olderActivity,
+  id: 'act_old_mtn',
+  date: '2026-11-18',
+  avgWatts: 100,
+  npWatts: 148, // VI = 1.48 mountain climb + downhill coast -> MUST be excluded from steady decoupling!
+  avgHr: 132,
+  decouplingPct: 14.4,
 };
 const halfYearAgoActivity: ActivityRecord = {
   ...olderActivity,
@@ -442,11 +460,27 @@ const halfYearAgoActivity: ActivityRecord = {
 };
 const newerActivity: ActivityRecord = {
   ...sampleActivity,
+  avgWatts: 178,
+  npWatts: 186,
   avgHr: 150,
-  decouplingPct: 2.9,
+  decouplingPct: 2.4,
+};
+const newerActivity2: ActivityRecord = {
+  ...newerActivity,
+  id: 'act_new_2',
+  date: '2026-12-20',
+  avgHr: 148,
+  decouplingPct: 2.8,
+};
+const newerActivityOutlier: ActivityRecord = {
+  ...newerActivity,
+  id: 'act_new_outlier',
+  date: '2026-12-12',
+  avgHr: 152,
+  decouplingPct: 14.2, // single outlier ride inside [-5..15] -> median must stay ~2.8%, NOT jump to mean 6.5%!
 };
 const progress = buildProgressCompareReport({
-  activities: [newerActivity, olderActivity, halfYearAgoActivity],
+  activities: [newerActivity, newerActivity2, newerActivityOutlier, olderActivity, olderActivity2, olderHighViMountain, halfYearAgoActivity],
   currentFtp: 205,
   weightKg: 52,
   preset: '1m_vs_prev1m',
@@ -455,10 +489,13 @@ const progress = buildProgressCompareReport({
 const row20 = progress.cpRows.find((r) => r.key === '1200');
 assert.ok(row20 && row20.deltaWatts !== null && row20.deltaWatts >= 10, `Expected 20m gain >=10W, got ${row20?.deltaWatts}`);
 assert.ok(progress.efDeltaPct !== null && progress.efDeltaPct > 0, 'Lower HR at same NP should show positive EF gain');
+assert.equal(progress.recentAvgDecoupling, 2.8, `Median decoupling must ignore single 14.2% outlier, got ${progress.recentAvgDecoupling}`);
+assert.equal(progress.baselineAvgDecoupling, 5.5, `High-VI 1.48 mountain climb must be excluded from steady baseline decoupling, got ${progress.baselineAvgDecoupling}`);
+assert.equal(progress.baselineDecouplingCount, 2, 'High-VI mountain ride must not be counted in baselineDecouplingCount');
 assert.ok(progress.highlights.length >= 2);
 
 const progress6m = buildProgressCompareReport({
-  activities: [newerActivity, olderActivity, halfYearAgoActivity],
+  activities: [newerActivity, newerActivity2, olderActivity, halfYearAgoActivity],
   currentFtp: 205,
   weightKg: 52,
   preset: '3m_vs_6m_ago',
@@ -466,6 +503,8 @@ const progress6m = buildProgressCompareReport({
 });
 const row20_6m = progress6m.cpRows.find((r) => r.key === '1200');
 assert.ok(row20_6m && row20_6m.deltaWatts !== null && row20_6m.deltaWatts >= 20, `Expected 6m-ago 20m gain >=20W, got ${row20_6m?.deltaWatts}`);
+assert.equal(progress6m.baselineAvgDecoupling, null, 'Single 6m-ago ride must NEVER represent 90-day decoupling');
+assert.equal(progress6m.baselineEf, null, 'Single 6m-ago ride must NEVER represent 90-day EF');
 
 // 9b. Sparse/unstreamed baseline MUST NEVER fabricate fake +84W eFTP or 25.8% decoupling jumps
 const sparseOldRide: ActivityRecord = {
@@ -487,6 +526,7 @@ assert.equal(sparseProgress.baselineInsufficient, true, 'Unstreamed sparse basel
 assert.equal(sparseProgress.baselineEFtp, null, 'Must never fabricate baseline eFTP without 1Hz streams');
 assert.equal(sparseProgress.eFtpDeltaWatts, null, 'Must never show bogus +84W jump on insufficient baseline');
 assert.equal(sparseProgress.baselineAvgDecoupling, null, 'Must reject 25.8% sensor-glitch decoupling');
+assert.equal(sparseProgress.recentAvgDecoupling, null, 'Single recent ride must NEVER populate 90-day decoupling');
 
 // 10. Nutrition Gap-Filler (custom-food-first) & Race 3-Day Carb Load Plan
 const gapPlan = suggestGapFillMeals({

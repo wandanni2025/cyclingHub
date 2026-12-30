@@ -1027,11 +1027,16 @@ export interface ProgressCompareReport {
   recentEFtp: number | null;
   baselineEFtp: number | null;
   eFtpDeltaWatts: number | null;
-  recentEf: number | null; // NP / avgHr aerobic efficiency
+  recentEf: number | null; // NP / avgHr aerobic efficiency (median)
   baselineEf: number | null;
   efDeltaPct: number | null;
-  recentAvgDecoupling: number | null;
+  recentEfCount?: number;
+  baselineEfCount?: number;
+  recentAvgDecoupling: number | null; // steady long-ride Pw:Hr decoupling (median)
   baselineAvgDecoupling: number | null;
+  recentDecouplingCount?: number;
+  baselineDecouplingCount?: number;
+  decouplingMinSamples?: number;
   highlights: string[];
   summary: string;
   cpRows: ProgressCpComparisonRow[];
