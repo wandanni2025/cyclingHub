@@ -434,7 +434,37 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
     try {
       const res = await apiClient.updateNutritionGoal({
         goal,
-        customDeficitKcal: null,
+        customDeficitKcal: goal === 'fat_loss' ? dashboard?.budget.customDeficitKcal ?? null : null,
+        dynamicDeficitProtectQuality: dashboard?.budget.dynamicDeficitProtectQuality !== false,
+        date: selectedDate,
+        extraKj,
+        extraMin,
+        includePlanned,
+      });
+      setDashboard(res.dashboard);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  const handleFatLossSettingChange = async (patch: {
+    dynamicDeficitProtectQuality?: boolean;
+    customDeficitKcal?: number | null;
+  }) => {
+    setError(null);
+    const nextProtect =
+      patch.dynamicDeficitProtectQuality !== undefined
+        ? patch.dynamicDeficitProtectQuality
+        : dashboard?.budget.dynamicDeficitProtectQuality !== false;
+    const nextCustom =
+      patch.customDeficitKcal !== undefined
+        ? patch.customDeficitKcal
+        : dashboard?.budget.customDeficitKcal ?? null;
+    try {
+      const res = await apiClient.updateNutritionGoal({
+        goal: 'fat_loss',
+        customDeficitKcal: nextCustom,
+        dynamicDeficitProtectQuality: nextProtect,
         date: selectedDate,
         extraKj,
         extraMin,
@@ -684,6 +714,75 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
         </div>
       </section>
 
+      {/* Periodized Fat-Loss Controls: Dynamic Quality-Day Protection Toggle + Optional Deficit Size */}
+      {budget?.goal === 'fat_loss' && (
+        <section className="rounded-2xl bg-white px-4 py-3 sm:px-5 sm:py-3.5 flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={budget.dynamicDeficitProtectQuality !== false}
+                onClick={() =>
+                  handleFatLossSettingChange({
+                    dynamicDeficitProtectQuality: !(budget.dynamicDeficitProtectQuality !== false),
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  budget.dynamicDeficitProtectQuality !== false ? 'bg-[#18181B]' : 'bg-[#D4D4D8]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                    budget.dynamicDeficitProtectQuality !== false ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                  }`}
+                />
+              </button>
+              <span className="text-xs font-medium text-[#18181B]">
+                {pick('动态热量缺口调整（保证质量课）', 'Dynamic Deficit (Protect Quality Days)')}
+              </span>
+            </label>
+
+            <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+              <span className="text-[#8A8A93]">{pick('缺口幅度', 'Deficit')}</span>
+              {[
+                { val: null, labelZh: '标准 -350', labelEn: 'Std -350' },
+                { val: -250, labelZh: '-250', labelEn: '-250' },
+                { val: -450, labelZh: '-450', labelEn: '-450' },
+                { val: -550, labelZh: '-550', labelEn: '-550' },
+              ].map((opt) => {
+                const currentCustom = budget.customDeficitKcal ?? null;
+                const active = currentCustom === opt.val;
+                return (
+                  <button
+                    key={String(opt.val)}
+                    type="button"
+                    onClick={() => handleFatLossSettingChange({ customDeficitKcal: opt.val })}
+                    className={`px-2.5 py-1 rounded-lg num-tabular transition-colors ${
+                      active ? 'chip-selected' : 'chip-selectable'
+                    }`}
+                  >
+                    {isEn ? opt.labelEn : opt.labelZh}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <p className="text-[11px] text-[#71717A] leading-relaxed">
+            {budget.dynamicDeficitProtectQuality !== false
+              ? pick(
+                  '已开启：健康的减重安排在休息日与轻松 Z1/Z2 日执行缺口；阈值 / VO2 质量课日自动切回 0 缺口喂满碳水，护住 FTP 瓦数不掉功。',
+                  'On: Fat-loss deficit runs on rest & easy Z1/Z2 days, while Threshold/VO2 quality days automatically switch to 0 deficit so you fuel key watts.'
+                )
+              : pick(
+                  '已关闭：将严格按你选定的固定热量缺口执行所有训练日（包括质量课日）。',
+                  'Off: Your selected fixed calorie deficit applies strictly across every day, including quality sessions.'
+                )}
+          </p>
+        </section>
+      )}
+
       {/* Recent Ride Days Quick Chips */}
       {recentRideDates.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar text-xs">
@@ -760,6 +859,11 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                   {pick('目标', 'Target')}{' '}
                   <strong className="text-[#52525B] font-medium">{budget.targetKcal}</strong>
                 </div>
+                {budget.goal === 'fat_loss' && budget.deficitExplanation && !isEn && (
+                  <p className="mt-1.5 text-[11px] text-[#71717A] leading-relaxed">
+                    {budget.deficitExplanation}
+                  </p>
+                )}
               </div>
 
               <div className="text-right text-xs space-y-2 num-tabular shrink-0">

@@ -323,6 +323,15 @@ export interface ActivityRecord {
   tss: number;
   workKj: number;
   avgHr?: number | null;
+  maxHr?: number | null;
+  avgCadence?: number | null;
+  /** Right-leg share (%) from dual-sided power meter (normal ~49-51%; <45% right unloading, >53% overload) */
+  avgLrBalance?: number | null;
+  rpe?: number | null;
+  feel?: number | null;
+  isRace?: boolean;
+  isCommute?: boolean;
+  isTrainer?: boolean;
   decouplingPct?: number | null;
   cpWindows: Record<string, CpWindowResult | null>;
   workBlocks: OutdoorWorkBlock[];
@@ -882,6 +891,12 @@ export interface DailyNutritionBudget {
   rideFuelCarbHighG: number;
   rideFuelTip: string;
   longRideRuleApplied: boolean;
+  /** Whether dynamic deficit protection (0 deficit on quality workout days) is active in fat_loss mode */
+  dynamicDeficitProtectQuality?: boolean;
+  /** Optional user-configured custom kcal delta (e.g. -400) */
+  customDeficitKcal?: number | null;
+  /** Previous full-day steps used for NEAT estimation if available */
+  prevDayStepsUsed?: number | null;
 }
 
 export interface DailyNutritionDashboard {
@@ -1054,6 +1069,7 @@ export interface CoachChatMessage {
   recommendedWorkout?: Workout | null;
   recommendedTargetDate?: string | null;
   memoryUpdated?: boolean;
+  memorySavedSummaries?: string[];
   proGateCard?: boolean;
 }
 
@@ -1074,7 +1090,158 @@ export interface WellnessSnapshot {
   readiness?: number | null;
   ctl?: number | null;
   atl?: number | null;
+  weightKg?: number | null;
+  bodyFatPct?: number | null;
+  steps?: number | null;
+  menstrualPhase?: string | null;
+  soreness?: number | null;
+  fatigue?: number | null;
 }
+
+export interface StrengthActivityRecord {
+  id: string;
+  date: string; // YYYY-MM-DD
+  startEpochSec?: number;
+  durationMin: number;
+  name: string;
+  focus: 'lower_body' | 'upper_core' | 'full_body';
+  rpe?: number | null;
+  source: 'icu' | 'strava' | 'chat';
+}
+
+export type CoachFactCategory =
+  | 'chrono_schedule'
+  | 'health_injury'
+  | 'diet_micronutrient'
+  | 'strength'
+  | 'gear_sensor'
+  | 'preference'
+  | 'goal';
+
+export interface CoachBrainFact {
+  key: string;
+  category: CoachFactCategory;
+  summaryZh: string;
+  summaryEn: string;
+  structuredValue?: Record<string, unknown>;
+  confidence: 'inferred' | 'confirmed';
+  sourcePlugin: string;
+  updatedAt: string;
+}
+
+export interface CoachCorrectionEntry {
+  id: string;
+  topic: 'endurance_60m' | 'ftp' | 'recovery' | 'sleep' | 'nutrition' | 'strength' | 'sensor' | 'other';
+  retractedClaim: string;
+  verifiedTruth: string;
+  ruleForAllSurfaces: string;
+  sourcePlugin: string;
+  createdAt: string;
+  active: boolean;
+}
+
+export interface CoachEpisodicEntry {
+  date: string; // YYYY-MM-DD
+  tag: 'ride' | 'nutrition' | 'strength' | 'sleep_wellness' | 'symptom' | 'plan_change';
+  summary: string;
+  sourcePlugin: string;
+}
+
+export interface CoachActiveState {
+  stateKey:
+    | 'lower_body_doms'
+    | 'injury_knee_protect'
+    | 'luteal_phase'
+    | 'glycogen_depleted'
+    | 'micronutrient_iron_watch'
+    | 'pre_test_eccentric_ban';
+  labelZh: string;
+  labelEn: string;
+  severity: 'info' | 'adjust' | 'redline';
+  createdAtDate: string;
+  expiresAtDate: string;
+  sourcePlugin: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface CoachPendingFollowUp {
+  targetDate: string; // YYYY-MM-DD
+  priority: number;
+  eyebrowZh?: string;
+  eyebrowEn?: string;
+  questionZh: string;
+  questionEn?: string;
+  chipsZh: string[];
+  chipsEn?: string[];
+  sourcePlugin: string;
+}
+
+export interface CoachBrainState {
+  version: 1;
+  updatedAt: string;
+  facts: Record<string, CoachBrainFact>;
+  correctionLedger: CoachCorrectionEntry[];
+  episodicTimeline: CoachEpisodicEntry[];
+  activeStates: Record<string, CoachActiveState>;
+  pendingFollowUp?: CoachPendingFollowUp | null;
+  initialIcebreakerSeen?: boolean;
+}
+
+export type CoachMemoryOp =
+  | {
+      op: 'upsert_fact';
+      key: string;
+      category: CoachFactCategory;
+      summaryZh: string;
+      summaryEn: string;
+      structuredValue?: Record<string, unknown>;
+      confidence?: 'inferred' | 'confirmed';
+      sourcePlugin: string;
+    }
+  | {
+      op: 'delete_fact';
+      key: string;
+      sourcePlugin: string;
+    }
+  | {
+      op: 'retract_claim';
+      topic: CoachCorrectionEntry['topic'];
+      retractedClaim: string;
+      verifiedTruth: string;
+      ruleForAllSurfaces: string;
+      sourcePlugin: string;
+    }
+  | {
+      op: 'delete_correction';
+      id: string;
+      sourcePlugin: string;
+    }
+  | {
+      op: 'append_episode';
+      date: string;
+      tag: CoachEpisodicEntry['tag'];
+      summary: string;
+      sourcePlugin: string;
+    }
+  | {
+      op: 'set_active_state';
+      stateKey: CoachActiveState['stateKey'];
+      labelZh: string;
+      labelEn: string;
+      severity: CoachActiveState['severity'];
+      expiresAtDate: string;
+      sourcePlugin: string;
+      meta?: Record<string, unknown>;
+    }
+  | {
+      op: 'clear_active_state';
+      stateKey: string;
+      sourcePlugin: string;
+    }
+  | {
+      op: 'set_followup_hook';
+      followUp: CoachPendingFollowUp;
+    };
 
 export interface ProgressCpComparisonRow {
   key: string;

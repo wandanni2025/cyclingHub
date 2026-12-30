@@ -3,11 +3,13 @@ import type {
   ActivityRecord,
   AppRoute,
   AthleteProfile,
+  CoachBrainState,
   CoachMemoryProfile,
   DailyNutritionDashboard,
   HexagonDimensionKey,
   ScheduledWorkoutItem,
   TrainingPlan,
+  WellnessSnapshot,
   Workout,
 } from '../types';
 import { formatDuration } from '../types';
@@ -32,6 +34,8 @@ interface DashboardViewProps {
   authLoading?: boolean;
   profile: AthleteProfile | null;
   coachMemory?: CoachMemoryProfile;
+  coachBrain?: CoachBrainState;
+  wellnessRecent?: WellnessSnapshot[];
   activities: ActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
@@ -47,6 +51,7 @@ interface DashboardViewProps {
   onOpenPro: (trigger?: string) => void;
   onOpenFtpEstimator?: () => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
+  onBrainUpdated?: (brain: CoachBrainState) => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onSelectActivity?: (a: ActivityRecord) => void;
   onQuickSyncConnected?: () => Promise<void>;
@@ -177,6 +182,8 @@ export function DashboardView({
   authLoading = false,
   profile,
   coachMemory,
+  coachBrain,
+  wellnessRecent,
   activities,
   scheduledWorkouts = [],
   activePlan = null,
@@ -192,6 +199,7 @@ export function DashboardView({
   onOpenPro,
   onOpenFtpEstimator,
   onMemoryUpdated,
+  onBrainUpdated,
   onSelectWorkout,
   onSelectActivity,
   onQuickSyncConnected,
@@ -621,13 +629,16 @@ export function DashboardView({
         scheduledWorkouts={scheduledWorkouts}
         activePlan={activePlan}
         nutritionToday={nutritionToday}
+        wellnessRecent={wellnessRecent}
         coachMemory={coachMemory}
+        coachBrain={coachBrain}
         icuConnected={icuConnected}
         stravaConnected={stravaConnected}
         todayYmd={getTodayYmdLocal()}
         onOpenPro={onOpenPro}
         onSelectWorkout={onSelectWorkout}
         onMemoryUpdated={onMemoryUpdated}
+        onBrainUpdated={onBrainUpdated}
         onNutritionUpdated={(dash) => {
           setNutritionToday(dash);
           onNutritionChanged?.();

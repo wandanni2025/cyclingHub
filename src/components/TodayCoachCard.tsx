@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { syncToIntervals } from '../services/intervalsSync';
-import { useI18n, WEEKDAY_SHORT_I18N, localizeWorkoutName } from '../i18n';
+import { useI18n, localizeWorkoutName } from '../i18n';
 import {
   buildCoachOpeningHook,
   type CoachOpeningChip,
@@ -10,12 +10,15 @@ import {
 import type {
   ActivityRecord,
   AthleteProfile,
+  CoachBrainFact,
+  CoachBrainState,
   CoachChatMessage,
   CoachChatQuota,
   CoachMemoryProfile,
   DailyNutritionDashboard,
   ScheduledWorkoutItem,
   TrainingPlan,
+  WellnessSnapshot,
   Workout,
 } from '../types';
 import { formatDuration } from '../types';
@@ -27,13 +30,16 @@ interface TodayCoachCardProps {
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
   nutritionToday?: DailyNutritionDashboard | null;
+  wellnessRecent?: WellnessSnapshot[];
   coachMemory?: CoachMemoryProfile;
+  coachBrain?: CoachBrainState;
   icuConnected: boolean;
   stravaConnected?: boolean;
   todayYmd: string;
   onOpenPro?: (trigger?: string) => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
+  onBrainUpdated?: (brain: CoachBrainState) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onGoConnect?: () => void;
   onGoCalendar?: () => void;
@@ -41,7 +47,15 @@ interface TodayCoachCardProps {
   onCalendarChanged?: () => void;
 }
 
-const WEEKDAY_NUMS = [1, 2, 3, 4, 5, 6, 7] as const;
+interface CoachImpressionNote {
+  id: string;
+  tagZh: string;
+  tagEn: string;
+  textZh: string;
+  textEn: string;
+  accent?: 'warn' | 'calibrated' | 'neutral';
+  deleteTarget?: { kind: 'fact' | 'correction' | 'state'; keyOrId: string };
+}
 
 const MEAL_SAMPLES_ZH = [
   '练后喝了拿铁、2个鸡蛋吐司、1根香蕉',
@@ -55,16 +69,18 @@ const MEAL_SAMPLES_EN = [
   'Dinner: salmon, sweet potato, broccoli',
 ];
 
-const DEFAULT_MEM: CoachMemoryProfile = {
-  workSchedule: 'standard',
-  outdoorStyle: 'feel_outdoor_structured_indoor',
-  taperPreference: 'keep_sharpness',
-  minHardIntervalHours: 48,
-  strengthDays: [],
-  allowTwoRidesPerDay: false,
-  cycleSensitive: false,
-  customNotes: '',
+const FACT_CATEGORY_TAGS: Record<CoachBrainFact['category'], [string, string]> = {
+  chrono_schedule: ['生物钟', 'Schedule'],
+  health_injury: ['身体特征', 'Health'],
+  diet_micronutrient: ['饮食补剂', 'Nutrition'],
+  strength: ['力量协同', 'Strength'],
+  gear_sensor: ['装备传感', 'Sensor'],
+  preference: ['骑行习惯', 'Style'],
+  goal: ['目标', 'Goal'],
 };
+
+const WEEKDAY_ZH = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const WEEKDAY_EN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 const QUICK_MEAL_HINT_RE =
   /(?:刚刚?|刚才|今天|早上|中午|晚上|早餐|午饭|晚餐|练后|骑完|加餐|breakfast|lunch|dinner|post[- ]?ride|snack)?\s*(?:吃了|喝了|ate|had|drank|:\s*)/i;
@@ -75,13 +91,16 @@ export function TodayCoachCard({
   scheduledWorkouts = [],
   activePlan = null,
   nutritionToday = null,
+  wellnessRecent,
   coachMemory,
+  coachBrain,
   icuConnected,
   stravaConnected = false,
   todayYmd,
   onOpenPro,
   onSelectWorkout,
   onMemoryUpdated,
+  onBrainUpdated,
   onNutritionUpdated,
   onGoConnect,
   onGoCalendar,
@@ -114,14 +133,9 @@ export function TodayCoachCard({
   const [schedulingId, setSchedulingId] = useState<string | null>(null);
   const [scheduledNotice, setScheduledNotice] = useState<Record<string, string>>({});
 
-  // Collapsible Coach Memory drawer
-  const [showMemory, setShowMemory] = useState(false);
-  const [memDraft, setMemDraft] = useState<CoachMemoryProfile>({
-    ...DEFAULT_MEM,
-    ...(coachMemory || {}),
-  });
-  const [savingMem, setSavingMem] = useState(false);
-  const [memToast, setMemToast] = useState<string | null>(null);
+  // Collapsible Coach Impressions ("教练印象") sticky-note drawer (replaces legacy 7-dropdown prefs form)
+  const [showImpressions, setShowImpressions] = useState(false);
+  const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
 
   // 1. Zero-Cost Deterministic Proactive Opening Hook ($0 LLM cost, instant render)
   const openingHook = useMemo(
@@ -131,6 +145,8 @@ export function TodayCoachCard({
         scheduledWorkouts,
         activePlan,
         nutritionToday,
+        wellnessRecent,
+        coachBrain,
         profile,
         icuConnected,
         stravaConnected,
@@ -142,6 +158,8 @@ export function TodayCoachCard({
       scheduledWorkouts,
       activePlan,
       nutritionToday,
+      wellnessRecent,
+      coachBrain,
       profile,
       icuConnected,
       stravaConnected,
@@ -149,6 +167,89 @@ export function TodayCoachCard({
       locale,
     ]
   );
+
+  // Build minimalist sticky-note items for the "教练印象" drawer
+  const impressionNotes = useMemo<CoachImpressionNote[]>(() => {
+    const list: CoachImpressionNote[] = [];
+    if (coachBrain) {
+      for (const st of Object.values(coachBrain.activeStates || {})) {
+        list.push({
+          id: `st_${st.stateKey}`,
+          tagZh: st.severity === 'redline' ? '保护中' : '当前状态',
+          tagEn: st.severity === 'redline' ? 'Protected' : 'Active',
+          textZh: st.labelZh,
+          textEn: st.labelEn,
+          accent: st.severity === 'redline' ? 'warn' : 'neutral',
+          deleteTarget: { kind: 'state', keyOrId: st.stateKey },
+        });
+      }
+      for (const corr of (coachBrain.correctionLedger || []).filter((c) => c.active).slice(0, 4)) {
+        list.push({
+          id: `corr_${corr.id}`,
+          tagZh: '已校准',
+          tagEn: 'Calibrated',
+          textZh: `${corr.verifiedTruth}（不再误判：${corr.retractedClaim}）`,
+          textEn: `${corr.verifiedTruth} (retracted: ${corr.retractedClaim})`,
+          accent: 'calibrated',
+          deleteTarget: { kind: 'correction', keyOrId: corr.id },
+        });
+      }
+      for (const fact of Object.values(coachBrain.facts || {}).slice(0, 6)) {
+        const [tagZh, tagEn] = FACT_CATEGORY_TAGS[fact.category] || ['记忆', 'Note'];
+        list.push({
+          id: `fact_${fact.key}`,
+          tagZh,
+          tagEn,
+          textZh: fact.summaryZh,
+          textEn: fact.summaryEn,
+          accent: 'neutral',
+          deleteTarget: { kind: 'fact', keyOrId: fact.key },
+        });
+      }
+    } else if (coachMemory) {
+      if (coachMemory.strengthDays?.length) {
+        list.push({
+          id: 'legacy_str',
+          tagZh: '力量协同',
+          tagEn: 'Strength',
+          textZh: `常规力量日：${coachMemory.strengthDays.map((d) => WEEKDAY_ZH[d]).join('、')}`,
+          textEn: `Strength days: ${coachMemory.strengthDays.map((d) => WEEKDAY_EN[d]).join(', ')}`,
+          accent: 'neutral',
+        });
+      }
+      if (coachMemory.cycleSensitive) {
+        list.push({
+          id: 'legacy_cycle',
+          tagZh: '身体特征',
+          tagEn: 'Health',
+          textZh: '生理期/黄体期体感敏感（经前 HRV 下移按正常偏移处理）',
+          textEn: 'Factor in menstrual / luteal phase HRV shifts',
+          accent: 'neutral',
+        });
+      }
+      if (coachMemory.customNotes?.trim()) {
+        list.push({
+          id: 'legacy_note',
+          tagZh: '骑行习惯',
+          tagEn: 'Style',
+          textZh: coachMemory.customNotes.trim(),
+          textEn: coachMemory.customNotes.trim(),
+          accent: 'neutral',
+        });
+      }
+    }
+    if (openingHook.load.hasEnoughLoadHistory && openingHook.recovery.avgWeeklyHours90d > 0) {
+      list.push({
+        id: 'auto_base',
+        tagZh: '自动读盘',
+        tagEn: 'Auto Read',
+        textZh: `近 90 天周均 ${openingHook.recovery.avgWeeklyHours90d}h · 当前 CTL ${openingHook.load.ctl} · TSB ${openingHook.load.tsb >= 0 ? `+${openingHook.load.tsb}` : openingHook.load.tsb}`,
+        textEn: `90d avg ${openingHook.recovery.avgWeeklyHours90d}h/wk · CTL ${openingHook.load.ctl} · TSB ${openingHook.load.tsb >= 0 ? `+${openingHook.load.tsb}` : openingHook.load.tsb}`,
+        accent: 'neutral',
+      });
+    }
+    return list.slice(0, 10);
+  }, [coachBrain, coachMemory, openingHook.load, openingHook.recovery.avgWeeklyHours90d]);
 
   // Hydrate today's persisted chat messages & daily quota
   useEffect(() => {
@@ -275,8 +376,10 @@ export function TodayCoachCard({
       if (res.nutritionDashboard) {
         onNutritionUpdated?.(res.nutritionDashboard);
       }
+      if (res.coachBrain) {
+        onBrainUpdated?.(res.coachBrain);
+      }
       if (res.coachMemory) {
-        setMemDraft({ ...DEFAULT_MEM, ...res.coachMemory });
         onMemoryUpdated?.(res.coachMemory);
       }
     } catch (err: unknown) {
@@ -420,44 +523,20 @@ export function TodayCoachCard({
     }
   };
 
-  const handleSaveMemory = async () => {
-    setSavingMem(true);
-    setMemToast(null);
+  const handleDeleteImpression = async (note: CoachImpressionNote) => {
+    if (!note.deleteTarget || deletingNoteId) return;
+    setDeletingNoteId(note.id);
+    setError(null);
     try {
-      const res = await apiClient.updateCoachMemory(memDraft);
-      analytics.track('coach_memory_save', {
-        workSchedule: res.coachMemory.workSchedule,
-        outdoorStyle: res.coachMemory.outdoorStyle,
-        taperPreference: res.coachMemory.taperPreference,
-        minHardIntervalHours: res.coachMemory.minHardIntervalHours,
-        strengthDayCount: res.coachMemory.strengthDays.length,
-        allowTwoRidesPerDay: res.coachMemory.allowTwoRidesPerDay,
-        cycleSensitive: res.coachMemory.cycleSensitive,
-      });
-      setMemDraft(res.coachMemory);
-      onMemoryUpdated?.(res.coachMemory);
-      setMemToast(
-        pick(
-          '已记住你的训练习惯，后续私教对话与 AI 备赛都会自动遵循',
-          'Saved. Daily AI Coach replies and plans will follow these preferences automatically.'
-        )
-      );
-      setTimeout(() => setMemToast(null), 3500);
+      const res = await apiClient.deleteCoachBrainItem(note.deleteTarget);
+      onBrainUpdated?.(res.coachBrain);
+      if (res.coachMemory) onMemoryUpdated?.(res.coachMemory);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : undefined;
-      setError(message || pick('保存偏好失败', 'Failed to save preferences.'));
+      setError(message || pick('删除记忆失败', 'Failed to remove note.'));
     } finally {
-      setSavingMem(false);
+      setDeletingNoteId(null);
     }
-  };
-
-  const toggleStrengthDay = (d: number) => {
-    setMemDraft((prev) => ({
-      ...prev,
-      strengthDays: prev.strengthDays.includes(d)
-        ? prev.strengthDays.filter((x) => x !== d)
-        : [...prev.strengthDays, d].sort((a, b) => a - b),
-    }));
   };
 
   const mealSamples = isEn ? MEAL_SAMPLES_EN : MEAL_SAMPLES_ZH;
@@ -492,171 +571,73 @@ export function TodayCoachCard({
 
         <button
           type="button"
-          onClick={() => {
-            setMemDraft({ ...DEFAULT_MEM, ...(coachMemory || {}) });
-            setShowMemory((v) => !v);
-          }}
-          className="text-xs text-[#71717A] hover:text-[#18181B] transition-colors shrink-0"
+          onClick={() => setShowImpressions((v) => !v)}
+          className="inline-flex items-center gap-1.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors shrink-0"
         >
-          {showMemory ? pick('收起偏好', 'Hide prefs') : pick('训练偏好', 'Preferences')}
+          <span>{showImpressions ? pick('收起印象', 'Hide notes') : pick('教练印象', 'Coach Notes')}</span>
+          {!showImpressions && impressionNotes.length > 0 && (
+            <span className="px-1.5 py-0.5 rounded-md bg-[#F4F4F0] text-[#71717A] text-[10px] num-tabular">
+              {impressionNotes.length}
+            </span>
+          )}
         </button>
       </div>
 
-      {/* Collapsible Coach Memory Drawer */}
-      {showMemory && (
-        <div className="p-4 rounded-2xl bg-[#F7F7F5] space-y-3.5 text-xs">
-          {memToast && <div className="text-[#15803D] font-medium">{memToast}</div>}
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <label className="space-y-1.5">
-              <span className="block text-[11px] text-[#71717A]">
-                {pick('工作与周末作息', 'Weekly Schedule')}
-              </span>
-              <select
-                value={memDraft.workSchedule}
-                onChange={(e) =>
-                  setMemDraft((p) => ({
-                    ...p,
-                    workSchedule: e.target.value as CoachMemoryProfile['workSchedule'],
-                  }))
-                }
-                className="w-full pl-3 pr-8.5 py-2 rounded-lg bg-white text-[#18181B]"
-              >
-                <option value="standard">{pick('标准双休', 'Standard weekends')}</option>
-                <option value="big_small_week">
-                  {pick('大小周（周末骑行日不固定）', 'Alternating weekends (variable Sat/Sun)')}
-                </option>
-                <option value="flexible">{pick('弹性排班 / 自由安排', 'Flexible / shift work')}</option>
-              </select>
-            </label>
-
-            <label className="space-y-1.5">
-              <span className="block text-[11px] text-[#71717A]">
-                {pick('户外 vs 室内风格', 'Outdoor vs Indoor Style')}
-              </span>
-              <select
-                value={memDraft.outdoorStyle}
-                onChange={(e) =>
-                  setMemDraft((p) => ({
-                    ...p,
-                    outdoorStyle: e.target.value as CoachMemoryProfile['outdoorStyle'],
-                  }))
-                }
-                className="w-full pl-3 pr-8.5 py-2 rounded-lg bg-white text-[#18181B]"
-              >
-                <option value="feel_outdoor_structured_indoor">
-                  {pick('户外按体感，强度课放室内台子', 'Ride outdoor by feel, key intervals indoors')}
-                </option>
-                <option value="structured_everywhere">
-                  {pick('室内外均按结构化功率执行', 'Structured power targets everywhere')}
-                </option>
-                <option value="mostly_indoor">
-                  {pick('以室内骑行台训练为主', 'Mostly indoor trainer')}
-                </option>
-              </select>
-            </label>
-
-            <label className="space-y-1.5">
-              <span className="block text-[11px] text-[#71717A]">
-                {pick('赛前减量偏好', 'Taper Preference')}
-              </span>
-              <select
-                value={memDraft.taperPreference}
-                onChange={(e) =>
-                  setMemDraft((p) => ({
-                    ...p,
-                    taperPreference: e.target.value as CoachMemoryProfile['taperPreference'],
-                  }))
-                }
-                className="w-full pl-3 pr-8.5 py-2 rounded-lg bg-white text-[#18181B]"
-              >
-                <option value="keep_sharpness">
-                  {pick('保留适度短刺激，避免过度减量腿软', 'Keep sharp openers (avoid flat legs)')}
-                </option>
-                <option value="standard_taper">
-                  {pick('标准充分减量，追求赛前满血', 'Full standard taper for peak freshness')}
-                </option>
-              </select>
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4 pt-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[11px] text-[#71717A]">{pick('常规力量日：', 'Strength days:')}</span>
-              {WEEKDAY_NUMS.map((num) => (
-                <button
-                  key={num}
-                  type="button"
-                  onClick={() => toggleStrengthDay(num)}
-                  className={`px-2 py-1 rounded-md text-[11px] ${
-                    memDraft.strengthDays.includes(num) ? 'chip-selected' : 'chip-selectable'
-                  }`}
+      {/* Collapsible Minimalist Coach Impressions ("教练印象") Drawer — Zero Forms! */}
+      {showImpressions && (
+        <div className="p-4 rounded-2xl bg-[#F7F7F5] space-y-2.5 text-xs">
+          {impressionNotes.length > 0 ? (
+            <div className="space-y-1.5">
+              {impressionNotes.map((note) => (
+                <div
+                  key={note.id}
+                  className="rounded-xl bg-white px-3 py-2 flex items-start justify-between gap-2.5"
                 >
-                  {WEEKDAY_SHORT_I18N[locale][num]}
-                </button>
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0 mt-0.5 ${
+                        note.accent === 'warn'
+                          ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                          : note.accent === 'calibrated'
+                            ? 'bg-[#EEFDF3] text-[#15803D]'
+                            : 'bg-[#F4F4F0] text-[#71717A]'
+                      }`}
+                    >
+                      {isEn ? note.tagEn : note.tagZh}
+                    </span>
+                    <span className="text-[#27272A] leading-relaxed">
+                      {isEn ? note.textEn : note.textZh}
+                    </span>
+                  </div>
+                  {note.deleteTarget && (
+                    <button
+                      type="button"
+                      disabled={deletingNoteId === note.id}
+                      onClick={() => handleDeleteImpression(note)}
+                      aria-label={pick('忘掉这条印象', 'Forget this note')}
+                      className="text-[#A1A1AA] hover:text-[#B42318] transition-colors px-1 leading-none text-sm shrink-0 disabled:opacity-40"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
               ))}
             </div>
-
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#71717A]">
-              <span>{pick('强度间隔', 'Min hard-day gap')}</span>
-              <select
-                value={memDraft.minHardIntervalHours}
-                onChange={(e) =>
-                  setMemDraft((p) => ({ ...p, minHardIntervalHours: Number(e.target.value) }))
-                }
-                className="pl-2.5 pr-7.5 py-1 rounded-md bg-white text-[#18181B] num-tabular"
-              >
-                <option value={24}>24h</option>
-                <option value={48}>{pick('48h（推荐）', '48h (recommended)')}</option>
-                <option value={72}>72h</option>
-              </select>
-            </label>
-
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#71717A] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={memDraft.allowTwoRidesPerDay}
-                onChange={(e) =>
-                  setMemDraft((p) => ({ ...p, allowTwoRidesPerDay: e.target.checked }))
-                }
-                className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
-              />
-              <span>{pick('支持一天两骑拆时长', 'Allow two-a-day splits')}</span>
-            </label>
-
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#71717A] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={memDraft.cycleSensitive}
-                onChange={(e) =>
-                  setMemDraft((p) => ({ ...p, cycleSensitive: e.target.checked }))
-                }
-                className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
-              />
-              <span>{pick('关注生理期 / 黄体期体感', 'Factor in menstrual / luteal phase')}</span>
-            </label>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={memDraft.customNotes}
-              onChange={(e) => setMemDraft((p) => ({ ...p, customNotes: e.target.value }))}
-              placeholder={pick(
-                '补充你的专属习惯（如：热身保留 15m、通常晚上训练）',
-                'Personal notes (e.g. 15m warmup, evening sessions)'
+          ) : (
+            <div className="rounded-xl bg-white px-3.5 py-2.5 text-[#71717A] leading-relaxed">
+              {pick(
+                '教练会自动从你的骑行数据与对话中记住习惯、时间锚点、力量日和伤病保护。',
+                'Your coach automatically learns your schedule, strength days, sleep baseline, and riding style from synced rides and chat.'
               )}
-              className="flex-1 px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-            />
-            <button
-              type="button"
-              disabled={savingMem}
-              onClick={handleSaveMemory}
-              className="btn-primary px-4 py-2 rounded-lg font-medium shrink-0 disabled:opacity-50"
-            >
-              {savingMem ? pick('保存中…', 'Saving…') : pick('保存', 'Save')}
-            </button>
-          </div>
+            </div>
+          )}
+
+          <p className="text-[11px] text-[#8A8A93] leading-relaxed px-0.5">
+            {pick(
+              '不用填表，直接在下方聊天里跟教练说一句就能更新或纠错（如“周三固定练腿”“周中 19–21 点骑台子”）。',
+              'No forms needed — just mention habits or corrections in chat (e.g. “I lift Wednesdays”, “weekday rides end at 9pm”).'
+            )}
+          </p>
         </div>
       )}
 
@@ -862,7 +843,9 @@ export function TodayCoachCard({
 
                   {msg.memoryUpdated && (
                     <div className="text-[11px] text-[#15803D] font-medium">
-                      {pick('✓ 已更新长期训练记忆', '✓ Saved to your training memory')}
+                      {msg.memorySavedSummaries && msg.memorySavedSummaries.length > 0
+                        ? `${pick('✓ 已记住：', '✓ Remembered: ')}${msg.memorySavedSummaries.slice(0, 2).join(' · ')}`
+                        : pick('✓ 已更新长期训练记忆', '✓ Saved to your training memory')}
                     </div>
                   )}
                 </div>

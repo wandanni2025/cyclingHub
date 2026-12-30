@@ -3,6 +3,7 @@ import type {
   ActivityRecord,
   AppRoute,
   AthleteProfile,
+  CoachBrainState,
   CoachMemoryProfile,
   HexagonDimensionKey,
   TrainingPlan,
@@ -778,6 +779,10 @@ function App() {
     setAppState((prev) => (prev ? { ...prev, coachMemory } : prev));
   }, []);
 
+  const handleBrainUpdated = useCallback((coachBrain: CoachBrainState) => {
+    setAppState((prev) => (prev ? { ...prev, coachBrain } : prev));
+  }, []);
+
   const handleActivityUpdated = useCallback((updated: ActivityRecord) => {
     setSelectedActivity((prev) => (prev && prev.id === updated.id ? updated : prev));
     setAppState((prev) => {
@@ -1298,6 +1303,8 @@ function App() {
                 authLoading={authLoading}
                 profile={profile}
                 coachMemory={appState?.coachMemory}
+                coachBrain={appState?.coachBrain}
+                wellnessRecent={appState?.wellnessRecent}
                 activities={appState?.activities || []}
                 scheduledWorkouts={appState?.scheduledWorkouts || []}
                 activePlan={appState?.activePlan || null}
@@ -1311,6 +1318,7 @@ function App() {
                 onOpenPro={(trigger = 'dashboard_cta') => openProDialog(trigger)}
                 onOpenFtpEstimator={() => openFtpEstimator('dashboard_card')}
                 onMemoryUpdated={handleMemoryUpdated}
+                onBrainUpdated={handleBrainUpdated}
                 onSelectWorkout={(w, defaultDate) => openWorkout(w, 'dashboard', defaultDate)}
                 onSelectActivity={openActivity}
                 featuredWorkout={featuredWorkout}

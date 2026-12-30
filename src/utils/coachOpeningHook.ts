@@ -6,9 +6,12 @@
 import type {
   ActivityRecord,
   AthleteProfile,
+  CoachBrainState,
+  CoachPendingFollowUp,
   DailyNutritionDashboard,
   ScheduledWorkoutItem,
   TrainingPlan,
+  WellnessSnapshot,
 } from '../types.ts';
 import { formatDuration } from '../types.ts';
 
@@ -507,11 +510,52 @@ function getTodayPlannedTitle(
   return null;
 }
 
+function detectFirstSyncStructureSnapshot(
+  activities: ActivityRecord[],
+  todayYmd: string,
+  ftp: number
+): {
+  rides90d: number;
+  qualityTimePct: number;
+  cantRestCount: number;
+} {
+  let rides90d = 0;
+  let totalSec = 0;
+  let qualitySec = 0;
+  let cantRestCount = 0;
+  for (const a of activities) {
+    if (!a?.date) continue;
+    const age = diffDaysYmd(todayYmd, a.date.slice(0, 10));
+    if (age < 0 || age > 90) continue;
+    rides90d++;
+    const sec = Math.max(0, a.movingSec || 0);
+    totalSec += sec;
+    if (a.zoneSeconds && Object.keys(a.zoneSeconds).length > 0) {
+      qualitySec +=
+        (a.zoneSeconds.Z4 || 0) +
+        (a.zoneSeconds.Z5 || 0) +
+        (a.zoneSeconds.Z6 || 0) +
+        (a.zoneSeconds.Z7 || 0);
+    } else if (a.countsAsQuality || (a.intensityFactor || 0) >= 0.88) {
+      qualitySec += Math.round(sec * 0.45);
+    }
+    const ifVal = a.intensityFactor || (ftp > 0 && a.npWatts > 0 ? a.npWatts / ftp : 0);
+    if (!a.countsAsQuality && sec >= 3000 && ifVal >= 0.68 && ifVal <= 0.78) {
+      cantRestCount++;
+    }
+  }
+  const qualityTimePct = totalSec > 0 ? Math.round((qualitySec / totalSec) * 100) : 0;
+  return { rides90d, qualityTimePct, cantRestCount };
+}
+
 export function buildCoachOpeningHook(params: {
   activities: ActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
   nutritionToday?: DailyNutritionDashboard | null;
+  wellnessRecent?: WellnessSnapshot[];
+  coachBrain?: CoachBrainState | null;
+  pendingFollowUp?: CoachPendingFollowUp | null;
   profile: AthleteProfile;
   icuConnected: boolean;
   stravaConnected: boolean;
@@ -524,6 +568,9 @@ export function buildCoachOpeningHook(params: {
     scheduledWorkouts,
     activePlan,
     nutritionToday,
+    wellnessRecent,
+    coachBrain,
+    pendingFollowUp,
     profile,
     icuConnected,
     stravaConnected,
@@ -534,12 +581,125 @@ export function buildCoachOpeningHook(params: {
   const isEn = locale === 'en';
   const safeActs = Array.isArray(activities) ? activities.filter((a) => a && typeof a.date === 'string') : [];
   const recovery = computeRecoveryCapacityProfile(safeActs, todayYmd, profile.ftp);
-  const load = recovery.load;
+  // Prefer official ICU wellness CTL/ATL when available so displayed Fitness/Form matches ICU exactly
+  const latestWellness = Array.isArray(wellnessRecent)
+    ? [...wellnessRecent]
+        .filter((w) => w && typeof w.date === 'string' && typeof w.ctl === 'number' && typeof w.atl === 'number')
+        .sort((a, b) => b.date.localeCompare(a.date))[0]
+    : undefined;
+  const load: TrainingLoadMetrics = latestWellness
+    ? {
+        ...recovery.load,
+        ctl: Math.round(latestWellness.ctl!),
+        atl: Math.round(latestWellness.atl!),
+        tsb: Math.round(latestWellness.ctl! - latestWellness.atl!),
+        formPct:
+          latestWellness.ctl! >= 5
+            ? Math.round(((latestWellness.ctl! - latestWellness.atl!) / latestWellness.ctl!) * 100)
+            : recovery.load.formPct,
+        acwr:
+          latestWellness.ctl! >= 5
+            ? Math.round((latestWellness.atl! / latestWellness.ctl!) * 100) / 100
+            : recovery.load.acwr,
+        hasEnoughLoadHistory: true,
+      }
+    : recovery.load;
   const latestRide = getLatestActivity(safeActs);
   const mealLoggedCount = nutritionToday?.meals?.length || 0;
   const targetKcal = nutritionToday?.budget?.targetKcal || 0;
   const remainingKcal = nutritionToday?.remaining?.kcal;
   const todayPlannedTitle = getTodayPlannedTitle(todayYmd, scheduledWorkouts, activePlan);
+
+  // ── Priority 1: Yesterday -> Today Episodic Follow-Up Continuity Hook ──
+  const activeFollowUp = pendingFollowUp || coachBrain?.pendingFollowUp || null;
+  if (
+    activeFollowUp &&
+    safeActs.length > 0 &&
+    activeFollowUp.targetDate === todayYmd
+  ) {
+    const rawChips = isEn
+      ? activeFollowUp.chipsEn?.length
+        ? activeFollowUp.chipsEn
+        : ['Legs feel fresher — normal session', 'Still sore — easy spin', 'No time to ride today']
+      : activeFollowUp.chipsZh?.length
+        ? activeFollowUp.chipsZh
+        : ['松快多了，今晚正常练', '大腿还是酸，换排酸骑', '今晚没空骑'];
+    const c0 = rawChips[0] || (isEn ? 'Normal session' : '今晚正常练');
+    const c1 = rawChips[1] || (isEn ? 'Easy recovery spin' : '换轻松排酸骑');
+    const c2 = rawChips[2] || (isEn ? 'No time today' : '今晚没空骑');
+    const eyebrow = isEn
+      ? activeFollowUp.eyebrowEn || 'Following up from yesterday'
+      : activeFollowUp.eyebrowZh || '惦记昨天的状态 · 私教跟进';
+    const message = isEn
+      ? activeFollowUp.questionEn || activeFollowUp.questionZh
+      : activeFollowUp.questionZh;
+    return {
+      hookCase: 'rest_day',
+      eyebrow,
+      message,
+      chips: [
+        { id: 'followup_0', label: c0, action: 'send', prompt: c0 },
+        { id: 'followup_1', label: c1, action: 'send', prompt: c1 },
+        { id: 'followup_2', label: c2, action: 'send', prompt: c2 },
+      ],
+      load,
+      recovery,
+      latestRide,
+    };
+  }
+
+  // ── Priority 2: First-Sync 3-Sentence Icebreaker (High-Volume / Plateau Dossier Hook) ──
+  if (!coachBrain?.initialIcebreakerSeen && safeActs.length >= 10) {
+    const daysSinceLatest = latestRide ? diffDaysYmd(todayYmd, latestRide.date.slice(0, 10)) : 99;
+    const snap = detectFirstSyncStructureSnapshot(safeActs, todayYmd, profile.ftp);
+    if (daysSinceLatest >= 1 && snap.rides90d >= 10 && recovery.avgWeeklyHours90d >= 6 && snap.qualityTimePct <= 14) {
+      const avgH = recovery.avgWeeklyHours90d;
+      const tsbStr = load.tsb >= 0 ? `+${load.tsb}` : `${load.tsb}`;
+      const cantRestClauseZh =
+        snap.cantRestCount >= 2 ? '，而且你恢复日总爱加戏闲不住' : '';
+      const cantRestClauseEn =
+        snap.cantRestCount >= 2 ? ', and you rarely keep recovery days truly easy' : '';
+      const iceMsg = isEn
+        ? `I scanned your last 90 days: solid ${avgH}h/wk aerobic base, but only ${snap.qualityTimePct}% above threshold — mostly cruising in the comfort zone${cantRestClauseEn}. That’s why watts stall. What’s your main goal right now?`
+        : `我翻完你近 90 天骑行：周均 ${avgH}h 有氧底子很厚，但阈值以上刺激(TIZ)只占 ${snap.qualityTimePct}%，大多在舒适区溜达${cantRestClauseZh}。想破瓶颈，先告诉我你近期的目标？`;
+      return {
+        hookCase: 'rest_day',
+        eyebrow: isEn
+          ? `90d First Read · CTL ${load.ctl} · TSB ${tsbStr}`
+          : `90天初诊画像 · CTL ${load.ctl} · TSB ${tsbStr}`,
+        message: iceMsg,
+        chips: [
+          {
+            id: 'goal_race',
+            label: isEn ? 'Upcoming race' : '最近有比赛要备战',
+            action: 'send',
+            prompt: isEn
+              ? 'I have a race coming up — help me break through my low-threshold bottleneck.'
+              : '我最近有比赛要备战，结合我的有氧底盘和阈值短板帮我规划一下',
+          },
+          {
+            id: 'goal_watts',
+            label: isEn ? 'Boost FTP / watts' : '没比赛，想把功率涨上去',
+            action: 'send',
+            prompt: isEn
+              ? 'No race yet, I want to raise my FTP and threshold power.'
+              : '最近没比赛，我想针对阈值短板把功率和 FTP 涨上去',
+          },
+          {
+            id: 'goal_fat_loss',
+            label: isEn ? 'Lean out while riding' : '想边骑边健康减重',
+            action: 'send',
+            prompt: isEn
+              ? 'I want to drop weight without losing watts — how should we structure riding and carbs?'
+              : '我想边骑边健康减重又不掉瓦，训练和饮食怎么配合？',
+          },
+        ],
+        load,
+        recovery,
+        latestRide,
+      };
+    }
+  }
 
   // ── Case C: Not yet synced ──────────────────────────────
   if (safeActs.length === 0) {

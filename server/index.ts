@@ -151,8 +151,21 @@ import {
   syncRealStravaActivities,
   triggerBackgroundSync,
 } from './services/overseasRelay.ts';
+import {
+  buildAthleteDossier,
+} from './coach/brain/athleteDossier.ts';
+import {
+  commitGlobalMemoryOps,
+  ensureCoachBrain,
+  extractDeterministicMemoryOps,
+} from './coach/brain/memoryBus.ts';
+import {
+  buildNutritionPluginMemoryOps,
+  buildRideReviewPluginMemoryOps,
+} from './coach/plugins/index.ts';
 import type {
   ActivityRecord,
+  CoachMemoryOp,
   DailyNutritionDashboard,
   GpxRouteProfile,
   HexagonDimensionKey,
@@ -737,6 +750,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/auth/register') {
       const startedAt = Date.now();
+      const isEn = locale === 'en';
       const body = await readJsonBody<{
         account?: string;
         password?: string;
@@ -752,7 +766,17 @@ const server = http.createServer(async (req, res) => {
           durationMs: Date.now() - startedAt,
           props: { errorCategory: 'invalid_account' },
         });
-        return sendJson(res, 400, { error: '请输入有效的中国大陆手机号或邮箱地址' }, allowOrigin);
+        return sendJson(
+          res,
+          400,
+          {
+            code: 'INVALID_ACCOUNT',
+            error: isEn
+              ? 'Please enter a valid email address or mobile number'
+              : '请输入有效的中国大陆手机号或邮箱地址',
+          },
+          allowOrigin
+        );
       }
       const password = String(body.password || '');
       if (password.length < 6) {
@@ -761,8 +785,79 @@ const server = http.createServer(async (req, res) => {
           durationMs: Date.now() - startedAt,
           props: { errorCategory: 'weak_password' },
         });
-        return sendJson(res, 400, { error: '密码长度至少为 6 位' }, allowOrigin);
+        return sendJson(
+          res,
+          400,
+          {
+            code: 'WEAK_PASSWORD',
+            error: isEn ? 'Password must be at least 6 characters' : '密码长度至少为 6 位',
+          },
+          allowOrigin
+        );
       }
+
+      const existing = findUserByAccount(parsed.normalized);
+      if (existing) {
+        if (!existing.passwordHash) {
+          trackServerEvent('server_auth_register_error', {
+            userId: existing.id,
+            path: pathname,
+            durationMs: Date.now() - startedAt,
+            props: { errorCategory: 'oauth_only_account' },
+          });
+          return sendJson(
+            res,
+            409,
+            {
+              code: 'OAUTH_ONLY_ACCOUNT',
+              error: isEn
+                ? 'This email is already linked via Intervals.icu / Strava. Sign in with Intervals.icu above (you can set a password in Connections afterwards).'
+                : '该邮箱已通过骑行平台授权创建，请直接用上方 Intervals.icu 一键登录（登录后可在连接中心设置邮箱密码）',
+            },
+            allowOrigin
+          );
+        }
+        // If user accidentally used the Register tab with their valid existing password, sign them right in!
+        if (verifyPassword(password, existing.passwordHash)) {
+          const sessionToken = createSessionForUser(existing.id);
+          trackServerEvent('server_auth_login_success', {
+            userId: existing.id,
+            path: pathname,
+            durationMs: Date.now() - startedAt,
+            props: { kind: parsed.kind, viaRegisterAutoLogin: true },
+          });
+          return sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              authenticated: true,
+              user: getSafeAuthUser(existing),
+              state: getSafeClientState(existing.id),
+            },
+            allowOrigin,
+            { 'Set-Cookie': buildSessionCookie(sessionToken) }
+          );
+        }
+        trackServerEvent('server_auth_register_error', {
+          userId: existing.id,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { errorCategory: 'already_exists' },
+        });
+        return sendJson(
+          res,
+          409,
+          {
+            code: 'ACCOUNT_ALREADY_EXISTS',
+            error: isEn
+              ? 'This email is already registered — please sign in with your password'
+              : '该邮箱已注册，请直接输入原密码登录',
+          },
+          allowOrigin
+        );
+      }
+
       const user = createUserAccount({
         account: parsed.normalized,
         accountKind: parsed.kind,
@@ -795,6 +890,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/auth/login') {
       const startedAt = Date.now();
+      const isEn = locale === 'en';
       const body = await readJsonBody<{ account?: string; password?: string }>(req);
       const parsed = normalizeAccount(String(body.account || ''));
       if (!parsed) {
@@ -803,7 +899,15 @@ const server = http.createServer(async (req, res) => {
           durationMs: Date.now() - startedAt,
           props: { errorCategory: 'invalid_account' },
         });
-        return sendJson(res, 400, { error: '请输入有效的手机号或邮箱' }, allowOrigin);
+        return sendJson(
+          res,
+          400,
+          {
+            code: 'INVALID_ACCOUNT',
+            error: isEn ? 'Please enter a valid email address or mobile number' : '请输入有效的手机号或邮箱',
+          },
+          allowOrigin
+        );
       }
       const user = findUserByAccount(parsed.normalized);
       if (!user) {
@@ -812,7 +916,17 @@ const server = http.createServer(async (req, res) => {
           durationMs: Date.now() - startedAt,
           props: { errorCategory: 'not_found' },
         });
-        return sendJson(res, 401, { error: '该邮箱尚未注册，请先注册或使用 Intervals.icu / Strava 一键登录' }, allowOrigin);
+        return sendJson(
+          res,
+          401,
+          {
+            code: 'ACCOUNT_NOT_FOUND',
+            error: isEn
+              ? 'This email is not registered yet — you can create an account right away with one click.'
+              : '该邮箱尚未注册，可直接用刚填的邮箱与密码一键创建账号',
+          },
+          allowOrigin
+        );
       }
       if (!user.passwordHash) {
         trackServerEvent('server_auth_login_error', {
@@ -824,7 +938,12 @@ const server = http.createServer(async (req, res) => {
         return sendJson(
           res,
           401,
-          { error: '该邮箱通过骑行平台一键登录创建，请先使用 Intervals.icu / Strava 登录，或注册时设置密码' },
+          {
+            code: 'OAUTH_ONLY_ACCOUNT',
+            error: isEn
+              ? 'This email was created via Intervals.icu / Strava. Please sign in with Intervals.icu above (you can add an email password in Connections afterwards).'
+              : '该邮箱已通过骑行平台授权创建，请直接用上方 Intervals.icu 一键登录（登录后可在连接中心设置邮箱密码）',
+          },
           allowOrigin
         );
       }
@@ -835,7 +954,15 @@ const server = http.createServer(async (req, res) => {
           durationMs: Date.now() - startedAt,
           props: { errorCategory: 'wrong_password' },
         });
-        return sendJson(res, 401, { error: '邮箱或密码不正确' }, allowOrigin);
+        return sendJson(
+          res,
+          401,
+          {
+            code: 'WRONG_PASSWORD',
+            error: isEn ? 'Incorrect email or password' : '邮箱或密码不正确',
+          },
+          allowOrigin
+        );
       }
       const sessionToken = createSessionForUser(user.id);
       trackServerEvent('server_auth_login_success', {
@@ -1600,12 +1727,30 @@ const server = http.createServer(async (req, res) => {
       const effectiveExtraMin =
         useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.durationMin + extraMin : extraMin;
 
+      const prevDateYmd = addDaysYmd(dateYmd, -1);
+      const nextDateYmd = addDaysYmd(dateYmd, 1);
+      const prevWellness = (st.wellnessRecent || []).find((w) => w && w.date === prevDateYmd);
+      const todayStrength = (st.strengthActivities || []).find((s) => s && s.date === dateYmd);
+      const nextPlanDay = appliedPlan?.days.find((d) => d.date === nextDateYmd) || null;
+      const nextSchedItem = (st.scheduledWorkouts || []).find(
+        (s) => s && s.date === nextDateYmd && s.status !== 'skipped'
+      );
+      const tomorrowIsHardMorning = Boolean(
+        (nextPlanDay && (nextPlanDay.dayType === 'quality' || nextPlanDay.dayType === 'long')) ||
+          (nextSchedItem && (nextSchedItem.workout?.normalized_power_pct || 0) >= 0.8)
+      );
+
       const budget = calculateGoalAwareDailyBudget({
         date: dateYmd,
         weightKg: st.profile.weightKg,
         gender: st.profile.gender,
         goal: st.nutritionGoal || 'maintain',
         customDeltaKcal: st.customDeficitKcal ?? null,
+        dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+        prevDaySteps: prevWellness?.steps ?? null,
+        hasStrengthToday: Boolean(todayStrength),
+        strengthFocus: todayStrength?.focus,
+        tomorrowIsHardMorning,
         dayActivities,
         plannedDay: usePlannedPlanDay ? plannedDay : null,
         extraRideKj: effectiveExtraKj,
@@ -1668,6 +1813,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody<{
         goal: NutritionGoal;
         customDeficitKcal?: number | null;
+        dynamicDeficitProtectQuality?: boolean;
         date?: string;
         extraKj?: number;
         extraMin?: number;
@@ -1679,10 +1825,13 @@ const server = http.createServer(async (req, res) => {
       }
       const st = getUserState(uid);
       st.nutritionGoal = body.goal;
-      st.customDeficitKcal =
-        body.customDeficitKcal === null || body.customDeficitKcal === undefined
-          ? null
-          : Number(body.customDeficitKcal);
+      if (body.customDeficitKcal !== undefined) {
+        st.customDeficitKcal =
+          body.customDeficitKcal === null ? null : Number(body.customDeficitKcal);
+      }
+      if (typeof body.dynamicDeficitProtectQuality === 'boolean') {
+        st.dynamicDeficitProtectQuality = body.dynamicDeficitProtectQuality;
+      }
       saveUserState(uid, st);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const dateYmd = body.date || todayYmd;
@@ -1847,6 +1996,41 @@ const server = http.createServer(async (req, res) => {
       if (!st.nutritionLogs) st.nutritionLogs = {};
       if (!st.nutritionLogs[dateYmd]) st.nutritionLogs[dateYmd] = [];
       st.nutritionLogs[dateYmd].unshift(entry);
+      // Plugin: Nutrition -> write cross-day micronutrient & glycogen insights back to global Coach Brain
+      const nutrDashboardNow = buildNutritionDashboardForDate(
+        dateYmd,
+        body.extraKj || 0,
+        body.extraMin || 0,
+        Boolean(body.includePlanned)
+      );
+      const nutrDossier = buildAthleteDossier({
+        activities: st.activities,
+        wellnessRecent: st.wellnessRecent,
+        strengthActivities: st.strengthActivities,
+        ftp: st.profile.ftp,
+        weightKg: st.profile.weightKg,
+        todayYmd: dateYmd,
+        coachMemory: st.coachMemory,
+        coachBrain: st.coachBrain,
+      });
+      const nutrOps = buildNutritionPluginMemoryOps({
+        todayYmd: dateYmd,
+        weightKg: st.profile.weightKg,
+        gender: st.profile.gender,
+        activities: st.activities,
+        nutritionLogs: st.nutritionLogs,
+        todayDashboard: nutrDashboardNow,
+        dossier: nutrDossier,
+      });
+      if (nutrOps.length > 0) {
+        const committed = commitGlobalMemoryOps({
+          brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+          legacyMemory: st.coachMemory,
+          ops: nutrOps,
+          todayYmd: dateYmd,
+        });
+        st.coachBrain = committed.brain;
+      }
       saveUserState(uid, st);
 
       trackServerEvent('server_nutrition_meal_log', {
@@ -1964,8 +2148,14 @@ const server = http.createServer(async (req, res) => {
         dashboard,
         weightKg: st.profile.weightKg,
         ftp: st.profile.ftp,
+        gender: st.profile.gender,
         question: body.question,
         tomorrowWorkoutSummary,
+        coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+        coachBrain: st.coachBrain,
+        activities: st.activities,
+        wellnessRecent: st.wellnessRecent,
+        nutritionLogs: st.nutritionLogs,
         locale,
       });
       trackServerEvent('server_ai_nutrition_advice', {
@@ -2336,12 +2526,41 @@ const server = http.createServer(async (req, res) => {
         activity: st.activities[idx],
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
+        gender: st.profile.gender,
         recent7dTss,
         allActivities: st.activities,
         wellnessRecent: st.wellnessRecent,
+        coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+        coachBrain: st.coachBrain,
         todayYmd,
         locale,
       });
+
+      // Plugin: Ride Review -> write biomechanics/L-R knee protection back to global Coach Brain
+      const rrDossier = buildAthleteDossier({
+        activities: st.activities,
+        wellnessRecent: st.wellnessRecent,
+        strengthActivities: st.strengthActivities,
+        ftp: st.profile.ftp,
+        weightKg: st.profile.weightKg,
+        todayYmd,
+        coachMemory: st.coachMemory,
+        coachBrain: st.coachBrain,
+      });
+      const rrOps = buildRideReviewPluginMemoryOps({
+        activity: st.activities[idx],
+        todayYmd,
+        dossier: rrDossier,
+      });
+      if (rrOps.length > 0) {
+        const committed = commitGlobalMemoryOps({
+          brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+          legacyMemory: st.coachMemory,
+          ops: rrOps,
+          todayYmd,
+        });
+        st.coachBrain = committed.brain;
+      }
 
       st.activities[idx] = {
         ...st.activities[idx],
@@ -2453,6 +2672,46 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, coachMemory: next }, allowOrigin);
     }
 
+    if (req.method === 'DELETE' && pathname === '/api/coach/brain/item') {
+      const body = await readJsonBody<{
+        kind?: 'fact' | 'correction' | 'state';
+        keyOrId?: string;
+      }>(req);
+      if (!body.kind || !body.keyOrId) {
+        return sendJson(res, 400, { error: '缺少要删除的记忆条目参数' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const op: CoachMemoryOp =
+        body.kind === 'fact'
+          ? { op: 'delete_fact', key: String(body.keyOrId) }
+          : body.kind === 'correction'
+            ? { op: 'delete_correction', id: String(body.keyOrId) }
+            : { op: 'clear_active_state', stateKey: String(body.keyOrId) };
+      const committed = commitGlobalMemoryOps({
+        brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+        legacyMemory: st.coachMemory,
+        ops: [op],
+        todayYmd,
+      });
+      st.coachBrain = committed.brain;
+      if (Object.keys(committed.legacyPatch).length > 0) {
+        st.coachMemory = {
+          ...getDefaultCoachMemory(),
+          ...(st.coachMemory || {}),
+          ...committed.legacyPatch,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      saveUserState(uid, st);
+      return sendJson(
+        res,
+        200,
+        { ok: true, coachBrain: st.coachBrain, coachMemory: st.coachMemory },
+        allowOrigin
+      );
+    }
+
     if (req.method === 'POST' && pathname === '/api/coach/today') {
       const st = getUserState(uid);
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
@@ -2521,16 +2780,47 @@ const server = http.createServer(async (req, res) => {
       const rawRecommendation = await generateTodayCoachDecision({
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
+        gender: st.profile.gender,
         recentActivities: st.activities,
+        wellnessRecent: st.wellnessRecent,
+        strengthActivities: st.strengthActivities,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+        coachBrain: st.coachBrain,
         todayPlannedTitle: todayPlanTitle,
         todayPlannedPurpose: todayPlanPurpose,
         quickTags,
         userNote: note,
         availableMin: body.availableMin || null,
         candidates: uniqueCandidates,
+        todayYmd,
         locale,
       });
+      if (note) {
+        const detOps = extractDeterministicMemoryOps({
+          userMessage: note,
+          todayYmd,
+          existingStrengthDays: st.coachMemory?.strengthDays,
+          sourcePlugin: 'plugin:today-adjust',
+        });
+        if (detOps.ops.length > 0) {
+          const committed = commitGlobalMemoryOps({
+            brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+            legacyMemory: st.coachMemory,
+            ops: detOps.ops,
+            todayYmd,
+          });
+          st.coachBrain = committed.brain;
+          if (Object.keys(committed.legacyPatch).length > 0) {
+            st.coachMemory = {
+              ...getDefaultCoachMemory(),
+              ...(st.coachMemory || {}),
+              ...committed.legacyPatch,
+              updatedAt: new Date().toISOString(),
+            };
+          }
+          saveUserState(uid, st);
+        }
+      }
       const todayChina = new Date(Date.now() + 8 * 3600_000);
       const todayIsoWeekday = todayChina.getUTCDay() === 0 ? 7 : todayChina.getUTCDay();
       const recommendation = enrichTodayCoachWithNotes(
@@ -2712,14 +3002,18 @@ const server = http.createServer(async (req, res) => {
         localHour,
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
+        gender: st.profile.gender,
         isPro,
         recentActivities: st.activities || [],
         wellnessRecent: st.wellnessRecent,
+        strengthActivities: st.strengthActivities,
+        nutritionLogs: st.nutritionLogs,
         dashboard: nutritionBefore,
         todayPlannedTitle,
         tomorrowWorkoutTitle,
         tomorrowWorkoutSummary,
         coachMemory: isPro ? { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) } : null,
+        coachBrain: st.coachBrain,
         history,
         candidateWorkouts,
         locale,
@@ -2875,7 +3169,8 @@ const server = http.createServer(async (req, res) => {
           llmOut.recommendedTargetDay === 'tomorrow' ? tomorrowYmd : dateYmd;
       }
 
-      // Pro persistent coach memory update
+      // Global Unified Coach Brain write-back (deterministic ops + LLM memory notes + nutrition plugin writeback)
+      const pendingOps: CoachMemoryOp[] = [...(llmOut.memoryOps || [])];
       if (isPro && llmOut.memoryNoteToAppend) {
         const note = llmOut.memoryNoteToAppend.trim();
         if (note.length >= 2) {
@@ -2891,6 +3186,57 @@ const server = http.createServer(async (req, res) => {
             memoryUpdated = true;
           }
         }
+      }
+      if (loggedMealPayload) {
+        const chatDossier = buildAthleteDossier({
+          activities: st.activities || [],
+          wellnessRecent: st.wellnessRecent,
+          strengthActivities: st.strengthActivities,
+          ftp: st.profile.ftp,
+          weightKg: st.profile.weightKg,
+          todayYmd: dateYmd,
+          coachMemory: st.coachMemory,
+          coachBrain: st.coachBrain,
+        });
+        pendingOps.push(
+          ...buildNutritionPluginMemoryOps({
+            todayYmd: dateYmd,
+            weightKg: st.profile.weightKg,
+            gender: st.profile.gender,
+            activities: st.activities || [],
+            nutritionLogs: st.nutritionLogs,
+            todayDashboard: updatedDashboard,
+            dossier: chatDossier,
+          })
+        );
+      }
+      let memorySavedSummaries: string[] = [];
+      const curBrain = ensureCoachBrain(st.coachBrain, st.coachMemory);
+      curBrain.initialIcebreakerSeen = true;
+      if (pendingOps.length > 0) {
+        const committed = commitGlobalMemoryOps({
+          brain: curBrain,
+          legacyMemory: st.coachMemory,
+          ops: pendingOps,
+          todayYmd: dateYmd,
+        });
+        st.coachBrain = committed.brain;
+        memorySavedSummaries = isEn ? committed.savedSummariesEn : committed.savedSummariesZh;
+        if (Object.keys(committed.legacyPatch).length > 0) {
+          st.coachMemory = {
+            ...getDefaultCoachMemory(),
+            ...(st.coachMemory || {}),
+            ...committed.legacyPatch,
+            updatedAt: new Date().toISOString(),
+          };
+          updatedMemory = st.coachMemory;
+          memoryUpdated = true;
+        }
+        if (memorySavedSummaries.length > 0) {
+          memoryUpdated = true;
+        }
+      } else {
+        st.coachBrain = curBrain;
       }
 
       const nowIso = new Date().toISOString();
@@ -2910,6 +3256,7 @@ const server = http.createServer(async (req, res) => {
         recommendedWorkout: recommendedWorkout || null,
         recommendedTargetDate: recommendedTargetDate || null,
         memoryUpdated,
+        ...(memorySavedSummaries.length > 0 ? { memorySavedSummaries } : {}),
       };
 
       const nextMessages = [...history, userEntry, assistantEntry].slice(-MAX_COACH_CHAT_MESSAGES);
@@ -2947,6 +3294,7 @@ const server = http.createServer(async (req, res) => {
           quota: quotaAfter,
           loggedMeal: loggedMealPayload,
           nutritionDashboard: updatedDashboard,
+          coachBrain: st.coachBrain,
           ...(updatedMemory ? { coachMemory: updatedMemory } : {}),
         },
         allowOrigin
@@ -3088,9 +3436,13 @@ const server = http.createServer(async (req, res) => {
         currentInput: body.currentInput || {},
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
+        gender: st.profile.gender,
         recentActivities: st.activities,
+        wellnessRecent: st.wellnessRecent,
+        strengthActivities: st.strengthActivities,
         activePlan: st.activePlan,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+        coachBrain: st.coachBrain,
         audit,
         gpxRecommendations,
         locale,
@@ -3126,7 +3478,12 @@ const server = http.createServer(async (req, res) => {
         selectedWeek: body.selectedWeek || 1,
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
+        gender: st.profile.gender,
+        activities: st.activities,
+        wellnessRecent: st.wellnessRecent,
+        strengthActivities: st.strengthActivities,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+        coachBrain: st.coachBrain,
         locale,
       });
 

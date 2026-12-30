@@ -193,10 +193,14 @@ const GOAL_LABELS: Record<NutritionGoal, string> = {
 
 /**
  * Compute goal-aware daily calorie & macro budget for the in-app Nutrition tracker.
- * - Automatically pairs real completed rides (or planned workout) on `date`.
- * - For `fat_loss`: applies larger safe deficit on rest/easy days (-350 kcal) and narrows
- *   deficit on quality/long rides (-150~200 kcal) so riders NEVER bonk or lose power,
- *   while bumping protein to 2.0-2.2 g/kg and keeping fat >= 0.9 g/kg for hormonal health.
+ * - Realistic Mifflin-St Jeor BMR + step/sedentary NEAT (eliminates artificial rest-day inflation).
+ * - Periodized Fuel-for-the-Work-Required fat loss (when `dynamicDeficitProtectQuality` is true, default):
+ *   - Rest & Easy Z1/Z2 days carry the primary healthy fat-loss deficit (-350 kcal or user's custom deficit).
+ *   - Quality (Threshold/VO2/Sprint) days auto-protect at 0 kcal deficit (full carb fuelling to preserve watts!).
+ *   - Long rides (>=3h) cap deficit gently (-200~-250 kcal) while enforcing 60-90g/h on-bike carbs.
+ *   - Strength days add metabolic/repair budget + 2.1-2.2 g/kg protein to protect FFM.
+ *   - Rest days before an early hard morning workout soften deficit & pre-load liver glycogen (+45g carbs).
+ * - When `dynamicDeficitProtectQuality === false`, honors user's fixed `customDeltaKcal` across all days.
  */
 export function calculateGoalAwareDailyBudget(params: {
   date: string;
@@ -204,6 +208,15 @@ export function calculateGoalAwareDailyBudget(params: {
   gender?: 'M' | 'F';
   goal: NutritionGoal;
   customDeltaKcal?: number | null;
+  /** Default true: protects quality workout days at 0 deficit while concentrating fat loss on rest/easy days */
+  dynamicDeficitProtectQuality?: boolean;
+  /** Previous complete day steps for dynamic NEAT = 0.03 * steps + 60 */
+  prevDaySteps?: number | null;
+  /** Whether a lower-body/full-body strength session occurred today */
+  hasStrengthToday?: boolean;
+  strengthFocus?: 'lower_body' | 'upper_core' | 'full_body';
+  /** Whether tomorrow has a hard/early quality session requiring overnight liver glycogen pre-load */
+  tomorrowIsHardMorning?: boolean;
   dayActivities: ActivityRecord[];
   plannedDay?: PlanDayItem | null;
   extraRideKj?: number;
@@ -213,6 +226,7 @@ export function calculateGoalAwareDailyBudget(params: {
 }): DailyNutritionBudget {
   const weightKg = Math.max(40, Math.min(120, params.weightKg || 60));
   const gender = params.gender ?? 'F';
+  const dynamicProtect = params.dynamicDeficitProtectQuality !== false;
   const hasCompletedRide = params.dayActivities.length > 0;
 
   // Priority 1: actual completed rides on this date; Priority 2: planned workout; Priority 3: rest
@@ -223,7 +237,10 @@ export function calculateGoalAwareDailyBudget(params: {
 
   if (hasCompletedRide) {
     movingSec = params.dayActivities.reduce((s, a) => s + a.movingSec, 0);
-    totalKj = params.dayActivities.reduce((s, a) => s + (a.workKj || Math.round((a.avgWatts * a.movingSec) / 1000)), 0);
+    totalKj = params.dayActivities.reduce(
+      (s, a) => s + (a.workKj || Math.round((a.avgWatts * a.movingSec) / 1000)),
+      0
+    );
     isQuality = params.dayActivities.some((a) => a.countsAsQuality || a.intensityFactor >= 0.85);
     workSource =
       params.dayActivities.length === 1
@@ -245,72 +262,127 @@ export function calculateGoalAwareDailyBudget(params: {
     workSource = workSource === '当日休息恢复日' ? label : `${workSource} + ${label}`;
   }
 
-  const avgWatts = movingSec > 0 ? Math.round((totalKj * 1000) / movingSec) : 0;
-  const basePlan = calculateDailyNutrition({
-    date: params.date,
-    weightKg,
-    gender,
-    movingSec,
-    avgWatts,
-    isQuality,
-    workSourceLabel: workSource,
-  });
+  const strengthBonusKcal = params.hasStrengthToday
+    ? params.strengthFocus === 'upper_core'
+      ? 130
+      : 220
+    : 0;
+  if (strengthBonusKcal > 0) {
+    workSource =
+      workSource === '当日休息恢复日'
+        ? `当日力量训练 (+${strengthBonusKcal} kcal)`
+        : `${workSource} + 力量训练`;
+  }
 
-  const maintenanceMid = round50((basePlan.totalLowKcal + basePlan.totalHighKcal) / 2);
+  // Realistic physiological BMR (Mifflin-St Jeor calibrated: 75kg M ≈ 1685, 50kg F ≈ 1210, 52kg F ≈ 1230)
+  const bmr = gender === 'M' ? Math.round(10 * weightKg + 935) : Math.round(10 * weightKg + 710);
+  const validSteps =
+    typeof params.prevDaySteps === 'number' &&
+    Number.isFinite(params.prevDaySteps) &&
+    params.prevDaySteps >= 500
+      ? Math.round(params.prevDaySteps)
+      : null;
+  // Step-based NEAT (0.03 * steps + 60) or realistic sedentary-office baseline (no inflated rest surplus!)
+  const neatMid = validSteps !== null ? Math.round(0.03 * validSteps + 60) : gender === 'M' ? 315 : 290;
+  const nonTrainingMid = round50(bmr + neatMid);
+  const nonTrainingLow = nonTrainingMid - 50;
+  const nonTrainingHigh = nonTrainingMid + 50;
+
+  let dayType: DayType = 'rest';
+  if (movingSec >= 10800) {
+    dayType = 'long';
+  } else if (movingSec > 0) {
+    dayType = isQuality ? 'quality' : 'easy';
+  }
+  const longRideRuleApplied = dayType === 'long';
+
+  const maintenanceMid = round50(nonTrainingMid + totalKj + strengthBonusKcal);
+  const maintenanceLow = maintenanceMid - 50;
+  const maintenanceHigh = maintenanceMid + 50;
+
+  const hasCustomDelta =
+    typeof params.customDeltaKcal === 'number' && Number.isFinite(params.customDeltaKcal);
+  const customClamped = hasCustomDelta
+    ? Math.max(-600, Math.min(500, Math.round((params.customDeltaKcal as number) / 50) * 50))
+    : null;
+
   let deltaKcal = 0;
   let deficitExplanation = '维持期 0 缺口：精准匹配日常消耗 + 今日骑行做功，保障恢复与功率稳定。';
 
   if (params.goal === 'fat_loss') {
-    if (basePlan.dayType === 'long') {
-      deltaKcal = -150;
-      deficitExplanation = '减脂期·长骑保护：≥3h 长骑仅保留 -150 kcal 轻微缺口，骑行中正常补碳防拉爆，避免次日代谢补偿。';
-    } else if (basePlan.dayType === 'quality') {
-      deltaKcal = -200;
-      deficitExplanation = '减脂期·质量日护功：缺口收窄至 -200 kcal，确保课前/课中碳水到位、不掉阈值功率。';
-    } else if (basePlan.dayType === 'easy') {
-      deltaKcal = -350;
-      deficitExplanation = '减脂期·轻松有氧日：制造约 -350 kcal 黄金燃脂缺口，同时拉高蛋白防止掉肌。';
+    if (!dynamicProtect && customClamped !== null) {
+      deltaKcal = customClamped;
+      deficitExplanation = `已关闭质量课动态保护，全天固定执行自定义缺口 ${deltaKcal} kcal（注意质量日碳水补给防掉瓦）。`;
     } else {
-      deltaKcal = -350;
-      deficitExplanation = '减脂期·休息日：温和 -350 kcal 缺口（严守安全热量底线与脂肪下限，不伤内分泌）。';
+      const baseDeficit = customClamped !== null && customClamped < 0 ? customClamped : -350;
+      if (dayType === 'quality') {
+        // Fuel for the Work Required: 0 deficit on quality workout days!
+        deltaKcal = 0;
+        deficitExplanation =
+          '动态减脂·质量日 0 缺口保瓦数：高强度日碳水喂满、绝不制造缺口，健康减重留给休息日与轻松有氧日。';
+      } else if (dayType === 'long') {
+        deltaKcal = Math.max(-250, round50(baseDeficit * 0.65));
+        deficitExplanation = `动态减脂·长骑防暴食保护：≥3h 长骑仅保留温和 ${deltaKcal} kcal 缺口，骑中必须补足 60–90g/h 碳水防晚间反噬。`;
+      } else if (dayType === 'easy') {
+        deltaKcal = baseDeficit;
+        deficitExplanation = `动态减脂·轻松有氧黄金刷脂日：执行 ${deltaKcal} kcal 缺口，脂肪供能占比最高、轻松掉纯脂且不伤阈值功率。`;
+      } else if (params.tomorrowIsHardMorning) {
+        deltaKcal = Math.max(-200, round50(baseDeficit + 150));
+        deficitExplanation = `动态减脂·晨课前夜垫仓：今日休息但明早有硬课，缺口收窄至 ${deltaKcal} kcal，晚餐多垫 45–60g 碳水保肝糖原。`;
+      } else if (params.hasStrengthToday && params.strengthFocus !== 'upper_core') {
+        deltaKcal = Math.max(-200, round50(baseDeficit + 150));
+        deficitExplanation = `动态减脂·力量护肌日：缺口收窄至 ${deltaKcal} kcal 并拉高蛋白，保护瘦体重 FFM 不流失。`;
+      } else {
+        deltaKcal = baseDeficit;
+        deficitExplanation = `动态减脂·休息日黄金刷脂窗：执行 ${deltaKcal} kcal 净缺口，低碳高蛋白稳守肌肉、主攻纯脂肪消耗。`;
+      }
     }
   } else if (params.goal === 'performance') {
-    deltaKcal = basePlan.dayType === 'rest' ? 100 : 200;
-    deficitExplanation = '备赛充碳期：保持 +100~200 kcal 轻度恢复盈余，优先补足肌糖原以支撑高强度间歇。';
-  }
-
-  if (typeof params.customDeltaKcal === 'number' && Number.isFinite(params.customDeltaKcal)) {
-    deltaKcal = Math.max(-600, Math.min(500, Math.round(params.customDeltaKcal / 50) * 50));
+    deltaKcal = customClamped !== null ? customClamped : dayType === 'rest' ? 100 : 200;
+    deficitExplanation = '备赛充碳期：保持轻度恢复盈余，优先补足肌糖原以支撑高强度间歇与连续拉练。';
+  } else if (customClamped !== null) {
+    deltaKcal = customClamped;
     deficitExplanation =
       deltaKcal < 0
-        ? `已按自定义缺口 ${deltaKcal} kcal 计算（建议单日缺口不超过 500 kcal，长骑日谨慎控碳）。`
+        ? `已按自定义缺口 ${deltaKcal} kcal 计算。`
         : deltaKcal > 0
-          ? `已按自定义盈余 +${deltaKcal} kcal 计算，助力恢复与充碳。`
+          ? `已按自定义盈余 +${deltaKcal} kcal 计算。`
           : '已按 0 缺口维持预算计算。';
   }
 
-  // Safety floor: never drop below healthy physiological floor (~27 kcal/kg, min 1450 kcal)
-  const safetyFloor = round50(Math.max(1450, weightKg * 27));
+  // Safety floor: never drop below healthy physiological floor (min 1450 kcal; scales gently by weight)
+  const safetyFloor = round50(Math.max(1450, weightKg * 21.5));
   const targetKcal = Math.max(safetyFloor, round50(maintenanceMid + deltaKcal));
   const targetLowKcal = Math.max(safetyFloor - 50, targetKcal - 75);
   const targetHighKcal = targetKcal + 75;
 
-  // Protein: higher on fat_loss (1.9-2.2 g/kg) to spare lean mass; 1.6-2.0 g/kg otherwise
-  const proteinLowG = round5(weightKg * (params.goal === 'fat_loss' ? 1.9 : 1.6));
-  const proteinHighG = round5(weightKg * (params.goal === 'fat_loss' ? 2.2 : 2.0));
+  // Protein: steady & high every day to spare lean mass; bumped on fat_loss / lower-body strength days
+  const proteinLowFactor = params.goal === 'fat_loss' || params.hasStrengthToday ? 1.9 : 1.6;
+  const proteinHighFactor = params.hasStrengthToday ? 2.25 : params.goal === 'fat_loss' ? 2.2 : 2.0;
+  const proteinLowG = round5(weightKg * proteinLowFactor);
+  const proteinHighG = round5(weightKg * proteinHighFactor);
   const proteinTargetG = round5((proteinLowG + proteinHighG) / 2);
 
-  // Fat: never below 0.9 g/kg even in fat_loss (hormone/cycle protection)
-  const fatLowG = round5(weightKg * (params.goal === 'fat_loss' ? 0.9 : 1.0));
-  const fatHighG = round5(weightKg * (params.goal === 'fat_loss' ? 1.1 : basePlan.dayType === 'long' ? 1.7 : 1.3));
+  // Fat: healthy hormonal band (0.85-1.05 g/kg on fat_loss rest/easy so carbs & calories stay clean, never <0.8 g/kg)
+  const fatLowFactor = params.goal === 'fat_loss' ? 0.85 : 0.95;
+  const fatHighFactor =
+    params.goal === 'fat_loss' ? 1.0 : dayType === 'long' ? 1.55 : 1.25;
+  const fatLowG = round5(weightKg * fatLowFactor);
+  const fatHighG = round5(weightKg * fatHighFactor);
   const fatTargetG = round5((fatLowG + fatHighG) / 2);
 
-  // Carbs take remaining calories
+  // Carbs act as the periodized tidal throttle: lower on fat_loss rest days (~1.8-2.6 g/kg), surging on quality/long days (5.5-8.5 g/kg)
+  const minCarbFactor =
+    params.goal === 'fat_loss' && dayType === 'rest'
+      ? 1.8
+      : params.goal === 'fat_loss' && dayType === 'easy'
+        ? 2.4
+        : 2.8;
   const carbTargetG = Math.max(
-    round5(weightKg * 2.5),
+    round5(weightKg * minCarbFactor),
     round5((targetKcal - proteinTargetG * 4 - fatTargetG * 9) / 4)
   );
-  const carbLowG = Math.max(round5(weightKg * 2.2), carbTargetG - 20);
+  const carbLowG = Math.max(round5(weightKg * (minCarbFactor - 0.2)), carbTargetG - 20);
   const carbHighG = carbTargetG + 20;
   const carbGPerKg = Math.round((carbTargetG / weightKg) * 10) / 10;
 
@@ -318,31 +390,39 @@ export function calculateGoalAwareDailyBudget(params: {
   const hours = movingSec / 3600;
   let rideFuelCarbLowG = 0;
   let rideFuelCarbHighG = 0;
-  let rideFuelTip = '休息日无需骑行中补碳，三餐均衡分配碳水与高蛋白即可。';
+  let rideFuelTip =
+    params.goal === 'fat_loss'
+      ? '今日休息是黄金刷脂窗：蛋白吃够抗饿保肌、主食收一收；若明早有硬课则晚餐适当垫 45–60g 碳水保肝糖原。'
+      : '休息日无需骑行中补碳，三餐均衡分配碳水与高蛋白即可。';
 
-  if (basePlan.dayType === 'quality' || basePlan.dayType === 'long' || movingSec >= 5400) {
+  if (dayType === 'quality' || dayType === 'long' || movingSec >= 5400) {
     rideFuelCarbLowG = round5(hours * 60);
     rideFuelCarbHighG = round5(hours * 90);
     if (hasCompletedRide) {
       rideFuelTip =
-        params.goal === 'fat_loss'
-          ? `已完成 ${formatDurationZh(movingSec)} 骑行（${basePlan.trainingKj} kJ）：接下来正餐补足 60–90g 优质碳水 + 30–40g 蛋白回填肌糖原（骑中吃过的胶/运动饮料记得一并记入），其余时段清爽控油即可稳守缺口。`
-          : `已完成 ${formatDurationZh(movingSec)} 骑行（${basePlan.trainingKj} kJ）：接下来正餐优先补回 70–110g 易消化碳水 + 30–40g 优质蛋白加速糖原恢复（骑中吃过的能量胶/饮料记得一并记入）。`;
+        params.goal === 'fat_loss' && dayType === 'quality'
+          ? `已完成 ${formatDurationZh(movingSec)} 质量课（${totalKj} kJ）：今天是 0 缺口涨功日，正餐放心补足 70–100g 碳水 + 30–40g 蛋白回填肌糖原，减脂留给明天轻松/休息日。`
+          : params.goal === 'fat_loss'
+            ? `已完成 ${formatDurationZh(movingSec)} 骑行（${totalKj} kJ）：接下来正餐补足 60–90g 优质碳水 + 30–40g 蛋白（骑中胶/饮料一并计入），其余时段清爽控油稳守温和缺口。`
+            : `已完成 ${formatDurationZh(movingSec)} 骑行（${totalKj} kJ）：接下来正餐优先补回 70–110g 易消化碳水 + 30–40g 优质蛋白加速糖原恢复。`;
     } else {
       rideFuelTip =
-        params.goal === 'fat_loss'
-          ? `骑行中仍建议 60–75 g/h（全程约 ${rideFuelCarbLowG}–${round5(hours * 75)}g，计入全天总碳水）——减脂期要“骑中补足、骑外控口”，避免低血糖掉功率。`
-          : `骑行中建议 60–90 g/h（全程约 ${rideFuelCarbLowG}–${rideFuelCarbHighG}g，计入全天总碳水）；课前 2–3h 吃 60–80g 碳水，课后 1h 内补 60–80g 碳水 + 20–30g 蛋白。`;
+        params.goal === 'fat_loss' && dayType === 'quality'
+          ? `质量课日不搞缺口：骑行中补足 60–75 g/h（约 ${rideFuelCarbLowG}–${round5(hours * 75)}g，计入全天总量），确保把高强度瓦数踩满。`
+          : `骑行中建议 60–90 g/h（全程约 ${rideFuelCarbLowG}–${rideFuelCarbHighG}g，计入全天总碳水；≥3h 建议麦芽糊精:果糖双通道防胀气），同时按出汗补钠 400–800mg/h。`;
     }
   } else if (movingSec > 0) {
     rideFuelCarbLowG = round5(hours * 30);
     rideFuelCarbHighG = round5(hours * 45);
     if (hasCompletedRide) {
-      rideFuelTip = `已完成 ${formatDurationZh(movingSec)} 轻松骑（${basePlan.trainingKj} kJ），无需额外加餐充碳，按日常正餐补齐优质蛋白与主食蔬菜即可。`;
+      rideFuelTip =
+        params.goal === 'fat_loss'
+          ? `已完成 ${formatDurationZh(movingSec)} 轻松有氧（${totalKj} kJ）：黄金燃脂日无需额外猛补快碳，按正餐吃够高蛋白与蔬菜即可稳拿缺口。`
+          : `已完成 ${formatDurationZh(movingSec)} 轻松骑（${totalKj} kJ），无需额外加餐充碳，按日常正餐补齐优质蛋白与主食蔬菜即可。`;
     } else {
       rideFuelTip =
-        movingSec <= 3600
-          ? '1 小时以内轻松有氧骑行喝水/电解质即可，无需额外高碳补给，骑完正常正餐。'
+        movingSec <= 4500
+          ? '≤75 分钟轻松有氧车上喝水/电解质即可（零糖最大化脂肪氧化），骑完正常高蛋白正餐。'
           : `轻松有氧约 ${formatDurationZh(movingSec)}，骑行中可按 30–45 g/h（约 ${rideFuelCarbLowG}–${rideFuelCarbHighG}g）轻补给，计入全天碳水。`;
     }
   }
@@ -358,16 +438,16 @@ export function calculateGoalAwareDailyBudget(params: {
     date: params.date,
     goal: params.goal,
     goalLabel: GOAL_LABELS[params.goal],
-    dayType: basePlan.dayType,
-    dayTypeLabel: dayTypeLabelMap[basePlan.dayType],
-    nonTrainingMidKcal: round50((basePlan.nonTrainingLowKcal + basePlan.nonTrainingHighKcal) / 2),
-    nonTrainingLowKcal: basePlan.nonTrainingLowKcal,
-    nonTrainingHighKcal: basePlan.nonTrainingHighKcal,
-    trainingKj: basePlan.trainingKj,
+    dayType,
+    dayTypeLabel: dayTypeLabelMap[dayType],
+    nonTrainingMidKcal: nonTrainingMid,
+    nonTrainingLowKcal: nonTrainingLow,
+    nonTrainingHighKcal: nonTrainingHigh,
+    trainingKj: totalKj,
     movingSec,
     workSource,
-    maintenanceLowKcal: basePlan.totalLowKcal,
-    maintenanceHighKcal: basePlan.totalHighKcal,
+    maintenanceLowKcal: maintenanceLow,
+    maintenanceHighKcal: maintenanceHigh,
     deltaKcal,
     deficitExplanation,
     targetKcal,
@@ -386,7 +466,10 @@ export function calculateGoalAwareDailyBudget(params: {
     rideFuelCarbLowG,
     rideFuelCarbHighG,
     rideFuelTip,
-    longRideRuleApplied: basePlan.longRideRuleApplied,
+    longRideRuleApplied,
+    dynamicDeficitProtectQuality: dynamicProtect,
+    customDeficitKcal: customClamped,
+    prevDayStepsUsed: validSteps,
   };
 }
 

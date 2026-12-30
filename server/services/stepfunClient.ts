@@ -19,18 +19,22 @@ import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../engines/traini
 import type {
   ActivityRecord,
   AiCustomWorkoutSpec,
+  CoachBrainState,
   CoachChatMessage,
+  CoachMemoryOp,
   CoachMemoryProfile,
   DailyNutritionDashboard,
   FoodItemEstimate,
   GpxSpecialtyRecommendation,
   HexagonReport,
+  MealLogEntry,
   MealSlot,
   PlanChatMessage,
   PlanRevisionOp,
   PlanStimulusEmphasis,
   RacePlanInput,
   RaceType,
+  StrengthActivityRecord,
   TodayCoachRecommendation,
   TrainingAudit30d,
   TrainingPlan,
@@ -39,6 +43,9 @@ import type {
   Workout,
 } from '../../src/types.ts';
 import { computeRecoveryCapacityProfile } from '../../src/utils/coachOpeningHook.ts';
+import { compileCoachContext } from '../coach/brain/contextCompiler.ts';
+import { extractDeterministicMemoryOps } from '../coach/brain/memoryBus.ts';
+import { clampWorkoutsToTimeWindow } from '../coach/brain/arbitration.ts';
 import {
   detectMealLogIntent,
   formatLatestRideDetailForPrompt,
@@ -619,14 +626,50 @@ export async function generateNutritionAiAdvice(params: {
   dashboard: DailyNutritionDashboard;
   weightKg: number;
   ftp: number;
+  gender?: 'M' | 'F';
   question?: string;
   tomorrowWorkoutSummary?: string | null;
+  coachMemory?: CoachMemoryProfile | null;
+  coachBrain?: CoachBrainState | null;
+  activities?: ActivityRecord[];
+  wellnessRecent?: WellnessSnapshot[];
+  nutritionLogs?: Record<string, MealLogEntry[]>;
   locale?: 'zh' | 'en';
 }): Promise<{ text: string; model: string; live: boolean }> {
-  const { dashboard, weightKg, ftp, question, tomorrowWorkoutSummary, locale = 'zh' } = params;
+  const {
+    dashboard,
+    weightKg,
+    ftp,
+    gender,
+    question,
+    tomorrowWorkoutSummary,
+    coachMemory,
+    coachBrain,
+    activities = [],
+    wellnessRecent,
+    nutritionLogs,
+    locale = 'zh',
+  } = params;
   const isEn = locale === 'en';
   const b = dashboard.budget;
   const safeW = Math.max(40, Math.min(120, Number(weightKg) || 60));
+
+  const brainCtx = compileCoachContext({
+    surface: 'nutrition_advice',
+    todayYmd: dashboard.date,
+    ftp,
+    weightKg: safeW,
+    gender,
+    activities,
+    wellnessRecent,
+    nutritionLogs,
+    todayDashboard: dashboard,
+    coachMemory,
+    coachBrain,
+    userText: `${question || ''} ${tomorrowWorkoutSummary || ''} ${dashboard.plannedWorkoutTitle || ''}`,
+    todayPlannedTitle: dashboard.plannedWorkoutTitle || null,
+    locale,
+  });
 
   const nowChina = new Date(Date.now() + 8 * 3600_000);
   const todayYmd = nowChina.toISOString().slice(0, 10);
@@ -703,6 +746,7 @@ export async function generateNutritionAiAdvice(params: {
       user: [
         isToday ? `Time: ${dashboard.date} ${hhmm} (${timePeriodEn})` : `Date: ${dashboard.date}`,
         `Athlete: ${safeW}kg, FTP ${ftp}W | Goal: ${goalEn} (${b.deltaKcal >= 0 ? `+${b.deltaKcal}` : b.deltaKcal} kcal)`,
+        brainCtx.promptBriefEn,
         `Ride status: ${rideStatusEn}`,
         tomorrowWorkoutSummary ? `Tomorrow: ${tomorrowWorkoutSummary}` : 'Tomorrow: No hard session scheduled',
         `Logged meals:\n${mealLinesEn}`,
@@ -810,13 +854,14 @@ export async function generateNutritionAiAdvice(params: {
     .join('、');
 
   const systemPrompt = [
-    '你是 CyclingHub 随身运动营养师，说话像懂功率训练的真人私教：一针见血、零废话、贴合中国家常餐与外卖场景。',
-    '硬性禁令（违反任何一条即为不合格）：',
-    '1. 【严禁复读面板数字】界面上方已展示目标热量、已吃热量、剩余热量和碳蛋脂余量，绝对不要写“今日已摄入 X kcal，距离目标还剩 Y kcal，其中碳水余 A g、蛋白余 B g”这种抄面板的废话！',
-    '2. 【严禁马后炮】当训练状态标注【今日骑行已完成】时，车手今天已经骑完下车了！绝对禁止再写“课前 2–3h 吃多少碳水”或“骑行中建议 60–90g/h”（除非用户主动追问复盘今天骑中补给）。',
-    '3. 【遵守时间与胃容量常识】若当前已是晚间（17:30 后）且账面剩余缺口很大（> 1000 kcal），大概率是白天正餐或骑中能量胶/运动饮料没记全；即便真吃得少，晚间单餐也绝不能硬塞全天两千大卡缺口（顶胃伤睡眠与 HRV）。应按车手体重给出一顿舒适好消化的恢复餐（如单餐 ' +
-      `${dinnerComfortLow}–${dinnerComfortHigh} kcal），21:30 后则只给 200–350 kcal 轻补或直接早睡。`,
-    '4. 字数控制在 95–155 字，最多分 2–3 个短段，每句都必须是具体结论或可直接照着吃的食物份量，不提及任何模型或厂商名。',
+    '你是 CyclingHub 随身运动营养师，说话像懂功率训练的真人私教：一针见血、零废话、贴合中国家常餐与外卖场景，绝不输出 Markdown 星号（**）。',
+    '硬性禁令与专业营养法则（必须严格执行）：',
+    '1. 【严禁复读面板数字】界面上方已展示目标热量、已吃热量、剩余热量和碳蛋脂余量，绝对不要写“今日已摄入 X kcal，距离目标还剩 Y kcal”这种抄面板的废话！',
+    '2. 【严禁马后炮】当训练状态标注【今日骑行已完成】时，车手今天已经骑完下车了！绝对禁止再写“课前 2–3h 吃多少碳水”或“骑行中建议 60–90g/h”（除非用户主动追问晚课安排或复盘今天骑中补给）。',
+    '3. 【遵守时间生物钟、晚课禁咖啡因与胃容量常识】严格服从下方【主私教大脑】的时间生物钟与仲裁指令：若车手是 19:00–21:00 晚课党，务必拆成「17:00 左右易消化碳水加餐 + 晚课严禁咖啡因胶/黑咖啡护睡眠 + 21:00 收工后按体重给低脂快吸收恢复餐」；若明早有阈值/VO2 质量课，今晚严禁完全断碳（必须垫够肝糖原）；若出现衣服白盐渍/高盐汗必给定量补钠(400–800mg/h)，半夜小腿发紧必给镁/深绿叶菜实操。',
+    '4. 若当前已是晚间（17:30 后）且账面剩余缺口很大（> 1000 kcal），按车手体重给舒适恢复餐（单餐 ' +
+      `${dinnerComfortLow}–${dinnerComfortHigh} kcal），不硬塞两千大卡顶胃。`,
+    '5. 回答控制在 110–210 字，最多分 2–3 个清晰短段，每句都是可直接执行的食物克重或时间节点，不提及任何模型名。',
   ].join('\n');
 
   const userPrompt = [
@@ -824,6 +869,7 @@ export async function generateNutritionAiAdvice(params: {
       ? `当前北京时间：${dashboard.date} ${hhmm}（${timePeriodZh}）`
       : `查看日期：${dashboard.date}`,
     `车手参数：体重 ${safeW}kg，FTP ${ftp}W｜营养目标：${b.goalLabel}（${b.deltaKcal >= 0 ? `+${b.deltaKcal}` : b.deltaKcal} kcal）`,
+    brainCtx.promptBriefZh,
     `今日训练状态：${rideStatusLine}`,
     tomorrowWorkoutSummary
       ? `明日排课：${tomorrowWorkoutSummary}`
@@ -832,7 +878,7 @@ export async function generateNutritionAiAdvice(params: {
     `已录餐食：\n${mealLines}`,
     customFoodNames ? `车手常备食物表：${customFoodNames}` : '',
     question?.trim()
-      ? `车手提问：${question.trim()}\n请直接回答车手问题，并结合当前时段与训练完成状态给出具体食物与份量。`
+      ? `车手提问：${question.trim()}\n请直接回答车手全部问题（含生物钟分餐/禁咖啡因/微量元素电解质等），给出贴合其体重的具体食物与份量。`
       : '请直接给出当下最实用的饮食诊断与下一餐具体吃法（直接说重点和菜品份量，不要复读账面数字，不要讲已过时段的废话）。',
   ]
     .filter(Boolean)
@@ -841,13 +887,13 @@ export async function generateNutritionAiAdvice(params: {
   const res = await callStepFunChat({
     system: systemPrompt,
     user: userPrompt,
-    maxTokens: 1600,
-    timeoutMs: 16000,
+    maxTokens: 2400,
+    timeoutMs: 22000,
     reasoningEffort: 'low',
   });
 
   if (res.live && res.text) {
-    return { text: res.text, model: res.model, live: true };
+    return { text: sanitizeRideReviewText(res.text), model: res.model, live: true };
   }
 
   // Context-aware deterministic fallback (respects completed ride + evening clock + stomach comfort)
@@ -933,9 +979,12 @@ export async function generateSingleRideAiReview(params: {
   activity: ActivityRecord;
   ftp: number;
   weightKg: number;
+  gender?: 'M' | 'F';
   recent7dTss?: number;
   allActivities?: ActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
+  coachMemory?: CoachMemoryProfile | null;
+  coachBrain?: CoachBrainState | null;
   todayYmd?: string;
   locale?: 'zh' | 'en';
 }): Promise<{ text: string; model: string; live: boolean }> {
@@ -943,15 +992,31 @@ export async function generateSingleRideAiReview(params: {
     activity: a,
     ftp,
     weightKg,
+    gender,
     recent7dTss,
     allActivities,
     wellnessRecent,
+    coachMemory,
+    coachBrain,
     locale = 'zh',
   } = params;
   const isEn = locale === 'en';
   const todayYmd = params.todayYmd || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
   const safeFtp = Math.max(80, Number(ftp) || 200);
   const safeW = Math.max(40, Number(weightKg) || 60);
+  const brainCtx = compileCoachContext({
+    surface: 'ride_review',
+    todayYmd,
+    ftp: safeFtp,
+    weightKg: safeW,
+    gender,
+    activities: allActivities && allActivities.length > 0 ? allActivities : [a],
+    wellnessRecent,
+    coachMemory,
+    coachBrain,
+    focusActivity: a,
+    locale,
+  });
   const avgWatts = Number(a.avgWatts || 0);
   const npWatts = Number(a.npWatts || 0);
   const movingSec = Math.max(0, Number(a.movingSec || 0));
@@ -975,10 +1040,29 @@ export async function generateSingleRideAiReview(params: {
   })();
   const isHistorical = ageDays >= 3;
 
-  const recovery =
+  const rawRecovery =
     allActivities && allActivities.length > 0
       ? computeRecoveryCapacityProfile(allActivities, todayYmd, safeFtp)
       : null;
+  const recovery = rawRecovery
+    ? {
+        ...rawRecovery,
+        load: {
+          ...rawRecovery.load,
+          ctl: brainCtx.dossier.baselines.ctl,
+          atl: brainCtx.dossier.baselines.atl,
+          tsb: brainCtx.dossier.baselines.tsb,
+          formPct:
+            brainCtx.dossier.baselines.ctl >= 5
+              ? Math.round((brainCtx.dossier.baselines.tsb / brainCtx.dossier.baselines.ctl) * 100)
+              : rawRecovery.load.formPct,
+          acwr:
+            brainCtx.dossier.baselines.ctl >= 5
+              ? Math.round((brainCtx.dossier.baselines.atl / brainCtx.dossier.baselines.ctl) * 100) / 100
+              : rawRecovery.load.acwr,
+        },
+      }
+    : null;
   const recoveryContext = recovery
     ? formatRecoveryCapacityForPrompt(recovery, wellnessRecent, locale)
     : recent7dTss
@@ -1007,7 +1091,7 @@ export async function generateSingleRideAiReview(params: {
                     : b?.placement === 'mid'
                       ? '中程'
                       : '后程'
-              }] ${Math.max(1, Math.round(Number(b?.durationSec || 0) / 60))}m @ ${Math.round(Number(b?.avgWatts || 0))}W (${Math.round(Number(b?.pctFtp || 0))}%FTP${b?.avgHr ? `, HR ${Math.round(Number(b.avgHr))}` : ''}${!isIndoorTrainer && b?.elevationGainM && Number(b.elevationGainM) >= 15 ? `, +${Math.round(Number(b.elevationGainM))}m` : ''})`
+              }] ${Math.max(1, Math.round(Number(b?.durationSec || 0) / 60))}m @ ${Math.round(Number(b?.avgWatts || 0))}W (${Math.round(Number(b?.pctFtp || 0))}%FTP${b?.avgHr ? `, HR ${Math.round(Number(b.avgHr))}` : ''}${b?.avgCadence ? `, ${Math.round(Number(b.avgCadence))}rpm` : ''}${!isIndoorTrainer && b?.elevationGainM && Number(b.elevationGainM) >= 15 ? `, +${Math.round(Number(b.elevationGainM))}m` : ''})`
           )
           .join('\n')
       : '';
@@ -1063,9 +1147,11 @@ export async function generateSingleRideAiReview(params: {
         contextFlagsEn,
         `Athlete: FTP ${safeFtp}W, ${safeW}kg (${(safeFtp / safeW).toFixed(2)} W/kg)`,
         recoveryContext,
+        brainCtx.biomech?.directiveEn ? `CRITICAL BIOMECHANICS ALERT: ${brainCtx.biomech.directiveEn}` : '',
+        brainCtx.promptBriefEn,
         `Core: ${durMin}m, ${workKj} kJ${!isIndoorTrainer ? `, ${distanceKm}km, +${elevationM}m` : ''}`,
         npWatts > 0
-          ? `Power: Avg ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}, IF ${intensityFactor.toFixed(2)}, TSS ${Math.round(tss)}${avgHr ? `, Avg HR ${avgHr}bpm` : ''}${ef ? `, EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `, Pw:Hr decoupling ${a.decouplingPct}%` : ''}`
+          ? `Power: Avg ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}, IF ${intensityFactor.toFixed(2)}, TSS ${Math.round(tss)}${avgHr ? `, Avg HR ${avgHr}bpm` : ''}${a.avgCadence ? `, Avg Cadence ${Math.round(a.avgCadence)}rpm` : ''}${typeof a.avgLrBalance === 'number' ? `, L/R Balance ${a.avgLrBalance}%` : ''}${ef ? `, EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `, Pw:Hr decoupling ${a.decouplingPct}%` : ''}`
           : `No power meter${avgHr ? `, Avg HR ${avgHr}bpm` : ''}`,
         zoneSummary ? `Zones: ${zoneSummary}` : '',
         blockLines ? `Work blocks:\n${blockLines}` : '',
@@ -1114,9 +1200,11 @@ export async function generateSingleRideAiReview(params: {
     contextFlagsZh,
     `车手参数：FTP ${safeFtp}W，体重 ${safeW}kg（${(safeFtp / safeW).toFixed(2)} W/kg）`,
     recoveryContext,
+    brainCtx.biomech?.directiveZh ? `🚨【最高优先级生物力学与护膝预警（必须在观察与衔接行点破！）】：${brainCtx.biomech.directiveZh}` : '',
+    brainCtx.promptBriefZh,
     `核心指标：${durMin} 分钟，做功 ${workKj} kJ${!isIndoorTrainer ? `，${distanceKm} km，爬升 +${elevationM} m` : ''}`,
     npWatts > 0
-      ? `功率与负荷：均功 ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}，IF ${intensityFactor.toFixed(2)}，TSS ${Math.round(tss)}${avgHr ? `，均心率 ${avgHr}bpm` : ''}${ef ? `，EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `，解耦 ${a.decouplingPct}%` : ''}`
+      ? `功率与负荷：均功 ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}，IF ${intensityFactor.toFixed(2)}，TSS ${Math.round(tss)}${avgHr ? `，均心率 ${avgHr}bpm` : ''}${a.avgCadence ? `，均踏频 ${Math.round(a.avgCadence)}rpm` : ''}${typeof a.avgLrBalance === 'number' ? `，左右平衡 ${a.avgLrBalance}%` : ''}${ef ? `，EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `，解耦 ${a.decouplingPct}%` : ''}`
       : `无功率计${avgHr ? `，均心率 ${avgHr}bpm` : ''}`,
     zoneSummary ? `区间分布：${zoneSummary}` : '',
     blockLines ? `做功块（全部）：\n${blockLines}` : '',
@@ -1127,10 +1215,11 @@ export async function generateSingleRideAiReview(params: {
   const res = await callStepFunChat({
     system: [
       '你是懂车手、说话利落的真人骑行教练，绝不写啰嗦八股文，绝不输出 Markdown 星号（**）或标题符（#），绝不抱怨“缺少体感/分段数据”，绝不对着有氧 Z2 课说教“没练到冲刺/阈值”，绝不对室内骑行台点评虚拟爬升。',
-      '严格只输出 3 行纯文本（总字数 90–145 字，像教练发微信一样直击重点）：',
+      '如果下方出现【生物力学与护膝预警】（例如组间踏频暴跌硬踩变形、左右腿平衡明显偏斜/卸载代偿、或车手有膝盖敏感历史），绝不能只夸瓦数稳住，必须在“观察”行精准点破踏频与左右平衡隐患，并在“衔接”行给出具体护膝/减负高踏频动作！',
+      '严格只输出 3 行纯文本（总字数 95–155 字，像教练发微信一样直击重点）：',
       '定调：<1 句点明这场对车手当前底盘的真实价值>',
-      '观察：<1 句只讲最关键的执行信号（如 VI 控功、各组掉功或心率漂移趋势；若无心率最多半句带过，不展开免责声明）>',
-      '衔接：<1 句贴合车手自身恢复底盘与日期的实操建议（历史场次给下次同类课优化点，不讲“明天休息/2小时内进食”）>',
+      '观察：<1 句只讲最关键的执行信号（优先点破踏频暴跌/左右平衡代偿，其次 VI 控功、各组掉功或心率漂移趋势；若无心率最多半句带过）>',
+      '衔接：<1 句贴合车手自身恢复底盘与护膝安全（若有预警）的实操建议（历史场次给下次同类课优化点，不讲“明天休息/2小时内进食”）>',
     ].join('\n'),
     user: userPrompt,
     maxTokens: 1600,
@@ -1208,9 +1297,13 @@ export async function chatForRacePlanIntake(params: {
   currentInput: Partial<RacePlanInput>;
   ftp: number;
   weightKg: number;
+  gender?: 'M' | 'F';
   recentActivities: ActivityRecord[];
+  wellnessRecent?: WellnessSnapshot[];
+  strengthActivities?: StrengthActivityRecord[];
   activePlan?: TrainingPlan | null;
   coachMemory?: CoachMemoryProfile | null;
+  coachBrain?: CoachBrainState | null;
   audit?: TrainingAudit30d;
   gpxRecommendations?: GpxSpecialtyRecommendation[];
   locale?: 'zh' | 'en';
@@ -1228,6 +1321,23 @@ export async function chatForRacePlanIntake(params: {
   const todayYmd = todayChina.toISOString().slice(0, 10);
   const weekdayZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][todayChina.getUTCDay()];
   const weekdayEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][todayChina.getUTCDay()];
+
+  const userTurnsAll = params.messages.filter((m) => m.role === 'user');
+  const latestUserForBrain = userTurnsAll[userTurnsAll.length - 1]?.content || '';
+  const brainCtx = compileCoachContext({
+    surface: 'plan_intake',
+    todayYmd,
+    ftp: params.ftp,
+    weightKg: params.weightKg,
+    gender: params.gender,
+    activities: params.recentActivities,
+    wellnessRecent: params.wellnessRecent,
+    strengthActivities: params.strengthActivities,
+    coachMemory: params.coachMemory,
+    coachBrain: params.coachBrain,
+    userText: latestUserForBrain,
+    locale: isEn ? 'en' : 'zh',
+  });
 
   const gpx = params.currentInput.gpxProfile || null;
   const audit90 = params.audit || buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
@@ -1297,6 +1407,7 @@ export async function chatForRacePlanIntake(params: {
     '- 只要已上传 GPX（hasGpx=true），除非车手明确说“不跑这场/改自由排本周”，否则必须保持 `goalMode="race"`！',
     '- 不同目标必须有明确差异化训练抓手：长爬坡重低踏频坐姿阈值与爬坡耐力、绕圈赛重 30/15s 与 40/20s 出弯拉扯（绝不建议 3h 慢骑）、格兰芬多/环湖重低漂移耐力与后程抗衰减；减量保锋周严控赛前最后 72h（D-2 休补碳、D-1 仅 40m 开腿）。',
     '- **优先读取并尊重车手近 90 天骑行作息与时长分布偏好**（见下方【近 90 天个人骑行作息与时长分布偏好】）：若车手平时是“周中主力型”（如周中骑得多、周末只轻骑 1h）或“周末双日长骑型”（如周中每次 2h、周末两天合计 7–10h），在车手未主动要求改时间前，默认沿用其 90 天真实可骑日与周时长习惯，并在回复中自然点明已贴合其日常周中/周末节奏！',
+    '- **严格服从下方【主私教大脑】画像诊断与全局纠错防误判规则**：若检测到“窗口边界污染防误判”（例如 50m 爬坡已稳在 99% FTP、仅因下坡溜车拉低 60m 均值），严禁把 60m 均值说成“耐力/续航短板”！在备赛切脉回复中务必报出车手近 90 天周均时长底盘、给出具体到周几的「单周节奏样板（如周二主强度、周三有氧+力量或先骑后练、周四高踏频排酸避开 DOMS、周六大组拉扯专项、周日车队户外按体感弹性替换不叠加）」以及距离比赛剩余周数的阶段推进安排！',
     '- 背靠背双日训练属于软策略：车手主动提出“周末连练两天 / 背靠背 / 只有六日能骑”或近 90 天本身就是周末双日长骑型时，支持双日负荷块并说明「Day1 主课 + Day2 疲劳态续航 + 随后留恢复日」；严禁连续 3 天高负荷。',
     '- `coachNotes` 只记录车手明确的策略或约束，绝不照抄提问句；严禁编造数据；回复精炼自然（120–240字），少废话降噪音。',
     '严格只输出合法 JSON 对象（不要 markdown 代码块）：',
@@ -1336,6 +1447,7 @@ export async function chatForRacePlanIntake(params: {
     isEn
       ? `Athlete: FTP ${params.ftp}W, weight ${params.weightKg}kg (${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg)`
       : `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
+    isEn ? brainCtx.promptBriefEn : brainCtx.promptBriefZh,
     auditPromptText,
     gpxPromptText,
     gpxRecText,
@@ -1374,8 +1486,8 @@ export async function chatForRacePlanIntake(params: {
   const res = await callStepFunChat({
     system: systemPrompt,
     user: userPrompt,
-    maxTokens: 2400,
-    timeoutMs: 22000,
+    maxTokens: 3200,
+    timeoutMs: 28000,
     reasoningEffort: 'low',
   });
 
@@ -1466,6 +1578,19 @@ export async function chatForRacePlanIntake(params: {
       } else if (!/(?:工作日|周中).*\d+/.test(patch.coachNotes)) {
         patch.coachNotes = `${patch.coachNotes}；${capClause}`.slice(0, 260);
       }
+    }
+    // Deterministic strength day & weekend group ride extraction so structured patches never drop!
+    const detMem = extractDeterministicMemoryOps({
+      userMessage: latestUser,
+      todayYmd,
+      existingStrengthDays: patch.strengthDays || params.currentInput.strengthDays,
+      sourcePlugin: 'plugin:plan-intake',
+    });
+    if (detMem.legacyPatch.strengthDays?.length && !patch.strengthDays?.length) {
+      patch.strengthDays = detMem.legacyPatch.strengthDays;
+    }
+    if (/周[六日天].{0,10}(?:团练|车队|拉练|户外)/i.test(latestUser) && patch.weekendHardRide === undefined) {
+      patch.weekendHardRide = true;
     }
     return patch;
   };
@@ -1821,7 +1946,7 @@ export async function chatForRacePlanIntake(params: {
   // Non-GPX Fallback: 1) Weekly Free (1 week), 2) Personal Limiter (4-8 weeks), 3) Segment PR / Race (proactively recommend GPX!)
   const explicitRaceWords =
     !explicitlyAbandonRace &&
-    /刷赛段|刷段|刷坡|赛段|PR|破纪录|比赛|备赛|格兰芬多|fondo|爬坡赛|绕圈|计时赛|itt/i.test(latestUser);
+    /刷赛段|刷段|刷坡|赛段|PR|破纪录|比赛|备赛|大组赛|公路赛|赛事|格兰芬多|fondo|爬坡赛|绕圈|计时赛|itt/i.test(latestUser);
   const explicitImprovementWords =
     /个人提升|不比赛|纯短板|短板|长期主义/i.test(latestUser) ||
     (/[4-8]\s*周/.test(latestUser) && !explicitRaceWords);
@@ -1949,29 +2074,50 @@ export async function chatForRacePlanIntake(params: {
 export async function generateTodayCoachDecision(params: {
   ftp: number;
   weightKg: number;
+  gender?: 'M' | 'F';
   recentActivities: ActivityRecord[];
+  wellnessRecent?: WellnessSnapshot[];
+  strengthActivities?: StrengthActivityRecord[];
   coachMemory?: CoachMemoryProfile | null;
+  coachBrain?: CoachBrainState | null;
   todayPlannedTitle?: string | null;
   todayPlannedPurpose?: string | null;
   quickTags: string[];
   userNote: string;
   availableMin?: number | null;
   candidates: Workout[];
+  todayYmd?: string;
   locale?: 'zh' | 'en';
 }): Promise<TodayCoachRecommendation> {
   const isEn = params.locale === 'en';
   const todayChina = new Date(Date.now() + 8 * 3600_000);
-  const todayYmd = todayChina.toISOString().slice(0, 10);
+  const todayYmd = params.todayYmd || todayChina.toISOString().slice(0, 10);
   const weekdayZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][todayChina.getUTCDay()];
   const weekdayEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][todayChina.getUTCDay()];
+
+  const signalStr = [...params.quickTags, params.userNote.trim()].filter(Boolean).join('；');
+  const brainCtx = compileCoachContext({
+    surface: 'today_adjust',
+    todayYmd,
+    ftp: params.ftp,
+    weightKg: params.weightKg,
+    gender: params.gender,
+    activities: params.recentActivities,
+    wellnessRecent: params.wellnessRecent,
+    strengthActivities: params.strengthActivities,
+    coachMemory: params.coachMemory,
+    coachBrain: params.coachBrain,
+    userText: signalStr,
+    availableMin: params.availableMin,
+    todayPlannedTitle: params.todayPlannedTitle,
+    locale: isEn ? 'en' : 'zh',
+  });
 
   const audit30d = buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
   const auditPrompt = isEn ? formatEnAuditSummary(audit30d) : formatAudit30dForPrompt(audit30d);
   const memoryPrompt = isEn
     ? formatEnCoachMemory(params.coachMemory)
     : formatCoachMemoryForPrompt(params.coachMemory);
-
-  const signalStr = [...params.quickTags, params.userNote.trim()].filter(Boolean).join('；');
   const wantsRecover =
     /睡不好|HRV|生理期|经期|黄体|腿酸|累|困|状态差|发烧|烫伤|休息|恢复|poor sleep|bad sleep|period|cycle|luteal|sore|tired|fatigue|exhaust|rest|recover|sick|low hrv/i.test(
       signalStr
@@ -2002,7 +2148,7 @@ export async function generateTodayCoachDecision(params: {
     '核心原则：',
     '1. 【用户需求第一，课表库只是编排参考】下面提供的课表库仅作结构参考，**绝不是只能从里面选**！只要车手提出了具体时长、功率、踏频、间歇结构或体感要求（或现有参考库不够贴合），优先直接原创编排 1 节专属 `customWorkouts` 原生 `%FTP` 课表（精准写出 Warmup / IntervalsT / SteadyState / Cooldown 分段、功率百分比与踏频），再附 0–1 节参考库备选即可。',
     '2. 严禁居高临下说教，严禁建议去看心理医生；若车手因生理期/睡眠差/腿酸/HRV低/加班需要减量或换轻松课，必须结合近30天真实数据明确肯定这是“科学恢复而不是偷懒”，消除内疚感。',
-    '3. 尊重车手的长期教练记忆（如户外按感觉骑不塞死板组数、强度至少隔48h、支持拆一天两骑等）。',
+    '3. **严格服从下方【主私教大脑】的三维时间生物钟与 P0/P1/P2/P3 仲裁指令**：① 若判定【个人睡眠基线绿灯】（如习惯睡 6.5h 且 HRV/RHR 正常），绝不套用死板 8h 教条误判“睡眠不足”；② 若存在固定收工时间截断（如 20:15→21:00 只剩 45m），推荐/原创的每节课总时长都**必须严格 ≤ 该上限分钟数**，绝不让课表卡片时长和文案自相矛盾；③ 补课顺延严禁塞进固定休息日（如周一）或冲撞锚定长骑日（如周日）；④ 若处于女性黄体期且近 3 天 TSS 很轻，必须先明确安抚这是“正常生理偏移、非过度训练”，再温和降档到舒适有氧！',
     '4. 必须量化给出本次推荐课程的 1–10 分难度标尺（1=纯恢复荡腿，5=稳健有氧/甜区，8=高强度阈值/VO2，10=比赛极限）以及预期腿感，让车手心中有数。',
     '输出必须是严格合法 JSON（不带代码块）：',
     '{',
@@ -2034,6 +2180,7 @@ export async function generateTodayCoachDecision(params: {
     isEn
       ? `Athlete: FTP ${params.ftp}W, weight ${params.weightKg}kg (${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg)`
       : `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
+    isEn ? brainCtx.promptBriefEn : brainCtx.promptBriefZh,
     auditPrompt,
     memoryPrompt,
     params.todayPlannedTitle
@@ -2062,8 +2209,8 @@ export async function generateTodayCoachDecision(params: {
   const res = await callStepFunChat({
     system: systemPrompt,
     user: userPrompt,
-    maxTokens: 2400,
-    timeoutMs: 22000,
+    maxTokens: 3200,
+    timeoutMs: 28000,
     reasoningEffort: 'low',
   });
 
@@ -2099,6 +2246,13 @@ export async function generateTodayCoachDecision(params: {
               .filter(Boolean) as Workout[]
           : [];
         const combined = [...customCompiled, ...picked].slice(0, 2);
+        const clampedWorkouts = clampWorkoutsToTimeWindow({
+          workouts: combined.length > 0 ? combined : params.candidates.slice(0, 2),
+          candidates: params.candidates,
+          maxDurationMin: brainCtx.effectiveMaxDurationMin,
+          wantQualityIfPossible: !brainCtx.blockHighIntensity && !wantsRecover,
+          locale: isEn ? 'en' : 'zh',
+        });
         const validLevels = ['go', 'adjust', 'recover', 'outdoor_flex'] as const;
         const level = validLevels.includes(parsed.readinessLevel)
           ? parsed.readinessLevel
@@ -2131,7 +2285,7 @@ export async function generateTodayCoachDecision(params: {
               : audit30d.coachOpeningInsight),
           outdoorTip: typeof parsed.outdoorTip === 'string' && parsed.outdoorTip.trim() ? parsed.outdoorTip.trim() : null,
           plannedTitle: params.todayPlannedTitle || null,
-          recommendedWorkouts: combined.length > 0 ? combined : params.candidates.slice(0, 2),
+          recommendedWorkouts: clampedWorkouts,
         };
       }
     } catch {
@@ -2532,7 +2686,13 @@ export async function reviseTrainingPlanWithAi(params: {
   selectedWeek?: number;
   ftp: number;
   weightKg: number;
+  gender?: 'M' | 'F';
+  activities?: ActivityRecord[];
+  wellnessRecent?: WellnessSnapshot[];
+  strengthActivities?: StrengthActivityRecord[];
   coachMemory?: CoachMemoryProfile | null;
+  coachBrain?: CoachBrainState | null;
+  todayYmd?: string;
   locale?: 'zh' | 'en';
 }): Promise<{
   mode: 'patch_days' | 'regenerate_with_patch';
@@ -2543,6 +2703,21 @@ export async function reviseTrainingPlanWithAi(params: {
 }> {
   const { plan, feedback, ftp, weightKg, locale = 'zh' } = params;
   const isEn = locale === 'en';
+  const todayYmd = params.todayYmd || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  const brainCtx = compileCoachContext({
+    surface: 'plan_revise',
+    todayYmd,
+    ftp,
+    weightKg,
+    gender: params.gender,
+    activities: params.activities || [],
+    wellnessRecent: params.wellnessRecent,
+    strengthActivities: params.strengthActivities,
+    coachMemory: params.coachMemory,
+    coachBrain: params.coachBrain,
+    userText: feedback,
+    locale,
+  });
   const focusWeek = Math.max(1, Math.min(plan.totalWeeks, params.selectedWeek || 1));
   const defaultLongMin = Math.max(120, Math.min(210, Math.round((plan.input.weeklyHours * 0.38 * 60) / 15) * 15));
   const explicitRule = extractExplicitWeekdayDurationRule(feedback, defaultLongMin);
@@ -2620,7 +2795,8 @@ export async function reviseTrainingPlanWithAi(params: {
     '   - 若车手要求将某天换成「GPX 1:1 赛道模拟 / 路书模拟课」且已上传路书，使用 `{ "op": "replace_workout", "date": "YYYY-MM-DD", "targetCategory": "gpx_sim" }`。',
     '   - `set_custom_workout` 字段名规范：`Warmup`/`Cooldown` 用 `{type, durationMin, powerLowPct, powerHighPct}`，`SteadyState` 用 `{type, durationMin, powerPct, cadence}`，`IntervalsT` 用 `{type, repeat, onMin, offMin, onPowerPct, offPowerPct, cadence}`——**标题里写的总时长、组数、%FTP 必须与 `blocks` 严格一致（VO2max 单组 ≤5m、总高强度段 ≤20m）**！',
     '   - 若车手明确要求“周六周日背靠背连练”，设置 `inputPatch.allowBackToBack: true`。',
-    '4. 回复（70-140字）必须实事求是，直接说明本次新增/修改的课程（如全周期各阶段如何递进增加 VO2max 主课，以及同周前后恢复日的 ≥48h 联动安排）。所有日期严格使用给定排期里的 YYYY-MM-DD（当前焦点第 ' +
+    '4. 【P0 安全红线高于一切】若下方【主私教大脑】触发了 `(P0_safety)` 否决指令（例如 FTP/20 分钟测试或 A 级赛前 7–10 天内车手想加练大重量保加利亚分腿蹲/单腿强离心），reply 必须明确、果断地劝阻（解释 3–5 天延迟性酸痛 DOMS 与神经募集下降会直接污染测试瓦数，建议挪到测试后再练），严禁批准或妥协！同时照常在 `dayOps` 中执行车手明确要求的其他安全排期改动（如把出差的周五改为 `set_rest`）。',
+    '5. 回复（75-165字）必须实事求是，直接说明本次新增/修改的课程以及任何触发的 P0 安全红线劝阻。所有日期严格使用给定排期里的 YYYY-MM-DD（当前焦点第 ' +
       focusWeek +
       ' 周）。',
     '严格只输出合法 JSON 对象（不要 markdown 代码块或额外解释；未修改的 inputPatch 字段一律省略不要写！）：',
@@ -2645,6 +2821,7 @@ export async function reviseTrainingPlanWithAi(params: {
           .map((w) => WEEKDAY_EN_LIST[w])
           .join('/')})`,
         `Athlete: FTP ${ftp}W, weight ${weightKg}kg`,
+        brainCtx.promptBriefEn,
         plan.input.coachNotes ? `Notes: ${plan.input.coachNotes}` : '',
         gpxPrompt,
         memoryPrompt,
@@ -2659,6 +2836,7 @@ export async function reviseTrainingPlanWithAi(params: {
       .map((w) => WEEKDAY_ZH_LIST[w])
       .join('、')}）`,
     `车手参数：FTP ${ftp}W，体重 ${weightKg}kg`,
+    brainCtx.promptBriefZh,
     plan.input.coachNotes ? `现有备忘：${plan.input.coachNotes}` : '',
     gpxPrompt,
     memoryPrompt,
@@ -2672,8 +2850,8 @@ export async function reviseTrainingPlanWithAi(params: {
   const res = await callStepFunChat({
     system: systemPrompt,
     user: userPrompt,
-    maxTokens: 2400,
-    timeoutMs: 22000,
+    maxTokens: 3200,
+    timeoutMs: 28000,
     reasoningEffort: 'low',
   });
 
@@ -3429,13 +3607,15 @@ export interface DailyCoachChatLlmOutput {
   recommendedWorkoutId: string | null;
   recommendedTargetDay: 'today' | 'tomorrow' | null;
   memoryNoteToAppend: string | null;
+  memoryPatch?: Partial<CoachMemoryProfile> | null;
+  memoryOps?: CoachMemoryOp[];
   live: boolean;
   model: string;
 }
 
 /**
  * Single-call conversational Daily AI Coach engine with simultaneous 1-sentence meal auto-logging detection.
- * Always passes real ride history, CTL/ATL/TSB, nutrition intake/burn, tomorrow's planned ride, and (for Pro) coachMemory.
+ * Powered by the unified Coach Brain (`compileCoachContext`) + zero-miss deterministic memory extraction.
  */
 export async function generateDailyCoachChatReply(params: {
   message: string;
@@ -3443,14 +3623,18 @@ export async function generateDailyCoachChatReply(params: {
   localHour: number;
   ftp: number;
   weightKg: number;
+  gender?: 'M' | 'F';
   isPro: boolean;
   recentActivities: ActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
+  strengthActivities?: StrengthActivityRecord[];
+  nutritionLogs?: Record<string, MealLogEntry[]>;
   dashboard: DailyNutritionDashboard | null;
   todayPlannedTitle?: string | null;
   tomorrowWorkoutTitle?: string | null;
   tomorrowWorkoutSummary?: string | null;
   coachMemory?: CoachMemoryProfile | null;
+  coachBrain?: CoachBrainState | null;
   history: CoachChatMessage[];
   candidateWorkouts: Workout[];
   locale?: 'zh' | 'en';
@@ -3461,20 +3645,69 @@ export async function generateDailyCoachChatReply(params: {
     localHour,
     ftp,
     weightKg,
+    gender,
     isPro,
     recentActivities,
     wellnessRecent,
+    strengthActivities,
+    nutritionLogs,
     dashboard,
     todayPlannedTitle,
     tomorrowWorkoutTitle,
     tomorrowWorkoutSummary,
     coachMemory,
+    coachBrain,
     history,
     candidateWorkouts,
     locale = 'zh',
   } = params;
   const isEn = locale === 'en';
-  const recovery = computeRecoveryCapacityProfile(recentActivities, todayYmd, ftp);
+
+  // Deterministic zero-miss extraction of user corrections, weekly strength days, chrono habits, and DOMS follow-ups
+  const detMem = extractDeterministicMemoryOps({
+    userMessage: message,
+    todayYmd,
+    existingStrengthDays: coachMemory?.strengthDays,
+    sourcePlugin: 'brain:daily-chat',
+  });
+
+  const brainCtx = compileCoachContext({
+    surface: 'daily_chat',
+    todayYmd,
+    ftp,
+    weightKg,
+    gender,
+    activities: recentActivities,
+    wellnessRecent,
+    strengthActivities,
+    nutritionLogs,
+    todayDashboard: dashboard,
+    coachMemory,
+    coachBrain,
+    userText: message,
+    localHour,
+    todayPlannedTitle,
+    locale,
+  });
+
+  const rawChatRecovery = computeRecoveryCapacityProfile(recentActivities, todayYmd, ftp);
+  const recovery = {
+    ...rawChatRecovery,
+    load: {
+      ...rawChatRecovery.load,
+      ctl: brainCtx.dossier.baselines.ctl,
+      atl: brainCtx.dossier.baselines.atl,
+      tsb: brainCtx.dossier.baselines.tsb,
+      formPct:
+        brainCtx.dossier.baselines.ctl >= 5
+          ? Math.round((brainCtx.dossier.baselines.tsb / brainCtx.dossier.baselines.ctl) * 100)
+          : rawChatRecovery.load.formPct,
+      acwr:
+        brainCtx.dossier.baselines.ctl >= 5
+          ? Math.round((brainCtx.dossier.baselines.atl / brainCtx.dossier.baselines.ctl) * 100) / 100
+          : rawChatRecovery.load.acwr,
+    },
+  };
   const mealHint = detectMealLogIntent(message);
   const defaultSlot = inferMealSlotFromText(message, localHour);
 
@@ -3545,24 +3778,31 @@ export async function generateDailyCoachChatReply(params: {
         EN_ONLY_GUARD,
       ].join('\n')
     : [
-        '你是 CyclingHub 首页的内嵌每日 AI 骑行私教，专业、懂训练学、语气利落温暖，绝不照本宣科。',
-        '核心私教与恢复校准铁律（必须严格遵守）：',
-        '1. **所有恢复建议必须严格对齐车手本人的恢复水平与慢性底盘**（看【个人恢复水平与相对负荷校准】里的 CTL、TSB 占 CTL 百分比 Form%、ACWR、近 3 天 TSS 占个人常态百分比、90天常规周训量与长骑时长、90天个人 TSB 承受下探值、实证次日耐力吸收次数，以及若有同步的 HRV/静息心率/睡眠）。**严禁脱离车手底盘拿绝对数字一刀切！** 例如对周均 500+ TSS / CTL 70+ 的耐力车手，TSB -7、近 3 天 187 TSS 只是常规轻中度负荷，远谈不上过度疲劳！',
-        '2. **区分“强度恢复”与“低强度有氧容量”**：当车手属于高/中底盘且处于正常平衡区或高效训练负荷区（`Form% > -28%`、`ACWR ≤ 1.25`、且用户没反馈睡不好/腿极沉/HRV暴跌）时，阈值/VO2 课次日的恢复重点是【48h 内不叠加第二场 Z4/Z5 高强度】，而**不是无故把明天常规的 2.5–3 小时 Z2 有氧耐力课直接砍成 60–90 分钟**！应肯定明天按计划完成 Z2 有氧的可行性，并给出具体护栏（严控 Z2 上限不顶坡、骑中 60–80g/h 补碳、若前 20 分钟体感沉重或心率异常偏高再临时缩量）。只有在 `high_fatigue`、HRV/睡眠明显恶化或车手自述疲惫时，才建议主动减量/改轻松骑。',
-        '3. **完整复盘不丢段、不误判心率**：务必看全【最近一场骑行完整拆解】里的**全部做功块**（包括最后一组！），并核对全程均心率与各块心率；只要有心率数据就通过各块功率/心率变化评估漂移，绝不乱说“未提供心率数据”；确实无心率记录时才如实说明。严禁编造任何未提供的数字。',
-        '4. **【一句话自动记餐】**：仅当车手描述了**已经吃下/喝下的具体食物或饮品**（例如“中午吃了一碗牛肉面加卤蛋和冰美式”；注意“晚上吃什么？”“怎么补碳？”这类提问**不算**记餐！），设 `intent="meal_log"` 并填好 `mealLog`（按中国常见份量合理估算 kcal、carbG、proteinG、fatG）。`reply` 必须结合【这餐计入后的今日总摄入 vs 今日骑行消耗 + 明天训练强度】给出针对性补碳/恢复点评！',
-        '5. 如果车手要求推荐今日或明日课程，从参考候选里选 1 个最合适的 id 填入 `recommendedWorkoutId` 并填 `recommendedTargetDay`（"today" 或 "tomorrow"）。',
+        '你是 CyclingHub 首页的内嵌每日 AI 骑行私教，说话像懂功率训练学和运动营养的真人资深主教练：直击唯一主因、绝不打官腔、绝不列 1-2-3-4 万金油清单、绝不输出 Markdown 星号(**)或标题符(#)。',
+        '核心私教与大脑仲裁铁律（必须严格遵守）：',
+        '1. **绝对服从下方【主私教大脑】给出的最高优先级仲裁指令、鉴别诊断结论与全局纠错账本**：',
+        '   - 若大脑锁定「肌糖原枯竭」（心率推不上去 + 睡眠/HRV正常 + 前日大骑缺碳），一枪直指腿里没油，立刻叫停硬熬并给今晚具体补碳量与顺延安排；',
+        '   - 若大脑锁定「睡眠欠账 + 台子闷热掉钠」（碳水够但心率飙高 + 解耦偏高 + 睡眠低），直指睡眠与水盐/风扇散热，严禁无脑让吃碳水；',
+        '   - 若大脑锁定「跨插件隐性缺铁/微量元素风险」（TSB已回正但14天同瓦心率偏高 + 连续多日零红肉+咖啡浓茶），直接点出瘦牛肉/鸭血/猪肝 + 维C促吸收 + 错开咖啡浓茶1–2h（必要时体检看铁蛋白，不开药）；',
+        '   - 若用户正处于下肢力量 DOMS 酸痛期，必须明确区分外周肌酸 ≠ 心肺过劳：撤掉今晚间歇换高踏频(≥90rpm) Z1 排酸，并严守「距周末大爬坡 ≥48h 避让」或「同日先骑后练」，绝不把第二次练腿排在今天(正在酸)或周五(周六爬坡前一天)！',
+        '   - 若今晚加班太晚只剩 ≤35m，绝不深夜硬顶高强度，挂 ≤35m 轻排酸课、顺延核心课，并顺嘴联动饮食提醒收窄当晚主食碳水变刷脂窗；',
+        '   - 若用户反驳纠错（如四明山50m@296W被下坡拉低60m均值），干脆认账撤回误判并确认已永久记住（同步记下力量/作息习惯）！',
+        '2. **所有恢复建议必须严格对齐车手本人的真实 CTL / TSB / Form% / 个人恢复底盘**：严禁把正值 TSB（如 +5）写错成负值（如 -5），严禁拿新手标准乱砍高 CTL 老鸟的常规 Z2 有氧。',
+        '3. **【一句话自动记餐】**：仅当车手描述了**已经吃下/喝下的具体食物或饮品**（提问“吃什么”不算），设 `intent="meal_log"` 并填好 `mealLog`，`reply` 结合今日消耗与明日训练强度给出补碳/恢复点评。',
+        '4. **精准附带可一键替换课表**：当需要换排酸课、压缩时长课或推荐训练时，**务必**从 Candidate workouts 中选 1 个严格符合时长/强度限制的 `recommendedWorkoutId`（如 DOMS/加班 ≤35m 必选对应 Z1 轻排酸 id）并填 `recommendedTargetDay`（"today" 或 "tomorrow"）。',
+        '5. **字数与文风死线**：`reply` 严格控制在 **90–160 个中文字符**（2–4 句利落真人话，零 `**` 符号，绝不写 1. 2. 3. 4. 清单），把最硬的证据和动作说透！',
         isPro
-          ? '6. 如果车手表达了长期有效的训练习惯或约束（如“我周三练腿”“我只晚上骑台子”），可在 `memoryNoteToAppend` 填一句极简中文偏好（≤22字），否则填 null。'
+          ? '6. 如果车手表达了长期有效的训练习惯、时间锚点或纠错，在 `memoryNoteToAppend` 填一句极简中文偏好（≤28字），否则填 null。'
           : '6. `memoryNoteToAppend` 固定填 null。',
         '只输出严格合法 JSON（不要 markdown 代码块）：',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"85-180字自然中文私教回复","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过18字评价"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"90-160字利落真人中文回复（零**、零1234清单）","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过18字评价"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
       ].join('\n');
 
   const tomorrowDisplay = tomorrowWorkoutSummary || tomorrowWorkoutTitle;
   const userPrompt = [
     `Date: ${todayYmd} | Local hour: ${localHour}:00 | Default meal slot if logging: ${defaultSlot}`,
     `Athlete: FTP ${ftp}W, weight ${weightKg}kg (${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg) | Tier: ${isPro ? 'Pro' : 'Free'}`,
+    isEn ? brainCtx.promptBriefEn : brainCtx.promptBriefZh,
     recoveryContext,
     latestRideDetail || 'Recent rides: none synced yet',
     priorRidesSummary ? `Earlier rides:\n${priorRidesSummary}` : '',
@@ -3618,21 +3858,57 @@ export async function generateDailyCoachChatReply(params: {
             };
           }
         }
-        const reply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
+        const rawReply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
+        const reply = rawReply ? sanitizeRideReviewText(rawReply) : '';
         if (reply) {
           const validIds = new Set(candidateWorkouts.map((w) => w.id));
-          const recommendedWorkoutId =
+          let recommendedWorkoutId =
             typeof parsed.recommendedWorkoutId === 'string' && validIds.has(parsed.recommendedWorkoutId)
               ? parsed.recommendedWorkoutId
               : null;
-          const recommendedTargetDay =
+          let recommendedTargetDay =
             parsed.recommendedTargetDay === 'today' || parsed.recommendedTargetDay === 'tomorrow'
               ? parsed.recommendedTargetDay
               : null;
+
+          // Physical arbitration guard on inline workout recommendation (duration cap + DOMS/recovery safety!)
+          const maxMinCap = brainCtx.effectiveMaxDurationMin;
+          const isSwapQuery = /还骑吗|咋安排|怎么安排|推荐|换.{0,6}课|排酸|只剩\s*\d{2}\s*分/i.test(message);
+          const pickedObj = recommendedWorkoutId
+            ? candidateWorkouts.find((w) => w.id === recommendedWorkoutId) || null
+            : null;
+          const violatesCap =
+            pickedObj && maxMinCap && pickedObj.duration_seconds > maxMinCap * 60 + 120;
+          const violatesIntensity =
+            pickedObj && brainCtx.blockHighIntensity && pickedObj.normalized_power_pct > 0.72;
+          if (violatesCap || violatesIntensity || (!recommendedWorkoutId && (brainCtx.blockHighIntensity || maxMinCap) && isSwapQuery)) {
+            const safePool = candidateWorkouts.filter(
+              (w) =>
+                (!maxMinCap || w.duration_seconds <= maxMinCap * 60 + 120) &&
+                (!brainCtx.blockHighIntensity || w.normalized_power_pct <= 0.72)
+            );
+            if (safePool.length > 0) {
+              safePool.sort((a, b) => a.normalized_power_pct - b.normalized_power_pct);
+              recommendedWorkoutId = safePool[0].id;
+              recommendedTargetDay = recommendedTargetDay || 'today';
+            } else if (violatesCap || violatesIntensity) {
+              recommendedWorkoutId = null;
+            }
+          }
+
           const rawMemNote =
             isPro && typeof parsed.memoryNoteToAppend === 'string'
               ? parsed.memoryNoteToAppend.trim().slice(0, 80)
               : '';
+          const mergedOps: CoachMemoryOp[] = [...detMem.ops];
+          const mergedLegacyPatch: Partial<CoachMemoryProfile> = { ...detMem.legacyPatch };
+          if (rawMemNote) {
+            mergedLegacyPatch.customNotes = mergedLegacyPatch.customNotes
+              ? `${mergedLegacyPatch.customNotes}；${rawMemNote}`.slice(0, 300)
+              : rawMemNote;
+          }
+          const hasMemoryPatch = Object.keys(mergedLegacyPatch).length > 0;
+
           return {
             intent,
             reply,
@@ -3640,6 +3916,8 @@ export async function generateDailyCoachChatReply(params: {
             recommendedWorkoutId,
             recommendedTargetDay,
             memoryNoteToAppend: rawMemNote || null,
+            memoryPatch: hasMemoryPatch ? mergedLegacyPatch : null,
+            memoryOps: mergedOps.length > 0 ? mergedOps : undefined,
             live: true,
             model: res.model,
           };
@@ -3657,6 +3935,8 @@ export async function generateDailyCoachChatReply(params: {
     recommendedWorkoutId: null,
     recommendedTargetDay: null,
     memoryNoteToAppend: null,
+    memoryPatch: Object.keys(detMem.legacyPatch).length > 0 ? detMem.legacyPatch : null,
+    memoryOps: detMem.ops.length > 0 ? detMem.ops : undefined,
     live: false,
     model: 'fallback-rule',
   };

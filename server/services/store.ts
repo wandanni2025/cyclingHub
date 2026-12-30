@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   ActivityRecord,
   AthleteProfile,
+  CoachBrainState,
   CoachChatMessage,
   CoachMemoryProfile,
   CustomFoodItem,
@@ -23,6 +24,7 @@ import type {
   StimulusClass,
   StravaWritebackSettings,
   StravaWritebackTemplate,
+  StrengthActivityRecord,
   TrainingPlan,
   WellnessSnapshot,
 } from '../../src/types.ts';
@@ -103,9 +105,13 @@ export interface UserTenantState {
   scheduledWorkouts: ScheduledWorkoutItem[];
   nutritionGoal: NutritionGoal;
   customDeficitKcal?: number | null;
+  /** Default true: protects quality workout days at 0 deficit while concentrating fat loss on rest/easy days */
+  dynamicDeficitProtectQuality?: boolean;
   nutritionLogs: Record<string, MealLogEntry[]>;
   customFoods?: CustomFoodItem[];
   coachMemory?: CoachMemoryProfile;
+  coachBrain?: CoachBrainState;
+  strengthActivities?: StrengthActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   coachChat?: {
     date: string;
@@ -1372,8 +1378,30 @@ export function getSafeClientState(userId: string) {
     activePlan: st.activePlan,
     scheduledWorkouts: st.scheduledWorkouts || [],
     coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+    coachBrain: st.coachBrain || null,
+    strengthActivities: (st.strengthActivities || []).slice(0, 20),
+    wellnessRecent: (st.wellnessRecent || []).slice(-14),
     orders: st.orders.slice(0, 10),
   };
+}
+
+export function upsertStrengthActivities(
+  userId: string,
+  incoming: StrengthActivityRecord[]
+): void {
+  if (!incoming || incoming.length === 0) return;
+  const st = getUserState(userId);
+  const byId = new Map<string, StrengthActivityRecord>();
+  for (const prev of st.strengthActivities || []) {
+    if (prev && prev.id) byId.set(prev.id, prev);
+  }
+  for (const rec of incoming) {
+    if (rec && rec.id && rec.date) byId.set(rec.id, rec);
+  }
+  st.strengthActivities = Array.from(byId.values())
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 60);
+  saveUserState(userId, st);
 }
 
 export function getDefaultCoachMemory(): CoachMemoryProfile {

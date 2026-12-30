@@ -12,6 +12,8 @@
     "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" --outfile=dist-server/index.mjs",
     "build": "npm run build:catalog && tsc -b && vite build && npm run build:server",
     "test:engines": "tsx server/engines/__tests__/verifyEngines.ts",
+    "eval:coach": "tsx server/evals/runCoachEval.ts",
+    "eval:coach:fast": "tsx server/evals/runCoachEval.ts --fast",
     "analytics:report": "node scripts/analytics-report.mjs",
     "lint": "eslint .",
     "preview": "vite preview"

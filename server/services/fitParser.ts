@@ -192,6 +192,15 @@ export async function parseFitActivityBuffer(
 
   const validHrs = heartrate.filter((h): h is number => h !== null && h > 40 && h < 235);
   const avgHr = validHrs.length > 0 ? Math.round(validHrs.reduce((a, b) => a + b, 0) / validHrs.length) : null;
+  const maxHr = validHrs.length > 0 ? Math.round(Math.max(...validHrs)) : null;
+  const validCads = cadence.filter((c): c is number => c !== null && c >= 30 && c <= 160);
+  const avgCadence =
+    validCads.length > 0 ? Math.round(validCads.reduce((a, b) => a + b, 0) / validCads.length) : null;
+  const rawFitLr = Number(session.left_right_balance);
+  const avgLrBalance =
+    Number.isFinite(rawFitLr) && rawFitLr >= 25 && rawFitLr <= 75
+      ? Math.round(rawFitLr * 10) / 10
+      : null;
 
   const distanceKm =
     session.total_distance !== undefined
@@ -276,6 +285,10 @@ export async function parseFitActivityBuffer(
     tss,
     workKj: outdoor.workKj,
     avgHr,
+    maxHr,
+    avgCadence,
+    avgLrBalance,
+    isTrainer: session.sub_sport === 'virtual_activity' || session.sub_sport === 'indoor_cycling',
     decouplingPct: outdoor.decouplingPct,
     cpWindows,
     workBlocks: outdoor.workBlocks,

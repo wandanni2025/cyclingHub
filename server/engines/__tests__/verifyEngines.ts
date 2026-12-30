@@ -1515,16 +1515,37 @@ await (async () => {
     );
     assert.equal(
       nutYesterdayMissed?.kcal,
-      2000,
-      `Past missed workout on 2026-12-29 must equal 50kg rest-day baseline (2000 kcal), got ${nutYesterdayMissed?.kcal}`
+      1500,
+      `Past missed workout on 2026-12-29 must equal 50kg realistic BMR+NEAT rest-day baseline (1500 kcal), got ${nutYesterdayMissed?.kcal}`
+    );
+    // Verify dynamicDeficitProtectQuality toggle behavior (true protects quality days at 0 deficit; false honors custom fixed deficit)
+    const dynProtected = calculateGoalAwareDailyBudget({
+      date: '2026-12-30',
+      weightKg: 75,
+      gender: 'M',
+      goal: 'fat_loss',
+      customDeltaKcal: -400,
+      dynamicDeficitProtectQuality: true,
+      dayActivities: [{ ...sampleActivity, id: 'q_dyn', date: '2026-12-30', movingSec: 5400, workKj: 1200, countsAsQuality: true }],
+    });
+    assert.equal(dynProtected.deltaKcal, 0, 'Dynamic fat-loss protection must hold quality day at 0 deficit');
+    const fixedCustom = calculateGoalAwareDailyBudget({
+      date: '2026-12-30',
+      weightKg: 75,
+      gender: 'M',
+      goal: 'fat_loss',
+      customDeltaKcal: -400,
+      dynamicDeficitProtectQuality: false,
+      dayActivities: [{ ...sampleActivity, id: 'q_fix', date: '2026-12-30', movingSec: 5400, workKj: 1200, countsAsQuality: true }],
+    });
+    assert.equal(fixedCustom.deltaKcal, -400, 'Disabling dynamic protection must honor user custom deficit (-400)');
+    assert.ok(
+      nutTodayPlanned && nutTodayPlanned.kcal >= 2500 && nutTodayPlanned.workSource.includes('持续阈值'),
+      `Today scheduled 2h threshold on 2026-12-30 must calculate as ridden in calendar (>=2500 kcal), got ${nutTodayPlanned?.kcal} (${nutTodayPlanned?.workSource})`
     );
     assert.ok(
-      nutTodayPlanned && nutTodayPlanned.kcal >= 2700 && nutTodayPlanned.workSource.includes('持续阈值'),
-      `Today scheduled 2h threshold on 2026-12-30 must calculate as ridden in calendar (>=2700 kcal), got ${nutTodayPlanned?.kcal} (${nutTodayPlanned?.workSource})`
-    );
-    assert.ok(
-      nutTomorrowPlanned && nutTomorrowPlanned.kcal >= 2700 && nutTomorrowPlanned.workSource.includes('持续阈值'),
-      `Future scheduled 2h threshold on 2026-12-31 must calculate as ridden in calendar (>=2700 kcal), got ${nutTomorrowPlanned?.kcal} (${nutTomorrowPlanned?.workSource})`
+      nutTomorrowPlanned && nutTomorrowPlanned.kcal >= 2500 && nutTomorrowPlanned.workSource.includes('持续阈值'),
+      `Future scheduled 2h threshold on 2026-12-31 must calculate as ridden in calendar (>=2500 kcal), got ${nutTomorrowPlanned?.kcal} (${nutTomorrowPlanned?.workSource})`
     );
 
     assert.equal(calPayload.weekSummaries.length, 2);

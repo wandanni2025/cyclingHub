@@ -18,6 +18,7 @@ import {
   upsertEmpiricalSample,
   upsertImportedIcuScheduledWorkouts,
   upsertRealActivities,
+  upsertStrengthActivities,
 } from './store.ts';
 import {
   buildIcuWorkoutPayload,
@@ -36,6 +37,8 @@ import {
 } from '../engines/stravaWriteback.ts';
 import { generateRiduckOneLiner } from './stepfunClient.ts';
 import { classifyErrorCategory, trackServerEvent } from './analytics.ts';
+import { commitGlobalMemoryOps, ensureCoachBrain } from '../coach/brain/memoryBus.ts';
+import { buildStrengthSyncPluginMemoryOps } from '../coach/plugins/index.ts';
 import type {
   ActivityRecord,
   NutritionDayPlan,
@@ -644,7 +647,8 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     const nowChinaMs = Date.now() + 8 * 3600_000;
     const newest = new Date(nowChinaMs).toISOString().slice(0, 10);
     const oldest = new Date(nowChinaMs - days * 86400000).toISOString().slice(0, 10);
-    const wellnessOldest = new Date(nowChinaMs - 30 * 86400000).toISOString().slice(0, 10);
+    // Pull 90 days of wellness (HRV, RHR, sleep baseline, steps NEAT, weight trend, menstrual phase)
+    const wellnessOldest = new Date(nowChinaMs - 90 * 86400000).toISOString().slice(0, 10);
 
     // Fetch wellness + athlete profile (FTP + upstream Zwift/Garmin sync flags) + 365-day activities list IN PARALLEL
     stage = 'fetch_activities';
@@ -666,12 +670,17 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
           st.profile.weightKg = Math.round(Number(latestW.weight) * 10) / 10;
           profileMutated = true;
         }
-        // Persist compact 14-day wellness snapshots (HRV, RHR, sleep, ICU CTL/ATL) for recovery-calibrated coaching
+        // Persist 90-day wellness snapshots (HRV, RHR, sleep baseline, steps NEAT, weight trend, cycle, ICU CTL/ATL)
         const snapshots = wList
           .filter((x) => x && typeof x.id === 'string' && /^\d{4}-\d{2}-\d{2}/.test(x.id))
-          .slice(-14)
+          .slice(-90)
           .map((x) => {
             const sleepSecs = Number(x.sleepSecs);
+            const rawWeight = Number(x.weight);
+            const rawBf = Number(x.bodyFat);
+            const rawSteps = Number(x.steps);
+            const rawSore = Number(x.soreness);
+            const rawFat = Number(x.fatigue);
             return {
               date: String(x.id).slice(0, 10),
               hrv: Number.isFinite(Number(x.hrv)) && Number(x.hrv) > 0 ? Math.round(Number(x.hrv) * 10) / 10 : null,
@@ -693,6 +702,24 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
                   : null,
               ctl: Number.isFinite(Number(x.ctl)) ? Math.round(Number(x.ctl) * 10) / 10 : null,
               atl: Number.isFinite(Number(x.atl)) ? Math.round(Number(x.atl) * 10) / 10 : null,
+              weightKg:
+                Number.isFinite(rawWeight) && rawWeight >= 35 && rawWeight <= 150
+                  ? Math.round(rawWeight * 10) / 10
+                  : null,
+              bodyFatPct:
+                Number.isFinite(rawBf) && rawBf >= 4 && rawBf <= 55
+                  ? Math.round(rawBf * 10) / 10
+                  : null,
+              steps:
+                Number.isFinite(rawSteps) && rawSteps >= 100 && rawSteps <= 100000
+                  ? Math.round(rawSteps)
+                  : null,
+              menstrualPhase:
+                typeof x.menstrualPhase === 'string' && x.menstrualPhase.trim()
+                  ? x.menstrualPhase.trim()
+                  : null,
+              soreness: Number.isFinite(rawSore) && rawSore > 0 ? Math.round(rawSore) : null,
+              fatigue: Number.isFinite(rawFat) && rawFat > 0 ? Math.round(rawFat) : null,
             };
           })
           .filter(
@@ -701,7 +728,9 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
               s.restingHr !== null ||
               s.sleepHours !== null ||
               s.ctl !== null ||
-              s.atl !== null
+              s.atl !== null ||
+              s.weightKg !== null ||
+              s.steps !== null
           );
         if (snapshots.length > 0) {
           st.wellnessRecent = snapshots;
@@ -766,6 +795,54 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       })
       .sort((a, b) => String(b.start_date_local || '').localeCompare(String(a.start_date_local || '')));
 
+    // Capture cross-training Strength / WeightTraining sessions so Coach Brain tracks leg DOMS!
+    const icuStrengthRecords = rawList
+      .filter((a) => {
+        const t = String(a.type || '');
+        return (
+          ['WeightTraining', 'Strength', 'Crossfit', 'Workout'].includes(t) &&
+          Number(a.moving_time || 0) >= 600
+        );
+      })
+      .map((a) => {
+        const name = String(a.name || '力量训练');
+        const focus: 'lower_body' | 'upper_core' | 'full_body' =
+          /上肢|核心|背|胸|肩|upper|core|abs|arm|yoga|stretch/i.test(name)
+            ? 'upper_core'
+            : /腿|深蹲|硬拉|下肢|单腿|臀|leg|squat|deadlift|lower|lunge/i.test(name)
+              ? 'lower_body'
+              : 'full_body';
+        const startMs = a.start_date_local ? Date.parse(String(a.start_date_local)) : NaN;
+        return {
+          id: `icu_str_${a.id}`,
+          date: String(a.start_date_local || '').slice(0, 10) || newest,
+          startEpochSec: Number.isFinite(startMs) ? Math.round(startMs / 1000) : undefined,
+          durationMin: Math.round(Number(a.moving_time || 0) / 60),
+          name,
+          focus,
+          rpe: Number.isFinite(Number(a.icu_rpe)) && Number(a.icu_rpe) > 0 ? Number(a.icu_rpe) : null,
+          source: 'icu' as const,
+        };
+      });
+    if (icuStrengthRecords.length > 0) {
+      upsertStrengthActivities(userId, icuStrengthRecords);
+      const stStr = getUserState(userId);
+      const strOps = buildStrengthSyncPluginMemoryOps({
+        strengthActivities: stStr.strengthActivities || icuStrengthRecords,
+        todayYmd: newest,
+      });
+      if (strOps.length > 0) {
+        const committed = commitGlobalMemoryOps({
+          brain: ensureCoachBrain(stStr.coachBrain, stStr.coachMemory),
+          legacyMemory: stStr.coachMemory,
+          ops: strOps,
+          todayYmd: newest,
+        });
+        stStr.coachBrain = committed.brain;
+        saveUserState(userId, stStr);
+      }
+    }
+
     const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
     const skippedStravaStubs = rawList.filter((a) => String(a.source || '').toUpperCase() === 'STRAVA' && !a.moving_time).length;
     const yearRides = eligible.slice(0, 450);
@@ -800,7 +877,39 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       const cpWindows = streamUpdate ? streamUpdate.cpWindows : (prev?.cpWindows || {});
       const workBlocks = streamUpdate ? streamUpdate.workBlocks : (prev?.workBlocks || []);
       const streamPreview = streamUpdate ? streamUpdate.streamPreview : prev?.streamPreview;
-      const zoneSeconds = streamUpdate ? streamUpdate.zoneSeconds : prev?.zoneSeconds;
+      const rawZoneTimes: unknown = Array.isArray(a.icu_zone_times) ? a.icu_zone_times : null;
+      const icuZoneSecs =
+        !streamUpdate && Array.isArray(rawZoneTimes) && rawZoneTimes.length >= 5
+          ? (() => {
+              const keys = ['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7'] as const;
+              const out: Record<(typeof keys)[number], number> = { Z1: 0, Z2: 0, Z3: 0, Z4: 0, Z5: 0, Z6: 0, Z7: 0 };
+              for (let i = 0; i < Math.min(7, rawZoneTimes.length); i++) {
+                const entry = rawZoneTimes[i] as { secs?: number } | number;
+                const sec = typeof entry === 'number' ? entry : Number(entry?.secs || 0);
+                if (Number.isFinite(sec) && sec > 0) out[keys[i]] = Math.round(sec);
+              }
+              return Object.values(out).some((v) => v > 0) ? out : undefined;
+            })()
+          : undefined;
+      const zoneSeconds = streamUpdate ? streamUpdate.zoneSeconds : (prev?.zoneSeconds || icuZoneSecs);
+      const parsedStartMs = a.start_date_local ? Date.parse(String(a.start_date_local)) : NaN;
+      const rawLr = Number(a.avg_lr_balance);
+      const avgLrBalance =
+        Number.isFinite(rawLr) && rawLr >= 25 && rawLr <= 75
+          ? Math.round(rawLr * 10) / 10
+          : prev?.avgLrBalance ?? null;
+      const rawCad = Number(a.average_cadence);
+      const avgCadence =
+        Number.isFinite(rawCad) && rawCad >= 30 && rawCad <= 150
+          ? Math.round(rawCad)
+          : prev?.avgCadence ?? null;
+      const rawMaxHr = Number(a.max_heartrate);
+      const maxHr =
+        Number.isFinite(rawMaxHr) && rawMaxHr >= 90 && rawMaxHr <= 230
+          ? Math.round(rawMaxHr)
+          : prev?.maxHr ?? null;
+      const rawRpe = Number(a.icu_rpe);
+      const rawFeel = Number(a.feel);
       let stimulusClass: ActivityRecord['stimulusClass'] = streamUpdate ? streamUpdate.stimulusClass : (prev?.stimulusClass || 'endurance');
       let countsAsQuality = streamUpdate ? streamUpdate.countsAsQuality : (prev?.countsAsQuality || false);
 
@@ -832,6 +941,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
         originProvider: origin,
         isStravaDerived: isStrava,
         stravaActivityId: a.strava_id ? String(a.strava_id) : undefined,
+        startEpochSec: Number.isFinite(parsedStartMs) ? Math.round(parsedStartMs / 1000) : prev?.startEpochSec,
         movingSec,
         distanceKm,
         elevationM,
@@ -841,6 +951,14 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
         tss,
         workKj,
         avgHr: a.average_heartrate ? Math.round(Number(a.average_heartrate)) : null,
+        maxHr,
+        avgCadence,
+        avgLrBalance,
+        rpe: Number.isFinite(rawRpe) && rawRpe > 0 ? Math.round(rawRpe) : prev?.rpe ?? null,
+        feel: Number.isFinite(rawFeel) && rawFeel > 0 ? Math.round(rawFeel) : prev?.feel ?? null,
+        isRace: Boolean(a.race) || /比赛|大组赛|爬坡赛|绕圈赛|\brace\b/i.test(String(a.name || '')),
+        isCommute: Boolean(a.commute) || /通勤|commute/i.test(String(a.name || '')),
+        isTrainer: Boolean(a.trainer) || String(a.type) === 'VirtualRide',
         decouplingPct,
         cpWindows,
         workBlocks,
@@ -1140,6 +1258,56 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
         return isBike && (!dateYmd || dateYmd >= cutoffYmd);
       })
       .sort((a, b) => String(b.start_date_local || '').localeCompare(String(a.start_date_local || '')));
+
+    const stravaStrengthRecords = rawList
+      .filter((a) => {
+        const sport = String(a.sport_type || a.type || '');
+        const dateYmd = String(a.start_date_local || '').slice(0, 10);
+        return (
+          ['WeightTraining', 'Strength', 'Crossfit', 'Workout'].includes(sport) &&
+          Number(a.moving_time || 0) >= 600 &&
+          (!dateYmd || dateYmd >= cutoffYmd)
+        );
+      })
+      .map((a) => {
+        const name = String(a.name || '力量训练');
+        const focus: 'lower_body' | 'upper_core' | 'full_body' =
+          /上肢|核心|背|胸|肩|upper|core|abs|arm|yoga|stretch/i.test(name)
+            ? 'upper_core'
+            : /腿|深蹲|硬拉|下肢|单腿|臀|leg|squat|deadlift|lower|lunge/i.test(name)
+              ? 'lower_body'
+              : 'full_body';
+        const startMs = a.start_date_local ? Date.parse(String(a.start_date_local)) : NaN;
+        return {
+          id: `strava_str_${a.id}`,
+          date: String(a.start_date_local || '').slice(0, 10),
+          startEpochSec: Number.isFinite(startMs) ? Math.round(startMs / 1000) : undefined,
+          durationMin: Math.round(Number(a.moving_time || 0) / 60),
+          name,
+          focus,
+          rpe: null,
+          source: 'strava' as const,
+        };
+      });
+    if (stravaStrengthRecords.length > 0) {
+      upsertStrengthActivities(userId, stravaStrengthRecords);
+      const stStr = getUserState(userId);
+      const todayCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const strOps = buildStrengthSyncPluginMemoryOps({
+        strengthActivities: stStr.strengthActivities || stravaStrengthRecords,
+        todayYmd: todayCn,
+      });
+      if (strOps.length > 0) {
+        const committed = commitGlobalMemoryOps({
+          brain: ensureCoachBrain(stStr.coachBrain, stStr.coachMemory),
+          legacyMemory: stStr.coachMemory,
+          ops: strOps,
+          todayYmd: todayCn,
+        });
+        stStr.coachBrain = committed.brain;
+        saveUserState(userId, stStr);
+      }
+    }
 
     const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
     const yearRides = bikeRides.slice(0, 450);

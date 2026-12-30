@@ -2,6 +2,7 @@ import type {
   ActivityRecord,
   AthleteProfile,
   CalendarRangePayload,
+  CoachBrainState,
   CoachChatLoggedMeal,
   CoachChatMessage,
   CoachChatQuota,
@@ -28,9 +29,11 @@ import type {
   ScheduledWorkoutSource,
   StravaWritebackSettings,
   StravaWritebackTemplate,
+  StrengthActivityRecord,
   TodayCoachRecommendation,
   TrainingAudit30d,
   TrainingPlan,
+  WellnessSnapshot,
   Workout,
 } from '../types';
 
@@ -109,6 +112,10 @@ export interface ClientAppState {
   activePlan: TrainingPlan | null;
   scheduledWorkouts?: ScheduledWorkoutItem[];
   coachMemory?: CoachMemoryProfile;
+  coachBrain?: CoachBrainState;
+  strengthActivities?: StrengthActivityRecord[];
+  wellnessRecent?: WellnessSnapshot[];
+  dynamicDeficitProtectQuality?: boolean;
   syncStatus?: {
     running: boolean;
     providers: Array<'icu' | 'strava'>;
@@ -232,6 +239,15 @@ export const apiClient = {
       body: JSON.stringify(patch),
     }),
 
+  deleteCoachBrainItem: (payload: { kind: 'fact' | 'correction' | 'state'; keyOrId: string }) =>
+    apiFetch<{ ok: boolean; coachBrain: CoachBrainState; coachMemory?: CoachMemoryProfile }>(
+      '/api/coach/brain/item',
+      {
+        method: 'DELETE',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   askTodayCoach: (payload: { quickTags: string[]; note: string; availableMin?: number | null }) =>
     apiFetch<{ ok: boolean; recommendation: TodayCoachRecommendation }>('/api/coach/today', {
       method: 'POST',
@@ -257,6 +273,7 @@ export const apiClient = {
       quota: CoachChatQuota;
       loggedMeal?: CoachChatLoggedMeal | null;
       nutritionDashboard?: DailyNutritionDashboard | null;
+      coachBrain?: CoachBrainState;
       coachMemory?: CoachMemoryProfile;
     }>('/api/coach/chat', {
       method: 'POST',
@@ -547,6 +564,7 @@ export const apiClient = {
   updateNutritionGoal: (payload: {
     goal: NutritionGoal;
     customDeficitKcal?: number | null;
+    dynamicDeficitProtectQuality?: boolean;
     date: string;
     extraKj?: number;
     extraMin?: number;

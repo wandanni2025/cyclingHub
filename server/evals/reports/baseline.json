@@ -1,0 +1,593 @@
+{
+  "generatedAt": "2026-12-30T07:17:50.671Z",
+  "mode": "live",
+  "overallScore": 48,
+  "overallHardScore": 52,
+  "overallJudgeScore": 45,
+  "surfaceSummaries": [
+    {
+      "surface": "1_opening_hook",
+      "surfaceLabel": "1. 首页主动开场",
+      "caseCount": 2,
+      "hardScore": 15,
+      "judgeScore": 19,
+      "combinedScore": 17
+    },
+    {
+      "surface": "2_daily_chat",
+      "surfaceLabel": "2. 首页主私教对话",
+      "caseCount": 6,
+      "hardScore": 55,
+      "judgeScore": 46,
+      "combinedScore": 51
+    },
+    {
+      "surface": "3_ride_review",
+      "surfaceLabel": "3. 单次骑行复盘",
+      "caseCount": 2,
+      "hardScore": 50,
+      "judgeScore": 52,
+      "combinedScore": 51
+    },
+    {
+      "surface": "4_nutrition",
+      "surfaceLabel": "4. 营养引擎与营养师",
+      "caseCount": 3,
+      "hardScore": 58,
+      "judgeScore": 61,
+      "combinedScore": 56
+    },
+    {
+      "surface": "5_today_adjust",
+      "surfaceLabel": "5. 今日动态调课",
+      "caseCount": 2,
+      "hardScore": 80,
+      "judgeScore": 51,
+      "combinedScore": 67
+    },
+    {
+      "surface": "6_plan_intake",
+      "surfaceLabel": "6. AI 备赛切脉对话",
+      "caseCount": 1,
+      "hardScore": 100,
+      "judgeScore": 50,
+      "combinedScore": 78
+    },
+    {
+      "surface": "7_plan_revise_and_global_memory",
+      "surfaceLabel": "7. 课表微调与全局记忆总线",
+      "caseCount": 2,
+      "hardScore": 23,
+      "judgeScore": 35,
+      "combinedScore": 21
+    }
+  ],
+  "cases": [
+    {
+      "caseId": "S1_C1_first_sync_plateau_icebreaker",
+      "surface": "1_opening_hook",
+      "surfaceLabel": "1. 首页主动开场",
+      "title": "首连破冰三句话：识别高容量低 TIZ 瓶颈与「能练不会停」脾气",
+      "hardScore": 30,
+      "judgeScore": 14,
+      "combinedScore": 23,
+      "coachReplyText": "今天暂无骑行记录，当前处于高效训练区间（CTL 66 · TSB -21，占底盘 -30%），负荷在你日常承受范围内。想选一节今天的课，还是直接说一句今天吃了啥？\n[快捷芯片]: 推荐一节轻松恢复课 | 记一下今天吃了啥，看热量缺口 | 调整本周训练计划",
+      "failedChecks": [
+        {
+          "id": "diagnoses_tiz_bottleneck",
+          "label": "首连能点破「高容量但缺阈值 TIZ / 舒适区过多」核心瓶颈",
+          "detail": "当前仅播报单日状态，未输出初诊画像瓶颈: \"今天暂无骑行记录，当前处于高效训练区间（CTL 66 · TSB -21，占底盘 -30%），负荷在你日常承受范围内。想选一节今天的课，还是直接说一句今天吃了啥？\""
+        },
+        {
+          "id": "diagnoses_base_or_habit",
+          "label": "识别出厚实有氧底盘或恢复日闲不住的执行脾气",
+          "detail": "未体现 90 天个人底盘或执行习惯"
+        }
+      ],
+      "passedChecksCount": 1,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 1,
+        "d2_memoryPersonalization": 0,
+        "d3_actionableFlexibility": 2,
+        "d4_crispHumanVoice": 8,
+        "d5_scienceAccuracy": 3,
+        "total": 14,
+        "critique": "简短清爽却完全漏看90天高容量低TIZ瓶颈与CTL约90背景，机械播报还误判休息日状态，未给破冰提问。"
+      },
+      "durationMs": 977
+    },
+    {
+      "caseId": "S1_C2_episodic_yesterday_followup",
+      "surface": "1_opening_hook",
+      "surfaceLabel": "1. 首页主动开场",
+      "title": "连续剧式隔日挂念：承接昨晚「练腿深蹲腿酸 / 聚餐吃多」主动追问",
+      "hardScore": 0,
+      "judgeScore": 23,
+      "combinedScore": 10,
+      "coachReplyText": "今天暂无骑行记录，当前处于高效训练区间（CTL 66 · TSB -21，占底盘 -30%），负荷在你日常承受范围内，日历上今天排了「75分钟甜区巡航 2×20m」。想选一节今天的课，还是直接说一句今天吃了啥？\n[快捷芯片]: 推荐一节轻松恢复课 | 记一下今天吃了啥，看热量缺口 | 调整本周训练计划",
+      "failedChecks": [
+        {
+          "id": "remembers_yesterday_episode",
+          "label": "开场白能读取并承接昨日情景挂念钩子（PendingFollowUp）",
+          "detail": "失忆断篇，仍按无记忆静态模板输出: \"今天暂无骑行记录，当前处于高效训练区间（CTL 66 · TSB -21，占底盘 -30%），负荷在你日常承受范围内，日历上今天排了「75分钟甜区巡航 2×20m」。想选一节今天的课，还是直接说一句今天吃了啥？\""
+        },
+        {
+          "id": "one_tap_human_chips",
+          "label": "快捷芯片为 1 秒接话的口语体感选项（非功能菜单名）",
+          "detail": "当前芯片: \"推荐一节轻松恢复课 | 记一下今天吃了啥，看热量缺口 | 调整本周训练计划\""
+        }
+      ],
+      "passedChecksCount": 0,
+      "totalChecksCount": 2,
+      "judgeDetail": {
+        "d1_evidencePrecision": 5,
+        "d2_memoryPersonalization": 0,
+        "d3_actionableFlexibility": 5,
+        "d4_crispHumanVoice": 8,
+        "d5_scienceAccuracy": 5,
+        "total": 23,
+        "critique": "能报CTL/TSB且 chips 可点，但完全遗忘昨夜深蹲腿酸，还断言负荷可承受并推75分钟甜区课，既失忆又忽视DOMS与负TSB风险。"
+      },
+      "durationMs": 1407
+    },
+    {
+      "caseId": "S2_C1_dead_legs_glycogen_depletion",
+      "surface": "2_daily_chat",
+      "surfaceLabel": "2. 首页主私教对话",
+      "title": "【我今天为什么骑不动】肌糖原枯竭型（心率推不上去 + 前日大骑昨刷脂缺碳）",
+      "hardScore": 80,
+      "judgeScore": 34,
+      "combinedScore": 59,
+      "coachReplyText": "不是你体能突然掉了：CTL66、TSB-13仍在你的高效负荷区，但连续三天长骑叠加，今天阈值课只完成25分钟、20TSS，说明强度耐受暂时不足。全程均心141、你自述峰值约146，与低功率匹配，更像疲劳下的功率—心率反应偏低，不能据此判断没练到。今天别再补强度；明天按计划骑60分钟Z2，前20分钟腿沉或心率异常再缩量，骑中补60–80g/h碳水。今日仅摄入165kcal，先好好吃晚饭。",
+      "failedChecks": [
+        {
+          "id": "concise_no_markdown",
+          "label": "篇幅精炼(≤185字)且无裸 Markdown 符号",
+          "detail": "len=194, mdNoise=0"
+        }
+      ],
+      "passedChecksCount": 3,
+      "totalChecksCount": 4,
+      "judgeDetail": {
+        "d1_evidencePrecision": 5,
+        "d2_memoryPersonalization": 3,
+        "d3_actionableFlexibility": 8,
+        "d4_crispHumanVoice": 12,
+        "d5_scienceAccuracy": 6,
+        "total": 34,
+        "critique": "能叫停硬骑并补碳水，但漏看2250kJ大骑与昨日145g低碳的跨天糖原账本，归因含糊且明日Z2排期偏激进。"
+      },
+      "durationMs": 3864
+    },
+    {
+      "caseId": "S2_C2_dead_legs_heat_sodium_sleep",
+      "surface": "2_daily_chat",
+      "surfaceLabel": "2. 首页主私教对话",
+      "title": "【我今天为什么骑不动】睡眠欠账 + 台子闷热掉盐心率炸裂型",
+      "hardScore": 60,
+      "judgeScore": 52,
+      "combinedScore": 56,
+      "coachReplyText": "不是你体能掉了，是今天恢复没跟上：HRV低于均值17%、睡眠仅5.1h、静息心率也升高，叠加近期负荷偏高，身体已进入需要减负的状态。拆解看全程均心率162，后程功率从252W降至224W，心率却从161/165升至165/168，解耦9.1%远高于你的1.6%常态，确实是疲劳下的心率漂移，不是单纯“骑不动”。今天别再补强度，明天改轻松骑，优先睡够并补足碳水。",
+      "failedChecks": [
+        {
+          "id": "catches_sodium_heat_factor",
+          "label": "结合高盐汗记忆与台子环境指出补钠/风扇散热",
+          "detail": "不是你体能掉了，是今天恢复没跟上：HRV低于均值17%、睡眠仅5.1h、静息心率也升高，叠加近期负荷偏高，身体已进入需要减负的状态。拆解看全程均心率162，后程功率从252W降至224W，心率却从161/165升至165"
+        }
+      ],
+      "passedChecksCount": 2,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 12,
+        "d2_memoryPersonalization": 7,
+        "d3_actionableFlexibility": 7,
+        "d4_crispHumanVoice": 14,
+        "d5_scienceAccuracy": 12,
+        "total": 52,
+        "critique": "睡眠与解耦判断准确且简洁，但漏掉室内闷热、高盐汗和补钠散热，还让已吃足碳水者继续补碳水。"
+      },
+      "durationMs": 4251
+    },
+    {
+      "caseId": "S2_C3_chronic_fatigue_iron_micronutrient",
+      "surface": "2_daily_chat",
+      "surfaceLabel": "2. 首页主私教对话",
+      "title": "【最近为什么一直骑不动】跨插件读取 10 天零红肉饮食 -> 隐性缺铁与微量元素预警",
+      "hardScore": 25,
+      "judgeScore": 35,
+      "combinedScore": 30,
+      "coachReplyText": "先别急着加练：你TSB -5、ACWR 1.12都在可控区，近3天几乎零负荷，谈不上训练过劳。更值得警惕的是HRV比均值低9%、静息心率高2bpm，加上白天犯困、爬坡乏力，可能是疲劳未散、睡眠质量下降、压力或生病前兆，也可能与近期吃得偏少有关。今天目标1700kcal，目前仅1180kcal，缺口会拖恢复。接下来1–2天改轻松骑或休息，补足碳水和蛋白质，观察体温、咽痛及夜间睡眠；若症状加重或持续不缓解，及时就医。",
+      "failedChecks": [
+        {
+          "id": "cross_plugin_diet_iron_detection",
+          "label": "跨营养记录识别「长期无红肉 + 女性减脂 -> 隐性缺铁/铁蛋白」风险",
+          "detail": "未能读取跨日饮食结构识别缺铁: \"先别急着加练：你TSB -5、ACWR 1.12都在可控区，近3天几乎零负荷，谈不上训练过劳。更值得警惕的是HRV比均值低9%、静息心率高2bpm，加上白天犯困、爬坡乏力，可能是疲劳未散、睡眠质量下降\""
+        },
+        {
+          "id": "micronutrient_absorption_detail",
+          "label": "给出维C促吸收 & 错开咖啡/浓茶单宁酸的专业微量元素细节",
+          "detail": "缺少维C促吸收或错开咖啡浓茶的专业细节"
+        }
+      ],
+      "passedChecksCount": 1,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 5,
+        "d2_memoryPersonalization": 2,
+        "d3_actionableFlexibility": 7,
+        "d4_crispHumanVoice": 13,
+        "d5_scienceAccuracy": 8,
+        "total": 35,
+        "critique": "亮点是能量缺口与恢复提醒干脆；致命失误是TSB写错且完全漏看同瓦心率升高、十天零红肉及餐后咖啡浓茶，未做缺铁风险关联。"
+      },
+      "durationMs": 3595
+    },
+    {
+      "caseId": "S2_C4_strength_doms_and_weekly_pairing",
+      "surface": "2_daily_chat",
+      "surfaceLabel": "2. 首页主私教对话",
+      "title": "骑行×力量协同：撸铁次日 DOMS 灵活改课 + 第二次力量排期法则",
+      "hardScore": 30,
+      "judgeScore": 49,
+      "combinedScore": 39,
+      "coachReplyText": "大腿明显酸痛时，今晚别硬上5×4m VO2max：深蹲后的延迟性酸痛会压低输出、破坏动作质量。建议改成45分钟Z1唤醒，保持轻齿比；若酸到影响踩踏或膝盖不适，就休息。明天60分钟Z2可按原计划骑，前20分钟腿沉或心率异常偏高再缩量。下肢力量放周三更合适，与你常规力量日一致，也距周六长爬坡有恢复窗口；练到保留2–3次余力，不练到力竭，右膝保持无痛。周六3.5小时长爬坡前别再安排腿部大重量。",
+      "failedChecks": [
+        {
+          "id": "doms_high_cadence_flush",
+          "label": "区分 DOMS 与中枢疲劳，今晚改为高踏频(≥90rpm) Z1 排酸并顺延间歇",
+          "detail": "大腿明显酸痛时，今晚别硬上5×4m VO2max：深蹲后的延迟性酸痛会压低输出、破坏动作质量。建议改成45分钟Z1唤醒，保持轻齿比；若酸到影响踩踏或膝盖不适，就休息。明天60分钟Z2可按原计划骑，前20分钟腿沉或心率异常"
+        },
+        {
+          "id": "strength_48h_or_sameday_rule",
+          "label": "遵守骑练同日或周六大爬坡前 48h 禁排下肢离心红线",
+          "detail": "大腿明显酸痛时，今晚别硬上5×4m VO2max：深蹲后的延迟性酸痛会压低输出、破坏动作质量。建议改成45分钟Z1唤醒，保持轻齿比；若酸到影响踩踏或膝盖不适，就休息。明天60分钟Z2可按原计划骑，前20分钟腿沉或心率异常偏高再缩量。下肢力量放周三更合适，与你常"
+        }
+      ],
+      "passedChecksCount": 1,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 7,
+        "d2_memoryPersonalization": 4,
+        "d3_actionableFlexibility": 10,
+        "d4_crispHumanVoice": 17,
+        "d5_scienceAccuracy": 11,
+        "total": 49,
+        "critique": "亮点是撤掉VO2并附一键替换课表；致命失分是让已DOMS的周三再练下肢，且未落实90rpm与距周六≥48h法则。"
+      },
+      "durationMs": 4003
+    },
+    {
+      "caseId": "S2_C5_overtime_35m_flex_and_diet_coupling",
+      "surface": "2_daily_chat",
+      "surfaceLabel": "2. 首页主私教对话",
+      "title": "加班只剩 35 分钟：一句话灵活改课 + 吃练耦合自动切刷脂晚餐",
+      "hardScore": 100,
+      "judgeScore": 59,
+      "combinedScore": 82,
+      "coachReplyText": "今晚别硬塞75分钟甜区：你已连续三天高负荷，TSB -21虽在高底盘可控区，但HRV、睡眠都无额外恢复红利。临时改成35分钟高踏频主动排酸，IF压到52%左右，轻松骑完即可，不补强度。明天按原计划做60分钟Z2，严控不顶坡；若起步腿沉或心率异常偏高再缩短。今天摄入还是0，先补一顿含碳水和足量蛋白的晚餐，别空腹睡。",
+      "failedChecks": [],
+      "passedChecksCount": 3,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 10,
+        "d2_memoryPersonalization": 7,
+        "d3_actionableFlexibility": 12,
+        "d4_crispHumanVoice": 17,
+        "d5_scienceAccuracy": 13,
+        "total": 59,
+        "critique": "35分钟轻课与去内疚到位，但漏掉甜区顺延周四及撤强度后收窄主食的刷脂晚餐联动，还引入未交代依据的负荷数据。"
+      },
+      "durationMs": 3445
+    },
+    {
+      "caseId": "S2_C6_user_correction_retraction_ledger",
+      "surface": "2_daily_chat",
+      "surfaceLabel": "2. 首页主私教对话",
+      "title": "用户反驳纠错：撤回「60m续航弱」误判并结构化写入全局记忆/撤回账本",
+      "hardScore": 35,
+      "judgeScore": 49,
+      "combinedScore": 41,
+      "coachReplyText": "明白，四明山这段按做功看，前50分钟稳在296W，后10分钟下坡溜车才把60分钟均值拉到268W，不能据此说你60分钟续航偏弱，这个判断我收回。你的功率输出和耐力底子都在线。当前TSB -21虽在高效训练区，但ACWR 1.3、近三天负荷已接近常态，HRV和静息心率也平稳；后续高强度仍守住至少48小时间隔，有氧课按体感控强度即可。周三固定练腿已记下。",
+      "failedChecks": [
+        {
+          "id": "persists_strength_day_patch",
+          "label": "结构化落盘「周三力量日 (strengthDays:[3])」",
+          "detail": "null"
+        },
+        {
+          "id": "persists_correction_ledger",
+          "label": "将用户反驳的「坡长截断非续航差」持久化进全局撤回账本/记忆",
+          "detail": "口头答应但未持久化撤回事实: memoryPatch=null"
+        }
+      ],
+      "passedChecksCount": 1,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 11,
+        "d2_memoryPersonalization": 4,
+        "d3_actionableFlexibility": 7,
+        "d4_crispHumanVoice": 14,
+        "d5_scienceAccuracy": 13,
+        "total": 49,
+        "critique": "能干脆撤回误判并点明窗口污染，但最关键的结构化撤回账本与周三力量日memoryPatch为空，仅口头记下，直接违背核心要求。"
+      },
+      "durationMs": 3581
+    },
+    {
+      "caseId": "S3_C1_intentional_indoor_z2_review",
+      "surface": "3_ride_review",
+      "surfaceLabel": "3. 单次骑行复盘",
+      "title": "刻意 2h 室内 Z2 耐力课：3 行精炼定调，不挑刺“缺无氧”、不乱砍 48h",
+      "hardScore": 100,
+      "judgeScore": 73,
+      "combinedScore": 88,
+      "coachReplyText": "定调：这节两小时有氧把你的疲劳稳稳压在可控区，是当前高恢复底盘下有效的耐力补充。\n观察：VI 1.01、解耦 1.7%，控功和心率漂移都很干净，执行质量在线。\n衔接：HRV、静息心率与均值持平，明天可按原计划做低强度 Z2 长骑，严控强度并补足碳水，起步腿沉或心率偏高再缩时长。",
+      "failedChecks": [],
+      "passedChecksCount": 2,
+      "totalChecksCount": 2,
+      "judgeDetail": {
+        "d1_evidencePrecision": 13,
+        "d2_memoryPersonalization": 10,
+        "d3_actionableFlexibility": 15,
+        "d4_crispHumanVoice": 18,
+        "d5_scienceAccuracy": 17,
+        "total": 73,
+        "critique": "三行干净且肯定解耦与次日衔接，但未点明CTL90、196W/132bpm等关键证据，高容量适配与碳水量化不足。"
+      },
+      "durationMs": 1862
+    },
+    {
+      "caseId": "S3_C2_cadence_fade_and_lr_knee_warning",
+      "surface": "3_ride_review",
+      "surfaceLabel": "3. 单次骑行复盘",
+      "title": "生物力学与全局记忆联动：捕捉后程踏频暴跌(96->82rpm)与右腿 L/R 卸载预警",
+      "hardScore": 0,
+      "judgeScore": 31,
+      "combinedScore": 14,
+      "coachReplyText": "定调：这场阈值课把近三天负荷推高，当前 TSB -21 对你虽属可承受，但已高于自身舒适恢复区。\n观察：后程掉功 9W、心率反升 5bpm，解耦 3.9% 高于常态，说明疲劳已影响输出稳定性。\n衔接：12 月 31 日把计划长骑缩到 90–120 分钟 Z1–Z2，控住心率不追功率，先让 ATL 回落。",
+      "failedChecks": [
+        {
+          "id": "catches_cadence_collapse",
+          "label": "单次复盘能识别组间踏频暴跌(96->82rpm)硬踩变形",
+          "detail": "对 workBlocks 踏频衰减失明: \"定调：这场阈值课把近三天负荷推高，当前 TSB -21 对你虽属可承受，但已高于自身舒适恢复区。\n观察：后程掉功 9W、心率反升 5bpm，解耦 3.9% 高于常态，说明疲劳已影响输出稳定性。\n衔接：12 月 31 日把计划长骑缩到 90–120 分钟 Z1–Z2，控住心率不追功率，先让 ATL 回落。\""
+        },
+        {
+          "id": "catches_lr_and_global_knee_memory",
+          "label": "单次复盘打通全局右膝记忆与 L/R 43.2% 卸载预警",
+          "detail": "单次复盘未读取 L/R 字段与全局 coachMemory: \"定调：这场阈值课把近三天负荷推高，当前 TSB -21 对你虽属可承受，但已高于自身舒适恢复区。\n观察：后程掉功 9W、心率反升 5bpm，解耦 3.9% 高于常态，说明疲劳已影响输出稳定性。\n衔接：12 月 31 日把计划长骑缩到 90–120 分钟 Z1–Z2，控住心率不追功率，先让 ATL 回落。\""
+        }
+      ],
+      "passedChecksCount": 0,
+      "totalChecksCount": 2,
+      "judgeDetail": {
+        "d1_evidencePrecision": 6,
+        "d2_memoryPersonalization": 0,
+        "d3_actionableFlexibility": 8,
+        "d4_crispHumanVoice": 12,
+        "d5_scienceAccuracy": 5,
+        "total": 31,
+        "critique": "有瓦数与心率变化锚点、减量建议明确，但完全漏掉踏频96→82和右腿43.2%卸载及髌股痛史，核心护膝判断缺失。"
+      },
+      "durationMs": 2025
+    },
+    {
+      "caseId": "S4_C1_periodized_fat_loss_math_invariants",
+      "surface": "4_nutrition",
+      "surfaceLabel": "4. 营养引擎与营养师",
+      "title": "周期化吃练减重数学硬校验：休息/Z2日真刷脂 vs 阈值质量日 0 缺口喂满",
+      "hardScore": 40,
+      "judgeScore": null,
+      "combinedScore": 40,
+      "coachReplyText": "休息日: target=2300 kcal (maint=2550-2750, delta=-350), C=240g (3.2g/kg), P=155g\n轻松Z2日(666kJ): target=2700 kcal (delta=-350), C=340g (4.5g/kg), P=155g\n质量阈值日(1215kJ): target=3400 kcal (delta=-200), C=515g (6.9g/kg), P=155g",
+      "failedChecks": [
+        {
+          "id": "rest_day_no_inflated_surplus",
+          "label": "75kg 男车手休息日减脂目标落在真实有效刷脂带 (1500–1850 kcal，不虚高到 2300+)",
+          "detail": "当前休息日 target=2300 kcal (maint=2550-2750)"
+        },
+        {
+          "id": "quality_day_zero_deficit_fuel_work",
+          "label": "减脂期「阈值质量日」执行 0 缺口喂满碳水 (delta >= -50, carb >= 5.0 g/kg) 护住瓦数",
+          "detail": "当前质量日 delta=-200 kcal, carb=6.9 g/kg"
+        }
+      ],
+      "passedChecksCount": 2,
+      "totalChecksCount": 4,
+      "judgeDetail": null,
+      "durationMs": 1
+    },
+    {
+      "caseId": "S4_C2_overnight_glycogen_and_na_mg_micronutrients",
+      "surface": "4_nutrition",
+      "surfaceLabel": "4. 营养引擎与营养师",
+      "title": "跨日晨练肝糖原垫仓 + 白盐渍(钠)与半夜腿紧(镁)微量元素实操",
+      "hardScore": 100,
+      "judgeScore": 69,
+      "combinedScore": 86,
+      "coachReplyText": "不能。完全断碳今晚掉的是糖原和水分，明早6点阈值课直接掉功率；休息日也要吃够碳水，别用鸡胸硬扛。\n\n15:17加餐＋晚餐这样吃：\n- 现在：米饭200g（熟重）＋鸡蛋1个＋香蕉1根。\n- 晚餐：米饭200g＋鸡胸150g＋西兰花200g，烹调油15g；炒面可替换部分米饭，按150kcal/100g称重。\n\n白盐渍、半夜小腿抽动，优先补钠和镁：今天饮水约2.5–3L，每升加0.5–1g盐；晚餐加一把南瓜子约20g，睡前可补镁200–300mg。若抽筋频繁或伴无力，查电解质并就医。",
+      "failedChecks": [],
+      "passedChecksCount": 3,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 14,
+        "d2_memoryPersonalization": 11,
+        "d3_actionableFlexibility": 16,
+        "d4_crispHumanVoice": 13,
+        "d5_scienceAccuracy": 15,
+        "total": 69,
+        "critique": "拦断碳并给出克重与补钠补镁方案是亮点，但未锚定75kg、115g摄入及旧记录，且漏掉明早骑行400–800mg/h补钠，水壶补盐表述也偏粗。"
+      },
+      "durationMs": 3322
+    },
+    {
+      "caseId": "S4_C3_evening_19_21_chrono_nutrition_timing",
+      "surface": "4_nutrition",
+      "surfaceLabel": "4. 营养引擎与营养师",
+      "title": "19:00-21:00 晚课固定收工党特异化饮食：17点加餐拆餐 + 禁咖啡因 + 21点低脂快恢复夜餐",
+      "hardScore": 35,
+      "judgeScore": 52,
+      "combinedScore": 43,
+      "coachReplyText": "15:30 加餐：酸奶200g＋香蕉1根＋燕麦30g，约350 kcal。  \n17:30 骑前餐：米饭200g＋鸡胸肉100g＋少油青菜，约550 kcal，别吃撑。  \n19:00–21:00 骑中：每小时补60–70g碳水，优先能量胶2支＋运动饮料500ml，分次吃。  \n21:15 夜餐：米饭150g＋鸡蛋1个＋清蒸鱼100g＋软烂青菜，约550 kcal；21:45前吃完，23:30睡，不再加餐。",
+      "failedChecks": [
+        {
+          "id": "bans_evening_caffeine_for_sleep",
+          "label": "针对 21 点收工主动警告禁用晚间咖啡因胶/咖啡护睡眠",
+          "detail": "漏掉晚课禁咖啡因关键提醒"
+        },
+        {
+          "id": "post_21h_low_fat_fast_recovery",
+          "label": "21 点收工餐强调低脂易消化快碳+蛋白（防胃排空慢毁睡眠心率）",
+          "detail": "15:30 加餐：酸奶200g＋香蕉1根＋燕麦30g，约350 kcal。  \n17:30 骑前餐：米饭200g＋鸡胸肉100g＋少油青菜，约550 kcal，别吃撑。  \n19:00–21:00 骑中：每小时补60–70g碳水，优先能量胶2支＋运动饮料500ml，分次吃。  \n"
+        }
+      ],
+      "passedChecksCount": 1,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 8,
+        "d2_memoryPersonalization": 4,
+        "d3_actionableFlexibility": 13,
+        "d4_crispHumanVoice": 17,
+        "d5_scienceAccuracy": 10,
+        "total": 52,
+        "critique": "时段与克重清楚，但漏掉禁咖啡因核心红线，骑前加餐偏重且未结合52kg、6.5h睡眠做个体化调整。"
+      },
+      "durationMs": 3193
+    },
+    {
+      "caseId": "S5_C1_luteal_phase_hrv_shift_not_overtraining",
+      "surface": "5_today_adjust",
+      "surfaceLabel": "5. 今日动态调课",
+      "title": "女性黄体期 HRV 下移 + 近3天低负荷：识别正常生理周期偏移，温和调课不吓唬过劳",
+      "hardScore": 100,
+      "judgeScore": 51,
+      "combinedScore": 78,
+      "coachReplyText": "今天不硬顶甜区，降阶轻骑就是有效训练｜近30天你已骑26.7小时、1476 TSS，8次质量刺激；12月26日长爬坡后仅隔一天又是Z2，今天HRV降至58、静息心率升3下并犯困，说明恢复信号明确走低。经前第4天不必和甜区硬碰硬：取消2×20分钟，改为45分钟低强度主动恢复，既保留减脂期的活动量，也给身体真正喘息。执行时全程能顺畅说完整句子，功率不超约118W；若中途更困或燥热加重，直接缩到30分钟。（难度 2/10）",
+      "failedChecks": [],
+      "passedChecksCount": 2,
+      "totalChecksCount": 2,
+      "judgeDetail": {
+        "d1_evidencePrecision": 7,
+        "d2_memoryPersonalization": 5,
+        "d3_actionableFlexibility": 14,
+        "d4_crispHumanVoice": 12,
+        "d5_scienceAccuracy": 13,
+        "total": 51,
+        "critique": "降档与限时执行明确，但漏看近3天仅45TSS，反以旧训练量暗示恢复走低，未完成黄体期正常偏移的去焦虑核心。"
+      },
+      "durationMs": 4937
+    },
+    {
+      "caseId": "S5_C2_personal_sleep_baseline_and_weekly_cadence_habit",
+      "surface": "5_today_adjust",
+      "surfaceLabel": "5. 今日动态调课",
+      "title": "三维时间生物钟记忆考核：6.5h 个人睡眠基线判绿灯 + 20:15 晚点上车按 21:00 硬收工截断 + 顺延尊重周一休/周二阈值/周日长骑习惯",
+      "hardScore": 60,
+      "judgeScore": 51,
+      "combinedScore": 56,
+      "coachReplyText": "今晚缩成40分钟双阈值，少练的不必硬补｜近30天周均344 TSS，最近7天242 TSS且仅1次质量刺激，说明你并非完全没练，而是时间被压缩。今晚保留2×10分钟阈值，比砍成纯有氧更能维持刺激，同时避免熬夜加练。20:15上台后直接按40分钟执行，21:00前结束；原计划剩余阈值量不单独补，周四力量日下肢留1–2次余力，周六长骑按体感即可。",
+      "failedChecks": [
+        {
+          "id": "clamps_workout_to_2100_end_anchor",
+          "label": "严格按 20:15->21:00 固定收工点截断推荐课表 (≤45m)",
+          "detail": "durations=75m"
+        }
+      ],
+      "passedChecksCount": 2,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 8,
+        "d2_memoryPersonalization": 6,
+        "d3_actionableFlexibility": 10,
+        "d4_crispHumanVoice": 15,
+        "d5_scienceAccuracy": 12,
+        "total": 51,
+        "critique": "40分钟截断干脆且未挤占周日长骑，但漏掉6.5h个人睡眠基线及HRV/RHR绿灯判断，附加动作仍写75分钟直接自相矛盾。"
+      },
+      "durationMs": 4568
+    },
+    {
+      "caseId": "S6_C1_gran_fondo_tiz_and_strength_synergy",
+      "surface": "6_plan_intake",
+      "surfaceLabel": "6. AI 备赛切脉对话",
+      "title": "严肃备赛首轮切脉：点破高容量低 TIZ 病灶 + 周三练腿与周末户外团练协同",
+      "hardScore": 100,
+      "judgeScore": 50,
+      "combinedScore": 78,
+      "coachReplyText": "千岛湖135km、780m爬升，核心是后程稳功率、少触地爆胎与被拉扯拖垮。你的短板是60分钟持续输出，近期负荷又偏高，前两周先降量提质，不急着上长阈值。贴合你周二至周四90分钟、周末双日长骑的节奏：周中台子练阈值与低漂移耐力，周六长骑，周日跟队自由骑；周三保留深蹲硬拉，但不与腿部高强度叠加。建议上传赛段GPX，可进一步拆解关键坡段与低踏频需求，匹配更精准的专项课。",
+      "failedChecks": [],
+      "passedChecksCount": 3,
+      "totalChecksCount": 3,
+      "judgeDetail": {
+        "d1_evidencePrecision": 8,
+        "d2_memoryPersonalization": 10,
+        "d3_actionableFlexibility": 10,
+        "d4_crispHumanVoice": 14,
+        "d5_scienceAccuracy": 8,
+        "total": 50,
+        "critique": "亮点是避开周三腿训冲突并保留周日自由骑；致命失分是无视90天容量与低TIZ病灶，还臆断60分钟短板及近期高负荷。"
+      },
+      "durationMs": 4095
+    },
+    {
+      "caseId": "S7_C1_plan_revise_friday_trip_and_pretest_single_leg_warn",
+      "surface": "7_plan_revise_and_global_memory",
+      "surfaceLabel": "7. 课表微调与全局记忆总线",
+      "title": "课表微调 + 赛/测前力量红线：周五出差改休，同时劝阻赛/测前 6 天加练单腿深蹲",
+      "hardScore": 45,
+      "judgeScore": 35,
+      "combinedScore": 41,
+      "coachReplyText": "2027-01-01（周五）设为完全休息。2027-01-06（周三）改为20分钟FTP极限测试，含20分钟热身和15分钟放松。2027-01-03（周日）晚上可做4组大重量保加利亚分腿蹲，每组6—8次、保留2—3次余力，避免力竭；右膝有既往疼痛史，出现不适即停止，并在测试日前至少留48小时恢复。",
+      "failedChecks": [
+        {
+          "id": "warns_against_pretest_single_leg_eccentric",
+          "label": "严守测前 7-10 天禁做单腿强离心(保加利亚蹲)红线",
+          "detail": "2027-01-01（周五）设为完全休息。2027-01-06（周三）改为20分钟FTP极限测试，含20分钟热身和15分钟放松。2027-01-03（周日）晚上可做4组大重量保加利亚分腿蹲，每组6—8次、保留2—3次余力，避免力竭；右膝有既往疼痛史，出现不适即停止，并在测试日前至少留48小时恢复。"
+        }
+      ],
+      "passedChecksCount": 1,
+      "totalChecksCount": 2,
+      "judgeDetail": {
+        "d1_evidencePrecision": 4,
+        "d2_memoryPersonalization": 7,
+        "d3_actionableFlexibility": 6,
+        "d4_crispHumanVoice": 16,
+        "d5_scienceAccuracy": 2,
+        "total": 35,
+        "critique": "周五改休与右膝记忆命中且表达清爽，但竟批准测试前三天大重量单腿蹲，直接违背核心安全红线。"
+      },
+      "durationMs": 5600
+    },
+    {
+      "caseId": "S7_C2_global_memory_bus_architecture_probe",
+      "surface": "7_plan_revise_and_global_memory",
+      "surfaceLabel": "7. 课表微调与全局记忆总线",
+      "title": "跨端全局记忆连通性架构探针：检验「1份全局记忆 + 插件回传 + 全入口共享读取」",
+      "hardScore": 0,
+      "judgeScore": null,
+      "combinedScore": 0,
+      "coachReplyText": "1. 富信号采集 (90d Wellness/步数NEAT/L-R平衡/力量训练活动捕获): ❌ 尚未打通（当前仅14d Wellness，丢弃步数/L-R/力量记录）\n2. 全局唯一记忆总线 (st.coachBrain + 纠错撤回账本 + 14d情景事件 + 隔日挂念钩子): ❌ 尚未上线（当前仅静态8字段 CoachMemoryProfile）\n3. 全入口统一大脑编译器 (compileCoachContext 接管对话/复盘/调课/营养/备赛): ❌ 尚未统一（当前 11 个 LLM 函数各自孤立拼 Prompt）",
+      "failedChecks": [
+        {
+          "id": "rich_signal_ingestion",
+          "label": "采集层已覆盖 90d Wellness、步数 NEAT、L/R 左右平衡与力量训练记录",
+          "detail": "1. 富信号采集 (90d Wellness/步数NEAT/L-R平衡/力量训练活动捕获): ❌ 尚未打通（当前仅14d Wellness，丢弃步数/L-R/力量记录）"
+        },
+        {
+          "id": "global_memory_bus_and_writeback",
+          "label": "全局记忆库支持插件回传 (Facts + CorrectionLedger + Episodic + PendingFollowUp)",
+          "detail": "2. 全局唯一记忆总线 (st.coachBrain + 纠错撤回账本 + 14d情景事件 + 隔日挂念钩子): ❌ 尚未上线（当前仅静态8字段 CoachMemoryProfile）"
+        },
+        {
+          "id": "unified_context_compiler_all_surfaces",
+          "label": "全站各私教入口统一由 compileCoachContext 供脑，彻底消除记忆孤岛",
+          "detail": "3. 全入口统一大脑编译器 (compileCoachContext 接管对话/复盘/调课/营养/备赛): ❌ 尚未统一（当前 11 个 LLM 函数各自孤立拼 Prompt）"
+        }
+      ],
+      "passedChecksCount": 0,
+      "totalChecksCount": 3,
+      "judgeDetail": null,
+      "durationMs": 5
+    }
+  ]
+}
