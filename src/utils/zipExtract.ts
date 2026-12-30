@@ -10,9 +10,20 @@ export interface ExtractedZipFitFile {
   bytes: Uint8Array;
 }
 
-const MAX_ENTRIES = 500;
+const MAX_SCAN_ENTRIES = 20000;
+const MAX_FIT_FILES = 1200;
 const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 250 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 450 * 1024 * 1024;
+
+interface ZipFitHeaderCandidate {
+  baseName: string;
+  compressionMethod: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  localHeaderOffset: number;
+  dosTimestamp: number;
+  numericId: number;
+}
 
 async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream !== 'undefined') {
@@ -96,12 +107,17 @@ export async function extractFitFilesFromZip(
   const skippedErrors: string[] = [];
   let totalExtractedBytes = 0;
   let cursor = cdOffset;
-  const limit = Math.min(entryCount, MAX_ENTRIES);
+  const scanLimit = Math.min(entryCount, MAX_SCAN_ENTRIES);
+  const candidates: ZipFitHeaderCandidate[] = [];
 
-  for (let i = 0; i < limit && cursor + 46 <= cdOffset + cdSize; i++) {
+  // Pass 1: Fast Central Directory scan across up to 20,000 entries so media/*.jpg & CSVs
+  // in large Strava export archives never crowd out .fit / .fit.gz rides.
+  for (let i = 0; i < scanLimit && cursor + 46 <= cdOffset + cdSize; i++) {
     if (view.getUint32(cursor, true) !== 0x02014b50) break;
 
     const compressionMethod = view.getUint16(cursor + 10, true);
+    const modTime = view.getUint16(cursor + 12, true);
+    const modDate = view.getUint16(cursor + 14, true);
     const compressedSize = view.getUint32(cursor + 20, true);
     const uncompressedSize = view.getUint32(cursor + 24, true);
     const fileNameLen = view.getUint16(cursor + 28, true);
@@ -126,6 +142,26 @@ export async function extractFitFilesFromZip(
       }
       continue;
     }
+
+    const numMatch = baseName.match(/(\d{6,})/);
+    candidates.push({
+      baseName,
+      compressionMethod,
+      compressedSize,
+      uncompressedSize,
+      localHeaderOffset,
+      dosTimestamp: (modDate << 16) | modTime,
+      numericId: numMatch ? Number(numMatch[1]) : 0,
+    });
+  }
+
+  // Sort newest-first so recent years' rides are always extracted first if an archive has 1,000+ rides
+  candidates.sort((a, b) => (b.dosTimestamp - a.dosTimestamp) || (b.numericId - a.numericId));
+  const selectedCandidates = candidates.slice(0, MAX_FIT_FILES);
+
+  // Pass 2: Inflate & gunzip selected .fit / .fit.gz entries
+  for (const item of selectedCandidates) {
+    const { baseName, compressionMethod, compressedSize, uncompressedSize, localHeaderOffset } = item;
 
     if (uncompressedSize > MAX_SINGLE_FILE_BYTES) {
       skippedErrors.push(`${baseName}（超过单文件 25MB 上限）`);
