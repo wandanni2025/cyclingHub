@@ -740,9 +740,9 @@ export function extractDeterministicMemoryOps(params: {
     const followUp: CoachPendingFollowUp = {
       targetDate: tomorrowYmd,
       priority: 9,
-      eyebrowZh: '惦记昨天的腿感 · 力量恢复跟进',
+      eyebrowZh: '惦记昨天的恢复 · 力量训练跟进',
       eyebrowEn: 'Checking on your legs after lifting',
-      questionZh: '昨天练完腿大腿挺酸，今早起来松快点没？看今天腿感决定今晚正常上强度还是继续轻松溜腿。',
+      questionZh: '昨天练完腿大腿挺酸，今早起来松快点没？看今天恢复情况决定今晚正常上强度还是继续轻松骑。',
       questionEn: 'How are your quads feeling after lifting yesterday? Let’s decide whether to resume intensity or spin easy tonight.',
       chipsZh: ['松快多了，今晚正常练', '大腿还是酸，换轻松排酸', '今晚没空骑'],
       chipsEn: ['Much fresher — normal session', 'Still sore — easy spin', 'No time to ride tonight'],

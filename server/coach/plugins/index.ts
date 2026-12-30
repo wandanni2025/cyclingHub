@@ -170,9 +170,9 @@ export function buildStrengthSyncPluginMemoryOps(params: {
       followUp: {
         targetDate: addDaysYmd(latest.date, 1),
         priority: 9,
-        eyebrowZh: '惦记昨天的腿感 · 力量恢复跟进',
+        eyebrowZh: '惦记昨天的恢复 · 力量训练跟进',
         eyebrowEn: 'Checking on your legs after lifting',
-        questionZh: `昨天刚练完「${latest.name}」(${latest.durationMin}m)，今早起来大腿松快点没？看腿感决定今天正常上强度还是换高踏频轻松溜腿。`,
+        questionZh: `昨天刚练完「${latest.name}」(${latest.durationMin}m)，今早起来大腿松快点没？看今天恢复情况决定正常上强度还是换高踏频轻松骑。`,
         questionEn: `How are your legs feeling after yesterday’s "${latest.name}" (${latest.durationMin}m)? Let’s decide whether to train normally or spin easy today.`,
         chipsZh: ['腿还行，今天正常练', '大腿有点酸，换轻松排酸', '今天没空骑'],
         chipsEn: ['Legs feel fine — train normally', 'A bit sore — easy spin', 'No time to ride today'],
@@ -326,27 +326,27 @@ const MICRO_PATTERNS: Array<{
   },
   {
     key: 'iron',
-    re: /补铁|铁剂|铁片|螯合铁|血红素铁|铁蛋白|iron\s*(?:tab|pill|supp|bisglycinate)?/i,
+    re: /补铁|铁剂|铁片|螯合铁|血红素铁|铁蛋白|铁\s*(?:\d+|[一二两三四五半])\s*(?:粒|颗|片|支|mg)|iron\s*(?:tab|pill|supp|bisglycinate)?/i,
     exactUnitRe: /(\d{1,3}\s*mg)/i,
-    amountRe: /(\d+\s*(?:粒|颗|片|支|caps?|tabs?))/i,
+    amountRe: /((?:\d+|[一二两三四五半])\s*(?:粒|颗|片|支|caps?|tabs?))/i,
   },
   {
     key: 'magnesium',
-    re: /甘氨酸镁|柠檬酸镁|补镁|镁片|镁胶囊|镁\s*\d+|magnesium/i,
+    re: /甘氨酸镁|柠檬酸镁|补镁|镁片|镁胶囊|镁\s*(?:\d+|[一二两三四五半])\s*(?:粒|颗|片|mg)?|magnesium/i,
     exactUnitRe: /(\d{2,4}\s*mg)/i,
-    amountRe: /(\d+\s*(?:粒|颗|片|caps?|tabs?))/i,
+    amountRe: /((?:\d+|[一二两三四五半])\s*(?:粒|颗|片|caps?|tabs?))/i,
   },
   {
     key: 'vitamin_d',
-    re: /维\s*d\s*3?|维生素\s*d|vd\s*3?|钙片|补钙|vit(?:amin)?\s*d\s*3?|calcium/i,
+    re: /维\s*d\s*3?|维生素\s*d\s*3?|vd\s*3?|钙片|补钙|(?:^|[\s,，、+＋吃补服喝])d3(?=$|[\s\d一二两三四五半粒颗片,，、+＋])|vit(?:amin)?\s*d\s*3?|calcium/i,
     exactUnitRe: /(\d{3,5}\s*iu|\d{2,4}\s*(?:mg|mcg|ug))/i,
-    amountRe: /(\d+\s*(?:粒|颗|片))/i,
+    amountRe: /((?:\d+|[一二两三四五半])\s*(?:粒|颗|片))/i,
   },
   {
     key: 'creatine',
     re: /肌酸|creatine/i,
     exactUnitRe: /(\d(?:\.\d)?\s*g)/i,
-    amountRe: /(\d+\s*(?:勺|克|scoop))/i,
+    amountRe: /((?:\d+|[一二两三四五半])\s*(?:勺|克|scoop))/i,
   },
   {
     key: 'caffeine',
@@ -400,19 +400,30 @@ export function detectAndParseMicronutrientLog(params: {
           ? 'pre_ride'
           : 'morning';
 
+  const normalizeCnAmt = (raw: string): string =>
+    raw
+      .replace(/\s+/g, '')
+      .replace(/^一/, '1')
+      .replace(/^[二两]/, '2')
+      .replace(/^三/, '3')
+      .replace(/^四/, '4')
+      .replace(/^五/, '5');
+
   const entries: MicronutrientLogEntry[] = [];
   for (const spec of MICRO_PATTERNS) {
     // Do not auto-log generic coffee in meal sentences as a standalone caffeine supplement unless user says 咖啡因/氮泵 or explicit supplement phrasing
     if (spec.key === 'caffeine' && !/咖啡因|氮泵|caffeine/i.test(msg)) continue;
-    if (!spec.re.test(msg)) continue;
+    const matchObj = spec.re.exec(msg);
+    if (!matchObj) continue;
     const cat = MICRONUTRIENT_CATALOG[spec.key];
-    // Extract nearby amount near the matched keyword; always prefer exact nutrient-specific unit over pill count
-    const idx = msg.search(spec.re);
-    const windowStr = idx >= 0 ? msg.slice(Math.max(0, idx - 12), Math.min(msg.length, idx + 28)) : msg;
-    const exactUnitM = windowStr.match(spec.exactUnitRe);
-    const amtM = exactUnitM || windowStr.match(spec.amountRe);
+    // Search AFTER the matched keyword first so earlier items (e.g. "鱼油2粒 铁1粒 d3一粒") never steal another item's count!
+    const startIdx = matchObj.index;
+    const afterStr = msg.slice(startIdx, Math.min(msg.length, startIdx + matchObj[0].length + 14));
+    const beforeStr = msg.slice(Math.max(0, startIdx - 10), startIdx + matchObj[0].length);
+    const exactUnitM = afterStr.match(spec.exactUnitRe) || beforeStr.match(spec.exactUnitRe);
+    const amtM = exactUnitM || afterStr.match(spec.amountRe) || beforeStr.match(spec.amountRe);
     const amountText = amtM
-      ? amtM[1].replace(/\s+/g, '')
+      ? normalizeCnAmt(amtM[1])
       : isEn
         ? cat.defaultAmountEn
         : cat.defaultAmountZh;
@@ -507,7 +518,7 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
       ? Math.max(1, Math.min(10, Math.round(params.rpe)))
       : defaultRpe;
 
-  const labelZh = subjectiveFeel === 'fresh' ? '轻松' : subjectiveFeel === 'heavy' ? '偏沉' : '刚好';
+  const labelZh = subjectiveFeel === 'fresh' ? '轻松' : subjectiveFeel === 'heavy' ? '偏累' : '刚好';
   const labelEn = subjectiveFeel === 'fresh' ? 'Fresh' : subjectiveFeel === 'heavy' ? 'Heavy' : 'Solid';
   const npPart = activity.npWatts > 0 ? ` · NP ${Math.round(activity.npWatts)}W · IF ${activity.intensityFactor.toFixed(2)}` : '';
 
@@ -516,7 +527,7 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
       op: 'append_episode',
       date: activity.date || todayYmd,
       tag: 'ride',
-      summary: `[feel] 「${activity.name}」主观腿感${labelZh}（RPE ${rpeNum}${npPart}）`,
+      summary: `[feel] 「${activity.name}」骑后体感${labelZh}（RPE ${rpeNum}${npPart}）`,
       sourcePlugin: 'plugin:subjective-feel',
     },
   ];
@@ -529,7 +540,7 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
   const isAerobicHeavy =
     subjectiveFeel === 'heavy' && !activity.countsAsQuality && activity.intensityFactor < 0.78;
 
-  let coachingEchoZh = `已记下这场腿感刚好（RPE ${rpeNum}），后续会结合你的功率与体感变化帮你调整训练强度。`;
+  let coachingEchoZh = `已记下这场体感刚好（RPE ${rpeNum}），后续会结合你的功率与体感变化帮你调整训练强度。`;
   let coachingEchoEn = `Got it — solid feel (RPE ${rpeNum}) saved to help calibrate your upcoming workouts.`;
 
   if (subjectiveFeel === 'heavy') {
@@ -538,8 +549,8 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
         op: 'set_active_state',
         stateKey: 'subjective_heavy_legs',
         labelZh: isAerobicHeavy
-          ? `低强度骑行腿感偏沉（${activity.date.slice(5)} ${activity.name} · RPE ${rpeNum}）：先补足碳水早点休息，48 小时内暂缓高强度`
-          : `上场骑行腿感偏沉（${activity.date.slice(5)} RPE ${rpeNum}）：次日优先安排轻松排酸或休息`,
+          ? `低强度骑行体感偏累（${activity.date.slice(5)} ${activity.name} · RPE ${rpeNum}）：先补足碳水早点休息，48 小时内暂缓高强度`
+          : `上场骑行体感偏累（${activity.date.slice(5)} RPE ${rpeNum}）：次日优先安排轻松恢复或休息`,
         labelEn: isAerobicHeavy
           ? `Heavy legs on an aerobic ride (${activity.date.slice(5)} RPE ${rpeNum}) — prioritize sleep, carbs & easy spin`
           : `Heavy post-ride leg feel (${activity.date.slice(5)} RPE ${rpeNum}) — keep tomorrow easy`,
@@ -552,23 +563,23 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
         followUp: {
           targetDate: addDaysYmd(todayYmd, 1),
           priority: isAerobicHeavy ? 8 : 7,
-          eyebrowZh: '昨日腿感偏沉 · 今日状态跟进',
+          eyebrowZh: '昨日骑完偏累 · 今日恢复跟进',
           eyebrowEn: 'Heavy legs check-in',
           questionZh: isAerobicHeavy
-            ? `昨天那场「${activity.name}」平时挺轻松的功率踩着却腿沉，今早起来松快点没？看今天腿感决定今晚正常练还是再轻松恢复一天。`
-            : `昨天「${activity.name}」骑完觉得腿沉（RPE ${rpeNum}），今早缓过来没？`,
+            ? `昨天那场「${activity.name}」平时不算累的功率踩着却比较吃力，今早起来缓过来点没？看今天状态决定今晚正常练还是再轻松恢复一天。`
+            : `昨天「${activity.name}」骑完觉得偏累（RPE ${rpeNum}），今早缓过来没？`,
           questionEn: isAerobicHeavy
             ? `Your legs felt heavy at aerobic watts on "${activity.name}" yesterday. Feeling fresher this morning, or should we keep today easy?`
             : `Legs felt heavy (RPE ${rpeNum}) after "${activity.name}" yesterday — how are they feeling today?`,
-          chipsZh: ['松快多了，今天正常练', '腿还是有点沉，换轻松排酸', '今天先休一天'],
+          chipsZh: ['松快多了，今天正常练', '还是有点累，换轻松恢复', '今天先休一天'],
           chipsEn: ['Much fresher — train normally', 'Still heavy — easy spin', 'Taking a rest day'],
           sourcePlugin: 'plugin:subjective-feel',
         },
       });
     }
     coachingEchoZh = isAerobicHeavy
-      ? `已记下！平时不算累的功率踩着却腿沉（RPE ${rpeNum}），多半是没休息透或碳水没吃够，明天优先安排轻松恢复并早睡补碳。`
-      : `已记下这场腿感偏沉（RPE ${rpeNum}），明天优先安排恢复、不再叠加高强度。`;
+      ? `已记下！平时不算累的功率踩着却觉得吃力（RPE ${rpeNum}），多半是没休息透或碳水没吃够，明天优先安排轻松恢复并早睡补碳。`
+      : `已记下这场体感偏累（RPE ${rpeNum}），明天优先安排恢复、不再叠加高强度。`;
     coachingEchoEn = isAerobicHeavy
       ? `Saved — heavy legs on an aerobic ride (RPE ${rpeNum}) often mean hidden fatigue or low glycogen. Tomorrow will favor easy recovery & carbs.`
       : `Saved — heavy legs (RPE ${rpeNum}) noted so tomorrow prioritizes recovery.`;
@@ -576,7 +587,7 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
     if (isRecentRide) {
       ops.push({ op: 'clear_active_state', stateKey: 'subjective_heavy_legs' });
     }
-    coachingEchoZh = `已记下！腿感轻松（RPE ${rpeNum}）说明这场运动量吸收得很好，接下来可以按计划推进下一节重点课。`;
+    coachingEchoZh = `已记下！状态轻松（RPE ${rpeNum}）说明这场运动量吸收得很好，接下来可以按计划推进下一节重点课。`;
     coachingEchoEn = `Saved — fresh legs (RPE ${rpeNum}) show strong recovery, ready for your next key workout.`;
   }
 

@@ -146,7 +146,7 @@ export function sanitizeMealItems(
 }
 
 export function stripMealCommandWrapper(rawText: string): string {
-  return rawText
+  const stripped = rawText
     .trim()
     .replace(MEAL_PREFIX_RE, '')
     .replace(
@@ -154,7 +154,12 @@ export function stripMealCommandWrapper(rawText: string): string {
       ''
     )
     .replace(/^(?:i\s+)?(?:just\s+)?(?:ate|had|drank|finished|grabbed|logged|took)\s+/i, '')
-    .trim() || rawText.trim();
+    .replace(
+      /[\s，,。；;]*(?:并|并且|顺便|顺手|帮我|请)?(?:(?:保存|存|记|加入|添加|设)(?:为|成|到|进)?(?:我的)?(?:食物库|食物表|[^\s，,。；;]{0,12}(?:套餐|组合)|常用餐|常用补剂)|存(?:进|入|到)?食物库|save\s+(?:this\s+)?(?:as\s+|to\s+)?(?:a\s+)?(?:combo|preset|stack|my foods|food library)[\w\s-]{0,20})[\s，,。！!]*$/i,
+      ''
+    )
+    .trim();
+  return stripped || rawText.trim();
 }
 
 export function buildDeterministicMealCoachReply(params: {
@@ -163,7 +168,7 @@ export function buildDeterministicMealCoachReply(params: {
   tomorrowWorkoutTitle?: string | null;
   locale: 'zh' | 'en';
 }): string {
-  const { meal, dashboard, tomorrowWorkoutTitle, locale } = params;
+  const { dashboard, tomorrowWorkoutTitle, locale } = params;
   const isEn = locale === 'en';
   const rideKj = Math.round(dashboard.budget.trainingKj || 0);
   const remKcal = Math.round(dashboard.remaining.kcal);
@@ -171,30 +176,20 @@ export function buildDeterministicMealCoachReply(params: {
   const remProtein = Math.round(dashboard.remaining.proteinG);
 
   if (isEn) {
-    const rideClause =
-      rideKj > 0
-        ? `paired with today's ~${rideKj} kcal ride burn`
-        : 'on today’s recovery-day budget';
-    const balanceClause =
-      remKcal >= 0
-        ? `you still have ~${remKcal} kcal left (${Math.max(0, remCarb)}g carbs, ${Math.max(0, remProtein)}g protein remaining)`
-        : `you are ~${Math.abs(remKcal)} kcal above today's target — keep later snacks light and focus on hydration`;
-    const tomorrowClause = tomorrowWorkoutTitle
-      ? ` With "${tomorrowWorkoutTitle}" coming up tomorrow, prioritize steady carbs at dinner so glycogen tops off.`
-      : ' Keep the rest of the day balanced with lean protein and veggies.';
-    return `Logged! This meal brings today to ${dashboard.consumed.kcal} / ${dashboard.budget.targetKcal} kcal (${rideClause}), so ${balanceClause}.${tomorrowClause}`;
+    const rideTag = rideKj > 0 ? ` (${rideKj} kcal ridden)` : '';
+    if (remKcal < 0) {
+      return `Logged${rideTag} — ~${Math.abs(remKcal)} kcal over target today, keep the rest light and hydrate.`;
+    }
+    const tom = tomorrowWorkoutTitle ? ` Keep dinner carbs steady for "${tomorrowWorkoutTitle}".` : '';
+    return `Logged${rideTag} — ~${remKcal} kcal left today (C ${Math.max(0, remCarb)}g · P ${Math.max(0, remProtein)}g).${tom}`;
   }
 
-  const rideClause =
-    rideKj > 0 ? `结合今天骑行消耗约 ${rideKj} kcal` : '按今日休息日预算';
-  const balanceClause =
-    remKcal >= 0
-      ? `还余约 ${remKcal} kcal（建议再补约 ${Math.max(0, remCarb)}g 碳水、${Math.max(0, remProtein)}g 蛋白）`
-      : `已略超今日目标约 ${Math.abs(remKcal)} kcal，后面多喝水、饮食清淡些就行`;
-  const tomorrowClause = tomorrowWorkoutTitle
-    ? `明天安排了「${tomorrowWorkoutTitle}」，晚餐记得留足好消化的主食碳水帮助糖原回补。`
-    : '下一餐优先补足瘦蛋白和蔬菜，保持稳态恢复。';
-  return `记好啦！这一餐已计入今日饮食，累计 ${dashboard.consumed.kcal} / ${dashboard.budget.targetKcal} kcal（${rideClause}），${balanceClause}。${tomorrowClause}`;
+  const rideTag = rideKj > 0 ? `（含骑行 ${rideKj} kcal）` : '';
+  if (remKcal < 0) {
+    return `记下了${rideTag}，今日略超约 ${Math.abs(remKcal)} kcal，后面清淡补水即可。`;
+  }
+  const tom = tomorrowWorkoutTitle ? `明有「${tomorrowWorkoutTitle}」，晚餐主食别省。` : '';
+  return `记下了${rideTag}，今日还余约 ${remKcal} kcal（碳水 ${Math.max(0, remCarb)}g · 蛋白 ${Math.max(0, remProtein)}g）。${tom}`;
 }
 
 /**
@@ -507,7 +502,7 @@ export function buildDeterministicCoachChatReply(params: {
           : `心率漂移达到 ${dec}%，后程注意补水电解质与碳水补给。`
         : latest.avgHr
           ? `全程均心率 ${Math.round(latest.avgHr)} bpm（间歇课不单独计整场稳态解耦）。`
-          : '本场未记录心率数据，建议结合主观腿感判断恢复节奏。';
+          : '本场未记录心率数据，建议结合主观体感判断恢复节奏。';
     const hrNoteEn =
       dec !== null
         ? dec <= 5

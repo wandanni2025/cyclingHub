@@ -10,7 +10,7 @@ type LegFeel = 'fresh' | 'normal' | 'heavy';
 const FEEL_OPTIONS: ReadonlyArray<{ id: LegFeel; zh: string; en: string }> = [
   { id: 'fresh', zh: '轻松', en: 'Fresh' },
   { id: 'normal', zh: '刚好', en: 'Solid' },
-  { id: 'heavy', zh: '偏沉', en: 'Heavy' },
+  { id: 'heavy', zh: '偏累', en: 'Heavy' },
 ];
 
 function resolveCurrentFeel(ride: ActivityRecord): LegFeel | null {
@@ -67,7 +67,7 @@ export function CoachOpeningSlot({
     } catch (err: unknown) {
       setOptimisticRatedId(null);
       const message = err instanceof Error ? err.message : undefined;
-      onError(message || pick('记录腿感失败', 'Could not save leg feel.'));
+      onError(message || pick('记录体感失败', 'Could not save post-ride feel.'));
     } finally {
       setSavingFeel(null);
     }
@@ -103,7 +103,7 @@ export function CoachOpeningSlot({
 
         <div className="inline-flex items-center gap-1 shrink-0">
           <span className="text-[11px] text-[#8A8A93] mr-0.5">
-            {pick('顺手记腿感', 'Leg feel')}
+            {pick('骑完感觉', 'Feel')}
           </span>
           {FEEL_OPTIONS.map((opt) => (
             <button
@@ -160,7 +160,7 @@ export function CoachOpeningSlot({
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-[#71717A]">
-                {pick('顺手记一下今天骑完的腿感：', 'Quick post-ride leg feel:')}
+                {pick('顺手记一下这场骑完的感觉：', 'How did this ride feel?')}
               </span>
               <div className="flex items-center gap-1.5">
                 {FEEL_OPTIONS.map((opt) => (

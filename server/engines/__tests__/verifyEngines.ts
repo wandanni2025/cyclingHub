@@ -18,8 +18,11 @@ import {
   buildRaceCarbLoadPlan,
   calculateDailyNutrition,
   calculateGoalAwareDailyBudget,
+  composeComboFoodName,
+  detectSaveComboIntent,
   fallbackParseChineseMeal,
   matchCustomFoodsFromMealText,
+  stripSaveComboCommand,
   suggestGapFillMeals,
 } from '../nutrition.ts';
 import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } from '../hexagonBenchmark.ts';
@@ -56,6 +59,17 @@ import {
   detectAndParseMicronutrientLog,
   detectAndParseStrengthLog,
 } from '../../coach/plugins/index.ts';
+import {
+  buildMemoryOpsFromLlmActions,
+  buildMicronutrientEntriesFromLlmLogs,
+  buildStrengthRecordFromLlmLog,
+  formatCustomFoodsForPrompt,
+  sanitizeLlmDietaryAvoidances,
+  sanitizeLlmMicronutrientLogs,
+  sanitizeLlmReminderOps,
+  sanitizeLlmSaveCustomFood,
+  sanitizeLlmStrengthLog,
+} from '../../coach/llmActions.ts';
 import { scanNutritionAndMicronutrientSignals } from '../../coach/brain/diagnostics.ts';
 import { buildAthleteDossier } from '../../coach/brain/athleteDossier.ts';
 import {
@@ -4625,7 +4639,7 @@ await (async () => {
     includeShareLink: true,
   });
   assert.ok(compactAmplified.blockText.includes('🤖 私教点评: 这节阈值课踩得很扎实'), 'Compact template must include Coach Note by default');
-  assert.ok(compactAmplified.blockText.includes('腿感偏沉 · RPE 8'), 'Must include checked-in leg feel & RPE');
+  assert.ok(compactAmplified.blockText.includes('体感偏累 · RPE 8'), 'Must include checked-in ride feel & RPE');
   assert.ok(compactAmplified.blockText.includes('📊 CyclingHub · hub.cycline.top'), 'Must include concise CyclingHub link signature');
 
   const coachDisabled = renderRiduckBlock(reviewedRide, {
@@ -4664,7 +4678,7 @@ await (async () => {
   }).brain;
   assert.ok(brainAfterHeavy.activeStates['subjective_heavy_legs'], 'Heavy legs on aerobic ride must set active fatigue state');
   assert.ok(brainAfterHeavy.pendingFollowUp?.targetDate === '2026-12-31', 'Must set next-day leg-feel follow-up');
-  assert.ok(brainAfterHeavy.episodicTimeline.some((e) => e.summary.includes('主观腿感偏沉')));
+  assert.ok(brainAfterHeavy.episodicTimeline.some((e) => e.summary.includes('骑后体感偏累')));
 
   const freshPlug = buildSubjectiveFeelPluginMemoryOps({
     activity: aerobicRide,
@@ -5009,5 +5023,174 @@ await (async () => {
   assert.equal(brainAfterCancel.facts['diet.reminder_creatine'], undefined, 'Cancel phrase must remove diet.reminder_creatine');
 }
 
+// ── 59. Combo Auto-Save to Food Library + Micronutrient Binding + Iron/D3 Shorthand Parsing ──
+{
+  const userComboMsg = '吃了鱼油2粒 铁1粒 d3 一粒 保存为套餐';
+  const parsedComboMicro = detectAndParseMicronutrientLog({
+    message: userComboMsg,
+    todayYmd: '2026-12-30',
+    localHour: 19,
+    locale: 'zh',
+  });
+  assert.ok(parsedComboMicro, 'Must detect iron + vitamin D3 in shorthand phrase');
+  const ironEntry = parsedComboMicro!.entries.find((e) => e.key === 'iron');
+  const d3Entry = parsedComboMicro!.entries.find((e) => e.key === 'vitamin_d');
+  assert.ok(ironEntry, 'Must match 铁1粒');
+  assert.equal(ironEntry!.amountText, '1粒', 'Must extract 1粒 for iron, not 2粒 from 鱼油2粒');
+  assert.ok(d3Entry, 'Must match d3 一粒');
+  assert.equal(d3Entry!.amountText, '1粒', 'Must normalize 一粒 -> 1粒 for D3');
+
+  const intentGeneric = detectSaveComboIntent(userComboMsg);
+  assert.equal(intentGeneric.wantsSave, true);
+  assert.equal(intentGeneric.customName, null);
+
+  const intentNamed = detectSaveComboIntent('吃了鱼油2粒 铁1粒 d3 一粒 保存为早间补剂套餐');
+  assert.equal(intentNamed.wantsSave, true);
+  assert.equal(intentNamed.customName, '早间补剂套餐');
+
+  assert.equal(stripSaveComboCommand(userComboMsg), '吃了鱼油2粒 铁1粒 d3 一粒');
+
+  const autoComboName = composeComboFoodName(
+    [{ name: '鱼油', portion: '2粒', kcal: 20, carbG: 0, proteinG: 0, fatG: 2 }],
+    parsedComboMicro!.entries,
+    'zh'
+  );
+  assert.equal(autoComboName, '鱼油·铁·维D套餐');
+
+  const savedComboFood = {
+    id: 'cf_combo_1',
+    name: autoComboName,
+    unit: '份',
+    kcal: 20,
+    carbG: 0,
+    proteinG: 0,
+    fatG: 2,
+    linkedMicronutrients: [
+      { key: 'iron' as const, amountText: '1粒' },
+      { key: 'vitamin_d' as const, amountText: '1粒' },
+    ],
+    updatedAt: '2026-12-30T11:00:00Z',
+  };
+  const replay = matchCustomFoodsFromMealText('1份鱼油·铁·维D套餐', [savedComboFood]);
+  assert.equal(replay.matchedItems.length, 1);
+  assert.equal(replay.matchedCustomFoods.length, 1);
+  assert.equal(replay.matchedCustomFoods[0].linkedMicronutrients?.length, 2);
+}
+
+// ── 60. LLM-First Structured Action Sanitizers & Translators (Zero-Regex-Enumeration Architecture) ──
+{
+  // Reject unknown keys, tolerate minor aliases, enforce bounds
+  const microLogs = sanitizeLlmMicronutrientLogs(
+    [
+      { key: 'iron', amountText: '1粒', day: 'today' },
+      { key: 'vitamin_d3', amountText: '1粒', day: 'today' },
+      { key: 'fish_oil_not_tracked', amountText: '2粒', day: 'today' },
+      { key: 'iron', amountText: '99粒', day: 'yesterday' }, // duplicate key ignored
+    ],
+    'zh'
+  );
+  assert.equal(microLogs.length, 2, 'Must drop non-enum keys and deduplicate');
+  assert.equal(microLogs[0].key, 'iron');
+  assert.equal(microLogs[1].key, 'vitamin_d', 'Must normalize vitamin_d3 alias -> vitamin_d');
+
+  const microBuilt = buildMicronutrientEntriesFromLlmLogs({
+    logs: microLogs,
+    todayYmd: '2026-12-30',
+    localHour: 9,
+    message: '喝了美式并吃了铁和维D',
+    locale: 'zh',
+  });
+  assert.ok(microBuilt);
+  assert.equal(microBuilt!.entries.length, 2);
+  assert.ok(microBuilt!.warningHint?.includes('咖啡'), 'Must keep iron + coffee absorption warning');
+
+  const savedCombo = sanitizeLlmSaveCustomFood(
+    {
+      name: '早间固定搭配',
+      unit: '份',
+      kcal: 20,
+      carbG: 0,
+      proteinG: 0,
+      fatG: 2,
+      linkedMicronutrients: [
+        { key: 'iron', amountText: '1粒' },
+        { key: 'vit_d', amountText: '1粒' },
+        { key: 'bogus_key', amountText: '1粒' },
+      ],
+    },
+    'zh'
+  );
+  assert.ok(savedCombo);
+  assert.equal(savedCombo!.name, '早间固定搭配');
+  assert.equal(savedCombo!.linkedMicronutrients.length, 2);
+  assert.equal(savedCombo!.linkedMicronutrients[1].key, 'vitamin_d');
+
+  const reminders = sanitizeLlmReminderOps([
+    { action: 'set', key: 'magnesium', timing: 'evening' },
+    { action: 'cancel', key: 'creatine', timing: 'any' },
+    { action: 'set', key: 'invalid_supp', timing: 'morning' },
+  ]);
+  assert.equal(reminders.length, 2);
+  const avoids = sanitizeLlmDietaryAvoidances(['不吃香菇', '芹菜', '花生', '芹菜']);
+  assert.deepEqual(avoids, ['香菇', '芹菜', '花生']);
+
+  const llmOps = buildMemoryOpsFromLlmActions({
+    reminderOps: reminders,
+    dietaryAvoidances: avoids,
+    existingOps: [
+      {
+        op: 'upsert_fact',
+        key: 'diet.intolerance_nuts',
+        category: 'diet_micronutrient',
+        summaryZh: '坚果/花生过敏',
+        summaryEn: 'Nut/peanut allergy',
+        confidence: 'confirmed',
+        sourcePlugin: 'brain:daily-chat',
+      },
+    ],
+  });
+  assert.ok(
+    llmOps.some((o) => o.op === 'upsert_fact' && o.key === 'diet.reminder_magnesium'),
+    'Must emit upsert_fact for magnesium evening reminder'
+  );
+  assert.ok(
+    llmOps.some((o) => o.op === 'delete_fact' && o.key === 'diet.reminder_creatine'),
+    'Must emit delete_fact for canceled creatine reminder'
+  );
+  assert.equal(
+    llmOps.filter((o) => o.op === 'upsert_fact' && o.key.startsWith('diet.pref_avoid_')).length,
+    2,
+    'Must emit 香菇 & 芹菜 avoidances while deduplicating 花生 against diet.intolerance_nuts'
+  );
+
+  const strLog = sanitizeLlmStrengthLog(
+    { focus: 'lower_body', durationMin: 40, name: '健身房深蹲', feel: 'sore', rpe: 8.5, day: 'today' },
+    'zh'
+  );
+  assert.ok(strLog);
+  const strRec = buildStrengthRecordFromLlmLog({ log: strLog!, todayYmd: '2026-12-30', weightKg: 65 });
+  assert.equal(strRec.record.durationMin, 40);
+  assert.equal(strRec.bonusKcal, 200);
+  assert.equal(strRec.bonusProteinG, 13);
+
+  const promptBlock = formatCustomFoodsForPrompt(
+    [
+      {
+        id: 'cf_1',
+        name: '早间固定搭配',
+        unit: '份',
+        kcal: 20,
+        carbG: 0,
+        proteinG: 0,
+        fatG: 2,
+        linkedMicronutrients: [{ key: 'iron', amountText: '1粒' }],
+        updatedAt: '',
+      },
+    ],
+    'zh'
+  );
+  assert.ok(promptBlock.includes('早间固定搭配') && promptBlock.includes('iron 1粒'));
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 58 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 60 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

@@ -409,7 +409,7 @@ export function buildWeek1DirectiveWorkout(
       workout: w,
       dayType: w.duration_seconds >= 10800 ? 'long' : 'easy',
       stimulusTag: isVeryLight ? 'post_hard_recovery' : 'easy_aerobic',
-      purpose: `按你明确的首周诉求安排 ${Math.round(w.duration_seconds / 60)}m 低强度有氧恢复，维持腿感不透支`,
+      purpose: `按你明确的首周诉求安排 ${Math.round(w.duration_seconds / 60)}m 低强度有氧恢复，维持运动状态不透支`,
     };
   }
 
@@ -932,7 +932,7 @@ export function composeGoalSpecificQualityWorkout(params: {
         blocks,
       }),
       stimulusTag: 'openers',
-      purpose: '减量周短保锋唤醒：维持腿感与心肺张力',
+      purpose: '减量周短保锋唤醒：维持踩踏状态与心肺张力',
     };
   }
 
@@ -1129,7 +1129,7 @@ export function composeGoalSpecificQualityWorkout(params: {
       workout: buildNativeWorkout({
         id: `ai_emph_gentle_${wTag}`,
         name: `温和有氧节奏维持 · ${reps}×${mins}m @78%`,
-        description: '按你降强度恢复的诉求，将高强度间歇下调为可控 Z2/Z3 有氧节奏，保留腿感同时加速超量恢复。',
+        description: '按你降强度恢复的诉求，将高强度间歇下调为可控 Z2/Z3 有氧节奏，维持运动状态同时加速超量恢复。',
         category: 'tempo',
         tags: ['tempo', 'endurance'],
         blocks,

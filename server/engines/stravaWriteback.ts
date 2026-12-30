@@ -175,9 +175,9 @@ function formatSubjectiveFeelTag(activity: ActivityRecord, locale: 'zh' | 'en'):
           : 'normal'
       : null);
   const parts: string[] = [];
-  if (resolved === 'fresh') parts.push(isEn ? 'Legs Fresh' : '腿感轻松');
-  else if (resolved === 'normal') parts.push(isEn ? 'Legs Solid' : '腿感刚好');
-  else if (resolved === 'heavy') parts.push(isEn ? 'Legs Heavy' : '腿感偏沉');
+  if (resolved === 'fresh') parts.push(isEn ? 'Feel: Fresh' : '体感轻松');
+  else if (resolved === 'normal') parts.push(isEn ? 'Feel: Solid' : '体感刚好');
+  else if (resolved === 'heavy') parts.push(isEn ? 'Feel: Heavy' : '体感偏累');
   if (typeof activity.rpe === 'number' && activity.rpe >= 1 && activity.rpe <= 10) {
     parts.push(`RPE ${Math.round(activity.rpe)}`);
   }
@@ -239,7 +239,7 @@ export function extractCoachOneLinerForWriteback(
   if (feelTag === 'heavy' && !activity.countsAsQuality && activity.intensityFactor < 0.78) {
     return isEn
       ? 'Legs felt heavy at aerobic watts — prioritize sleep, carbs & an easy spin tomorrow.'
-      : '有氧功率下腿感偏沉，先补碳早睡、明天轻松溜腿排酸。';
+      : '有氧功率下体感偏累，先补碳早睡、明天轻松恢复。';
   }
   if (lateBlock && lateBlock.durationSec >= 300) {
     const min = Math.round(lateBlock.durationSec / 60);

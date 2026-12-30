@@ -351,8 +351,8 @@ export function buildWeeklyEffortPayoffSummary(params: {
     headlinePartsZh.push(`${qualityRides7d} 节高强度课碳水吃够`);
     headlinePartsEn.push(`${qualityRides7d} quality session${qualityRides7d === 1 ? '' : 's'} fueled`);
   } else if (feelCheckinCount7d > 0) {
-    headlinePartsZh.push(`${feelCheckinCount7d} 次腿感校准`);
-    headlinePartsEn.push(`${feelCheckinCount7d} leg-feel check-in${feelCheckinCount7d === 1 ? '' : 's'}`);
+    headlinePartsZh.push(`${feelCheckinCount7d} 次体感记录`);
+    headlinePartsEn.push(`${feelCheckinCount7d} feel check-in${feelCheckinCount7d === 1 ? '' : 's'}`);
   } else if (microDays7d > 0) {
     headlinePartsZh.push(`补剂打卡 ${microDays7d} 天`);
     headlinePartsEn.push(`${microDays7d}d micronutrients`);
@@ -374,7 +374,7 @@ export function buildWeeklyEffortPayoffSummary(params: {
       qualityRides7d > 0 ? ` while fully fueling ${qualityRides7d} quality session${qualityRides7d === 1 ? '' : 's'}` : ''
     }. Ignore daily water noise; your W/kg trajectory is right on track.`;
   } else if (smartRestraintDetected) {
-    coachAffirmationZh = `看到你如实打了「腿感偏沉」并及时收住了次日强度——能把重课踩完是体能，疲劳时敢踩刹车才是真正成熟的车手，这波恢复正在转化成实打实的超量补偿。`;
+    coachAffirmationZh = `看到你如实记了「偏累」并及时收住了次日强度——能把重课踩完是体能，疲劳时敢踩刹车才是真正成熟的车手，这波恢复正在转化成实打实的超量补偿。`;
     coachAffirmationEn = `You logged heavy legs honestly and backed off the next day — hammering intervals takes fitness, but knowing when to brake is what actually builds higher watts.`;
   } else if (isQualityZeroDeficitToday && activeRecordDays7d >= 2) {
     coachAffirmationZh = `今天有高强度训练，已自动取消热量缺口，放心把碳水吃够去保住训练质量${
@@ -398,12 +398,12 @@ export function buildWeeklyEffortPayoffSummary(params: {
     const left = milestoneTargetDays - activeRecordDays7d;
     coachAffirmationZh = topWeekRidePraiseZh
       ? `${topWeekRidePraiseZh} 另外已记下第 ${activeRecordDays7d}/5 天吃练轨迹，再随手记 ${left} 天就能解锁整周吃练兑现账。`
-      : `已记下第 ${activeRecordDays7d}/5 天吃练轨迹！不用追求每顿克重绝对精确，每天随手记一句饭或点一下腿感，再记 ${left} 天我给你算整周的吃练兑现账。`;
+      : `已记下第 ${activeRecordDays7d}/5 天吃练轨迹！不用追求每顿克重绝对精确，每天随手记一句饭或点一下骑完体感，再记 ${left} 天我给你算整周的吃练兑现账。`;
     coachAffirmationEn = topWeekRidePraiseEn
       ? `${topWeekRidePraiseEn} Plus day ${activeRecordDays7d}/5 logged — ${left} more day${left === 1 ? '' : 's'} unlocks your full weekly payoff read.`
       : `Day ${activeRecordDays7d}/5 logged! No need for gram-perfect macros — just drop one-line meals or 1-tap leg feel; ${left} more day${left === 1 ? '' : 's'} unlocks your weekly payoff summary.`;
   } else if (topWeekRidePraiseZh) {
-    coachAffirmationZh = `${topWeekRidePraiseZh} 骑完顺手点一下腿感或说一句吃了啥，我还能帮你把恢复和碳水节奏盯得更准。`;
+    coachAffirmationZh = `${topWeekRidePraiseZh} 骑完顺手记一下体感或说一句吃了啥，我还能帮你把恢复和碳水节奏盯得更准。`;
     coachAffirmationEn = `${topWeekRidePraiseEn} Tap your leg feel or drop post-ride meals in one line anytime so we lock in recovery too.`;
   } else {
     coachAffirmationZh = '';

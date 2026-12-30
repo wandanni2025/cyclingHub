@@ -2415,7 +2415,7 @@ export function generateRacePlan(params: {
     if (capW > 0) phases.push({ phase: 'Capacity', label: '基础容量期', weeks: capW, focus: '打牢有氧底盘、积累甜区与可持续做功容量' });
     if (specW > 0) phases.push({ phase: 'Specificity', label: '专项强化期', weeks: specW, focus: specFocus });
     if (simW > 0) phases.push({ phase: 'Simulation', label: '赛前模拟期', weeks: simW, focus: simFocus });
-    phases.push({ phase: 'Taper', label: '减量保锋期', weeks: taperW, focus: '训练量降至 55% 充分超量恢复，保留短激活保持腿感' });
+    phases.push({ phase: 'Taper', label: '减量保锋期', weeks: taperW, focus: '训练量降至 55% 充分超量恢复，保留短激活维持比赛状态' });
   }
 
   const weekPhaseMap: PlanPhase[] = [];
@@ -3014,7 +3014,7 @@ export function generateRacePlan(params: {
               title: openers.name,
               purpose: isImprovement
                 ? '复测前 1 天：40 分钟轻快开腿激活（含 3×1m 高踏频唤醒），严控低负荷不耗糖原'
-                : '赛前倒数第 1 天：40 分钟轻快开腿激活（含 3×1m 高踏频唤醒），只唤醒神经腿感、绝不透支肌糖原',
+                : '赛前倒数第 1 天：40 分钟轻快开腿激活（含 3×1m 高踏频唤醒），只唤醒神经状态、绝不透支肌糖原',
               stimulusTag: 'pre_race_openers',
               workoutId: openers.id,
               workout: openers,
@@ -3425,7 +3425,7 @@ export function generateRacePlan(params: {
               fallback: () => buildEasyRecoveryWorkout(primerSec),
             }
           );
-          purpose = '次日有长距离主课，今日轻快踩踏激活腿感、保留糖原储备不透支';
+          purpose = '次日有长距离主课，今日轻快踩踏激活身体状态、保留糖原储备不透支';
           stimulusTag = 'pre_long_primer';
           dayType = 'easy';
         } else if (isWeekendAerobicSlot) {

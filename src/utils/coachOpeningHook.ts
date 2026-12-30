@@ -784,18 +784,18 @@ export function buildCoachOpeningHook(params: {
     const enTimePrefix = daysAgo <= 0 ? 'Finished' : 'Yesterday’s';
     const tailZh =
       loggedFeel === 'heavy'
-        ? '腿感偏沉已记下，记得优先补足碳水早点休息～'
+        ? '已记下今天骑完偏累，记得优先补足碳水早点休息～'
         : loggedFeel === 'fresh'
-          ? '腿感轻松已记下，想复盘哪段或记一餐直接跟我说～'
+          ? '已记下今天状态轻松，想复盘哪段或记一餐直接跟我说～'
           : loggedFeel === 'normal'
-            ? '腿感已记下，想复盘哪段或记一餐直接跟我说～'
-            : '腿感如何？';
+            ? '体感已记下，想复盘哪段或记一餐直接跟我说～'
+            : '今天骑完感觉怎么样？';
     const tailEn =
       loggedFeel === 'heavy'
-        ? 'Heavy legs noted — refuel carbs and rest up.'
+        ? 'Heavy feel noted — refuel carbs and rest up.'
         : loggedFeel
-          ? 'Leg feel logged — ask about splits or drop a meal anytime.'
-          : 'How do the legs feel?';
+          ? 'Ride feel logged — ask about splits or drop a meal anytime.'
+          : 'How did the ride feel?';
     const message = isEn
       ? `${enTimePrefix} ${title} (${dur} · ${powerOrDist}) — ${highlight}. ${tailEn}`
       : `${zhTimePrefix}「${title}」（${dur} · ${powerOrDist}），${highlight}。${tailZh}`;
@@ -811,7 +811,7 @@ export function buildCoachOpeningHook(params: {
       eyebrowParts.push(
         isEn
           ? `Feel: ${loggedFeel === 'fresh' ? 'Fresh' : loggedFeel === 'heavy' ? 'Heavy' : 'Solid'}`
-          : `腿感${loggedFeel === 'fresh' ? '轻松' : loggedFeel === 'heavy' ? '偏沉' : '刚好'}`
+          : `体感${loggedFeel === 'fresh' ? '轻松' : loggedFeel === 'heavy' ? '偏累' : '刚好'}`
       );
     }
 

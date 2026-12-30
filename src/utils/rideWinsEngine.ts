@@ -326,11 +326,11 @@ export function detectRideExecutionWins(
     wins.push({
       id: 'fresh_absorption',
       tone: 'emerald',
-      badgeZh: `骑完腿感依然轻松`,
+      badgeZh: `骑完体感依然轻松`,
       badgeEn: `Fresh Legs After ${tss} TSS`,
       praiseZh: `完成 ${tss} TSS 训练量后双腿依然觉得轻松，说明这档运动量已经被你的身体稳稳吸收了！`,
       praiseEn: `Finishing ${tss} TSS with fresh legs shows your fitness base is absorbing this load effortlessly!`,
-      openingClauseZh: `完成 ${tss} TSS 腿感还这么轻松，说明身体吸收得特别好`,
+      openingClauseZh: `完成 ${tss} TSS 依然感觉这么轻松，说明身体吸收得特别好`,
       openingClauseEn: `knocked out ${tss} TSS with fresh legs — great load absorption`,
     });
   }

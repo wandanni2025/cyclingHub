@@ -842,7 +842,7 @@ export function enrichPlanWithCoachNotes(
       middleSentence = `${existingRevisedPrefix}；主课执行 ${struct.mainSetText}，${struct.benefitClause}。`;
     } else if (prevPeer) {
       if (day.phase === 'Taper') {
-        middleSentence = `由上周 ${prevPeer.shortTag} 主动减量至 ${struct.mainSetText}，卸除累积深层疲劳同时保持赛前神经腿感。`;
+        middleSentence = `由上周 ${prevPeer.shortTag} 主动减量至 ${struct.mainSetText}，卸除累积深层疲劳同时保持赛前踩踏状态。`;
       } else if (isDeloadWeek) {
         middleSentence = `本周为阶段减载吸收周，由上周 ${prevPeer.shortTag} 适度回撤至 ${struct.mainSetText}，消化前期刺激促超量恢复。`;
       } else {
@@ -860,7 +860,7 @@ export function enrichPlanWithCoachNotes(
     } else if (day.stimulusTag === 'post_hard_recovery') {
       middleSentence = `承接前一日高负荷/长距离主课联动安排 ${struct.mainSetText}，${struct.benefitClause}。`;
     } else if (day.stimulusTag === 'pre_long_primer') {
-      middleSentence = `配合次日长距离主课联动安排 ${struct.mainSetText}，激活腿感同时保留糖原储备不透支。`;
+      middleSentence = `配合次日长距离主课联动安排 ${struct.mainSetText}，激活身体状态同时保留糖原储备不透支。`;
     } else if (day.stimulusTag === 'gpx_key_climb' && keyClimb) {
       middleSentence = `对标路书 km ${keyClimb.startKm} 决胜坡（${keyClimb.lengthKm}km @ ${keyClimb.avgGradePct}%，预计约 ${keyClimb.estMinutes}m），主课安排 ${struct.mainSetText}，${struct.benefitClause}。`;
     } else if (day.stimulusTag === 'gpx_punch_hills' && gpx) {

@@ -24,6 +24,7 @@ import type {
   CoachChatMessage,
   CoachMemoryOp,
   CoachMemoryProfile,
+  CustomFoodItem,
   DailyNutritionDashboard,
   FoodItemEstimate,
   GpxSpecialtyRecommendation,
@@ -48,6 +49,19 @@ import { computeRecoveryCapacityProfile } from '../../src/utils/coachOpeningHook
 import { compileCoachContext } from '../coach/brain/contextCompiler.ts';
 import { extractDeterministicMemoryOps } from '../coach/brain/memoryBus.ts';
 import { clampWorkoutsToTimeWindow } from '../coach/brain/arbitration.ts';
+import {
+  buildMemoryOpsFromLlmActions,
+  formatCustomFoodsForPrompt,
+  sanitizeLlmDietaryAvoidances,
+  sanitizeLlmMicronutrientLogs,
+  sanitizeLlmReminderOps,
+  sanitizeLlmSaveCustomFood,
+  sanitizeLlmStrengthLog,
+  type LlmMicronutrientLog,
+  type LlmReminderOp,
+  type LlmSaveCustomFood,
+  type LlmStrengthLog,
+} from '../coach/llmActions.ts';
 import {
   detectMealLogIntent,
   formatLatestRideDetailForPrompt,
@@ -554,23 +568,47 @@ const SLOT_ZH: Record<MealSlot, string> = {
   snack: '加餐/夜宵',
 };
 
+export interface ParseMealAiResult {
+  items: FoodItemEstimate[];
+  aiNote: string;
+  micronutrients: LlmMicronutrientLog[];
+  saveCustomFood: LlmSaveCustomFood | null;
+  live: boolean;
+}
+
 /**
- * Parse free-form meal description into structured food items & macros using StepFun AI,
- * with a deterministic cycling-food fallback so logging NEVER fails.
+ * Parse free-form meal description into structured food items, macros, tracked micronutrients,
+ * and optional save-as-custom-food/combo action using StepFun AI, with a deterministic fallback.
  */
 export async function parseMealWithAi(
   rawText: string,
   slot: MealSlot,
-  locale: 'zh' | 'en' = 'zh'
-): Promise<{ items: FoodItemEstimate[]; aiNote: string }> {
+  locale: 'zh' | 'en' = 'zh',
+  customFoods?: CustomFoodItem[]
+): Promise<ParseMealAiResult> {
   const isEn = locale === 'en';
+  const customFoodsPrompt = formatCustomFoodsForPrompt(customFoods, locale);
   const res = await callStepFunChat({
     system: isEn
-      ? `You are a sports nutrition estimator for cyclists. Output ONLY a strictly valid JSON object (no markdown fences, no extra prose). Format: {"items":[{"name":"Food name","portion":"serving size","kcal":integer,"carbG":integer,"proteinG":integer,"fatG":integer}],"note":"One concise coaching note (max 14 words)"}. ${EN_ONLY_GUARD}`
-      : '你是精准的中国营养成分估算师（熟悉中餐、外卖、便利店及骑行运动补给）。只输出严格合法的 JSON 对象，不要输出任何额外解释或 markdown 代码块。格式：{"items":[{"name":"食物名","portion":"份量","kcal":整数,"carbG":整数,"proteinG":整数,"fatG":整数}],"note":"一句不超过22字的简短饮食评价"}。估算务必贴近中国常见份量（如1碗熟米饭约230kcal/50g碳水，1条能量胶约100kcal/25g碳水，1个水煮蛋约78kcal/6g蛋白）。',
-    user: isEn
-      ? `Meal slot: ${SLOT_EN[slot]}\nEntry: ${rawText.trim()}`
-      : `餐次：${SLOT_ZH[slot]}\n用户记录：${rawText.trim()}`,
+      ? `You are a sports nutrition estimator for cyclists. Output ONLY a strictly valid JSON object (no markdown fences, no extra prose).
+Format: {"items":[{"name":"Food name","portion":"serving size","kcal":integer,"carbG":integer,"proteinG":integer,"fatG":integer}],"micronutrients":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"e.g. 5g or 1 cap"}],"saveCustomFood":null|{"name":"Combo name","unit":"set","kcal":integer,"carbG":integer,"proteinG":integer,"fatG":integer,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"note":"One concise coaching note (max 14 words)"}.
+Rules:
+- Put zero-calorie tracked micronutrients (sodium/electrolytes, iron, magnesium, vitamin_d/calcium, creatine, caffeine) in "micronutrients" (only those 6 keys) rather than "items"; caloric foods/supplements (e.g. fish oil ~20kcal/2g fat, meals, gels) go in "items". "items" may be [] if only zero-calorie micronutrients were taken.
+- Set "saveCustomFood" ONLY if the rider asks to save/store/bundle this meal or supplement stack into their food library / combo / preset (any wording); otherwise null.
+${EN_ONLY_GUARD}`
+      : `你是精准的中国运动营养估算师（熟悉中餐、外卖、便利店、补剂及骑行运动补给）。只输出严格合法的 JSON 对象，不要输出任何额外解释或 markdown 代码块。
+格式：{"items":[{"name":"食物名","portion":"份量","kcal":整数,"carbG":整数,"proteinG":整数,"fatG":整数}],"micronutrients":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"如1粒/5g/200mg"}],"saveCustomFood":null|{"name":"简洁套餐名","unit":"份","kcal":整数,"carbG":整数,"proteinG":整数,"fatG":整数,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"note":"一句不超过22字的简短饮食评价"}。
+规则：
+1. 估算贴近中国常见份量（如1碗熟米饭约230kcal/50g碳水，1条能量胶约100kcal/25g碳水，1个水煮蛋约78kcal/6g蛋白，2粒鱼油约20kcal/2g脂肪）。
+2. 6项可追踪微量元素（sodium钠/电解质、iron铁、magnesium镁、vitamin_d维D/D3/钙、creatine肌酸、caffeine咖啡因）写入 micronutrients（仅限这6个key）；零热量纯补剂放 micronutrients 不放 items，含热量食物/鱼油放 items。若全是零热量补剂，items 可为 []。
+3. 仅当用户表达了想把这顿饭/补剂搭配存进食物库、保存为套餐/固定搭配/常用组合（不限措辞）时填写 saveCustomFood（连同关联的 linkedMicronutrients），否则填 null。`,
+    user: [
+      isEn ? `Meal slot: ${SLOT_EN[slot]}` : `餐次：${SLOT_ZH[slot]}`,
+      customFoodsPrompt,
+      isEn ? `Entry: ${rawText.trim()}` : `用户记录：${rawText.trim()}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
     maxTokens: 2800,
     timeoutMs: 24000,
   });
@@ -582,24 +620,32 @@ export async function parseMealWithAi(
       const lastBrace = cleaned.lastIndexOf('}');
       if (firstBrace >= 0 && lastBrace > firstBrace) {
         const parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
-        if (Array.isArray(parsed.items) && parsed.items.length > 0) {
-          const items: FoodItemEstimate[] = parsed.items
-            .map((x: any) => ({
-              name: String(x.name || (isEn ? 'Food item' : '食物')).slice(0, 32),
-              portion: String(x.portion || (isEn ? '1 serving' : '1份')).slice(0, 22),
-              kcal: Math.max(0, Math.round(Number(x.kcal) || 0)),
-              carbG: Math.max(0, Math.round(Number(x.carbG) || 0)),
-              proteinG: Math.max(0, Math.round(Number(x.proteinG) || 0)),
-              fatG: Math.max(0, Math.round(Number(x.fatG) || 0)),
-              source: 'ai' as const,
-            }))
-            .filter((x: FoodItemEstimate) => x.kcal > 0 || x.carbG > 0 || x.proteinG > 0);
-          if (items.length > 0) {
-            return {
-              items,
-              aiNote: typeof parsed.note === 'string' ? parsed.note.trim().slice(0, 96) : '',
-            };
-          }
+        const items: FoodItemEstimate[] = Array.isArray(parsed.items)
+          ? parsed.items
+              .map((x: any) => ({
+                name: String(x.name || (isEn ? 'Food item' : '食物')).slice(0, 32),
+                portion: String(x.portion || (isEn ? '1 serving' : '1份')).slice(0, 22),
+                kcal: Math.max(0, Math.round(Number(x.kcal) || 0)),
+                carbG: Math.max(0, Math.round(Number(x.carbG) || 0)),
+                proteinG: Math.max(0, Math.round(Number(x.proteinG) || 0)),
+                fatG: Math.max(0, Math.round(Number(x.fatG) || 0)),
+                source: 'ai' as const,
+              }))
+              .filter(
+                (x: FoodItemEstimate) =>
+                  x.kcal > 0 || x.carbG > 0 || x.proteinG > 0 || x.fatG > 0
+              )
+          : [];
+        const micronutrients = sanitizeLlmMicronutrientLogs(parsed.micronutrients, locale);
+        const saveCustomFood = sanitizeLlmSaveCustomFood(parsed.saveCustomFood, locale);
+        if (items.length > 0 || micronutrients.length > 0 || saveCustomFood) {
+          return {
+            items,
+            aiNote: typeof parsed.note === 'string' ? parsed.note.trim().slice(0, 96) : '',
+            micronutrients,
+            saveCustomFood,
+            live: true,
+          };
         }
       }
     } catch {
@@ -611,12 +657,18 @@ export async function parseMealWithAi(
     return {
       items: fallbackParseEnglishMeal(rawText),
       aiNote: 'Estimated using standard cycling nutrition references',
+      micronutrients: [],
+      saveCustomFood: null,
+      live: false,
     };
   }
   const fallbackItems = fallbackParseChineseMeal(rawText);
   return {
     items: fallbackItems,
     aiNote: '已按常见中餐与运动补给标准完成估算',
+    micronutrients: [],
+    saveCustomFood: null,
+    live: false,
   };
 }
 
@@ -1315,7 +1367,7 @@ export async function generateSingleRideAiReview(params: {
       : `无功率计${avgHr ? `，均心率 ${avgHr}bpm` : ''}`,
     zoneSummary ? `区间分布：${zoneSummary}` : '',
     a.subjectiveFeel || typeof a.rpe === 'number'
-      ? `车手主观体感打卡：${a.subjectiveFeel === 'fresh' ? '腿感轻松' : a.subjectiveFeel === 'heavy' ? '腿感偏沉' : a.subjectiveFeel === 'normal' ? '腿感刚好' : ''}${typeof a.rpe === 'number' ? `（RPE ${a.rpe}/10）` : ''}`
+      ? `车手主观体感打卡：${a.subjectiveFeel === 'fresh' ? '体感轻松' : a.subjectiveFeel === 'heavy' ? '体感偏累' : a.subjectiveFeel === 'normal' ? '体感刚好' : ''}${typeof a.rpe === 'number' ? `（RPE ${a.rpe}/10）` : ''}`
       : '',
     blockLines ? `做功块（全部）：\n${blockLines}` : '',
   ]
@@ -2264,14 +2316,14 @@ export async function generateTodayCoachDecision(params: {
     '1. 【用户需求第一，课表库只是编排参考】下面提供的课表库仅作结构参考，**绝不是只能从里面选**！只要车手提出了具体时长、功率、踏频、间歇结构或体感要求（或现有参考库不够贴合），优先直接原创编排 1 节专属 `customWorkouts` 原生 `%FTP` 课表（精准写出 Warmup / IntervalsT / SteadyState / Cooldown 分段、功率百分比与踏频），再附 0–1 节参考库备选即可。',
     '2. 严禁居高临下说教，严禁建议去看心理医生；若车手因生理期/睡眠差/腿酸/HRV低/加班需要减量或换轻松课，必须结合近30天真实数据明确肯定这是“科学恢复而不是偷懒”，消除内疚感。',
     '3. **严格服从下方【主私教大脑】的三维时间生物钟与 P0/P1/P2/P3 仲裁指令**：① 若判定【个人睡眠基线绿灯】（如习惯睡 6.5h 且 HRV/RHR 正常），绝不套用死板 8h 教条误判“睡眠不足”；② 若存在固定收工时间截断（如 20:15→21:00 只剩 45m），推荐/原创的每节课总时长都**必须严格 ≤ 该上限分钟数**，绝不让课表卡片时长和文案自相矛盾；③ 补课顺延严禁塞进固定休息日（如周一）或冲撞锚定长骑日（如周日）；④ 若处于女性黄体期且近 3 天 TSS 很轻，必须先明确安抚这是“正常生理偏移、非过度训练”，再温和降档到舒适有氧！',
-    '4. 必须量化给出本次推荐课程的 1–10 分难度标尺（1=纯恢复荡腿，5=稳健有氧/甜区，8=高强度阈值/VO2，10=比赛极限）以及预期腿感，让车手心中有数。',
+    '4. 必须量化给出本次推荐课程的 1–10 分难度标尺（1=纯恢复荡腿，5=稳健有氧/甜区，8=高强度阈值/VO2，10=比赛极限）以及预期体感，让车手心中有数。',
     '输出必须是严格合法 JSON（不带代码块）：',
     '{',
     '  "readinessLevel": "go | adjust | recover | outdoor_flex",',
     '  "readinessLabel": "4-6字状态短标签，如：科学恢复 / 建议降阶 / 户外弹性 / 状态在线",',
     '  "verdictTitle": "一句有力度的中文决策结论（14-28字）",',
     '  "difficultyScore": 1到10的整数,',
-    '  "expectedLegFeel": "12-28字描述预期腿感，例如：轻盈微热，下车后腿部比上车更松",',
+    '  "expectedLegFeel": "12-28字描述骑后预期体感，例如：轻盈微热，下车后比上车时更放松",',
     '  "coachRationale": "80-170字中文建议：先引用近30天真实负荷或近7天趋势，再解释今天为什么要这样练/调，并给1条可执行细节（如心率上限、踏频或补碳提示）",',
     '  "outdoorTip": "仅当车手提到户外/团练或偏好户外弹性时给1句户外执行边界（否则为null）",',
     '  "customWorkouts": [',
@@ -3719,6 +3771,11 @@ export interface DailyCoachChatLlmOutput {
     items: FoodItemEstimate[];
     note: string;
   } | null;
+  micronutrientLogs: LlmMicronutrientLog[];
+  saveCustomFood: LlmSaveCustomFood | null;
+  reminderOps: LlmReminderOp[];
+  dietaryAvoidances: string[];
+  strengthLog: LlmStrengthLog | null;
   recommendedWorkoutId: string | null;
   recommendedTargetDay: 'today' | 'tomorrow' | null;
   memoryNoteToAppend: string | null;
@@ -3729,8 +3786,9 @@ export interface DailyCoachChatLlmOutput {
 }
 
 /**
- * Single-call conversational Daily AI Coach engine with simultaneous 1-sentence meal auto-logging detection.
- * Powered by the unified Coach Brain (`compileCoachContext`) + zero-miss deterministic memory extraction.
+ * Single-call conversational Daily AI Coach engine with LLM-first structured actions
+ * (meal logging, micronutrient logging, combo/food-library saving, supplement reminders,
+ * dietary avoidances, and strength logging). Powered by the unified Coach Brain.
  */
 export async function generateDailyCoachChatReply(params: {
   message: string;
@@ -3745,6 +3803,7 @@ export async function generateDailyCoachChatReply(params: {
   strengthActivities?: StrengthActivityRecord[];
   nutritionLogs?: Record<string, MealLogEntry[]>;
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
+  customFoods?: CustomFoodItem[];
   dashboard: DailyNutritionDashboard | null;
   todayPlannedTitle?: string | null;
   tomorrowWorkoutTitle?: string | null;
@@ -3768,6 +3827,7 @@ export async function generateDailyCoachChatReply(params: {
     strengthActivities,
     nutritionLogs,
     micronutrientLogs,
+    customFoods,
     dashboard,
     todayPlannedTitle,
     tomorrowWorkoutTitle,
@@ -3867,10 +3927,33 @@ export async function generateDailyCoachChatReply(params: {
   const historyLines = history
     .slice(-6)
     .map((m) => {
-      const undoneTag = m.loggedMeal?.undone ? ' [Note: this meal entry was undone/deleted by the user]' : '';
-      return `${m.role === 'user' ? 'Rider' : 'Coach'}: ${m.content.slice(0, 220)}${undoneTag}`;
+      const tags: string[] = [];
+      if (m.loggedMeal) {
+        if (m.loggedMeal.undone) {
+          tags.push('[Note: meal undone by user]');
+        } else {
+          const itemNames = (m.loggedMeal.items || []).map((i) => i.name).join('、') || m.loggedMeal.rawText;
+          tags.push(
+            `[Logged meal: ${itemNames} | ${m.loggedMeal.totalKcal}kcal C${m.loggedMeal.carbG}g P${m.loggedMeal.proteinG}g F${m.loggedMeal.fatG}g]`
+          );
+        }
+      }
+      if (m.loggedMicronutrients && !m.loggedMicronutrients.undone && m.loggedMicronutrients.entries.length > 0) {
+        tags.push(
+          `[Logged supplements: ${m.loggedMicronutrients.entries
+            .map((e) => `${e.key} ${e.amountText}`)
+            .join(', ')}]`
+        );
+      }
+      if (m.savedCustomFood) {
+        tags.push(`[Saved custom food: "${m.savedCustomFood.name}"]`);
+      }
+      const suffix = tags.length > 0 ? ` ${tags.join(' ')}` : '';
+      return `${m.role === 'user' ? 'Rider' : 'Coach'}: ${m.content.slice(0, 220)}${suffix}`;
     })
     .join('\n');
+
+  const customFoodsBlock = formatCustomFoodsForPrompt(customFoods, locale);
 
   const candidateLines = candidateWorkouts
     .slice(0, 6)
@@ -3899,13 +3982,19 @@ export async function generateDailyCoachChatReply(params: {
         '1. **Calibrate recovery advice strictly to THIS rider’s personal fitness & recovery capacity** (`CTL`, `Form% = TSB/CTL`, `ACWR`, 90d weekly hours/TSS, 3d TSS % of their own norm, personal 90d TSB P15 trough, empirical next-day endurance tolerance, and wellness HRV/RHR/sleep if present). NEVER judge absolute TSB (like -7) or absolute 3-day TSS (like 187) with beginner thresholds!',
         '2. **Distinguish intensity recovery vs aerobic endurance volume**: For a high- or moderate-capacity rider in `neutral` or `optimal_load` (e.g., Form% between -28% and +10%, ACWR <= 1.25), recovery after a threshold/VO2 workout means avoiding back-to-back high-intensity Z4/Z5 intervals — NOT slashing their routine planned Z2 aerobic long ride (even 2.5–3.5h) down to 60m! Affirm keeping the planned Z2 volume with strict Z2 ceiling + 60–80 g/h carbs, and offer a conditional fallback ("only cut short if legs feel flat in the first 20 min or HR runs unusually high"). Only recommend slashing volume when `readinessZone === high_fatigue`, objective HRV/sleep crashes, OR the rider explicitly reports heavy fatigue/poor sleep.',
         '3. **Full ride accuracy**: Read ALL listed work blocks (don’t skip the last block!) and check ride-level `Avg HR` / per-block `HR` before commenting on cardiac drift. Never claim HR is missing if `Avg HR` or per-block HR is present; on interval workouts without steady-state decoupling, evaluate block-to-block power/HR trend.',
-        '4. **1-sentence automatic meal logging**: ONLY when the rider states food/drinks they ALREADY ate/drank (NOT questions like "what should I eat?"), set intent="meal_log" and populate `mealLog` with realistic cycling-nutrition estimates. In your `reply`, explicitly factor the new meal into today’s intake vs ride burn + tomorrow’s planned training intensity!',
-        '5. If the rider explicitly asks for a workout recommendation, pick one matching `recommendedWorkoutId` from the candidate list and set `recommendedTargetDay` ("today" or "tomorrow").',
+        '4. **Structured actions — YOU decide all logging, saving, reminders & preferences directly in JSON (do not rely on rigid keywords)**:',
+        '   - `mealLog`: Populate ONLY when the rider states caloric food/drinks/supplements (e.g. meals, shakes, fish oil ~20kcal) they ALREADY ate/drank (NOT questions, NOT reminder requests). If they reference one of their Saved Custom Foods / Combos (even casually), reuse its exact macros and also emit its linked micronutrients in `micronutrientLogs`!',
+        '   - `micronutrientLogs`: Populate ONLY when the rider ALREADY took any of the 6 tracked micronutrients (`sodium`, `iron`, `magnesium`, `vitamin_d`, `creatine`, `caffeine`) — NEVER when they are only asking a question or setting/canceling a reminder! Pure zero-kcal supplements go in `micronutrientLogs`, not `mealLog`. Set `day: "yesterday"` if they said yesterday/last night.',
+        '   - `saveCustomFood`: Populate whenever the rider expresses ANY intent to save/bundle the current intake OR a meal/supplement stack from `Recent chat` into their Food Library / presets / combos (e.g. "save as my morning stack", "add what I just ate to my foods"). Include clean `name`, `unit`, macros (`kcal/carbG/proteinG/fatG`), and `linkedMicronutrients`. Otherwise `null`.',
+        '   - `reminderOps`: Populate whenever the rider asks to set or stop daily/morning/evening/post-ride reminders for any of the 6 tracked micronutrients (any wording!). Use `action: "set" | "cancel"`, `key`, `timing: "any" | "morning" | "evening" | "post_ride"`. Otherwise `[]`.',
+        '   - `dietaryAvoidances`: Populate with concise food names whenever the rider mentions dislikes, avoidances, or allergies (e.g. `["cilantro", "mushrooms"]`). Otherwise `[]`.',
+        '   - `strengthLog`: Populate ONLY when the rider reports a strength/gym/core workout they ALREADY finished (`focus: "lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel: "easy"|"normal"|"sore"`, `rpe`, `day`). Otherwise `null`.',
+        '5. **Be concise & never repeat yourself**: Check `Recent chat` — never repeat advice you already said in the last 2 turns. For light logging/saving/reminders/quick acks, keep `reply` to **15–35 words** (DO NOT recite kcal/macros already shown in the green receipt badge below!). For ride reviews or training adjustments, keep `reply` to **45–90 words** (2–3 punchy sentences). Only set `recommendedWorkoutId` when the rider explicitly wants a workout or schedule swap.',
         isPro
-          ? '6. If the rider shares a durable personal habit/preference (e.g. "I lift on Wednesdays", "I prefer indoor intervals"), put one short note (<12 words) in `memoryNoteToAppend`; otherwise null.'
+          ? '6. If the rider shares another durable training habit/preference not covered by reminders/avoidances, put one short note (<12 words) in `memoryNoteToAppend`; otherwise null.'
           : '6. Always set `memoryNoteToAppend` to null.',
         'Output ONLY strictly valid JSON (no markdown fences):',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"65-135 words, warm, data-specific & direct","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"original food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=14 words"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"short habit note"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"15-35 words for logging/reminders; 45-90 words for coaching/reviews","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=10 words"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1 cap","day":"today|yesterday"}],"saveCustomFood":null|{"name":"Morning Stack","unit":"set","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"reminderOps":[{"action":"set|cancel","key":"creatine","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["cilantro"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"Lower-Body Strength","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"short habit note"}',
         EN_ONLY_GUARD,
       ].join('\n')
     : [
@@ -3919,14 +4008,20 @@ export async function generateDailyCoachChatReply(params: {
         '   - 若今晚加班太晚只剩 ≤35m，别在深夜勉强顶高强度，挂 ≤35m 轻松排酸课、顺延核心课，并顺嘴联动饮食提醒收窄当晚主食碳水变刷脂窗；',
         '   - 若用户反驳纠错（如四明山50m@296W被下坡拉低60m均值），干脆认账撤回误判并确认已永久记住（同步记下力量/作息习惯）！',
         '2. **说人话 & 提趋势必带天数**：严禁使用“硬压/硬踩/硬顶/硬熬/硬扛/硬塞/踩变形/阈值密度”等生硬别扭词汇（仅动作名“硬拉”除外），要像真人私教口语一样自然直白；只要提“阈值偏少/负荷偏高”等历史判断，必须说明具体时间范围（如“近 90 天”“近 7 天”）。所有恢复建议严格对齐真实 CTL / TSB / 个人底盘，严禁把正值 TSB（如 +5）写错成负值！',
-        '3. **【一句话自动记餐】**：仅当车手描述了**已经吃下/喝下的具体食物或饮品**（提问“吃什么”不算），设 `intent="meal_log"` 并填好 `mealLog`，`reply` 结合今日消耗与明日训练强度给出补碳/恢复点评。',
-        '4. **精准附带可一键替换课表**：当需要换排酸课、压缩时长课或推荐训练时，**务必**从 Candidate workouts 中选 1 个严格符合时长/强度限制的 `recommendedWorkoutId`（如 DOMS/加班 ≤35m 必选对应 Z1 轻排酸 id）并填 `recommendedTargetDay`（"today" 或 "tomorrow"）。',
-        '5. **情绪价值与字数文风死线**：聊训练表现或复盘时，只要有实测高光（90天新高、后组稳住零掉瓦、有氧控功克制、同瓦心率下降），必须先拿着具体数字把车手做得漂亮的地方狠狠夸到点子上，别只顾挑刺！`reply` 严格控制在 **90–160 个中文字符**（2–4 句利落真人话，零 `**` 符号，绝不写 1. 2. 3. 4. 清单），把高光肯定、最关键原因和下一步动作说透！',
+        '3. **【智能动作判断：全部由你用自然语言语义决定，不限措辞】**：',
+        '   - `mealLog`：仅当车手描述了**已吃/已喝**的含热量食物/饮品/补剂（如正餐、奶昔、鱼油约20kcal/2g脂）时填写，且设 `intent="meal_log"`；提问、设提醒或未实际进食一律填 `null`。若车手提到下方【用户已存自定义食物库/套餐】中的某项（即便用简称或指代如“今天那套早间补剂”），直接复用该套餐的热量营养素，并把其绑定的微量元素同步写入 `micronutrientLogs`！',
+        '   - `micronutrientLogs`：仅当车手**已实际服用** 6 项可追踪微量元素（`sodium`钠/电解质、`iron`铁、`magnesium`镁、`vitamin_d`维D/D3/钙、`creatine`肌酸、`caffeine`咖啡因）时填写（只设提醒或咨询时务必留空 `[]`！）。零热量纯补剂放这里不放 `mealLog`。昨天/昨晚吃的填 `day:"yesterday"`，其余填 `"today"`。',
+        '   - `saveCustomFood`：只要车手表达了**任何**想把本轮或 `Recent chat` 刚才那顿饭/补剂搭配存进食物库、保存为套餐/固定搭配/常用食物的意图（无论怎么说，如“帮我打包成早间固定搭配”“把刚才那个存常用”），就填写对象（含干净名称、unit、macros 及关联的 `linkedMicronutrients`）；若车手引用上一轮刚记的餐，直接从 `Recent chat` 括号里取准确克重和微量元素！无保存意图填 `null`。',
+        '   - `reminderOps`：只要车手表达了开启或取消这 6 项补剂提醒（无论怎么说，如“每晚睡前盯着我别忘了补镁”“肌酸不用再叫我了”），输出 `[{"action":"set|cancel","key":"...","timing":"any|morning|evening|post_ride"}]`；无提醒诉求填 `[]`。',
+        '   - `dietaryAvoidances`：只要车手表达了忌口、不爱吃或过敏的食材（如“香菇和芹菜我绝对不碰”），提取简短食材名数组 `["香菇","芹菜"]`；无则填 `[]`。',
+        '   - `strengthLog`：仅当车手汇报**已练完**的力量/撸铁/核心训练时填写（`focus:"lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel:"easy"|"normal"|"sore"`, `rpe`, `day`）；否则填 `null`。',
+        '4. **【极简不啰嗦 & 精准附带课表】**：记餐、记补剂、存套餐、设提醒、记忌口这类轻量轮次，`reply` **严格 18–50 字（1–2 句短话）**：① **绝不复读**下方绿条已经写出的千卡/碳水/蛋白克重；② **绝不每轮重复**前两轮刚说过的建议，只补 1 句最新增量或干脆确认动作已完成；③ 除非车手明确问训练或触发换课，否则 `recommendedWorkoutId` 一律填 `null`！',
+        '5. **反复读 & 按场景控字数死线**：先看 `Recent chat`，**最近 2 轮已说过的建议绝不车轱辘重说**！聊训练表现或复盘时，有实测高光先拿具体数字夸到位，再给唯一主因与动作，字数严格 **60–115 字（2–3 句）**；轻量记录/设置严格 **18–50 字（1–2 句）**。零 `**` 符号、零 1-2-3-4 清单！',
         isPro
-          ? '6. 如果车手表达了长期有效的训练习惯、时间锚点或纠错，在 `memoryNoteToAppend` 填一句极简中文偏好（≤28字），否则填 null。'
+          ? '6. 如果车手表达了其他长期训练习惯、作息或纠错（除提醒/忌口外），在 `memoryNoteToAppend` 填一句极简中文偏好（≤28字），否则填 null。'
           : '6. `memoryNoteToAppend` 固定填 null。',
         '只输出严格合法 JSON（不要 markdown 代码块）：',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"90-160字利落真人中文回复（零**、零1234清单）","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过18字评价"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"记餐/设提醒/存套餐18-50字，训练复盘/诊断60-115字；利落真人话，零**、零清单、零复读","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
       ].join('\n');
 
   const tomorrowDisplay = tomorrowWorkoutSummary || tomorrowWorkoutTitle;
@@ -3940,10 +4035,10 @@ export async function generateDailyCoachChatReply(params: {
     todayPlannedTitle ? `Today planned workout: ${todayPlannedTitle}` : 'Today planned workout: none',
     tomorrowDisplay ? `Tomorrow planned workout: ${tomorrowDisplay}` : 'Tomorrow planned workout: none',
     nutritionContext ? `Nutrition today: ${nutritionContext}` : '',
+    customFoodsBlock,
     memoryBlock,
     historyLines ? `Recent chat:\n${historyLines}` : '',
     candidateLines ? `Candidate workouts:\n${candidateLines}` : '',
-    mealHint ? '[Hint: This message likely describes a meal the rider already ate — verify carefully.]' : '',
     `Rider message: ${message.trim()}`,
   ]
     .filter(Boolean)
@@ -3952,8 +4047,8 @@ export async function generateDailyCoachChatReply(params: {
   const res = await callStepFunChat({
     system: systemPrompt,
     user: userPrompt,
-    maxTokens: 2000,
-    timeoutMs: 22000,
+    maxTokens: 2400,
+    timeoutMs: 24000,
     reasoningEffort: 'low',
   });
 
@@ -3971,11 +4066,6 @@ export async function generateDailyCoachChatReply(params: {
           'plan_adjust',
           'general_coach',
         ];
-        const intent: CoachChatMessage['intent'] = validIntents.includes(parsed.intent)
-          ? parsed.intent
-          : mealHint
-            ? 'meal_log'
-            : 'general_coach';
         const validSlots: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'ride_fuel', 'snack'];
         let mealLog: DailyCoachChatLlmOutput['mealLog'] = null;
         if (parsed.mealLog && typeof parsed.mealLog === 'object') {
@@ -3989,6 +4079,18 @@ export async function generateDailyCoachChatReply(params: {
             };
           }
         }
+        const micronutrientLogsOut = sanitizeLlmMicronutrientLogs(parsed.micronutrientLogs, locale);
+        const saveCustomFoodOut = sanitizeLlmSaveCustomFood(parsed.saveCustomFood, locale);
+        const reminderOpsOut = sanitizeLlmReminderOps(parsed.reminderOps);
+        const dietaryAvoidancesOut = sanitizeLlmDietaryAvoidances(parsed.dietaryAvoidances);
+        const strengthLogOut = sanitizeLlmStrengthLog(parsed.strengthLog, locale);
+
+        const intent: CoachChatMessage['intent'] = validIntents.includes(parsed.intent)
+          ? parsed.intent
+          : mealLog
+            ? 'meal_log'
+            : 'general_coach';
+
         const rawReply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
         const reply = rawReply ? sanitizeRideReviewText(rawReply) : '';
         if (reply) {
@@ -4031,7 +4133,23 @@ export async function generateDailyCoachChatReply(params: {
             isPro && typeof parsed.memoryNoteToAppend === 'string'
               ? parsed.memoryNoteToAppend.trim().slice(0, 80)
               : '';
-          const mergedOps: CoachMemoryOp[] = [...detMem.ops];
+          // When LLM is live, let LLM own reminder ops & general dietary avoidances instead of regex heuristics!
+          const detNonHeuristicOps = detMem.ops.filter((op) => {
+            if (
+              (op.op === 'upsert_fact' || op.op === 'delete_fact') &&
+              (op.key.startsWith('diet.reminder_') || op.key.startsWith('diet.pref_avoid_'))
+            ) {
+              return false;
+            }
+            return true;
+          });
+          const llmActionMemoryOps = buildMemoryOpsFromLlmActions({
+            reminderOps: reminderOpsOut,
+            dietaryAvoidances: dietaryAvoidancesOut,
+            existingOps: detNonHeuristicOps,
+            sourcePlugin: 'brain:daily-chat',
+          });
+          const mergedOps: CoachMemoryOp[] = [...detNonHeuristicOps, ...llmActionMemoryOps];
           const mergedLegacyPatch: Partial<CoachMemoryProfile> = { ...detMem.legacyPatch };
           if (rawMemNote) {
             mergedLegacyPatch.customNotes = mergedLegacyPatch.customNotes
@@ -4044,6 +4162,11 @@ export async function generateDailyCoachChatReply(params: {
             intent,
             reply,
             mealLog,
+            micronutrientLogs: micronutrientLogsOut,
+            saveCustomFood: saveCustomFoodOut,
+            reminderOps: reminderOpsOut,
+            dietaryAvoidances: dietaryAvoidancesOut,
+            strengthLog: strengthLogOut,
             recommendedWorkoutId,
             recommendedTargetDay,
             memoryNoteToAppend: rawMemNote || null,
@@ -4063,6 +4186,11 @@ export async function generateDailyCoachChatReply(params: {
     intent: mealHint ? 'meal_log' : 'general_coach',
     reply: '',
     mealLog: null,
+    micronutrientLogs: [],
+    saveCustomFood: null,
+    reminderOps: [],
+    dietaryAvoidances: [],
+    strengthLog: null,
     recommendedWorkoutId: null,
     recommendedTargetDay: null,
     memoryNoteToAppend: null,

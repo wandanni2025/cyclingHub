@@ -764,14 +764,14 @@ export function ActivityDetailModal({
             const FEEL_BTNS: Array<{ id: 'fresh' | 'normal' | 'heavy'; zh: string; en: string }> = [
               { id: 'fresh', zh: '轻松', en: 'Fresh' },
               { id: 'normal', zh: '刚好', en: 'Solid' },
-              { id: 'heavy', zh: '偏沉', en: 'Heavy' },
+              { id: 'heavy', zh: '偏累', en: 'Heavy' },
             ];
             return (
               <div className="bg-white rounded-[18px] px-4 py-3.5 sm:px-5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-medium text-[#18181B]">
-                      {pick('主观腿感', 'Leg Feel')}
+                      {pick('骑行体感', 'Ride Feel')}
                     </span>
                     <div className="inline-flex items-center gap-1.5">
                       {FEEL_BTNS.map((opt) => {
