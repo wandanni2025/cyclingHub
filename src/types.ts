@@ -944,6 +944,8 @@ export interface DailyNutritionDashboard {
     countsAsQuality: boolean;
   }>;
   plannedWorkoutTitle?: string;
+  tomorrowWorkoutTitle?: string;
+  todayStrengthName?: string;
   /** Pending scheduled/planned ride on this date (NOT added to calorie budget unless user explicitly previews it) */
   plannedRideEstimate?: {
     title: string;

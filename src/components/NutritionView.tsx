@@ -123,29 +123,130 @@ const CUSTOM_FOOD_PRESETS_EN: Array<Omit<CustomFoodItem, 'id' | 'updatedAt'>> = 
   { name: 'Boiled Egg', unit: 'egg', kcal: 78, carbG: 1, proteinG: 6.5, fatG: 5.5 },
 ];
 
-const QUICK_QUESTIONS_BEFORE_RIDE_ZH = [
-  '结合我今天已经吃的，下一顿怎么吃最合适？',
-  '减脂期怎么控制缺口才不会掉 FTP？',
-  '今天计划骑车，课前和骑中怎么分配补碳？',
-];
+function shortenLabel(raw: string, maxLen: number): string {
+  const clean = String(raw || '')
+    .replace(/^Zwift\s*-\s*(?:Intervals\.?\s*icu:\s*)?/i, '')
+    .trim();
+  return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
+}
 
-const QUICK_QUESTIONS_BEFORE_RIDE_EN = [
-  "Based on what I've eaten today, what should my next meal be?",
-  'How do I manage a deficit on a Lean Cut without losing FTP?',
-  "I'm riding today — how should I split pre-ride and on-the-bike carbs?",
-];
+function buildPersonalizedNutritionQuestions(
+  dashboard: DailyNutritionDashboard,
+  isEn: boolean
+): string[] {
+  const { budget, remaining, consumed, meals, dayActivities } = dashboard;
+  const microList = dashboard.micronutrients || [];
+  const hasSodium = microList.some((m) => m.key === 'sodium');
+  const hasIron = microList.some((m) => m.key === 'iron');
+  const totalKj = dayActivities.reduce((s, a) => s + (a.workKj || 0), 0);
+  const totalRideMin = Math.round(dayActivities.reduce((s, a) => s + (a.movingSec || 0), 0) / 60);
+  const hasQualityRide = dayActivities.some((a) => a.countsAsQuality);
+  const qs: string[] = [];
 
-const QUICK_QUESTIONS_AFTER_RIDE_ZH = [
-  '今天骑完了，接下来这顿恢复餐怎么吃？',
-  '白天有些没记全，今晚吃多少合适不伤睡眠？',
-  '减脂期骑完怎么补才不掉功率又不囤脂？',
-];
+  // Q1: Anchored to today's actual ride / planned ride / strength / rest state
+  if (dayActivities.length > 0 && totalKj > 0) {
+    if (isEn) {
+      qs.push(
+        hasQualityRide
+          ? `Finished ${totalKj} kJ quality ride — best recovery meal now?`
+          : `Rode ${totalKj} kJ today — how should I fuel my next meal?`
+      );
+    } else {
+      qs.push(
+        hasQualityRide
+          ? `刚骑完 ${totalKj} kJ 质量课，下顿碳水和蛋白怎么配？`
+          : `刚骑完 ${totalKj} kJ，下顿怎么吃既恢复又不囤脂？`
+      );
+    }
+  } else if (dashboard.plannedWorkoutTitle) {
+    const title = shortenLabel(dashboard.plannedWorkoutTitle, isEn ? 20 : 12);
+    qs.push(
+      isEn
+        ? `Before "${title}", how should I split pre-ride & on-bike carbs?`
+        : `待会骑「${title}」，课前和骑中碳水怎么分？`
+    );
+  } else if (dashboard.todayStrengthName) {
+    const remP = Math.max(0, remaining.proteinG);
+    qs.push(
+      isEn
+        ? `Lifted today (${remP}g protein left) — best meals to hit it?`
+        : `今天练了力量（蛋白还差 ${remP}g），下顿怎么补够？`
+    );
+  } else {
+    qs.push(
+      budget.goal === 'fat_loss'
+        ? isEn
+          ? `Rest day (${budget.targetKcal} kcal) — what’s a filling low-cal dinner?`
+          : `今天休息日（目标 ${budget.targetKcal} kcal），晚餐怎么吃稳住缺口？`
+        : isEn
+          ? `Rest day (${Math.max(0, remaining.kcal)} kcal left) — balanced next meal?`
+          : `今天休息日还剩 ${Math.max(0, remaining.kcal)} kcal，下顿怎么吃最舒服？`
+    );
+  }
 
-const QUICK_QUESTIONS_AFTER_RIDE_EN = [
-  'Ride is done — what is the best recovery meal right now?',
-  'Missed logging some food earlier — how much tonight without hurting sleep?',
-  'On a Lean Cut post-ride: how do I restore power without gaining fat?',
-];
+  // Q2: Anchored to tomorrow's real calendar workout OR today's actual macro/calorie gap
+  if (remaining.kcal < -150) {
+    qs.push(
+      isEn
+        ? `Over by ${Math.abs(remaining.kcal)} kcal today — how to balance cleanly?`
+        : `今天略超 ${Math.abs(remaining.kcal)} kcal，后面怎么稳住？`
+    );
+  } else if (dashboard.tomorrowWorkoutTitle) {
+    const tmr = shortenLabel(dashboard.tomorrowWorkoutTitle, isEn ? 20 : 11);
+    qs.push(
+      isEn
+        ? `Tomorrow is "${tmr}" — how much extra carbs tonight?`
+        : `明天有「${tmr}」，今晚主食要垫多少碳水？`
+    );
+  } else if (budget.goal === 'fat_loss' && budget.deltaKcal === 0) {
+    qs.push(
+      isEn
+        ? `0-deficit quality day — how to hit ${budget.carbTargetG}g carbs comfortably?`
+        : `今天质量课 0 缺口，${budget.carbTargetG}g 碳水怎么吃不撑胃？`
+    );
+  } else if (meals.length > 0 && remaining.proteinG >= 35) {
+    qs.push(
+      isEn
+        ? `Still need ${remaining.proteinG}g protein & ${Math.max(0, remaining.carbG)}g carbs — quick ideas?`
+        : `还差 ${remaining.proteinG}g 蛋白、${Math.max(0, remaining.carbG)}g 碳水，怎么凑最省事？`
+    );
+  } else {
+    qs.push(
+      isEn
+        ? `${Math.max(0, remaining.kcal)} kcal left — easy takeout / home meal pick?`
+        : `还剩 ${Math.max(0, remaining.kcal)} kcal，外卖或家常菜怎么点？`
+    );
+  }
+
+  // Q3: Anchored to real micronutrient / intake signal
+  if (totalRideMin >= 55 && !hasSodium) {
+    qs.push(
+      isEn
+        ? `Rode ${totalRideMin}m without logging sodium — how much electrolyte next time?`
+        : `今天骑了 ${totalRideMin}m 没记补钠，水壶补多少电解质合适？`
+    );
+  } else if (meals.length > 0 && !hasIron && !dashboard.inferredIronFromMeals) {
+    qs.push(
+      isEn
+        ? `Today’s meals are light on red meat — easy ways to cover iron & Mg?`
+        : `今天餐食偏清淡无红肉，怎么搭配补铁和镁？`
+    );
+  } else if (consumed.kcal === 0) {
+    qs.push(
+      isEn
+        ? `Split my ${budget.targetKcal} kcal target into 3 simple meals`
+        : `还没记餐，按今日 ${budget.targetKcal} kcal 帮我拆三餐`
+    );
+  } else {
+    qs.push(
+      isEn
+        ? `Check my macros & micronutrients so far — what’s missing?`
+        : `看下我今天已吃的碳蛋脂和微量元素，哪里最需要补？`
+    );
+  }
+
+  return qs.slice(0, 3);
+}
 
 function getTodayYmd(): string {
   const now = new Date();
@@ -1528,21 +1629,14 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                 </div>
               )}
 
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                {(dashboard.dayActivities.length > 0
-                  ? isEn
-                    ? QUICK_QUESTIONS_AFTER_RIDE_EN
-                    : QUICK_QUESTIONS_AFTER_RIDE_ZH
-                  : isEn
-                    ? QUICK_QUESTIONS_BEFORE_RIDE_EN
-                    : QUICK_QUESTIONS_BEFORE_RIDE_ZH
-                ).map((q) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {buildPersonalizedNutritionQuestions(dashboard, isEn).map((q) => (
                   <button
                     key={q}
                     type="button"
                     disabled={askingAi}
                     onClick={() => handleAskAi(q)}
-                    className="chip-selectable px-3 py-1 rounded-lg text-xs shrink-0"
+                    className="chip-selectable px-3 py-1.5 rounded-lg text-xs text-left leading-snug"
                   >
                     {q}
                   </button>

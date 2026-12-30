@@ -1840,6 +1840,11 @@ const server = http.createServer(async (req, res) => {
           plannedDay && plannedDay.dayType !== 'rest'
             ? plannedDay.title
             : scheduledToday[0]?.title || undefined,
+        tomorrowWorkoutTitle:
+          nextPlanDay && nextPlanDay.dayType !== 'rest'
+            ? nextPlanDay.title
+            : nextSchedItem?.title || undefined,
+        todayStrengthName: todayStrength?.name || undefined,
         plannedRideEstimate,
         micronutrients,
         inferredIronFromMeals,
