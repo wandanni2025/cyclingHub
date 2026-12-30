@@ -111,7 +111,7 @@ export const COACHING_KNOWLEDGE_NODES: CoachingKnowledgeNode[] = [
         ? 0.85
         : 0,
     ruleZh:
-      '【生物力学预警法则】踏频先于功率暴露疲劳：组间踏频降幅 ≥8–10rpm 为“硬踩骑变形”；双边 L/R 平衡 <46%（卸载）或 >53%（代偿超载）常比膝痛早 2 天出现，须第一时间联动旧伤史提示高踏频 ≥90rpm 护膝减负。',
+      '【生物力学预警法则】踏频往往比功率更早暴露疲劳：组间踏频掉 8–10 转以上说明开始挂重齿比费力蹬踏；双边 L/R 平衡 <46%（一侧卸载）或 >53%（代偿超载）常比膝痛早 2 天出现，须第一时间联动旧伤史提醒退挡拉高到 90 转以上轻快踩踏护膝。',
     ruleEn:
       '[Biomechanics Radar] Cadence drop ≥8-10rpm signals grinding fatigue earlier than watts; L/R <46% or >53% precedes knee pain by ~2 days—trigger ≥90rpm knee protection.',
   },

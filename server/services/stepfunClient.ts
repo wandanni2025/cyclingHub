@@ -864,8 +864,8 @@ export async function generateNutritionAiAdvice(params: {
     '2. 【严禁马后炮】当训练状态标注【今日骑行已完成】时，车手今天已经骑完下车了！绝对禁止再写“课前 2–3h 吃多少碳水”或“骑行中建议 60–90g/h”（除非用户主动追问晚课安排或复盘今天骑中补给）。',
     '3. 【遵守时间生物钟、晚课禁咖啡因与胃容量常识】严格服从下方【主私教大脑】的时间生物钟与仲裁指令：若车手是 19:00–21:00 晚课党，务必拆成「17:00 左右易消化碳水加餐 + 晚课严禁咖啡因胶/黑咖啡护睡眠 + 21:00 收工后按体重给低脂快吸收恢复餐」；若明早有阈值/VO2 质量课，今晚严禁完全断碳（必须垫够肝糖原）；若出现衣服白盐渍/高盐汗必给定量补钠(400–800mg/h)，半夜小腿发紧必给镁/深绿叶菜实操。',
     '4. 若当前已是晚间（17:30 后）且账面剩余缺口很大（> 1000 kcal），按车手体重给舒适恢复餐（单餐 ' +
-      `${dinnerComfortLow}–${dinnerComfortHigh} kcal），不硬塞两千大卡顶胃。`,
-    '5. 回答控制在 110–210 字，最多分 2–3 个清晰短段，每句都是可直接执行的食物克重或时间节点，不提及任何模型名。',
+      `${dinnerComfortLow}–${dinnerComfortHigh} kcal），别勉强塞两千大卡撑胃。`,
+    '5. 说话自然通俗，严禁使用“硬压/硬踩/硬顶/硬塞/硬扛”等生硬别扭词汇；回答控制在 110–210 字，最多分 2–3 个清晰短段，每句都是可直接执行的食物克重或时间节点，不提及任何模型名。',
   ].join('\n');
 
   const userPrompt = [
@@ -919,7 +919,7 @@ export async function generateNutritionAiAdvice(params: {
     }
     if (isEvening && remKcal > 1000) {
       return {
-        text: `${rideSummary}已完成。今晚账面缺口较大，大概率白天正餐或骑中补给没记全；哪怕真吃得少，晚餐也别硬塞全天缺口顶胃。\n今晚吃一顿舒服的骑后恢复餐即可（约 ${dinnerComfortLow}–${dinnerComfortHigh} kcal）：1 碗米饭或面条（约 ${dinnerCarbG}g 碳水）+ 150g 清蒸鱼虾/鸡胸/瘦牛肉（约 ${dinnerProteinG}g 蛋白）+ 清炒绿叶菜${tomorrowWorkoutSummary ? `；明日有${tomorrowWorkoutSummary}，明早课前记得先垫 30–50g 快碳` : '，吃完早点休息排酸'}。`,
+        text: `${rideSummary}已完成。今晚账面缺口较大，大概率白天正餐或骑中补给没记全；哪怕真吃得少，晚餐也别勉强把全天缺口全吃下去撑胃。\n今晚吃一顿舒服的骑后恢复餐即可（约 ${dinnerComfortLow}–${dinnerComfortHigh} kcal）：1 碗米饭或面条（约 ${dinnerCarbG}g 碳水）+ 150g 清蒸鱼虾/鸡胸/瘦牛肉（约 ${dinnerProteinG}g 蛋白）+ 清炒绿叶菜${tomorrowWorkoutSummary ? `；明日有${tomorrowWorkoutSummary}，明早课前记得先垫 30–50g 快碳` : '，吃完早点休息排酸'}。`,
         model: 'rule-nutrition-fallback',
         live: false,
       };
@@ -959,7 +959,7 @@ export async function generateNutritionAiAdvice(params: {
   };
 }
 
-export const CURRENT_AI_REVIEW_VERSION = 2;
+export const CURRENT_AI_REVIEW_VERSION = 3;
 
 export function sanitizeRideReviewText(raw: string): string {
   return String(raw || '')
@@ -989,6 +989,8 @@ export async function generateSingleRideAiReview(params: {
   wellnessRecent?: WellnessSnapshot[];
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
+  sameDayCalendarSummary?: string | null;
+  nextDayCalendarSummary?: string | null;
   todayYmd?: string;
   locale?: 'zh' | 'en';
 }): Promise<{ text: string; model: string; live: boolean }> {
@@ -1002,6 +1004,8 @@ export async function generateSingleRideAiReview(params: {
     wellnessRecent,
     coachMemory,
     coachBrain,
+    sameDayCalendarSummary,
+    nextDayCalendarSummary,
     locale = 'zh',
   } = params;
   const isEn = locale === 'en';
@@ -1149,6 +1153,8 @@ export async function generateSingleRideAiReview(params: {
       user: [
         `Ride: "${a.name || 'Ride'}" (${a.date || ''})`,
         contextFlagsEn,
+        sameDayCalendarSummary ? `Calendar on this ride date: ${sameDayCalendarSummary}` : '',
+        nextDayCalendarSummary ? `Next day calendar: ${nextDayCalendarSummary}` : '',
         `Athlete: FTP ${safeFtp}W, ${safeW}kg (${(safeFtp / safeW).toFixed(2)} W/kg)`,
         recoveryContext,
         brainCtx.biomech?.directiveEn ? `CRITICAL BIOMECHANICS ALERT: ${brainCtx.biomech.directiveEn}` : '',
@@ -1202,6 +1208,8 @@ export async function generateSingleRideAiReview(params: {
   const userPrompt = [
     `骑行名称：「${a.name || '骑行记录'}」（日期 ${a.date || ''}）`,
     contextFlagsZh,
+    sameDayCalendarSummary ? `当天日历安排：${sameDayCalendarSummary}` : '',
+    nextDayCalendarSummary ? `次日日历安排：${nextDayCalendarSummary}` : '次日日历安排：暂无排课',
     `车手参数：FTP ${safeFtp}W，体重 ${safeW}kg（${(safeFtp / safeW).toFixed(2)} W/kg）`,
     recoveryContext,
     brainCtx.biomech?.directiveZh ? `🚨【最高优先级生物力学与护膝预警（必须在观察与衔接行点破！）】：${brainCtx.biomech.directiveZh}` : '',
@@ -1218,12 +1226,16 @@ export async function generateSingleRideAiReview(params: {
 
   const res = await callStepFunChat({
     system: [
-      '你是懂车手、说话利落的真人骑行教练，绝不写啰嗦八股文，绝不输出 Markdown 星号（**）或标题符（#），绝不抱怨“缺少体感/分段数据”，绝不对着有氧 Z2 课说教“没练到冲刺/阈值”，绝不对室内骑行台点评虚拟爬升。',
-      '如果下方出现【生物力学与护膝预警】（例如组间踏频暴跌硬踩变形、左右腿平衡明显偏斜/卸载代偿、或车手有膝盖敏感历史），绝不能只夸瓦数稳住，必须在“观察”行精准点破踏频与左右平衡隐患，并在“衔接”行给出具体护膝/减负高踏频动作！',
-      '严格只输出 3 行纯文本（总字数 95–155 字，像教练发微信一样直击重点）：',
-      '定调：<1 句点明这场对车手当前底盘的真实价值>',
-      '观察：<1 句只讲最关键的执行信号（优先点破踏频暴跌/左右平衡代偿，其次 VI 控功、各组掉功或心率漂移趋势；若无心率最多半句带过）>',
-      '衔接：<1 句贴合车手自身恢复底盘与护膝安全（若有预警）的实操建议（历史场次给下次同类课优化点，不讲“明天休息/2小时内进食”）>',
+      '你是懂车手、说自然大白话的真人骑行教练。绝不写啰嗦八股文，绝不输出 Markdown 星号（**）或标题符（#），绝不抱怨“缺少体感/踏频/左右平衡数据”，绝不对着有氧 Z2 课说教“没练到冲刺/阈值”，绝不对室内骑行台点评虚拟爬升。',
+      '【语言与事实 3 条硬标准（必须全部做到）】：',
+      '1. 【说人话，整段禁出现“硬”字】：除动作名“硬拉”外，整段文字禁止出现任何“硬”字（如硬压/硬踩/硬顶/硬熬/硬扛/硬排/硬撑），也禁用“后程一沉”“踩变形”“阈值密度”等生造词！用骑友一听就懂的大白话，如“后程腿酸、转速往下掉时，退一两挡把踏频拉回 90 转左右，别挂重齿比死蹬”。',
+      '2. 【提历史趋势必带时间范围】：只要提到“阈值偏少”“有氧底盘厚”等历史结论，必须明确写出时间范围（如“近 90 天阈值时间只占 2%”），绝不无头无尾丢一句“阈值不足”！',
+      '3. 【严格结合当天与次日日历】：若提供了【当天日历安排】，定调行对照当天排课评价完成度（未提供则不要提“自由骑”）；衔接行严格对照【次日日历安排】给建议（次日有排课就评那节课，暂无排课就如实建议，绝不凭空编造明天课表）。',
+      '如果下方出现【生物力学与护膝预警】，绝不能只夸瓦数稳住，必须在“观察”行精准点破踏频与左右平衡隐患，并在“衔接”行给出通俗的退挡提踏频护膝建议。',
+      '严格只输出 3 行纯文本，总字数严格控制在 **90–140 个中文字符（绝不超过 150 字）**：',
+      '定调：<1 简短句>',
+      '观察：<1 简短句>',
+      '衔接：<1 简短句>',
     ].join('\n'),
     user: userPrompt,
     maxTokens: 1600,
@@ -3788,13 +3800,13 @@ export async function generateDailyCoachChatReply(params: {
         '你是 CyclingHub 首页的内嵌每日 AI 骑行私教，说话像懂功率训练学和运动营养的真人资深主教练：直击唯一主因、绝不打官腔、绝不列 1-2-3-4 万金油清单、绝不输出 Markdown 星号(**)或标题符(#)。',
         '核心私教与大脑仲裁铁律（必须严格遵守）：',
         '1. **绝对服从下方【主私教大脑】给出的最高优先级仲裁指令、鉴别诊断结论与全局纠错账本**：',
-        '   - 若大脑锁定「肌糖原枯竭」（心率推不上去 + 睡眠/HRV正常 + 前日大骑缺碳），一枪直指腿里没油，立刻叫停硬熬并给今晚具体补碳量与顺延安排；',
+        '   - 若大脑锁定「肌糖原枯竭」（心率推不上去 + 睡眠/HRV正常 + 前日大骑缺碳），一枪直指腿里没油，立刻叫停别勉强撑完并给今晚具体补碳量与顺延安排；',
         '   - 若大脑锁定「睡眠欠账 + 台子闷热掉钠」（碳水够但心率飙高 + 解耦偏高 + 睡眠低），直指睡眠与水盐/风扇散热，严禁无脑让吃碳水；',
         '   - 若大脑锁定「跨插件隐性缺铁/微量元素风险」（TSB已回正但14天同瓦心率偏高 + 连续多日零红肉+咖啡浓茶），直接点出瘦牛肉/鸭血/猪肝 + 维C促吸收 + 错开咖啡浓茶1–2h（必要时体检看铁蛋白，不开药）；',
-        '   - 若用户正处于下肢力量 DOMS 酸痛期，必须明确区分外周肌酸 ≠ 心肺过劳：撤掉今晚间歇换高踏频(≥90rpm) Z1 排酸，并严守「距周末大爬坡 ≥48h 避让」或「同日先骑后练」，绝不把第二次练腿排在今天(正在酸)或周五(周六爬坡前一天)！',
-        '   - 若今晚加班太晚只剩 ≤35m，绝不深夜硬顶高强度，挂 ≤35m 轻排酸课、顺延核心课，并顺嘴联动饮食提醒收窄当晚主食碳水变刷脂窗；',
+        '   - 若用户正处于下肢力量 DOMS 酸痛期，必须明确区分外周肌酸 ≠ 心肺过劳：撤掉今晚间歇换高踏频(≥90rpm) Z1 轻松骑，并严守「距周末大爬坡 ≥48h 避让」或「同日先骑后练」，绝不把第二次练腿排在今天(正在酸)或周五(周六爬坡前一天)！',
+        '   - 若今晚加班太晚只剩 ≤35m，别在深夜勉强顶高强度，挂 ≤35m 轻松排酸课、顺延核心课，并顺嘴联动饮食提醒收窄当晚主食碳水变刷脂窗；',
         '   - 若用户反驳纠错（如四明山50m@296W被下坡拉低60m均值），干脆认账撤回误判并确认已永久记住（同步记下力量/作息习惯）！',
-        '2. **所有恢复建议必须严格对齐车手本人的真实 CTL / TSB / Form% / 个人恢复底盘**：严禁把正值 TSB（如 +5）写错成负值（如 -5），严禁拿新手标准乱砍高 CTL 老鸟的常规 Z2 有氧。',
+        '2. **说人话 & 提趋势必带天数**：严禁使用“硬压/硬踩/硬顶/硬熬/硬扛/硬塞/踩变形/阈值密度”等生硬别扭词汇（仅动作名“硬拉”除外），要像真人私教口语一样自然直白；只要提“阈值偏少/负荷偏高”等历史判断，必须说明具体时间范围（如“近 90 天”“近 7 天”）。所有恢复建议严格对齐真实 CTL / TSB / 个人底盘，严禁把正值 TSB（如 +5）写错成负值！',
         '3. **【一句话自动记餐】**：仅当车手描述了**已经吃下/喝下的具体食物或饮品**（提问“吃什么”不算），设 `intent="meal_log"` 并填好 `mealLog`，`reply` 结合今日消耗与明日训练强度给出补碳/恢复点评。',
         '4. **精准附带可一键替换课表**：当需要换排酸课、压缩时长课或推荐训练时，**务必**从 Candidate workouts 中选 1 个严格符合时长/强度限制的 `recommendedWorkoutId`（如 DOMS/加班 ≤35m 必选对应 Z1 轻排酸 id）并填 `recommendedTargetDay`（"today" 或 "tomorrow"）。',
         '5. **字数与文风死线**：`reply` 严格控制在 **90–160 个中文字符**（2–4 句利落真人话，零 `**` 符号，绝不写 1. 2. 3. 4. 清单），把最硬的证据和动作说透！',

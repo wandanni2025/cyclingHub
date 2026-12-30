@@ -282,8 +282,8 @@ export function buildAthleteDossier(params: {
   let bottleneckHeadlineZh = '有氧与强度结构整体均衡';
   let bottleneckHeadlineEn = 'Balanced aerobic base and intensity mix';
   if (isHighVolumeLowTiz) {
-    bottleneckHeadlineZh = `有氧底盘很厚（周均 ${weeklyHours90d}h${medianDecouplingPct !== null ? `，长骑解耦仅 ${medianDecouplingPct}%` : ''}），但有效阈值刺激(TIZ)仅约 ${estimatedTizPct90d}%，九成都在舒适区溜达——卡平台不是练太少，是阈值密度太低`;
-    bottleneckHeadlineEn = `Strong aerobic base (${weeklyHours90d}h/wk${medianDecouplingPct !== null ? `, ${medianDecouplingPct}% decoupling` : ''}), but effective threshold TIZ is only ~${estimatedTizPct90d}% — volume is high while threshold density is the true limiter`;
+    bottleneckHeadlineZh = `近 90 天有氧底盘很厚（周均 ${weeklyHours90d}h${medianDecouplingPct !== null ? `，长骑解耦仅 ${medianDecouplingPct}%` : ''}），但近 90 天有效阈值时间只占约 ${estimatedTizPct90d}%，九成都在轻松有氧区溜达——卡平台不是练得少，是近 90 天阈值时间偏少`;
+    bottleneckHeadlineEn = `Strong 90d aerobic base (${weeklyHours90d}h/wk${medianDecouplingPct !== null ? `, ${medianDecouplingPct}% decoupling` : ''}), but effective 90d threshold time (TIZ) is only ~${estimatedTizPct90d}% — volume is high while threshold time is the true limiter`;
   } else if (rides90.length >= 6 && weeklyHours90d < 4.5) {
     bottleneckHeadlineZh = `近90天周均仅 ${weeklyHours90d}h，有氧底盘偏薄，优先稳定周频次与 Z2 容量`;
     bottleneckHeadlineEn = `Low 90d volume (${weeklyHours90d}h/wk) — prioritize consistent Z2 frequency before piling on intervals`;

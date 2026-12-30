@@ -114,7 +114,7 @@ export function evaluateGlobalArbitration(params: {
       requireHighCadenceRpm: 90,
       directiveZh:
         biomech?.directiveZh ||
-        '【P0 护膝红线】当前处于膝盖/左右平衡保护期，强制高踏频 ≥90rpm、低阻力踩踏，严禁摇车、爬坡大齿比硬踩及大重量深蹲。',
+        '【P0 护膝红线】当前处于膝盖/左右平衡保护期，请用轻齿比保持 90 转以上高踏频轻快踩踏，暂避起身摇车、挂重齿比爬坡及大重量深蹲。',
       directiveEn:
         biomech?.directiveEn ||
         '[P0 Knee Protection] Enforce ≥90rpm low-torque spinning; ban standing climbs and heavy squats.',
@@ -241,7 +241,7 @@ export function evaluateGlobalArbitration(params: {
       priority: 'P3_goal',
       code: 'OVERTIME_DROP_COUPLE_DIET',
       blockHighIntensity: true,
-      directiveZh: `【P3 吃练双向耦合 · 加班撤强度联动晚餐】今晚太晚且只剩 ≤${effectiveMaxDurationMin}m，绝不在深夜硬顶「${todayPlannedTitle || '高强度课'}」毁睡眠：换成 ≤35m 轻度排酸唤醒，把原甜区/阈值明确顺延到周四/后天；并顺嘴提醒一句——今晚强度撤掉后原定高碳水不用吃满，晚餐主食顺手收半碗、保足蛋白正好切换成刷脂窗口！`,
+      directiveZh: `【P3 吃练双向耦合 · 加班撤强度联动晚餐】今晚太晚且只剩 ≤${effectiveMaxDurationMin}m，别在深夜勉强顶「${todayPlannedTitle || '高强度课'}」毁睡眠：换成 ≤35m 轻度放松骑，把原甜区/阈值明确顺延到周四/后天；并顺嘴提醒一句——今晚强度撤掉后原定高碳水不用吃满，晚餐主食顺手收半碗、保足蛋白正好切换成刷脂窗口！`,
       directiveEn:
         '[P3 Diet-Training Coupling] Late overtime drop: switch to ≤35m easy flush, defer quality to Thu, and advise trimming dinner carbs slightly while keeping protein high.',
     });

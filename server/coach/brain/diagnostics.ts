@@ -290,7 +290,7 @@ export function diagnoseDeadLegs(params: {
       primaryCause: 'glycogen_depletion',
       verdictDirectiveZh: `【六维排障锁定头号真凶：外周肌糖原枯竭（腿里没油）】核心铁证：今早 HRV ${dossier.baselines.hrvLatest ?? '正常'}/RHR ${dossier.baselines.rhrLatest ?? '正常'}/睡眠 ${dossier.chrono.lastNightSleepHours ?? '正常'}h 全正常，但踩瓦时心率死活推不上去（心肺想干活、肌肉糖原已空）！${
         nutrSignals.glycogenEvidenceZh || '近期大消耗后碳水未回填到位。'
-      }严禁罗列 1-2-3-4 万金油清单！直接叫停硬熬，要求晚餐立即补 100–130g 易消化快碳（约 1.5 碗米饭）+ 30g 蛋白，把阈值课顺延 1–2 天满油再打。`,
+      }严禁罗列 1-2-3-4 万金油清单！立刻叫停别勉强撑完，要求晚餐立即补 100–130g 易消化快碳（约 1.5 碗米饭）+ 30g 蛋白，把阈值课顺延 1–2 天满油再打。`,
     };
   }
 
@@ -341,7 +341,7 @@ export function analyzeRideBiomechanics(params: {
   const partsEn: string[] = [];
   if (cadenceCollapseFlag && cadenceFromTo) {
     partsZh.push(
-      `组间踏频从 ${cadenceFromTo[0]}rpm 暴跌至 ${cadenceFromTo[1]}rpm（降 ${cadenceDropRpm}rpm = 后程骑变形硬踩信号，早于功率暴露神经肌肉疲劳）`
+      `组间踏频从 ${cadenceFromTo[0]}rpm 掉到 ${cadenceFromTo[1]}rpm（降 ${cadenceDropRpm}rpm，说明后程腿乏力开始挂重齿比费力蹬踏，早于功率暴露肌肉疲劳）`
     );
     partsEn.push(
       `Cadence collapsed from ${cadenceFromTo[0]} to ${cadenceFromTo[1]} rpm (-${cadenceDropRpm} rpm late grinding signal)`

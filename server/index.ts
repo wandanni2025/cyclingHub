@@ -2826,6 +2826,45 @@ const server = http.createServer(async (req, res) => {
           .reduce((s, a) => s + (a.tss || 0), 0)
       );
 
+      const rideDateYmd = (st.activities[idx].date || todayYmd).slice(0, 10);
+      const nextDayYmd = addDaysYmd(rideDateYmd, 1);
+      const appliedPlanForReview = st.activePlan?.appliedToCalendar === true ? st.activePlan : null;
+      const summarizeCalendarDay = (ymd: string): string | null => {
+        const parts: string[] = [];
+        const schedItems = (st.scheduledWorkouts || []).filter(
+          (s) => s && s.date === ymd && s.status !== 'skipped'
+        );
+        for (const item of schedItems.slice(0, 2)) {
+          const min = item.workout?.duration_seconds
+            ? `${Math.round(item.workout.duration_seconds / 60)}分钟`
+            : '';
+          const npPct = item.workout?.normalized_power_pct
+            ? `目标约 ${Math.round(item.workout.normalized_power_pct * 100)}% FTP`
+            : '';
+          parts.push(`排课「${item.title}」${min || npPct ? `（${[min, npPct].filter(Boolean).join(' · ')}）` : ''}`);
+        }
+        if (parts.length === 0 && appliedPlanForReview) {
+          const planDay = appliedPlanForReview.days.find((d) => d.date === ymd);
+          if (planDay) {
+            if (planDay.dayType === 'rest') {
+              parts.push('备赛计划：休息日');
+            } else {
+              const min = planDay.workout?.duration_seconds
+                ? `${Math.round(planDay.workout.duration_seconds / 60)}分钟`
+                : '';
+              parts.push(`备赛计划「${planDay.title}」${min ? `（${min}）` : ''}`);
+            }
+          }
+        }
+        const dayStrs = (st.strengthActivities || []).filter((s) => s && s.date === ymd);
+        for (const s of dayStrs.slice(0, 1)) {
+          parts.push(`同日力量「${s.name}」(${s.durationMin}m)`);
+        }
+        return parts.length > 0 ? parts.join('；') : null;
+      };
+      const sameDayCalendarSummary = summarizeCalendarDay(rideDateYmd);
+      const nextDayCalendarSummary = summarizeCalendarDay(nextDayYmd);
+
       const startedAt = Date.now();
       const resAi = await generateSingleRideAiReview({
         activity: st.activities[idx],
@@ -2837,6 +2876,8 @@ const server = http.createServer(async (req, res) => {
         wellnessRecent: st.wellnessRecent,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         coachBrain: st.coachBrain,
+        sameDayCalendarSummary,
+        nextDayCalendarSummary,
         todayYmd,
         locale,
       });
