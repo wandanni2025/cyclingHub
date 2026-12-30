@@ -25,7 +25,7 @@ interface ZipFitHeaderCandidate {
   numericId: number;
 }
 
-async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+async function inflateRaw(compressed: Uint8Array, isEn = false): Promise<Uint8Array> {
   if (typeof DecompressionStream !== 'undefined') {
     const ds = new DecompressionStream('deflate-raw');
     const writer = ds.writable.getWriter();
@@ -36,10 +36,14 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
     const buf = await resp.arrayBuffer();
     return new Uint8Array(buf);
   }
-  throw new Error('当前浏览器不支持原生 ZIP 解压，请先解压后再多选 .FIT 文件上传');
+  throw new Error(
+    isEn
+      ? 'This browser does not support native ZIP decompression. Please unzip first and select the .FIT files directly.'
+      : '当前浏览器不支持原生 ZIP 解压，请先解压后再多选 .FIT 文件上传'
+  );
 }
 
-async function maybeGunzipBytes(raw: Uint8Array): Promise<Uint8Array> {
+async function maybeGunzipBytes(raw: Uint8Array, isEn = false): Promise<Uint8Array> {
   if (raw.byteLength >= 2 && raw[0] === 0x1f && raw[1] === 0x8b && typeof DecompressionStream !== 'undefined') {
     try {
       const ds = new DecompressionStream('gzip');
@@ -50,7 +54,7 @@ async function maybeGunzipBytes(raw: Uint8Array): Promise<Uint8Array> {
       const resp = new Response(ds.readable);
       const buf = await resp.arrayBuffer();
       if (buf.byteLength > MAX_SINGLE_FILE_BYTES) {
-        throw new Error('解压后超过单文件 25MB 上限');
+        throw new Error(isEn ? 'Decompressed file exceeds the 25MB per-file limit' : '解压后超过单文件 25MB 上限');
       }
       return new Uint8Array(buf);
     } catch {
@@ -80,18 +84,24 @@ function decodeZipFilename(bytes: Uint8Array): string {
 }
 
 export async function extractFitFilesFromZip(
-  input: ArrayBuffer | Uint8Array
+  input: ArrayBuffer | Uint8Array,
+  locale: 'zh' | 'en' = 'zh'
 ): Promise<{ files: ExtractedZipFitFile[]; skippedNonFit: number; skippedErrors: string[] }> {
+  const isEn = locale === 'en';
   const buf = input instanceof Uint8Array ? input : new Uint8Array(input);
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 
   if (buf.byteLength < 22) {
-    throw new Error('无效的 ZIP 压缩包（文件过小）');
+    throw new Error(isEn ? 'Invalid ZIP archive (file too small)' : '无效的 ZIP 压缩包（文件过小）');
   }
 
   const eocdOffset = findEndOfCentralDirectory(view, buf.byteLength);
   if (eocdOffset < 0) {
-    throw new Error('无法识别 ZIP 目录结构，请确认上传的是标准 .zip 文件');
+    throw new Error(
+      isEn
+        ? 'Could not read ZIP directory. Please verify this is a valid .zip archive.'
+        : '无法识别 ZIP 目录结构，请确认上传的是标准 .zip 文件'
+    );
   }
 
   const entryCount = view.getUint16(eocdOffset + 10, true);
@@ -99,7 +109,7 @@ export async function extractFitFilesFromZip(
   const cdOffset = view.getUint32(eocdOffset + 16, true);
 
   if (cdOffset + cdSize > buf.byteLength) {
-    throw new Error('ZIP 文件已损坏或下载不完整');
+    throw new Error(isEn ? 'ZIP archive is corrupted or incomplete' : 'ZIP 文件已损坏或下载不完整');
   }
 
   const files: ExtractedZipFitFile[] = [];
@@ -164,16 +174,16 @@ export async function extractFitFilesFromZip(
     const { baseName, compressionMethod, compressedSize, uncompressedSize, localHeaderOffset } = item;
 
     if (uncompressedSize > MAX_SINGLE_FILE_BYTES) {
-      skippedErrors.push(`${baseName}（超过单文件 25MB 上限）`);
+      skippedErrors.push(isEn ? `${baseName} (exceeds 25MB per-file limit)` : `${baseName}（超过单文件 25MB 上限）`);
       continue;
     }
     if (totalExtractedBytes + uncompressedSize > MAX_TOTAL_BYTES) {
-      skippedErrors.push(`${baseName}（超出单次批量解压总量上限）`);
+      skippedErrors.push(isEn ? `${baseName} (exceeds batch extraction size cap)` : `${baseName}（超出单次批量解压总量上限）`);
       continue;
     }
 
     if (localHeaderOffset + 30 > buf.byteLength || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
-      skippedErrors.push(`${baseName}（ZIP 局部头损坏）`);
+      skippedErrors.push(isEn ? `${baseName} (corrupt ZIP local header)` : `${baseName}（ZIP 局部头损坏）`);
       continue;
     }
 
@@ -182,7 +192,7 @@ export async function extractFitFilesFromZip(
     const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > buf.byteLength) {
-      skippedErrors.push(`${baseName}（压缩数据截断）`);
+      skippedErrors.push(isEn ? `${baseName} (truncated compressed stream)` : `${baseName}（压缩数据截断）`);
       continue;
     }
 
@@ -192,20 +202,28 @@ export async function extractFitFilesFromZip(
       if (compressionMethod === 0) {
         rawBytes = compressedSlice.slice();
       } else if (compressionMethod === 8) {
-        rawBytes = await inflateRaw(compressedSlice);
+        rawBytes = await inflateRaw(compressedSlice, isEn);
       } else {
-        skippedErrors.push(`${baseName}（不支持的压缩方式 #${compressionMethod}）`);
+        skippedErrors.push(
+          isEn
+            ? `${baseName} (unsupported compression method #${compressionMethod})`
+            : `${baseName}（不支持的压缩方式 #${compressionMethod}）`
+        );
         continue;
       }
-      rawBytes = await maybeGunzipBytes(rawBytes);
+      rawBytes = await maybeGunzipBytes(rawBytes, isEn);
       totalExtractedBytes += rawBytes.byteLength;
       if (totalExtractedBytes > MAX_TOTAL_BYTES) {
-        skippedErrors.push(`${baseName}（超出单次批量解压总量上限）`);
+        skippedErrors.push(isEn ? `${baseName} (exceeds batch extraction size cap)` : `${baseName}（超出单次批量解压总量上限）`);
         continue;
       }
       files.push({ name: baseName.replace(/\.fit\.gz$/i, '.fit'), bytes: rawBytes });
     } catch (err: any) {
-      skippedErrors.push(`${baseName}（解压失败：${err?.message || '格式异常'}）`);
+      skippedErrors.push(
+        isEn
+          ? `${baseName} (extraction failed: ${err?.message || 'invalid format'})`
+          : `${baseName}（解压失败：${err?.message || '格式异常'}）`
+      );
     }
   }
 
