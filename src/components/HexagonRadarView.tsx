@@ -899,20 +899,6 @@ export function HexagonRadarView({
   const archetypeQuotes = getQuotesForReport(report, isEn);
   const activeQuoteIdx = quoteIdx ?? 0;
   const activeQuote = archetypeQuotes[activeQuoteIdx % archetypeQuotes.length];
-  const stravaExcludedCount = report.benchmarkMeta?.stravaExcludedCount ?? 0;
-  const empiricalSampleN = report.benchmarkMeta?.empiricalSampleN ?? 0;
-  const transparencyText = isEn
-    ? `Strava-derived rides are strictly excluded from all anonymous cohort benchmarks${
-        empiricalSampleN > 0
-          ? ` (${empiricalSampleN.toLocaleString()} peer samples${
-              stravaExcludedCount > 0
-                ? ` · ${stravaExcludedCount} Strava ${stravaExcludedCount === 1 ? 'ride' : 'rides'} excluded`
-                : ''
-            }).`
-          : '.'
-      }`
-    : report.benchmarkMeta?.transparencyNote ||
-      '匿名人群基准已严格排除所有 Strava 来源骑行数据，仅使用直连与本地 .FIT 样本。';
   const isDarkPoster = posterTheme === 'dark';
   const posterSpec = POSTER_SPECS[posterFormat];
   const posterScale =
@@ -1055,20 +1041,6 @@ export function HexagonRadarView({
               setAgeGroup(next);
             }}
           />
-          {hasCohortFilter && (
-            <button
-              type="button"
-              onClick={() => {
-                analytics.track('radar_cohort_reset');
-                setGender('ALL');
-                setWeightBand('ALL');
-                setAgeGroup('ALL');
-              }}
-              className="h-9 px-2.5 rounded-[9px] text-xs text-[#71717A] hover:text-[#18181B] transition-colors"
-            >
-              {pick('重置全人群', 'Reset Filters')}
-            </button>
-          )}
         </div>
 
         <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
@@ -1177,12 +1149,9 @@ export function HexagonRadarView({
 
           <EditorialRadarSvg report={report} lockedForFree={isLocked} isEn={isEn} />
 
-          <div className="pt-4 border-t border-[#F2F2EE] space-y-2.5">
+          <div className="pt-4 border-t border-[#F2F2EE]">
             <p className="text-[13px] text-[#71717A] leading-relaxed">
               {getLocalizedRiderSummary(report, displayRiderType, isEn)}
-            </p>
-            <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
-              {transparencyText}
             </p>
           </div>
         </div>
