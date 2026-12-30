@@ -1404,6 +1404,15 @@ export function upsertStrengthActivities(
   saveUserState(userId, st);
 }
 
+export function deleteStrengthActivity(userId: string, strengthId: string): boolean {
+  const st = getUserState(userId);
+  const prevLen = (st.strengthActivities || []).length;
+  st.strengthActivities = (st.strengthActivities || []).filter((s) => s && s.id !== strengthId);
+  if (st.strengthActivities.length === prevLen) return false;
+  saveUserState(userId, st);
+  return true;
+}
+
 export function getDefaultCoachMemory(): CoachMemoryProfile {
   return {
     workSchedule: 'standard',

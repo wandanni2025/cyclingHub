@@ -37,6 +37,7 @@ import {
   createUserAccount,
   deleteScheduledWorkout,
   deleteSessionByToken,
+  deleteStrengthActivity,
   disconnectProvider,
   findUserByAccount,
   findUserById,
@@ -57,6 +58,7 @@ import {
   saveUserState,
   updateScheduledWorkout,
   upsertRealActivities,
+  upsertStrengthActivities,
   verifySmsOtp,
   type RedeemSku,
   type StoredUserAccount,
@@ -162,9 +164,12 @@ import {
 import {
   buildNutritionPluginMemoryOps,
   buildRideReviewPluginMemoryOps,
+  buildStrengthSyncPluginMemoryOps,
+  detectAndParseStrengthLog,
 } from './coach/plugins/index.ts';
 import type {
   ActivityRecord,
+  CoachChatLoggedStrength,
   CoachMemoryOp,
   DailyNutritionDashboard,
   GpxRouteProfile,
@@ -177,6 +182,7 @@ import type {
   RacePlanInput,
   ScheduledWorkoutSource,
   StravaWritebackSettings,
+  StrengthActivityRecord,
   Workout,
 } from '../src/types.ts';
 
@@ -2339,15 +2345,133 @@ const server = http.createServer(async (req, res) => {
       const payload = buildCalendarRangePayload({
         profile: st.profile,
         activities: st.activities,
+        strengthActivities: st.strengthActivities || [],
         activePlan: st.activePlan,
         scheduledWorkouts: st.scheduledWorkouts || [],
         nutritionGoal: st.nutritionGoal || 'maintain',
         customDeficitKcal: st.customDeficitKcal ?? null,
+        dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
         from,
         to,
         today: todayYmd,
       });
       return sendJson(res, 200, { ok: true, calendar: payload }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/calendar/strength') {
+      const body = await readJsonBody<{
+        date?: string;
+        focus?: StrengthActivityRecord['focus'];
+        durationMin?: number;
+        name?: string;
+        feel?: 'easy' | 'normal' | 'sore' | null;
+        rpe?: number | null;
+        locale?: 'zh' | 'en';
+      }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const dateYmd = String(body.date || todayYmd).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) {
+        return sendJson(res, 400, { error: isEn ? 'Invalid date (YYYY-MM-DD)' : '请选择有效日期 (YYYY-MM-DD)' }, allowOrigin);
+      }
+      const validFocus: Array<StrengthActivityRecord['focus']> = ['lower_body', 'full_body', 'upper_core'];
+      const focus: StrengthActivityRecord['focus'] = validFocus.includes(body.focus as any)
+        ? (body.focus as StrengthActivityRecord['focus'])
+        : 'lower_body';
+      const durationMin = Math.max(
+        10,
+        Math.min(120, Math.round(Number(body.durationMin) || (focus === 'upper_core' ? 25 : 35)))
+      );
+      const defaultName =
+        focus === 'lower_body'
+          ? isEn
+            ? 'Lower-Body Strength (Squat / Deadlift)'
+            : '下肢力量（深蹲/硬拉）'
+          : focus === 'upper_core'
+            ? isEn
+              ? 'Core & Upper Strength'
+              : '核心 / 上肢力量'
+            : isEn
+              ? 'Full-Body Strength'
+              : '全身综合力量';
+      const name = String(body.name || defaultName).trim().slice(0, 60) || defaultName;
+      const validFeels = new Set(['easy', 'normal', 'sore']);
+      const feel =
+        typeof body.feel === 'string' && validFeels.has(body.feel)
+          ? (body.feel as 'easy' | 'normal' | 'sore')
+          : 'normal';
+      const rpe =
+        typeof body.rpe === 'number' && Number.isFinite(body.rpe)
+          ? Math.max(1, Math.min(10, body.rpe))
+          : feel === 'sore'
+            ? 8.5
+            : feel === 'easy'
+              ? 6
+              : 7.5;
+
+      const record: StrengthActivityRecord = {
+        id: `manual_str_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        date: dateYmd,
+        durationMin,
+        name,
+        focus,
+        rpe,
+        feel,
+        source: 'manual',
+      };
+      upsertStrengthActivities(uid, [record]);
+
+      const st = getUserState(uid);
+      const strOps = buildStrengthSyncPluginMemoryOps({
+        strengthActivities: [record],
+        todayYmd,
+      });
+      if (strOps.length > 0) {
+        const committed = commitGlobalMemoryOps({
+          brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+          legacyMemory: st.coachMemory,
+          ops: strOps,
+          todayYmd,
+        });
+        st.coachBrain = committed.brain;
+        saveUserState(uid, st);
+      }
+
+      const safeW = Math.max(40, Math.min(120, st.profile.weightKg || 65));
+      const bonusKcal = focus === 'upper_core' ? 100 : 200;
+      const bonusProteinG = focus === 'upper_core' ? Math.round(safeW * 0.1) : Math.round(safeW * 0.2);
+
+      trackServerEvent('server_calendar_strength_add', {
+        userId: uid,
+        path: pathname,
+        props: { date: dateYmd, focus, durationMin, feel },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          strength: record,
+          bonusKcal,
+          bonusProteinG,
+          strengthActivities: st.strengthActivities || [],
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
+          coachBrain: st.coachBrain,
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'DELETE' && pathname.startsWith('/api/calendar/strength/')) {
+      const strengthId = decodeURIComponent(pathname.slice('/api/calendar/strength/'.length));
+      const removed = deleteStrengthActivity(uid, strengthId);
+      if (!removed) {
+        return sendJson(res, 404, { error: '未找到该力量训练记录' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      trackServerEvent('server_calendar_strength_delete', { userId: uid, path: '/api/calendar/strength/:id' });
+      return sendJson(res, 200, { ok: true, strengthActivities: st.strengthActivities || [] }, allowOrigin);
     }
 
     if (req.method === 'POST' && pathname === '/api/calendar/items') {
@@ -3172,8 +3296,53 @@ const server = http.createServer(async (req, res) => {
           llmOut.recommendedTargetDay === 'tomorrow' ? tomorrowYmd : dateYmd;
       }
 
-      // Global Unified Coach Brain write-back (deterministic ops + LLM memory notes + nutrition plugin writeback)
+      // Global Unified Coach Brain write-back (deterministic ops + LLM memory notes + nutrition & strength plugins)
+      let loggedStrengthPayload: CoachChatLoggedStrength | null = null;
       const pendingOps: CoachMemoryOp[] = [...(llmOut.memoryOps || [])];
+
+      // 1-Sentence Automatic Strength Session Logging (mirrors 1-sentence meal auto-logging!)
+      if (!loggedMealPayload) {
+        const parsedStrength = detectAndParseStrengthLog({
+          message: userMessage,
+          todayYmd: dateYmd,
+          weightKg: st.profile.weightKg,
+          locale,
+        });
+        if (parsedStrength) {
+          upsertStrengthActivities(uid, [parsedStrength.record]);
+          const freshSt = getUserState(uid);
+          st.strengthActivities = freshSt.strengthActivities;
+          if (parsedStrength.record.date === dateYmd) {
+            updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, false);
+          }
+          loggedStrengthPayload = {
+            strengthId: parsedStrength.record.id,
+            date: parsedStrength.record.date,
+            focus: parsedStrength.record.focus,
+            durationMin: parsedStrength.record.durationMin,
+            name: parsedStrength.record.name,
+            rpe: parsedStrength.record.rpe ?? null,
+            feel: parsedStrength.record.feel ?? null,
+            bonusKcal: parsedStrength.bonusKcal,
+            bonusProteinG: parsedStrength.bonusProteinG,
+          };
+          pendingOps.push(
+            ...buildStrengthSyncPluginMemoryOps({
+              strengthActivities: [parsedStrength.record],
+              todayYmd: dateYmd,
+            })
+          );
+          trackServerEvent('server_coach_chat_strength_autolog', {
+            userId: uid,
+            path: pathname,
+            props: {
+              focus: parsedStrength.record.focus,
+              durationMin: parsedStrength.record.durationMin,
+              date: parsedStrength.record.date,
+            },
+          });
+        }
+      }
       if (isPro && llmOut.memoryNoteToAppend) {
         const note = llmOut.memoryNoteToAppend.trim();
         if (note.length >= 2) {
@@ -3256,6 +3425,7 @@ const server = http.createServer(async (req, res) => {
         createdAt: nowIso,
         intent: resolvedIntent,
         loggedMeal: loggedMealPayload,
+        loggedStrength: loggedStrengthPayload,
         recommendedWorkout: recommendedWorkout || null,
         recommendedTargetDate: recommendedTargetDate || null,
         memoryUpdated,
@@ -3296,8 +3466,10 @@ const server = http.createServer(async (req, res) => {
           messages: nextMessages,
           quota: quotaAfter,
           loggedMeal: loggedMealPayload,
+          loggedStrength: loggedStrengthPayload,
           nutritionDashboard: updatedDashboard,
           coachBrain: st.coachBrain,
+          ...(loggedStrengthPayload ? { strengthActivities: st.strengthActivities || [] } : {}),
           ...(updatedMemory ? { coachMemory: updatedMemory } : {}),
         },
         allowOrigin
@@ -3337,6 +3509,45 @@ const server = http.createServer(async (req, res) => {
           messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
           quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
           nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat/undo-strength') {
+      const body = await readJsonBody<{
+        messageId?: string;
+        strengthId?: string;
+        date?: string;
+      }>(req);
+      const dateYmd = resolveSafeCoachDate(body.date);
+      if (body.strengthId) {
+        deleteStrengthActivity(uid, body.strengthId);
+      }
+      const st = getUserState(uid);
+      if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
+        st.coachChat.messages = st.coachChat.messages.map((m) => {
+          if (
+            m.loggedStrength &&
+            ((body.messageId && m.id === body.messageId) ||
+              (body.strengthId && m.loggedStrength.strengthId === body.strengthId))
+          ) {
+            return { ...m, loggedStrength: { ...m.loggedStrength, undone: true } };
+          }
+          return m;
+        });
+      }
+      saveUserState(uid, st);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
+          quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
+          strengthActivities: st.strengthActivities || [],
         },
         allowOrigin
       );

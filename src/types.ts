@@ -1059,6 +1059,19 @@ export interface CoachChatLoggedMeal {
   undone?: boolean;
 }
 
+export interface CoachChatLoggedStrength {
+  strengthId: string;
+  date: string;
+  focus: StrengthActivityRecord['focus'];
+  durationMin: number;
+  name: string;
+  rpe?: number | null;
+  feel?: 'easy' | 'normal' | 'sore' | null;
+  bonusKcal: number;
+  bonusProteinG: number;
+  undone?: boolean;
+}
+
 export interface CoachChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -1066,6 +1079,7 @@ export interface CoachChatMessage {
   createdAt: string;
   intent?: 'meal_log' | 'ride_review' | 'workout_recommend' | 'plan_adjust' | 'general_coach';
   loggedMeal?: CoachChatLoggedMeal | null;
+  loggedStrength?: CoachChatLoggedStrength | null;
   recommendedWorkout?: Workout | null;
   recommendedTargetDate?: string | null;
   memoryUpdated?: boolean;
@@ -1106,7 +1120,8 @@ export interface StrengthActivityRecord {
   name: string;
   focus: 'lower_body' | 'upper_core' | 'full_body';
   rpe?: number | null;
-  source: 'icu' | 'strava' | 'chat';
+  feel?: 'easy' | 'normal' | 'sore' | null;
+  source: 'icu' | 'strava' | 'chat' | 'manual';
 }
 
 export type CoachFactCategory =
@@ -1420,6 +1435,7 @@ export interface CalendarRangePayload {
   to: string;
   today: string;
   activities: ActivityRecord[];
+  strengthActivities?: StrengthActivityRecord[];
   plannedEntries: CalendarPlannedEntry[];
   nutritionByDate: Record<string, CalendarDayNutritionMini>;
   weekSummaries: CalendarWeekSummary[];

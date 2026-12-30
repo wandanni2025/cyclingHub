@@ -128,6 +128,7 @@ export function TodayCoachCard({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [undoingMealId, setUndoingMealId] = useState<string | null>(null);
+  const [undoingStrengthId, setUndoingStrengthId] = useState<string | null>(null);
 
   // Schedule workout from inline coach recommendation
   const [schedulingId, setSchedulingId] = useState<string | null>(null);
@@ -376,6 +377,9 @@ export function TodayCoachCard({
       if (res.nutritionDashboard) {
         onNutritionUpdated?.(res.nutritionDashboard);
       }
+      if (res.loggedStrength) {
+        onCalendarChanged?.();
+      }
       if (res.coachBrain) {
         onBrainUpdated?.(res.coachBrain);
       }
@@ -474,6 +478,29 @@ export function TodayCoachCard({
       setError(message || pick('撤销失败，请前往营养页删除', 'Could not undo — please delete in Nutrition.'));
     } finally {
       setUndoingMealId(null);
+    }
+  };
+
+  const handleUndoStrength = async (messageId: string, strengthId: string, strengthDate: string) => {
+    setUndoingStrengthId(strengthId);
+    setError(null);
+    try {
+      const res = await apiClient.undoCoachChatStrength({
+        messageId,
+        strengthId,
+        date: strengthDate,
+      });
+      setMessages(res.messages);
+      setQuota(res.quota);
+      if (res.nutritionDashboard) {
+        onNutritionUpdated?.(res.nutritionDashboard);
+      }
+      onCalendarChanged?.();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      setError(message || pick('撤销失败，请前往日历删除', 'Could not undo — please delete in Calendar.'));
+    } finally {
+      setUndoingStrengthId(null);
     }
   };
 
@@ -740,6 +767,7 @@ export function TodayCoachCard({
             }
 
             const meal = msg.loggedMeal;
+            const strength = msg.loggedStrength;
             const recWorkout = msg.recommendedWorkout;
             return (
               <div key={msg.id} className="flex justify-start">
@@ -784,6 +812,51 @@ export function TodayCoachCard({
                               className="text-[#71717A] hover:text-[#B42318] transition-colors disabled:opacity-50"
                             >
                               {undoingMealId === meal.mealId
+                                ? pick('撤销中…', 'Undoing…')
+                                : pick('撤销', 'Undo')}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 1-Sentence Auto-Logged Strength Confirmation Badge */}
+                  {strength && (
+                    <div className="rounded-xl bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      {strength.undone ? (
+                        <span className="text-[#A1A1AA]">
+                          {pick('已撤销该力量记录', 'Strength entry undone')}
+                        </span>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                            <span className="font-medium text-[#18181B]">
+                              {isEn
+                                ? `Logged ${strength.date === todayYmd ? 'today' : strength.date.slice(5)} · ${strength.name} (${strength.durationMin}m) · +${strength.bonusProteinG}g P`
+                                : `已记入${strength.date === todayYmd ? '今日' : strength.date.slice(5)}力量 · ${strength.name} ${strength.durationMin}m · 蛋白+${strength.bonusProteinG}g / 热量+${strength.bonusKcal} kcal`}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            {onGoCalendar && (
+                              <button
+                                type="button"
+                                onClick={onGoCalendar}
+                                className="text-[#18181B] hover:text-[#D94E1F] font-medium transition-colors"
+                              >
+                                {pick('日历 →', 'Calendar →')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={undoingStrengthId === strength.strengthId}
+                              onClick={() =>
+                                handleUndoStrength(msg.id, strength.strengthId, strength.date)
+                              }
+                              className="text-[#71717A] hover:text-[#B42318] transition-colors disabled:opacity-50"
+                            >
+                              {undoingStrengthId === strength.strengthId
                                 ? pick('撤销中…', 'Undoing…')
                                 : pick('撤销', 'Undo')}
                             </button>
@@ -895,8 +968,8 @@ export function TodayCoachCard({
               ? pick('今日免费对话已用完，点击解锁无限次私教与记餐', 'Daily free turns used — unlock unlimited coaching & meal logging')
               : mealPlaceholder ||
                 pick(
-                  '聊聊今天状态，或直接说一句吃了啥自动记营养…',
-                  'Ask your coach, or type a meal in one sentence to log it…'
+                  '聊聊状态，或说一句吃了啥 / 练了啥力量自动记录…',
+                  'Ask your coach, or log a meal / strength session in one sentence…'
                 )
           }
           aria-label={pick('向今日 AI 私教提问或一句话记餐', 'Message Daily AI Coach or log a meal')}

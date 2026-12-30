@@ -47,6 +47,14 @@ import { enrichPlanWithCoachNotes } from '../../../src/utils/coachWorkoutNotes.t
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
+import {
+  buildStrengthSyncPluginMemoryOps,
+  detectAndParseStrengthLog,
+} from '../../coach/plugins/index.ts';
+import {
+  deleteStrengthActivity,
+  upsertStrengthActivities,
+} from '../../services/store.ts';
 import { buildProgressCompareReport } from '../progressCompare.ts';
 import {
   MEMBERSHIP_SKUS,
@@ -4204,5 +4212,101 @@ await (async () => {
   assert.ok(!cleanedReview.includes('**') && !cleanedReview.includes('###') && !/^1\./m.test(cleanedReview), cleanedReview);
 }
 
+// 49. 1-Sentence Strength Auto-Logger, Manual Calendar Strength CRUD & Nutrition/Calendar Linkage
+{
+  const today = '2026-12-30';
+  const parsedLower = detectAndParseStrengthLog({
+    message: '刚练了40分钟深蹲和硬拉，RPE 8，大腿有点酸',
+    todayYmd: today,
+    weightKg: 75,
+    locale: 'zh',
+  });
+  assert.ok(parsedLower, 'Should detect completed lower-body strength log');
+  assert.equal(parsedLower!.record.date, today);
+  assert.equal(parsedLower!.record.focus, 'lower_body');
+  assert.equal(parsedLower!.record.durationMin, 40);
+  assert.equal(parsedLower!.record.rpe, 8);
+  assert.equal(parsedLower!.record.feel, 'sore');
+  assert.equal(parsedLower!.bonusKcal, 200);
+  assert.equal(parsedLower!.bonusProteinG, 15);
+
+  const parsedYesterday = detectAndParseStrengthLog({
+    message: '昨天下午练了半小时核心和上肢',
+    todayYmd: today,
+    weightKg: 60,
+    locale: 'zh',
+  });
+  assert.ok(parsedYesterday, 'Should detect yesterday upper/core strength');
+  assert.equal(parsedYesterday!.record.date, '2026-12-29');
+  assert.equal(parsedYesterday!.record.focus, 'upper_core');
+  assert.equal(parsedYesterday!.record.durationMin, 30);
+
+  const parsedEn = detectAndParseStrengthLog({
+    message: 'Just finished 35m squats and deadlifts',
+    todayYmd: today,
+    weightKg: 70,
+    locale: 'en',
+  });
+  assert.ok(parsedEn && parsedEn.record.focus === 'lower_body' && parsedEn.record.durationMin === 35);
+
+  // Strict negatives: pure questions & meal logs MUST NOT trigger strength auto-logging
+  assert.equal(detectAndParseStrengthLog({ message: '明天能练腿吗？', todayYmd: today, weightKg: 75 }), null);
+  assert.equal(detectAndParseStrengthLog({ message: '这周下肢力量放哪天好？', todayYmd: today, weightKg: 75 }), null);
+  assert.equal(detectAndParseStrengthLog({ message: '中午吃了一碗牛肉面加卤蛋', todayYmd: today, weightKg: 75 }), null);
+
+  // DOMS memory plugin ops + calendar nutrition linkage
+  const memOps = buildStrengthSyncPluginMemoryOps({
+    strengthActivities: [parsedLower!.record],
+    todayYmd: today,
+  });
+  assert.ok(memOps.some((o) => o.op === 'set_active_state' && o.stateKey === 'lower_body_doms'));
+  assert.ok(memOps.some((o) => o.op === 'set_followup_hook'));
+
+  const calNoStr = buildCalendarRangePayload({
+    profile: { ...profile, weightKg: 75, gender: 'M', ftp: 280 },
+    activities: [],
+    strengthActivities: [],
+    activePlan: null,
+    scheduledWorkouts: [],
+    nutritionGoal: 'maintain',
+    from: '2026-12-28',
+    to: '2027-01-03',
+    today,
+  });
+  const calWithStr = buildCalendarRangePayload({
+    profile: { ...profile, weightKg: 75, gender: 'M', ftp: 280 },
+    activities: [],
+    strengthActivities: [parsedLower!.record],
+    activePlan: null,
+    scheduledWorkouts: [],
+    nutritionGoal: 'maintain',
+    from: '2026-12-28',
+    to: '2027-01-03',
+    today,
+  });
+  assert.equal(calWithStr.strengthActivities?.length, 1);
+  assert.ok(
+    calWithStr.nutritionByDate[today].kcal >= calNoStr.nutritionByDate[today].kcal + 150,
+    `Strength day calendar kcal (${calWithStr.nutritionByDate[today].kcal}) should exceed rest day (${calNoStr.nutritionByDate[today].kcal})`
+  );
+
+  // Store upsert + delete roundtrip
+  const prevDir = process.env.DATA_DIR;
+  const strDir = path.join(tmpDir, 'strength-store');
+  process.env.DATA_DIR = strDir;
+  resetMultiUserDbCache();
+  try {
+    const u = createUserAccount({ account: 'str@test.com', accountKind: 'email', passwordHash: 'x' });
+    upsertStrengthActivities(u.id, [parsedLower!.record]);
+    assert.equal(getSafeClientState(u.id).strengthActivities?.length, 1);
+    assert.equal(deleteStrengthActivity(u.id, parsedLower!.record.id), true);
+    assert.equal(getSafeClientState(u.id).strengthActivities?.length, 0);
+  } finally {
+    if (prevDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir;
+    resetMultiUserDbCache();
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 48 TRAINING SCIENCE, RECOVERY CALIBRATION, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 49 TRAINING SCIENCE, RECOVERY CALIBRATION, STRENGTH LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');

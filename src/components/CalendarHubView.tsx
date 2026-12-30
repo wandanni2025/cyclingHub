@@ -16,6 +16,7 @@ import { buildCheatCardSummary } from '../services/workoutExport';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { RacePlanView } from './RacePlanView';
 import { ScheduleWorkoutDialog } from './ScheduleWorkoutDialog';
+import { StrengthLogDialog } from './StrengthLogDialog';
 import { useI18n, WEEKDAY_SHORT_I18N } from '../i18n';
 import {
   formatDuration,
@@ -24,6 +25,7 @@ import {
   type CalendarPlannedEntry,
   type CalendarRangePayload,
   type HexagonDimensionKey,
+  type StrengthActivityRecord,
   type TrainingPlan,
   type Workout,
 } from '../types';
@@ -394,6 +396,8 @@ export function CalendarHubView({
   const [applyingDynamic, setApplyingDynamic] = useState(false);
 
   const [scheduleDate, setScheduleDate] = useState<string | null>(null);
+  const [strengthDate, setStrengthDate] = useState<string | null>(null);
+  const [savingStrength, setSavingStrength] = useState(false);
   const [mutating, setMutating] = useState(false);
   const [importingIcu, setImportingIcu] = useState(false);
   const [unapplyingPlan, setUnapplyingPlan] = useState(false);
@@ -492,6 +496,61 @@ export function CalendarHubView({
     }
     return map;
   }, [payload]);
+
+  const strengthByDate = useMemo(() => {
+    const map = new Map<string, StrengthActivityRecord[]>();
+    for (const s of payload?.strengthActivities || []) {
+      const arr = map.get(s.date) || [];
+      arr.push(s);
+      map.set(s.date, arr);
+    }
+    return map;
+  }, [payload]);
+
+  const handleSaveStrength = async (input: {
+    date: string;
+    focus: StrengthActivityRecord['focus'];
+    durationMin: number;
+    feel: 'easy' | 'normal' | 'sore';
+  }) => {
+    setSavingStrength(true);
+    try {
+      const res = await apiClient.logCalendarStrength(input);
+      setStrengthDate(null);
+      setToast({
+        tone: 'ok',
+        text: isEn
+          ? `Logged ${res.strength.name} (${res.strength.durationMin}m) on ${res.strength.date} · +${res.bonusProteinG}g protein`
+          : `已记录 ${res.strength.date.slice(5)}「${res.strength.name}」${res.strength.durationMin}m · 当天蛋白 +${res.bonusProteinG}g / 热量 +${res.bonusKcal} kcal`,
+      });
+      await loadCalendar();
+      onStateRefresh();
+    } catch (err: any) {
+      setToast({
+        tone: 'err',
+        text: err?.message || pick('记录力量训练失败', 'Failed to log strength session'),
+      });
+    } finally {
+      setSavingStrength(false);
+    }
+  };
+
+  const handleDeleteStrength = async (rec: StrengthActivityRecord) => {
+    try {
+      await apiClient.deleteCalendarStrength(rec.id);
+      setToast({
+        tone: 'ok',
+        text: isEn ? `Removed "${rec.name}"` : `已删除「${rec.name}」`,
+      });
+      await loadCalendar();
+      onStateRefresh();
+    } catch (err: any) {
+      setToast({
+        tone: 'err',
+        text: err?.message || pick('删除失败', 'Failed to delete'),
+      });
+    }
+  };
 
   const activeWeekSummary = useMemo(() => {
     if (!payload?.weekSummaries?.length) return null;
@@ -758,6 +817,7 @@ export function CalendarHubView({
 
   const mobileActs = actsByDate.get(mobileDay) || [];
   const mobilePlans = plansByDate.get(mobileDay) || [];
+  const mobileStrengths = strengthByDate.get(mobileDay) || [];
   const mobileNut = payload?.nutritionByDate?.[mobileDay];
 
   return (
@@ -892,6 +952,14 @@ export function CalendarHubView({
                 : icuConnected
                   ? pick('导入 ICU 日历', 'Import ICU Calendar')
                   : pick('连接并导入 ICU', 'Connect & Import ICU')}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStrengthDate(mobileDay || today)}
+              className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium"
+            >
+              {pick('+ 记力量', '+ Strength')}
             </button>
 
             <button
@@ -1132,6 +1200,7 @@ export function CalendarHubView({
                   {weekDates.map((ymd, idx) => {
                     const active = ymd === mobileDay;
                     const hasAct = (actsByDate.get(ymd) || []).length > 0;
+                    const hasStr = (strengthByDate.get(ymd) || []).length > 0;
                     const hasPlan = (plansByDate.get(ymd) || []).some(
                       (p) => p.status !== 'completed' && p.status !== 'skipped'
                     );
@@ -1152,6 +1221,7 @@ export function CalendarHubView({
                         </span>
                         <span className="flex items-center gap-0.5 h-1.5">
                           {hasAct && <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />}
+                          {hasStr && <span className="w-1.5 h-1.5 rounded-full bg-[#52525B]" />}
                           {hasPlan && <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />}
                         </span>
                       </button>
@@ -1267,18 +1337,50 @@ export function CalendarHubView({
                   </div>
                 ))}
 
-                {mobileActs.length === 0 && mobilePlans.length === 0 && (
+                {mobileStrengths.map((str) => (
+                  <div
+                    key={str.id}
+                    className="bg-white rounded-2xl p-4 flex items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#52525B]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#52525B]" />
+                        <span>{pick('力量训练', 'Strength')}</span>
+                        <span className="text-[#A1A1AA] font-normal num-tabular">· {str.durationMin}m</span>
+                      </div>
+                      <div className="text-sm font-semibold text-[#18181B] truncate">{str.name}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteStrength(str)}
+                      className="text-xs text-[#A1A1AA] hover:text-[#B42318] shrink-0"
+                    >
+                      {pick('删除', 'Remove')}
+                    </button>
+                  </div>
+                ))}
+
+                {mobileActs.length === 0 && mobilePlans.length === 0 && mobileStrengths.length === 0 && (
                   <div className="bg-white rounded-2xl p-6 text-center space-y-2.5">
                     <div className="text-sm font-medium text-[#18181B] num-tabular">
                       {mobileDay} · {pick('休息日', 'Rest Day')}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setScheduleDate(mobileDay)}
-                      className="btn-surface px-4 py-2 rounded-xl text-xs font-medium"
-                    >
-                      {pick('+ 排入课表', '+ Schedule Workout')}
-                    </button>
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setScheduleDate(mobileDay)}
+                        className="btn-surface px-4 py-2 rounded-xl text-xs font-medium"
+                      >
+                        {pick('+ 排入课表', '+ Schedule Workout')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStrengthDate(mobileDay)}
+                        className="btn-surface px-4 py-2 rounded-xl text-xs font-medium"
+                      >
+                        {pick('+ 记力量', '+ Strength')}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1461,16 +1563,54 @@ export function CalendarHubView({
                                   />
                                 ))}
 
-                                {dayActs.length === 0 && dayPlans.length === 0 && (
+                                {(strengthByDate.get(ymd) || []).map((str) => (
+                                  <div
+                                    key={str.id}
+                                    className="rounded-xl bg-[#F7F7F5] px-2.5 py-2 space-y-1 group"
+                                  >
+                                    <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#52525B]">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-[#52525B]" />
+                                        {pick('力量', 'Strength')}
+                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="text-[#A1A1AA] num-tabular">{str.durationMin}m</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteStrength(str)}
+                                          title={pick('删除力量记录', 'Remove strength log')}
+                                          aria-label={pick('删除力量记录', 'Remove strength log')}
+                                          className="text-[#A1A1AA] hover:text-[#B42318] opacity-60 group-hover:opacity-100 leading-none"
+                                        >
+                                          ×
+                                        </button>
+                                      </div>
+                                    </div>
+                                    <div className="text-[12px] font-medium text-[#18181B] leading-snug line-clamp-2">
+                                      {str.name}
+                                    </div>
+                                  </div>
+                                ))}
+
+                                {dayActs.length === 0 && dayPlans.length === 0 && (strengthByDate.get(ymd) || []).length === 0 && (
                                   <div className="py-10 text-center space-y-2">
                                     <div className="text-xs text-[#D4D4D8]">{pick('休息日', 'Rest Day')}</div>
-                                    <button
-                                      type="button"
-                                      onClick={() => setScheduleDate(ymd)}
-                                      className="text-[11px] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
-                                    >
-                                      {pick('+ 排入课表', '+ Schedule')}
-                                    </button>
+                                    <div className="flex flex-col items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setScheduleDate(ymd)}
+                                        className="text-[11px] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
+                                      >
+                                        {pick('+ 排入课表', '+ Schedule')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setStrengthDate(ymd)}
+                                        className="text-[11px] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
+                                      >
+                                        {pick('+ 记力量', '+ Strength')}
+                                      </button>
+                                    </div>
                                   </div>
                                 )}
                               </div>
@@ -1573,6 +1713,15 @@ export function CalendarHubView({
                                           <span className="truncate">{act.name}</span>
                                         </button>
                                       ))}
+                                      {(strengthByDate.get(ymd) || []).slice(0, 1).map((str) => (
+                                        <div
+                                          key={str.id}
+                                          className="w-full text-left px-2 py-0.5 rounded-md bg-[#F2F2EE] text-[10.5px] text-[#52525B] truncate flex items-center gap-1"
+                                        >
+                                          <span className="w-1.5 h-1.5 rounded-full bg-[#52525B] shrink-0" />
+                                          <span className="truncate">{str.name}</span>
+                                        </div>
+                                      ))}
                                       {dayPlans
                                         .filter((p) => p.status !== 'completed')
                                         .slice(0, 2)
@@ -1644,6 +1793,17 @@ export function CalendarHubView({
         busy={mutating}
         onClose={() => setScheduleDate(null)}
         onPickWorkout={handleSchedulePick}
+      />
+
+      {/* Minimalist 2-Step Strength Session Logger */}
+      <StrengthLogDialog
+        open={strengthDate !== null}
+        initialDate={strengthDate || today}
+        weightKg={profile.weightKg}
+        raceDate={payload?.raceDate}
+        busy={savingStrength}
+        onClose={() => setStrengthDate(null)}
+        onSubmit={handleSaveStrength}
       />
     </div>
   );

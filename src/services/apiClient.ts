@@ -4,6 +4,7 @@ import type {
   CalendarRangePayload,
   CoachBrainState,
   CoachChatLoggedMeal,
+  CoachChatLoggedStrength,
   CoachChatMessage,
   CoachChatQuota,
   CoachMemoryProfile,
@@ -272,9 +273,11 @@ export const apiClient = {
       messages: CoachChatMessage[];
       quota: CoachChatQuota;
       loggedMeal?: CoachChatLoggedMeal | null;
+      loggedStrength?: CoachChatLoggedStrength | null;
       nutritionDashboard?: DailyNutritionDashboard | null;
       coachBrain?: CoachBrainState;
       coachMemory?: CoachMemoryProfile;
+      strengthActivities?: StrengthActivityRecord[];
     }>('/api/coach/chat', {
       method: 'POST',
       body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
@@ -290,6 +293,45 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  undoCoachChatStrength: (payload: { messageId: string; strengthId: string; date: string }) =>
+    apiFetch<{
+      ok: boolean;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+      nutritionDashboard?: DailyNutritionDashboard | null;
+      strengthActivities?: StrengthActivityRecord[];
+    }>('/api/coach/chat/undo-strength', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  logCalendarStrength: (payload: {
+    date: string;
+    focus: StrengthActivityRecord['focus'];
+    durationMin: number;
+    name?: string;
+    feel?: 'easy' | 'normal' | 'sore' | null;
+    rpe?: number | null;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      strength: StrengthActivityRecord;
+      bonusKcal: number;
+      bonusProteinG: number;
+      strengthActivities: StrengthActivityRecord[];
+      nutritionDashboard?: DailyNutritionDashboard | null;
+      coachBrain?: CoachBrainState;
+    }>('/api/calendar/strength', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
+    }),
+
+  deleteCalendarStrength: (strengthId: string) =>
+    apiFetch<{ ok: boolean; strengthActivities: StrengthActivityRecord[] }>(
+      `/api/calendar/strength/${encodeURIComponent(strengthId)}`,
+      { method: 'DELETE' }
+    ),
 
   getProgressCompare: (preset: '1m_vs_prev1m' | '3m_vs_prev3m' | '3m_vs_6m_ago' = '1m_vs_prev1m') =>
     apiFetch<{ ok: boolean; report: ProgressCompareReport }>(

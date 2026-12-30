@@ -18,6 +18,7 @@ import type {
   NutritionGoal,
   ScheduledWorkoutItem,
   ScheduledWorkoutSource,
+  StrengthActivityRecord,
   TrainingPlan,
   Workout,
 } from '../../src/types.ts';
@@ -89,10 +90,12 @@ function enumerateDates(from: string, to: string, maxDays = 90): string[] {
 export function buildCalendarRangePayload(params: {
   profile: AthleteProfile;
   activities: ActivityRecord[];
+  strengthActivities?: StrengthActivityRecord[];
   activePlan: TrainingPlan | null;
   scheduledWorkouts: ScheduledWorkoutItem[];
   nutritionGoal: NutritionGoal;
   customDeficitKcal?: number | null;
+  dynamicDeficitProtectQuality?: boolean;
   from: string;
   to: string;
   today: string;
@@ -100,10 +103,12 @@ export function buildCalendarRangePayload(params: {
   const {
     profile,
     activities,
+    strengthActivities = [],
     activePlan,
     scheduledWorkouts,
     nutritionGoal,
     customDeficitKcal,
+    dynamicDeficitProtectQuality = true,
     from,
     to,
     today,
@@ -128,6 +133,16 @@ export function buildCalendarRangePayload(params: {
     const list = actsByDate.get(a.date) || [];
     list.push(a);
     actsByDate.set(a.date, list);
+  }
+
+  const rangeStrength = (strengthActivities || [])
+    .filter((s) => s && typeof s.date === 'string' && s.date >= from && s.date <= to)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const strengthByDate = new Map<string, StrengthActivityRecord[]>();
+  for (const s of rangeStrength) {
+    const list = strengthByDate.get(s.date) || [];
+    list.push(s);
+    strengthByDate.set(s.date, list);
   }
 
   // 2) Build planned entries: independent scheduledWorkouts + activePlan.days
@@ -277,12 +292,17 @@ export function buildCalendarRangePayload(params: {
         ? `计划课表「${scheduledOnlyPlans[0].title}」`
         : undefined;
 
+    const dayStrengths = strengthByDate.get(ymd) || [];
+    const primaryStrength = dayStrengths[0];
     const budget = calculateGoalAwareDailyBudget({
       date: ymd,
       weightKg: profile.weightKg,
       gender: profile.gender,
       goal: nutritionGoal || 'maintain',
-      customDeficitKcal: customDeficitKcal ?? null,
+      customDeltaKcal: customDeficitKcal ?? null,
+      dynamicDeficitProtectQuality,
+      hasStrengthToday: dayStrengths.length > 0,
+      strengthFocus: primaryStrength?.focus,
       dayActivities: dayActs,
       plannedDay: shouldProjectPlanned ? activePlanDayFromRace : null,
       extraRideKj: extraKj,
@@ -431,6 +451,7 @@ export function buildCalendarRangePayload(params: {
       zoneSeconds: undefined,
       aiReview: undefined,
     })),
+    strengthActivities: rangeStrength,
     plannedEntries,
     nutritionByDate,
     weekSummaries,
