@@ -330,6 +330,7 @@ export interface ActivityRecord {
   zoneSeconds?: Record<Zone, number>;
   aiReview?: string;
   aiReviewAt?: string;
+  aiReviewVersion?: number;
   stimulusClass: 'recovery' | 'endurance' | 'tempo_threshold' | 'vo2_climb' | 'race_stochastic' | 'mixed_quality';
   countsAsQuality: boolean;
   writebackStatus?: 'idle' | 'written' | 'skipped' | 'failed';

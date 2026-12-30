@@ -358,13 +358,14 @@ export function ActivityDetailModal({
   const [showHr, setShowHr] = useState(true);
   const [showAlt, setShowAlt] = useState(true);
 
-  const [review, setReview] = useState<string>(initialActivity.aiReview || '');
+  const isCurrentReview = (a: ActivityRecord) => Boolean(a.aiReview && (a.aiReviewVersion || 1) >= 2);
+  const [review, setReview] = useState<string>(isCurrentReview(initialActivity) ? initialActivity.aiReview || '' : '');
   const [loadingReview, setLoadingReview] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
 
   useEffect(() => {
     setAct(initialActivity);
-    setReview(initialActivity.aiReview || '');
+    setReview(isCurrentReview(initialActivity) ? initialActivity.aiReview || '' : '');
     setStreamError(null);
     setReviewError(null);
 
@@ -380,7 +381,27 @@ export function ActivityDetailModal({
         .then((res) => {
           if (!active) return;
           setAct(res.activity);
-          if (res.activity.aiReview) setReview(res.activity.aiReview);
+          if (isCurrentReview(res.activity)) {
+            setReview(res.activity.aiReview || '');
+          } else if (res.activity.aiReview) {
+            // Silently upgrade legacy verbose v1 review to concise v2
+            setReview('');
+            setLoadingReview(true);
+            apiClient
+              .getActivityAiReview(res.activity.id, true)
+              .then((r) => {
+                if (!active) return;
+                setReview(r.review);
+                setAct(r.activity);
+                onActivityUpdated(r.activity);
+              })
+              .catch(() => {
+                if (active) setReview(res.activity.aiReview || '');
+              })
+              .finally(() => {
+                if (active) setLoadingReview(false);
+              });
+          }
           onActivityUpdated(res.activity);
         })
         .catch((err: any) => {
@@ -388,6 +409,26 @@ export function ActivityDetailModal({
         })
         .finally(() => {
           if (active) setLoadingStream(false);
+        });
+      return () => {
+        active = false;
+      };
+    } else if (initialActivity.aiReview && !isCurrentReview(initialActivity)) {
+      let active = true;
+      setLoadingReview(true);
+      apiClient
+        .getActivityAiReview(initialActivity.id, true)
+        .then((r) => {
+          if (!active) return;
+          setReview(r.review);
+          setAct(r.activity);
+          onActivityUpdated(r.activity);
+        })
+        .catch(() => {
+          if (active) setReview(initialActivity.aiReview || '');
+        })
+        .finally(() => {
+          if (active) setLoadingReview(false);
         });
       return () => {
         active = false;
@@ -827,12 +868,12 @@ export function ActivityDetailModal({
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
                 <h3 className="text-sm font-semibold text-[#18181B]">
-                  {pick('AI 教练单场深度复盘', 'AI Coach Ride Review')}
+                  {pick('AI 教练单场点评', 'AI Coach Ride Readout')}
                 </h3>
                 <p className="text-[11px] text-[#A1A1AA] mt-0.5">
                   {pick(
-                    '结合做功块、解耦与近期负荷，给出恢复与下一次衔接建议',
-                    'Reviews key efforts, decoupling, and acute load to guide recovery and your next session.'
+                    '结合你的体能底盘与本场执行，3 句话抓重点',
+                    'Three crisp lines calibrated to your fitness base and execution.'
                   )}
                 </p>
               </div>
@@ -843,10 +884,10 @@ export function ActivityDetailModal({
                 className={`${review ? 'btn-surface' : 'btn-primary'} px-4 py-1.5 rounded-[10px] text-xs font-medium disabled:opacity-50 shrink-0`}
               >
                 {loadingReview
-                  ? pick('复盘分析中…', 'Analyzing…')
+                  ? pick('分析中…', 'Analyzing…')
                   : review
                     ? pick('重新分析', 'Regenerate')
-                    : pick('生成深度复盘', 'Generate Review')}
+                    : pick('生成点评', 'Generate Readout')}
               </button>
             </div>
 
@@ -857,14 +898,38 @@ export function ActivityDetailModal({
             )}
 
             {review ? (
-              <div className="p-4 rounded-xl bg-[#F7F7F5] text-xs text-[#18181B] leading-relaxed whitespace-pre-line">
-                {review}
+              <div className="p-4 rounded-xl bg-[#F7F7F5] space-y-2 text-[13px] leading-relaxed text-[#3F3F46]">
+                {review
+                  .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+                  .split(/\n+/)
+                  .map((line) => line.trim())
+                  .filter(Boolean)
+                  .map((line, i) => {
+                    const m = line.match(/^([^：:]{2,12})[：:]\s*(.+)$/);
+                    if (m) {
+                      return (
+                        <p key={i} className="m-0">
+                          <span className="font-semibold text-[#18181B]">{m[1]}{isEn ? ': ' : '：'}</span>
+                          <span>{m[2]}</span>
+                        </p>
+                      );
+                    }
+                    return (
+                      <p key={i} className="m-0">
+                        {line}
+                      </p>
+                    );
+                  })}
+              </div>
+            ) : loadingReview ? (
+              <div className="p-4 rounded-xl bg-[#F7F7F5] text-xs text-[#71717A]">
+                {pick('正在结合你的体能底盘生成精简点评…', 'Generating concise coach readout…')}
               </div>
             ) : (
               <div className="p-4 rounded-xl bg-[#F7F7F5] text-xs text-[#71717A]">
                 {pick(
-                  '点击「生成深度复盘」，从刺激定性、配速/后程表现与 24–48h 恢复衔接三个维度复盘本场骑行。',
-                  'Click "Generate Review" to evaluate stimulus quality, pacing/durability, and 24–48h recovery next steps.'
+                  '点击「生成点评」，用 3 句大白话看清本场价值、执行亮点与下一步衔接。',
+                  'Click "Generate Readout" for a 3-line coach summary tailored to your fitness.'
                 )}
               </div>
             )}

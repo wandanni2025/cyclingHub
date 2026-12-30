@@ -94,6 +94,7 @@ import { estimateCurrentFtp } from './engines/ftpEstimator.ts';
 import { buildProgressCompareReport } from './engines/progressCompare.ts';
 import {
   composeCustomWorkoutsForPlan,
+  CURRENT_AI_REVIEW_VERSION,
   fallbackParseEnglishMeal,
   generateDailyCoachChatReply,
   generateHexagonCoachAdvice,
@@ -2306,8 +2307,11 @@ const server = http.createServer(async (req, res) => {
       if (idx < 0) return sendJson(res, 404, { error: locale === 'en' ? 'Activity not found' : '未找到该骑行活动' }, allowOrigin);
 
       const cachedReview = st.activities[idx].aiReview;
+      const cacheIsCurrentVersion =
+        (st.activities[idx].aiReviewVersion || 1) >= CURRENT_AI_REVIEW_VERSION;
       const cacheMatchesLocale =
         Boolean(cachedReview) &&
+        cacheIsCurrentVersion &&
         (locale === 'en' ? !hasChineseChars(cachedReview) : hasChineseChars(cachedReview));
 
       if (!body.force && cachedReview && cacheMatchesLocale) {
@@ -2319,6 +2323,7 @@ const server = http.createServer(async (req, res) => {
         );
       }
 
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const sevenDaysAgo = new Date(Date.now() - 7 * 86400_000).toISOString().slice(0, 10);
       const recent7dTss = Math.round(
         st.activities
@@ -2332,6 +2337,9 @@ const server = http.createServer(async (req, res) => {
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
         recent7dTss,
+        allActivities: st.activities,
+        wellnessRecent: st.wellnessRecent,
+        todayYmd,
         locale,
       });
 
@@ -2339,6 +2347,7 @@ const server = http.createServer(async (req, res) => {
         ...st.activities[idx],
         aiReview: resAi.text,
         aiReviewAt: new Date().toISOString(),
+        aiReviewVersion: CURRENT_AI_REVIEW_VERSION,
       };
       saveUserState(uid, st);
       trackServerEvent('server_ai_ride_review', {

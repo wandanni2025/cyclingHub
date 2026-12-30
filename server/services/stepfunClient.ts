@@ -909,64 +909,108 @@ export async function generateNutritionAiAdvice(params: {
   };
 }
 
+export const CURRENT_AI_REVIEW_VERSION = 2;
+
+export function sanitizeRideReviewText(raw: string): string {
+  return String(raw || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/^\s*#{1,4}\s*/gm, '')
+    .replace(/^\s*\d+[.)、]\s*/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /**
- * Single-ride deep coaching review powered by StepFun step-5.
- * Strictly sends only personal aggregated ride summary metrics & detected work-blocks
- * (NEVER sends raw 1Hz stream arrays).
+ * Single-ride concise coaching review powered by StepFun step-5.
+ * - Calibrated to THIS rider's personal recovery capacity (CTL / Form% / ACWR / 90d volume / wellness).
+ * - Aware of indoor trainer (Zwift) rides, intentional Z2 rides, and historical vs recent rides.
+ * - Concise 3-line scannable coach voice (90–145 zh chars / 55–90 en words), zero markdown asterisks.
+ * - Strictly sends only aggregated summary metrics & work-blocks (NEVER raw 1Hz streams).
  */
 export async function generateSingleRideAiReview(params: {
   activity: ActivityRecord;
   ftp: number;
   weightKg: number;
   recent7dTss?: number;
+  allActivities?: ActivityRecord[];
+  wellnessRecent?: WellnessSnapshot[];
+  todayYmd?: string;
   locale?: 'zh' | 'en';
 }): Promise<{ text: string; model: string; live: boolean }> {
-  const { activity: a, ftp, weightKg, recent7dTss, locale = 'zh' } = params;
+  const {
+    activity: a,
+    ftp,
+    weightKg,
+    recent7dTss,
+    allActivities,
+    wellnessRecent,
+    locale = 'zh',
+  } = params;
   const isEn = locale === 'en';
+  const todayYmd = params.todayYmd || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
   const safeFtp = Math.max(80, Number(ftp) || 200);
   const safeW = Math.max(40, Number(weightKg) || 60);
   const avgWatts = Number(a.avgWatts || 0);
   const npWatts = Number(a.npWatts || 0);
   const movingSec = Math.max(0, Number(a.movingSec || 0));
+  const durMin = Math.round(movingSec / 60);
   const distanceKm = Number(a.distanceKm || 0);
   const elevationM = Number(a.elevationM || 0);
   const workKj = Number(a.workKj || 0);
   const intensityFactor = Number(a.intensityFactor || (npWatts > 0 ? npWatts / safeFtp : 0));
   const tss = Number(a.tss || 0);
   const avgHr = a.avgHr ? Number(a.avgHr) : null;
-  const workBlocks = Array.isArray(a.workBlocks) ? a.workBlocks : [];
-  const cpWindows = a.cpWindows && typeof a.cpWindows === 'object' ? a.cpWindows : {};
+  const workBlocks = Array.isArray(a.workBlocks) ? a.workBlocks.slice(0, 10) : [];
+
+  const isIndoorTrainer =
+    a.sportType === 'VirtualRide' ||
+    /zwift|rouvy|mywhoosh|bkool|onelap|tacx|wahoo|trainer|骑行台|室内|迈金|顽鹿/i.test(a.name || '');
+  const isSteadyEndurance = !a.countsAsQuality && intensityFactor > 0 && intensityFactor < 0.78;
+  const ageDays = (() => {
+    const t1 = Date.parse(`${todayYmd}T00:00:00Z`);
+    const t2 = Date.parse(`${(a.date || '').slice(0, 10)}T00:00:00Z`);
+    return Number.isFinite(t1) && Number.isFinite(t2) ? Math.round((t1 - t2) / 86_400_000) : 0;
+  })();
+  const isHistorical = ageDays >= 3;
+
+  const recovery =
+    allActivities && allActivities.length > 0
+      ? computeRecoveryCapacityProfile(allActivities, todayYmd, safeFtp)
+      : null;
+  const recoveryContext = recovery
+    ? formatRecoveryCapacityForPrompt(recovery, wellnessRecent, locale)
+    : recent7dTss
+      ? isEn
+        ? `7d TSS: ~${recent7dTss}`
+        : `近7天累计 TSS 约 ${recent7dTss}`
+      : '';
 
   const vi = avgWatts > 0 && npWatts > 0 ? (npWatts / avgWatts).toFixed(2) : null;
   const ef = avgHr && avgHr > 60 && npWatts > 0 ? (npWatts / avgHr).toFixed(2) : null;
 
-  const cpKeys: Array<[string, string]> = [
-    ['15', '15s'],
-    ['60', '1m'],
-    ['300', '5m'],
-    ['1200', '20m'],
-    ['3600', '60m'],
-  ];
-  const cpLines = cpKeys
-    .map(([k, label]) => {
-      const hit = cpWindows[k];
-      return hit && Number(hit.watts) > 0
-        ? `${label} ${Math.round(Number(hit.watts))}W (${(Number(hit.watts) / safeW).toFixed(2)}W/kg)`
-        : null;
-    })
-    .filter(Boolean)
-    .join(' / ');
-
   const blockLines =
     workBlocks.length > 0
       ? workBlocks
-          .slice(0, 6)
           .map(
             (b, i) =>
-              `${i + 1}. [${b?.placement === 'fresh' ? '前程' : b?.placement === 'mid' ? '中程' : '后程'}] ${b?.kind || 'interval'} ${Math.round(Number(b?.durationSec || 0) / 60)}m @ ${Math.round(Number(b?.avgWatts || 0))}W (${Math.round(Number(b?.pctFtp || 0))}%FTP${b?.avgHr ? `, HR ${Math.round(Number(b.avgHr))}` : ''}${b?.elevationGainM && Number(b.elevationGainM) >= 15 ? `, +${Math.round(Number(b.elevationGainM))}m` : ''})`
+              `${i + 1}. [${
+                isEn
+                  ? b?.placement === 'fresh'
+                    ? 'Early'
+                    : b?.placement === 'mid'
+                      ? 'Mid'
+                      : 'Late'
+                  : b?.placement === 'fresh'
+                    ? '前程'
+                    : b?.placement === 'mid'
+                      ? '中程'
+                      : '后程'
+              }] ${Math.max(1, Math.round(Number(b?.durationSec || 0) / 60))}m @ ${Math.round(Number(b?.avgWatts || 0))}W (${Math.round(Number(b?.pctFtp || 0))}%FTP${b?.avgHr ? `, HR ${Math.round(Number(b.avgHr))}` : ''}${!isIndoorTrainer && b?.elevationGainM && Number(b.elevationGainM) >= 15 ? `, +${Math.round(Number(b.elevationGainM))}m` : ''})`
           )
           .join('\n')
-      : '未检测到显著高强度做功块（以稳态有氧或无功率记录为主）';
+      : '';
 
   const zoneSummary =
     a.zoneSeconds && typeof a.zoneSeconds === 'object'
@@ -976,112 +1020,153 @@ export async function generateSingleRideAiReview(params: {
           .join(' · ')
       : '';
 
+  const contextFlagsEn = [
+    isIndoorTrainer
+      ? '- Ride environment: INDOOR TRAINER (Zwift/virtual). Ignore virtual elevation completely — never mention climbing stimulus!'
+      : `- Ride environment: Outdoor (${distanceKm} km, +${elevationM} m).`,
+    isSteadyEndurance
+      ? '- Session intent: Intentional steady Z1–Z2 aerobic ride. Judge it as an aerobic ride; NEVER lecture why it lacked sprints, VO2max, or threshold!'
+      : '',
+    isHistorical
+      ? `- Timing: Historical ride (${ageDays} days ago, today is ${todayYmd}). Frame "Next:" as training takeaway or what to keep/adjust next time — NEVER say "rest tomorrow" or "eat within 2 hours"!`
+      : `- Timing: Recent ride (${ageDays <= 0 ? 'today' : `${ageDays}d ago`}). Calibrate recovery strictly to THIS rider’s fitness/CTL & Form% (never prescribe 24–48h rest for an easy Z2 ride!).`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const contextFlagsZh = [
+    isIndoorTrainer
+      ? '- 环境：室内骑行台 / Zwift 虚拟路线。严禁点评虚拟爬升高度或“不构成爬坡刺激”！'
+      : `- 环境：室外骑行（${distanceKm} km，爬升 +${elevationM} m）。`,
+    isSteadyEndurance
+      ? '- 课表性质：这是一节明确的有氧耐力 / 恢复课。按有氧课的标准点评即可，严禁废话“未练到阈值/VO2/冲刺”！'
+      : '',
+    isHistorical
+      ? `- 时间背景：这是 ${ageDays} 天前的历史记录（今天是 ${todayYmd}）。第 3 条给“这场的底盘贡献 / 下次同类课怎么优化”，严禁说“明天休息”或“两小时内进食”！`
+      : `- 时间背景：近期刚完成（${ageDays <= 0 ? '今天' : `${ageDays}天前`}）。恢复建议必须严格匹配该车手自身 CTL / 恢复底盘：轻松 Z2 课绝不要机械建议休 24–48h！`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   if (isEn) {
-    const blockLinesEn =
-      workBlocks.length > 0
-        ? workBlocks
-            .slice(0, 6)
-            .map(
-              (b, i) =>
-                `${i + 1}. [${b?.placement === 'fresh' ? 'Early' : b?.placement === 'mid' ? 'Mid' : 'Late'}] ${Math.round(Number(b?.durationSec || 0) / 60)}m @ ${Math.round(Number(b?.avgWatts || 0))}W (${Math.round(Number(b?.pctFtp || 0))}% FTP${b?.avgHr ? `, HR ${Math.round(Number(b.avgHr))}` : ''}${b?.elevationGainM && Number(b.elevationGainM) >= 15 ? `, +${Math.round(Number(b.elevationGainM))}m` : ''})`
-            )
-            .join('\n')
-        : 'No major high-intensity blocks detected (steady aerobic or non-power ride)';
     const resEn = await callStepFunChat({
-      system: `You are a senior CyclingHub power-based cycling coach following Coggan / Intervals.icu methodology: continuous power windows, real outdoor effort blocks, max 2 quality sessions per week, and kJ-matched refuelling. ${EN_ONLY_GUARD}`,
+      system: [
+        'You are a sharp, human cycling coach who knows the athlete well. Zero fluff, zero textbook lecturing, zero defensive disclaimers about missing sensors.',
+        'Format strictly as 3 short plain-text lines (55–90 words total, NO markdown ** or #, NO numbered prefixes):',
+        'Verdict: <1 crisp sentence on what this ride accomplished relative to the rider’s fitness>',
+        'Key read: <1 crisp sentence on the single most useful execution signal (power hold, VI, HR drift if present, or blocks — never complain about missing RPE/splits)>',
+        'Next: <1 crisp, fitness-calibrated takeaway or next-step cue>',
+        EN_ONLY_GUARD,
+      ].join('\n'),
       user: [
-        `Ride: ${a.name || 'Ride'} (${a.date || ''}, ${a.sportType === 'VirtualRide' ? 'Indoor trainer' : 'Outdoor'})`,
-        `Athlete: FTP ${safeFtp}W, weight ${safeW}kg (${(safeFtp / safeW).toFixed(2)} W/kg)${recent7dTss ? `, 7d TSS ~${recent7dTss}` : ''}`,
-        `Core: ${Math.round(movingSec / 60)} min, ${distanceKm} km, +${elevationM} m, ${workKj} kJ`,
+        `Ride: "${a.name || 'Ride'}" (${a.date || ''})`,
+        contextFlagsEn,
+        `Athlete: FTP ${safeFtp}W, ${safeW}kg (${(safeFtp / safeW).toFixed(2)} W/kg)`,
+        recoveryContext,
+        `Core: ${durMin}m, ${workKj} kJ${!isIndoorTrainer ? `, ${distanceKm}km, +${elevationM}m` : ''}`,
         npWatts > 0
-          ? `Power & Load: Avg ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}, IF ${intensityFactor.toFixed(2)}, TSS ${Math.round(tss)}${avgHr ? `, Avg HR ${avgHr} bpm` : ''}${ef ? `, EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `, Pw:Hr decoupling ${a.decouplingPct}%` : ''}`
-          : `HR & Load: No power data${avgHr ? `, Avg HR ${avgHr} bpm` : ''}`,
-        cpLines ? `Peak continuous windows: ${cpLines}` : '',
-        zoneSummary ? `Power zones: ${zoneSummary}` : '',
-        `Detected key efforts:\n${blockLinesEn}`,
-        'Write 3 concise English bullet points (120–180 words total):',
-        '1) Training Stimulus — classify energy systems targeted and whether this counts as a quality session;',
-        '2) Pacing & Execution — comment on VI, effort execution, Pw:Hr decoupling (if present), or late fade;',
-        '3) Recovery & Next Step — recovery window (24–48h), kJ-matched carb/protein refuel, and ideal next workout.',
-        'Do not fabricate missing metrics.',
+          ? `Power: Avg ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}, IF ${intensityFactor.toFixed(2)}, TSS ${Math.round(tss)}${avgHr ? `, Avg HR ${avgHr}bpm` : ''}${ef ? `, EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `, Pw:Hr decoupling ${a.decouplingPct}%` : ''}`
+          : `No power meter${avgHr ? `, Avg HR ${avgHr}bpm` : ''}`,
+        zoneSummary ? `Zones: ${zoneSummary}` : '',
+        blockLines ? `Work blocks:\n${blockLines}` : '',
       ]
         .filter(Boolean)
         .join('\n'),
-      maxTokens: 3200,
-      timeoutMs: 30000,
+      maxTokens: 1600,
+      timeoutMs: 22000,
+      reasoningEffort: 'low',
     });
-    if (resEn.live && resEn.text) return resEn;
+    if (resEn.live && resEn.text) {
+      return { ...resEn, text: sanitizeRideReviewText(resEn.text) };
+    }
 
-    const qualityVerdictEn = a.countsAsQuality
-      ? `Counts as a quality session (TSS ${Math.round(tss)}, IF ${intensityFactor.toFixed(2)}) with ${workBlocks.length} key effort blocks — replace a scheduled mid-week hard session rather than stacking.`
-      : `Aerobic / recovery stimulus (${Math.round(movingSec / 60)} min, ${workKj} kJ) — manageable load supporting endurance base and recovery.`;
-    const pacingNoteEn =
+    const verdictEn = a.countsAsQuality
+      ? `Solid quality session (${Math.round(tss)} TSS, IF ${intensityFactor.toFixed(2)}) with ${workBlocks.length} key work blocks.`
+      : `Clean ${durMin}m aerobic base ride (${workKj} kJ, IF ${intensityFactor.toFixed(2)}), right on target for building durability.`;
+    const readEn =
       a.decouplingPct !== null && a.decouplingPct !== undefined
         ? Math.abs(Number(a.decouplingPct)) <= 5
-          ? `Pw:Hr decoupling held at ${a.decouplingPct}%, reflecting solid aerobic durability, hydration, and even pacing.`
-          : `Pw:Hr decoupling reached ${a.decouplingPct}%, signaling late fatigue or slightly behind on carbs/fluids — aim for 60–75 g/h carbs earlier on long rides.`
-        : vi && Number(vi) > 1.12
-          ? `VI of ${vi} points to stochastic surging / group-ride dynamics, burning more glycogen than average watts suggest.`
-          : `Smooth, steady output suited for efficient aerobic adaptation.`;
-    const nextStepEn =
-      tss >= 120 || a.countsAsQuality
-        ? `Take 24–36h easy (Z1–Z2 45–60 min spin or rest) and refuel ~${workKj} kJ with quality carbs and ~1.8 g/kg protein today.`
-        : `Low recovery cost — you are good to move into a Sweet Spot or Threshold session tomorrow.`;
+          ? `Pw:Hr decoupling stayed at ${a.decouplingPct}% — smooth pacing and strong aerobic stability.`
+          : `Pw:Hr decoupling reached ${a.decouplingPct}% late on; start fuelling carbs and fluids earlier next time.`
+        : vi && Number(vi) <= 1.05
+          ? `VI ${vi} shows rock-steady power control throughout.`
+          : vi && Number(vi) > 1.12
+            ? `VI ${vi} reflects punchy surging — higher glycogen cost than average watts imply.`
+            : `Even, controlled pacing throughout the session.`;
+    const nextEn = isHistorical
+      ? !avgHr && isSteadyEndurance
+        ? `Good aerobic bank — wearing a HR strap on future ${durMin}m Z2 rides will let us track aerobic drift over time.`
+        : `Good block in the bank; carry this execution consistency into your next similar session.`
+      : a.countsAsQuality && recovery?.readinessZone === 'high_fatigue'
+        ? `Fatigue is elevated vs your CTL — keep tomorrow easy Z1 or rest, and refuel ~${workKj} kJ.`
+        : a.countsAsQuality
+          ? `Avoid stacking another Z4/Z5 day within 48h; steady Z2 tomorrow is fine if legs feel light, and refuel ~${workKj} kJ.`
+          : `Low recovery cost for your base — eat normally around the ~${workKj} kJ burn and you’re ready for quality work or steady miles tomorrow.`;
     return {
-      text: `1) Training Stimulus: ${qualityVerdictEn}\n2) Pacing & Execution: ${pacingNoteEn}\n3) Recovery & Next Step: ${nextStepEn}`,
+      text: `Verdict: ${verdictEn}\nKey read: ${readEn}\nNext: ${nextEn}`,
       model: 'rule-coach-fallback',
       live: false,
     };
   }
 
   const userPrompt = [
-    `骑行名称：${a.name || '骑行记录'}（${a.date || ''}，${a.sportType === 'VirtualRide' ? '室内骑行台' : '室外骑行'}）`,
-    `车手参数：FTP ${safeFtp}W，体重 ${safeW}kg（${(safeFtp / safeW).toFixed(2)} W/kg）${recent7dTss ? `，近7天累计 TSS 约 ${recent7dTss}` : ''}`,
-    `核心指标：时长 ${Math.round(movingSec / 60)} 分钟，距离 ${distanceKm} km，爬升 ${elevationM} m，真实做功 ${workKj} kJ`,
+    `骑行名称：「${a.name || '骑行记录'}」（日期 ${a.date || ''}）`,
+    contextFlagsZh,
+    `车手参数：FTP ${safeFtp}W，体重 ${safeW}kg（${(safeFtp / safeW).toFixed(2)} W/kg）`,
+    recoveryContext,
+    `核心指标：${durMin} 分钟，做功 ${workKj} kJ${!isIndoorTrainer ? `，${distanceKm} km，爬升 +${elevationM} m` : ''}`,
     npWatts > 0
-      ? `功率与负荷：均功 ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}，IF ${intensityFactor.toFixed(2)}，TSS ${Math.round(tss)}${avgHr ? `，均心率 ${avgHr}bpm` : ''}${ef ? `，效率因子 EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `，后半程功率心率解耦 ${a.decouplingPct}%` : ''}`
-      : `心率与负荷：无功率计数据${avgHr ? `，均心率 ${avgHr}bpm` : ''}`,
-    cpLines ? `本场连续时间窗峰值：${cpLines}` : '',
-    zoneSummary ? `功率区间分布：${zoneSummary}` : '',
-    `识别到的有效做功块：\n${blockLines}`,
-    '请以专业功率训练学骑行教练身份，用 3 条清晰中文要点（总字数 200–280 字）复盘本场骑行：',
-    '1) 训练刺激定性：结合做功块、IF/TSS/VI，准确判定本场到底练到了什么能量系统、是否算有效质量刺激；',
-    '2) 表现亮点与隐患：点评配速稳定性、爬坡/间歇执行、有氧解耦（若有）或后程抗衰减表现；',
-    '3) 恢复与下一步：给出未来 24–48h 恢复时长、课后补碳/热量建议以及下一节最适合衔接什么类型的课表。',
-    '要求：严谨克制、不编造未给出的数据、不提及任何底层模型或厂商名。',
+      ? `功率与负荷：均功 ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}，IF ${intensityFactor.toFixed(2)}，TSS ${Math.round(tss)}${avgHr ? `，均心率 ${avgHr}bpm` : ''}${ef ? `，EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `，解耦 ${a.decouplingPct}%` : ''}`
+      : `无功率计${avgHr ? `，均心率 ${avgHr}bpm` : ''}`,
+    zoneSummary ? `区间分布：${zoneSummary}` : '',
+    blockLines ? `做功块（全部）：\n${blockLines}` : '',
   ]
     .filter(Boolean)
     .join('\n');
 
   const res = await callStepFunChat({
-    system:
-      '你是 CyclingHub 资深功率训练学骑行教练，遵循连续时间窗分析、室外真实做功块识别、两质量刺激不叠加与按实做功 kJ 补给原则。回答直击重点、清晰可执行。',
+    system: [
+      '你是懂车手、说话利落的真人骑行教练，绝不写啰嗦八股文，绝不输出 Markdown 星号（**）或标题符（#），绝不抱怨“缺少体感/分段数据”，绝不对着有氧 Z2 课说教“没练到冲刺/阈值”，绝不对室内骑行台点评虚拟爬升。',
+      '严格只输出 3 行纯文本（总字数 90–145 字，像教练发微信一样直击重点）：',
+      '定调：<1 句点明这场对车手当前底盘的真实价值>',
+      '观察：<1 句只讲最关键的执行信号（如 VI 控功、各组掉功或心率漂移趋势；若无心率最多半句带过，不展开免责声明）>',
+      '衔接：<1 句贴合车手自身恢复底盘与日期的实操建议（历史场次给下次同类课优化点，不讲“明天休息/2小时内进食”）>',
+    ].join('\n'),
     user: userPrompt,
-    maxTokens: 3200,
-    timeoutMs: 30000,
+    maxTokens: 1600,
+    timeoutMs: 22000,
+    reasoningEffort: 'low',
   });
 
-  if (res.live && res.text) return res;
+  if (res.live && res.text) {
+    return { ...res, text: sanitizeRideReviewText(res.text) };
+  }
 
-  // Clean deterministic coaching fallback
-  const qualityVerdict = a.countsAsQuality
-    ? `本场属于有效质量刺激（TSS ${Math.round(tss)}，IF ${intensityFactor.toFixed(2)}），识别到 ${workBlocks.length} 个核心做功块，建议替换本周同类型质量课而非额外叠加。`
-    : `本场以有氧耐力/恢复刺激为主（时长 ${Math.round(movingSec / 60)} 分钟，做功 ${workKj} kJ），整体负荷可控，有助于稳固基础代谢与恢复循环。`;
-  const pacingNote =
+  const verdictZh = a.countsAsQuality
+    ? `扎实的质量课（${Math.round(tss)} TSS、IF ${intensityFactor.toFixed(2)}），完成了 ${workBlocks.length} 组有效高强度做功。`
+    : `很干净的一节 ${durMin} 分钟有氧底座课（${workKj} kJ、IF ${intensityFactor.toFixed(2)}），稳稳攒了耐力银行。`;
+  const readZh =
     a.decouplingPct !== null && a.decouplingPct !== undefined
       ? Math.abs(Number(a.decouplingPct)) <= 5
-        ? `后半程功率心率解耦仅 ${a.decouplingPct}%，说明当前强度下有氧底座扎实、补水与配速控制到位。`
-        : `后半程功率心率解耦达 ${a.decouplingPct}%，提示中后程疲劳累积或碳水/电解质补给略滞后，下次长骑注意前 2 小时就按 60–75g/h 提前补碳。`
-      : vi && Number(vi) > 1.12
-        ? `本场变异指数 VI 达到 ${vi}，功率波动较明显，偏向团练/变速拉扯节奏，实际肌糖原消耗高于平均功率表象。`
-        : `本场输出节奏相对平稳，能较好地完成目标有氧积累。`;
-  const nextStep =
-    tss >= 120 || a.countsAsQuality
-      ? `未来 24–36 小时建议以轻松恢复骑（Z1–Z2 45–60 分钟）或休息为主，今日结合 ${workKj} kJ 做功补足优质碳水与 1.8g/kg 蛋白质。`
-      : `恢复代价较低，明天可正常衔接一节甜区（Sweet Spot）或阈值质量课。`;
+        ? `后半程功率心率解耦仅 ${a.decouplingPct}%，配速和有氧抗衰减都很稳。`
+        : `后半程解耦到 ${a.decouplingPct}%，下次长骑早点补水电解质与碳水（60–75g/h）。`
+      : vi && Number(vi) <= 1.05
+        ? `VI ${vi} 控功几乎锁死，整场节奏非常均匀。`
+        : vi && Number(vi) > 1.12
+          ? `VI ${vi} 变速拉扯较多，实际糖原消耗比均功看起来更高。`
+          : `整场输出平稳，执行到位。`;
+  const nextZh = isHistorical
+    ? !avgHr && isSteadyEndurance
+      ? `有氧底盘积累很稳；下次同类 ${durMin} 分钟 Z2 顺手戴心率带，就能一起盯解耦变化。`
+      : `这场节奏控制得很好，后续同类课保持这个执行精度即可。`
+    : a.countsAsQuality && recovery?.readinessZone === 'high_fatigue'
+      ? `当前相对你底盘疲劳偏高，明天轻松 Z1 或全休，记得补足约 ${workKj} kcal 碳水与蛋白。`
+      : a.countsAsQuality
+        ? `48h 内不叠加第二场 Z4/Z5，明天按状态接 Z2 有氧没问题，今天补足约 ${workKj} kcal 碳水。`
+        : `对你底盘来说恢复代价很低，正常吃够 ~${workKj} kcal 消耗，明天可直接上质量课或继续有氧。`;
 
   return {
-    text: `1) 刺激定性：${qualityVerdict}\n2) 亮点与观察：${pacingNote}\n3) 恢复与衔接：${nextStep}`,
+    text: `定调：${verdictZh}\n观察：${readZh}\n衔接：${nextZh}`,
     model: 'rule-coach-fallback',
     live: false,
   };

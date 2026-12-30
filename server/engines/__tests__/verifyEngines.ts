@@ -81,7 +81,7 @@ import {
   enrichPlanWithCoachNotes,
 } from '../../../src/utils/coachWorkoutNotes.ts';
 import { buildCalendarRangePayload } from '../calendarEngine.ts';
-import { chatForRacePlanIntake } from '../../services/stepfunClient.ts';
+import { chatForRacePlanIntake, sanitizeRideReviewText } from '../../services/stepfunClient.ts';
 import FitParserModule from 'fit-file-parser';
 import zlib from 'node:zlib';
 import { classifyErrorCategory } from '../../services/analytics.ts';
@@ -4177,6 +4177,10 @@ await (async () => {
 
   const recPromptZh = formatRecoveryCapacityForPrompt(highRec, [{ date: '2026-12-29', hrv: 72, restingHr: 46, sleepHours: 7.8 }], 'zh');
   assert.ok(recPromptZh.includes('高底盘耐力车手') && recPromptZh.includes('不要无故把常规 2.5–3h 有氧砍半'));
+
+  // Ride review markdown sanitizer strips raw ** and numbered prefixes
+  const cleanedReview = sanitizeRideReviewText('1. **定调：** 扎实的有氧底座。\n2. **观察：** VI 1.01 控功极稳。\n### 3. 衔接：下次可顺手戴心率带。');
+  assert.ok(!cleanedReview.includes('**') && !cleanedReview.includes('###') && !/^1\./m.test(cleanedReview), cleanedReview);
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
