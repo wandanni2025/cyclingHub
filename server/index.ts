@@ -1146,7 +1146,8 @@ const server = http.createServer(async (req, res) => {
     const buildNutritionDashboardForDate = (
       dateYmd: string,
       extraKj = 0,
-      extraMin = 0
+      extraMin = 0,
+      includePlanned = false
     ): DailyNutritionDashboard => {
       const st = getUserState(uid);
       const dayActivities = st.activities.filter((a) => a.date === dateYmd);
@@ -1155,10 +1156,21 @@ const server = http.createServer(async (req, res) => {
       const scheduledToday = (st.scheduledWorkouts || []).filter(
         (s) => s && s.date === dateYmd && s.status !== 'skipped'
       );
-      const usingScheduledEstimate =
-        dayActivities.length === 0 && !plannedDay && extraKj === 0 && scheduledToday.length > 0;
-      const schedEst = usingScheduledEstimate
-        ? scheduledToday.reduce(
+
+      // Compute pending uncompleted ride estimate for display & opt-in preview ONLY.
+      // Never pre-credit uncompleted planned/scheduled rides into today's live calorie budget by default!
+      let plannedRideEstimate: DailyNutritionDashboard['plannedRideEstimate'] = undefined;
+      if (dayActivities.length === 0) {
+        if (plannedDay && plannedDay.dayType !== 'rest' && (plannedDay.nutrition?.trainingKj || 0) > 0) {
+          const durSec = plannedDay.workout?.duration_seconds || (plannedDay.dayType === 'long' ? 10800 : 3600);
+          plannedRideEstimate = {
+            title: plannedDay.title,
+            kj: Math.round(plannedDay.nutrition.trainingKj || 0),
+            durationMin: Math.round(durSec / 60),
+            included: Boolean(includePlanned),
+          };
+        } else if (scheduledToday.length > 0) {
+          const estTotal = scheduledToday.reduce(
             (acc, item) => {
               const est = estimateWorkoutTssAndKj(item.workout, st.profile.ftp);
               return {
@@ -1167,8 +1179,27 @@ const server = http.createServer(async (req, res) => {
               };
             },
             { kj: 0, min: 0 }
-          )
-        : { kj: extraKj, min: extraMin };
+          );
+          if (estTotal.kj > 0) {
+            plannedRideEstimate = {
+              title: scheduledToday[0].title,
+              kj: Math.round(estTotal.kj),
+              durationMin: estTotal.min,
+              included: Boolean(includePlanned),
+            };
+          }
+        }
+      }
+
+      const usePlannedPlanDay = Boolean(includePlanned && dayActivities.length === 0 && plannedDay && plannedDay.dayType !== 'rest');
+      const useScheduledEstimate = Boolean(
+        includePlanned && dayActivities.length === 0 && !usePlannedPlanDay && scheduledToday.length > 0
+      );
+      const effectiveExtraKj =
+        useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.kj + extraKj : extraKj;
+      const effectiveExtraMin =
+        useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.durationMin + extraMin : extraMin;
+
       const budget = calculateGoalAwareDailyBudget({
         date: dateYmd,
         weightKg: st.profile.weightKg,
@@ -1176,10 +1207,12 @@ const server = http.createServer(async (req, res) => {
         goal: st.nutritionGoal || 'maintain',
         customDeltaKcal: st.customDeficitKcal ?? null,
         dayActivities,
-        plannedDay,
-        extraRideKj: schedEst.kj,
-        extraRideMin: schedEst.min,
-        extraWorkLabel: usingScheduledEstimate ? `已排课表「${scheduledToday[0].title}」` : undefined,
+        plannedDay: usePlannedPlanDay ? plannedDay : null,
+        extraRideKj: effectiveExtraKj,
+        extraRideMin: effectiveExtraMin,
+        extraWorkLabel: useScheduledEstimate && plannedRideEstimate
+          ? `待骑课表预演「${plannedRideEstimate.title}」`
+          : undefined,
       });
       const meals = st.nutritionLogs?.[dateYmd] || [];
       const consumed = {
@@ -1213,6 +1246,7 @@ const server = http.createServer(async (req, res) => {
           plannedDay && plannedDay.dayType !== 'rest'
             ? plannedDay.title
             : scheduledToday[0]?.title || undefined,
+        plannedRideEstimate,
       };
     };
 
@@ -1221,7 +1255,13 @@ const server = http.createServer(async (req, res) => {
       const dateYmd = parsedUrl.searchParams.get('date') || todayYmd;
       const extraKj = Number(parsedUrl.searchParams.get('extraKj') || 0) || 0;
       const extraMin = Number(parsedUrl.searchParams.get('extraMin') || 0) || 0;
-      return sendJson(res, 200, { dashboard: buildNutritionDashboardForDate(dateYmd, extraKj, extraMin) }, allowOrigin);
+      const includePlanned = parsedUrl.searchParams.get('includePlanned') === '1';
+      return sendJson(
+        res,
+        200,
+        { dashboard: buildNutritionDashboardForDate(dateYmd, extraKj, extraMin, includePlanned) },
+        allowOrigin
+      );
     }
 
     if (req.method === 'PUT' && pathname === '/api/nutrition/goal') {
@@ -1231,6 +1271,7 @@ const server = http.createServer(async (req, res) => {
         date?: string;
         extraKj?: number;
         extraMin?: number;
+        includePlanned?: boolean;
       }>(req);
       const validGoals: NutritionGoal[] = ['fat_loss', 'maintain', 'performance'];
       if (!validGoals.includes(body.goal)) {
@@ -1248,7 +1289,15 @@ const server = http.createServer(async (req, res) => {
       return sendJson(
         res,
         200,
-        { ok: true, dashboard: buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0) },
+        {
+          ok: true,
+          dashboard: buildNutritionDashboardForDate(
+            dateYmd,
+            body.extraKj || 0,
+            body.extraMin || 0,
+            Boolean(body.includePlanned)
+          ),
+        },
         allowOrigin
       );
     }
@@ -1328,6 +1377,7 @@ const server = http.createServer(async (req, res) => {
         rawText?: string;
         extraKj?: number;
         extraMin?: number;
+        includePlanned?: boolean;
       }>(req);
       const rawText = String(body.rawText || '').trim();
       if (!rawText) return sendJson(res, 400, { error: '请输入你吃了什么' }, allowOrigin);
@@ -1404,14 +1454,25 @@ const server = http.createServer(async (req, res) => {
         {
           ok: true,
           meal: entry,
-          dashboard: buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0),
+          dashboard: buildNutritionDashboardForDate(
+            dateYmd,
+            body.extraKj || 0,
+            body.extraMin || 0,
+            Boolean(body.includePlanned)
+          ),
         },
         allowOrigin
       );
     }
 
     if (req.method === 'DELETE' && pathname === '/api/nutrition/meals') {
-      const body = await readJsonBody<{ date?: string; mealId?: string; extraKj?: number; extraMin?: number }>(req);
+      const body = await readJsonBody<{
+        date?: string;
+        mealId?: string;
+        extraKj?: number;
+        extraMin?: number;
+        includePlanned?: boolean;
+      }>(req);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const dateYmd = body.date || todayYmd;
       const st = getUserState(uid);
@@ -1422,7 +1483,15 @@ const server = http.createServer(async (req, res) => {
       return sendJson(
         res,
         200,
-        { ok: true, dashboard: buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0) },
+        {
+          ok: true,
+          dashboard: buildNutritionDashboardForDate(
+            dateYmd,
+            body.extraKj || 0,
+            body.extraMin || 0,
+            Boolean(body.includePlanned)
+          ),
+        },
         allowOrigin
       );
     }
@@ -1433,6 +1502,7 @@ const server = http.createServer(async (req, res) => {
         question?: string;
         extraKj?: number;
         extraMin?: number;
+        includePlanned?: boolean;
       }>(req);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const dateYmd = body.date || todayYmd;
@@ -1447,7 +1517,12 @@ const server = http.createServer(async (req, res) => {
         );
       }
       const startedAt = Date.now();
-      const dashboard = buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0);
+      const dashboard = buildNutritionDashboardForDate(
+        dateYmd,
+        body.extraKj || 0,
+        body.extraMin || 0,
+        Boolean(body.includePlanned)
+      );
       const [yy, mm, dd] = dateYmd.split('-').map(Number);
       const nextDayYmd = new Date(Date.UTC(yy || 2026, (mm || 1) - 1, (dd || 1) + 1)).toISOString().slice(0, 10);
       const appliedPlanForNext = st.activePlan?.appliedToCalendar === true ? st.activePlan : null;
@@ -1491,11 +1566,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/nutrition/gap-fill') {
-      const body = await readJsonBody<{ date?: string; extraKj?: number; extraMin?: number }>(req);
+      const body = await readJsonBody<{
+        date?: string;
+        extraKj?: number;
+        extraMin?: number;
+        includePlanned?: boolean;
+      }>(req);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const dateYmd = body.date || todayYmd;
       const st = getUserState(uid);
-      const dashboard = buildNutritionDashboardForDate(dateYmd, body.extraKj || 0, body.extraMin || 0);
+      const dashboard = buildNutritionDashboardForDate(
+        dateYmd,
+        body.extraKj || 0,
+        body.extraMin || 0,
+        Boolean(body.includePlanned)
+      );
       const plan = suggestGapFillMeals({
         remaining: dashboard.remaining,
         customFoods: st.customFoods || [],

@@ -232,7 +232,7 @@ export const apiClient = {
       `/api/progress/compare?preset=${encodeURIComponent(preset)}`
     ),
 
-  getNutritionGapFill: (payload: { date: string; extraKj?: number; extraMin?: number }) =>
+  getNutritionGapFill: (payload: { date: string; extraKj?: number; extraMin?: number; includePlanned?: boolean }) =>
     apiFetch<{ ok: boolean; plan: NutritionGapFillPlan }>('/api/nutrition/gap-fill', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -485,9 +485,11 @@ export const apiClient = {
     }),
 
   // ── In-App Nutrition Tracker & AI Coach ───────────────
-  getNutritionDay: (date: string, extraKj = 0, extraMin = 0) =>
+  getNutritionDay: (date: string, extraKj = 0, extraMin = 0, includePlanned = false) =>
     apiFetch<{ dashboard: DailyNutritionDashboard }>(
-      `/api/nutrition/day?date=${encodeURIComponent(date)}&extraKj=${extraKj}&extraMin=${extraMin}`
+      `/api/nutrition/day?date=${encodeURIComponent(date)}&extraKj=${extraKj}&extraMin=${extraMin}${
+        includePlanned ? '&includePlanned=1' : ''
+      }`
     ),
 
   updateNutritionGoal: (payload: {
@@ -496,6 +498,7 @@ export const apiClient = {
     date: string;
     extraKj?: number;
     extraMin?: number;
+    includePlanned?: boolean;
   }) =>
     apiFetch<{ ok: boolean; dashboard: DailyNutritionDashboard }>('/api/nutrition/goal', {
       method: 'PUT',
@@ -508,19 +511,32 @@ export const apiClient = {
     rawText: string;
     extraKj?: number;
     extraMin?: number;
+    includePlanned?: boolean;
   }) =>
     apiFetch<{ ok: boolean; meal: MealLogEntry; dashboard: DailyNutritionDashboard }>('/api/nutrition/meals', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  deleteNutritionMeal: (payload: { date: string; mealId: string; extraKj?: number; extraMin?: number }) =>
+  deleteNutritionMeal: (payload: {
+    date: string;
+    mealId: string;
+    extraKj?: number;
+    extraMin?: number;
+    includePlanned?: boolean;
+  }) =>
     apiFetch<{ ok: boolean; dashboard: DailyNutritionDashboard }>('/api/nutrition/meals', {
       method: 'DELETE',
       body: JSON.stringify(payload),
     }),
 
-  getNutritionAiAdvice: (payload: { date: string; question?: string; extraKj?: number; extraMin?: number }) =>
+  getNutritionAiAdvice: (payload: {
+    date: string;
+    question?: string;
+    extraKj?: number;
+    extraMin?: number;
+    includePlanned?: boolean;
+  }) =>
     apiFetch<{ ok: boolean; advice: string; dashboard: DailyNutritionDashboard }>('/api/nutrition/ai-advice', {
       method: 'POST',
       body: JSON.stringify(payload),

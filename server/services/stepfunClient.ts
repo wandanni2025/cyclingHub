@@ -360,9 +360,15 @@ export async function generateNutritionAiAdvice(params: {
             }${a.countsAsQuality ? '（高强度质量刺激）' : '（有氧耐力）'}`
         )
         .join('；')}`
-    : dashboard.plannedWorkoutTitle || b.trainingKj > 0
-      ? `【今日尚有待执行骑行（暂未上传完赛记录）】${dashboard.plannedWorkoutTitle || b.workSource}（预计 ${b.trainingKj} kJ）`
-      : '【今日休息恢复日（无骑行消耗）】';
+    : dashboard.plannedRideEstimate
+      ? `【今日尚有待执行骑行（暂未骑完，${
+          dashboard.plannedRideEstimate.included
+            ? '车手已手动开启待骑预演计入预算'
+            : '当前热量预算仅按日常基础计算、暂未预支骑行消耗，骑完同步后自动叠加'
+        }）】「${dashboard.plannedRideEstimate.title}」（约 ${dashboard.plannedRideEstimate.durationMin} 分钟 / 预计 ${dashboard.plannedRideEstimate.kj} kJ）`
+      : dashboard.plannedWorkoutTitle || b.trainingKj > 0
+        ? `【今日尚有待执行骑行（暂未上传完赛记录）】${dashboard.plannedWorkoutTitle || b.workSource}（预计 ${b.trainingKj} kJ）`
+        : '【今日休息恢复日（无骑行消耗）】';
 
   const mealLines =
     dashboard.meals.length > 0

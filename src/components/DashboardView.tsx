@@ -426,6 +426,11 @@ export function DashboardView({
               </div>
               <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
                 已吃 {nutritionToday.consumed.kcal} / {nutritionToday.budget.targetKcal} kcal
+                {nutritionToday.dayActivities.length === 0 &&
+                nutritionToday.plannedRideEstimate &&
+                !nutritionToday.plannedRideEstimate.included
+                  ? ' · 待骑未计入'
+                  : ''}
               </div>
             </>
           ) : (

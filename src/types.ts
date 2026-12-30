@@ -885,6 +885,13 @@ export interface DailyNutritionDashboard {
     countsAsQuality: boolean;
   }>;
   plannedWorkoutTitle?: string;
+  /** Pending scheduled/planned ride on this date (NOT added to calorie budget unless user explicitly previews it) */
+  plannedRideEstimate?: {
+    title: string;
+    kj: number;
+    durationMin: number;
+    included: boolean;
+  };
 }
 
 export interface StravaWritebackSettings {

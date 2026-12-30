@@ -101,6 +101,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
   const [loading, setLoading] = useState(true);
 
   // Optional planned extra ride kJ for today (before syncing)
+  const [includePlanned, setIncludePlanned] = useState(false);
   const [showExtraRide, setShowExtraRide] = useState(false);
   const [extraKj, setExtraKj] = useState(0);
   const [extraMin, setExtraMin] = useState(60);
@@ -145,6 +146,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
         date: selectedDate,
         extraKj,
         extraMin,
+        includePlanned,
       });
       analytics.track('nutrition_gap_fill', {
         ok: true,
@@ -192,11 +194,11 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
   }, [activities]);
 
   const loadDay = useCallback(
-    async (dateStr: string, kj = extraKj, mins = extraMin) => {
+    async (dateStr: string, kj = extraKj, mins = extraMin, incPlanned = includePlanned) => {
       setLoading(true);
       setError(null);
       try {
-        const res = await apiClient.getNutritionDay(dateStr, kj, mins);
+        const res = await apiClient.getNutritionDay(dateStr, kj, mins, incPlanned);
         setDashboard(res.dashboard);
       } catch (e: any) {
         setError(e.message);
@@ -204,13 +206,20 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
         setLoading(false);
       }
     },
-    [extraKj, extraMin]
+    [extraKj, extraMin, includePlanned]
   );
 
   useEffect(() => {
-    loadDay(selectedDate, extraKj, extraMin);
+    setIncludePlanned(false);
+    loadDay(selectedDate, extraKj, extraMin, false);
     setAiAdvice('');
   }, [selectedDate, profile.weightKg, profile.ftp, profile.gender]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleToggleIncludePlanned = () => {
+    const next = !includePlanned;
+    setIncludePlanned(next);
+    void loadDay(selectedDate, extraKj, extraMin, next);
+  };
 
   const handleGoalChange = async (goal: NutritionGoal) => {
     setError(null);
@@ -222,6 +231,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
         date: selectedDate,
         extraKj,
         extraMin,
+        includePlanned,
       });
       setDashboard(res.dashboard);
     } catch (e: any) {
@@ -242,6 +252,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
         rawText: mealText.trim(),
         extraKj,
         extraMin,
+        includePlanned,
       });
       analytics.track('nutrition_meal_log', {
         slot,
@@ -268,6 +279,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
         mealId,
         extraKj,
         extraMin,
+        includePlanned,
       });
       setDashboard(res.dashboard);
     } catch (err: any) {
@@ -359,6 +371,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
         question: q || undefined,
         extraKj,
         extraMin,
+        includePlanned,
       });
       analytics.track('nutrition_ai_advice', { isQuickQuestion: Boolean(customQ), isPro: true, ok: true });
       setAiAdvice(res.advice);
@@ -516,7 +529,7 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                   <span className="text-xs text-[#A1A1AA] num-tabular">kcal</span>
                 </div>
                 <div className="mt-2 text-xs text-[#A1A1AA] num-tabular">
-                  日常 {budget.nonTrainingMidKcal} + 骑行 {budget.trainingKj}kJ
+                  日常 {budget.nonTrainingMidKcal} + {dashboard.dayActivities.length > 0 ? '已骑' : includePlanned ? '待骑预演' : '已骑'} {budget.trainingKj}kJ
                   {budget.deltaKcal !== 0 ? ` ${budget.deltaKcal < 0 ? '−' : '+'} ${Math.abs(budget.deltaKcal)}` : ''} = 目标{' '}
                   <strong className="text-[#52525B] font-medium">{budget.targetKcal}</strong>
                 </div>
@@ -567,10 +580,27 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
                 </label>
                 <button
                   type="button"
-                  onClick={() => loadDay(selectedDate, extraKj, extraMin)}
+                  onClick={() => loadDay(selectedDate, extraKj, extraMin, includePlanned)}
                   className="btn-primary px-3.5 py-1.5 rounded-lg font-medium"
                 >
                   重算
+                </button>
+              </div>
+            )}
+
+            {dashboard.dayActivities.length === 0 && dashboard.plannedRideEstimate && (
+              <div className="px-3.5 py-2.5 rounded-2xl bg-[#F7F7F5] flex items-center justify-between gap-3 text-xs">
+                <span className="text-[#52525B] min-w-0 truncate">
+                  {dashboard.plannedRideEstimate.included
+                    ? `已按待骑「${dashboard.plannedRideEstimate.title}」（+${dashboard.plannedRideEstimate.kj} kJ）预演预算`
+                    : `待骑「${dashboard.plannedRideEstimate.title}」（约 ${dashboard.plannedRideEstimate.kj} kJ）· 骑完同步后自动计入`}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleIncludePlanned}
+                  className="text-[11px] font-medium text-[#D94E1F] hover:opacity-80 shrink-0"
+                >
+                  {dashboard.plannedRideEstimate.included ? '仅看已骑基准' : '按待骑预演'}
                 </button>
               </div>
             )}
