@@ -35,11 +35,14 @@ import type {
   TrainingAudit30d,
   TrainingPlan,
   WeekdayTrainingRule,
+  WellnessSnapshot,
   Workout,
 } from '../../src/types.ts';
-import { computeTrainingLoadMetrics } from '../../src/utils/coachOpeningHook.ts';
+import { computeRecoveryCapacityProfile } from '../../src/utils/coachOpeningHook.ts';
 import {
   detectMealLogIntent,
+  formatLatestRideDetailForPrompt,
+  formatRecoveryCapacityForPrompt,
   inferMealSlotFromText,
   sanitizeMealItems,
   stripMealCommandWrapper,
@@ -3357,9 +3360,11 @@ export async function generateDailyCoachChatReply(params: {
   weightKg: number;
   isPro: boolean;
   recentActivities: ActivityRecord[];
+  wellnessRecent?: WellnessSnapshot[];
   dashboard: DailyNutritionDashboard | null;
   todayPlannedTitle?: string | null;
   tomorrowWorkoutTitle?: string | null;
+  tomorrowWorkoutSummary?: string | null;
   coachMemory?: CoachMemoryProfile | null;
   history: CoachChatMessage[];
   candidateWorkouts: Workout[];
@@ -3373,38 +3378,42 @@ export async function generateDailyCoachChatReply(params: {
     weightKg,
     isPro,
     recentActivities,
+    wellnessRecent,
     dashboard,
     todayPlannedTitle,
     tomorrowWorkoutTitle,
+    tomorrowWorkoutSummary,
     coachMemory,
     history,
     candidateWorkouts,
     locale = 'zh',
   } = params;
   const isEn = locale === 'en';
-  const load = computeTrainingLoadMetrics(recentActivities, todayYmd, ftp);
+  const recovery = computeRecoveryCapacityProfile(recentActivities, todayYmd, ftp);
   const mealHint = detectMealLogIntent(message);
   const defaultSlot = inferMealSlotFromText(message, localHour);
 
-  const recentRidesSummary = [...recentActivities]
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 5)
+  const sortedRides = [...recentActivities].sort((a, b) => {
+    const dCmp = b.date.localeCompare(a.date);
+    if (dCmp !== 0) return dCmp;
+    return (b.startEpochSec || 0) - (a.startEpochSec || 0);
+  });
+  const latestRide = sortedRides[0] || null;
+  const latestRideDetail = latestRide ? formatLatestRideDetailForPrompt(latestRide, ftp, locale) : '';
+  const priorRidesSummary = sortedRides
+    .slice(1, 6)
     .map((a) => {
       const durMin = Math.round((a.movingSec || 0) / 60);
+      const hrPart = a.avgHr ? `, HR ${Math.round(a.avgHr)}bpm` : '';
       const dec =
         typeof a.decouplingPct === 'number' && Number.isFinite(a.decouplingPct)
-          ? `, decoupling ${Math.round(a.decouplingPct * 10) / 10}%`
+          ? `, dec ${Math.round(a.decouplingPct * 10) / 10}%`
           : '';
-      const blocks =
-        Array.isArray(a.workBlocks) && a.workBlocks.length > 0
-          ? `, blocks: ${a.workBlocks
-              .slice(0, 3)
-              .map((b) => `${Math.round(b.durationSec / 60)}m@${Math.round(b.avgWatts)}W`)
-              .join(' + ')}`
-          : '';
-      return `- ${a.date} "${a.name}" (${durMin}m, ${a.distanceKm}km, elev +${a.elevationM}m, NP ${Math.round(a.npWatts || a.avgWatts)}W, IF ${a.intensityFactor.toFixed(2)}, ${Math.round(a.tss || 0)} TSS, ${Math.round(a.workKj || 0)} kJ${dec}${blocks})`;
+      return `- ${a.date} "${a.name}" (${durMin}m, ${a.distanceKm}km, NP ${Math.round(a.npWatts || a.avgWatts)}W, IF ${a.intensityFactor.toFixed(2)}, ${Math.round(a.tss || 0)} TSS, ${Math.round(a.workKj || 0)} kJ${hrPart}${dec})`;
     })
     .join('\n');
+
+  const recoveryContext = formatRecoveryCapacityForPrompt(recovery, wellnessRecent, locale);
 
   const historyLines = history
     .slice(-6)
@@ -3436,38 +3445,44 @@ export async function generateDailyCoachChatReply(params: {
 
   const systemPrompt = isEn
     ? [
-        'You are CyclingHub’s warm, concise Daily AI Cycling Coach embedded on the rider’s Dashboard.',
-        'You handle TWO core jobs cleanly in one JSON response:',
-        '1. Natural coaching (ride review, workout pick, weekly pacing, recovery guidance) anchored strictly to the real metrics provided — never fabricate watts/HR/numbers.',
-        '2. 1-sentence automatic meal logging: ONLY when the rider states food/drinks they ALREADY ate/drank (e.g. "Post-ride: latte, 2 eggs on toast, banana", NOT questions like "what should I eat?"), set intent="meal_log" and populate `mealLog` with realistic cycling-nutrition estimates (items array with name, portion, kcal, carbG, proteinG, fatG). In your `reply`, explicitly factor the new meal into today’s intake vs ride burn + tomorrow’s planned training intensity!',
-        '3. If the rider explicitly asks for a workout recommendation, pick one matching `recommendedWorkoutId` from the candidate list and set `recommendedTargetDay` ("today" or "tomorrow").',
+        'You are CyclingHub’s warm, sharp, power-based Daily AI Cycling Coach embedded on the rider’s Dashboard.',
+        'Core Coaching & Recovery Laws (STRICTLY OBEY):',
+        '1. **Calibrate recovery advice strictly to THIS rider’s personal fitness & recovery capacity** (`CTL`, `Form% = TSB/CTL`, `ACWR`, 90d weekly hours/TSS, 3d TSS % of their own norm, personal 90d TSB P15 trough, empirical next-day endurance tolerance, and wellness HRV/RHR/sleep if present). NEVER judge absolute TSB (like -7) or absolute 3-day TSS (like 187) with beginner thresholds!',
+        '2. **Distinguish intensity recovery vs aerobic endurance volume**: For a high- or moderate-capacity rider in `neutral` or `optimal_load` (e.g., Form% between -28% and +10%, ACWR <= 1.25), recovery after a threshold/VO2 workout means avoiding back-to-back high-intensity Z4/Z5 intervals — NOT slashing their routine planned Z2 aerobic long ride (even 2.5–3.5h) down to 60m! Affirm keeping the planned Z2 volume with strict Z2 ceiling + 60–80 g/h carbs, and offer a conditional fallback ("only cut short if legs feel flat in the first 20 min or HR runs unusually high"). Only recommend slashing volume when `readinessZone === high_fatigue`, objective HRV/sleep crashes, OR the rider explicitly reports heavy fatigue/poor sleep.',
+        '3. **Full ride accuracy**: Read ALL listed work blocks (don’t skip the last block!) and check ride-level `Avg HR` / per-block `HR` before commenting on cardiac drift. Never claim HR is missing if `Avg HR` or per-block HR is present; on interval workouts without steady-state decoupling, evaluate block-to-block power/HR trend.',
+        '4. **1-sentence automatic meal logging**: ONLY when the rider states food/drinks they ALREADY ate/drank (NOT questions like "what should I eat?"), set intent="meal_log" and populate `mealLog` with realistic cycling-nutrition estimates. In your `reply`, explicitly factor the new meal into today’s intake vs ride burn + tomorrow’s planned training intensity!',
+        '5. If the rider explicitly asks for a workout recommendation, pick one matching `recommendedWorkoutId` from the candidate list and set `recommendedTargetDay` ("today" or "tomorrow").',
         isPro
-          ? '4. If the rider shares a durable personal habit/preference (e.g. "I lift on Wednesdays", "I prefer indoor intervals"), put one short note (<12 words) in `memoryNoteToAppend`; otherwise null.'
-          : '4. Always set `memoryNoteToAppend` to null.',
+          ? '6. If the rider shares a durable personal habit/preference (e.g. "I lift on Wednesdays", "I prefer indoor intervals"), put one short note (<12 words) in `memoryNoteToAppend`; otherwise null.'
+          : '6. Always set `memoryNoteToAppend` to null.',
         'Output ONLY strictly valid JSON (no markdown fences):',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"55-125 words, warm & direct","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"original food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=14 words"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"short habit note"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"65-135 words, warm, data-specific & direct","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"original food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=14 words"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"short habit note"}',
         EN_ONLY_GUARD,
       ].join('\n')
     : [
-        '你是 CyclingHub 首页的内嵌每日 AI 骑行私教，语气温暖、专业、利落，像懂数据又懂日常饮食的真人教练。',
-        '你需要在一次严格的 JSON 回复中完成以下判断：',
-        '1. 基于车手真实骑行/负荷/营养数据给出可执行建议（严禁编造未提供的功率/心率/漂移数字；若未同步数据则坦诚说明并鼓励连接或先记餐）。',
-        '2. 【一句话自动记餐】仅当车手描述了**已经吃下/喝下的具体食物或饮品**（例如“中午吃了一碗牛肉面加卤蛋和冰美式”、“练后喝了拿铁和一根香蕉”；注意“晚上吃什么？”“怎么补碳？”这类提问**不算**记餐！），设 `intent="meal_log"` 并填好 `mealLog`（按中国常见份量合理估算 kcal、carbG、proteinG、fatG，例如 1碗牛肉面约 520kcal/65g碳/24g蛋/16g脂，1个卤蛋约 80kcal/6g蛋，1杯冰美式约 15kcal）。你的 `reply` 必须结合【这餐计入后的今日总摄入 vs 今日骑行消耗 + 明天训练强度】给出针对性补碳/恢复点评！',
-        '3. 如果车手要求推荐今日或明日课程，从参考候选里选 1 个最合适的 id 填入 `recommendedWorkoutId` 并填 `recommendedTargetDay`（"today" 或 "tomorrow"）。',
+        '你是 CyclingHub 首页的内嵌每日 AI 骑行私教，专业、懂训练学、语气利落温暖，绝不照本宣科。',
+        '核心私教与恢复校准铁律（必须严格遵守）：',
+        '1. **所有恢复建议必须严格对齐车手本人的恢复水平与慢性底盘**（看【个人恢复水平与相对负荷校准】里的 CTL、TSB 占 CTL 百分比 Form%、ACWR、近 3 天 TSS 占个人常态百分比、90天常规周训量与长骑时长、90天个人 TSB 承受下探值、实证次日耐力吸收次数，以及若有同步的 HRV/静息心率/睡眠）。**严禁脱离车手底盘拿绝对数字一刀切！** 例如对周均 500+ TSS / CTL 70+ 的耐力车手，TSB -7、近 3 天 187 TSS 只是常规轻中度负荷，远谈不上过度疲劳！',
+        '2. **区分“强度恢复”与“低强度有氧容量”**：当车手属于高/中底盘且处于正常平衡区或高效训练负荷区（`Form% > -28%`、`ACWR ≤ 1.25`、且用户没反馈睡不好/腿极沉/HRV暴跌）时，阈值/VO2 课次日的恢复重点是【48h 内不叠加第二场 Z4/Z5 高强度】，而**不是无故把明天常规的 2.5–3 小时 Z2 有氧耐力课直接砍成 60–90 分钟**！应肯定明天按计划完成 Z2 有氧的可行性，并给出具体护栏（严控 Z2 上限不顶坡、骑中 60–80g/h 补碳、若前 20 分钟体感沉重或心率异常偏高再临时缩量）。只有在 `high_fatigue`、HRV/睡眠明显恶化或车手自述疲惫时，才建议主动减量/改轻松骑。',
+        '3. **完整复盘不丢段、不误判心率**：务必看全【最近一场骑行完整拆解】里的**全部做功块**（包括最后一组！），并核对全程均心率与各块心率；只要有心率数据就通过各块功率/心率变化评估漂移，绝不乱说“未提供心率数据”；确实无心率记录时才如实说明。严禁编造任何未提供的数字。',
+        '4. **【一句话自动记餐】**：仅当车手描述了**已经吃下/喝下的具体食物或饮品**（例如“中午吃了一碗牛肉面加卤蛋和冰美式”；注意“晚上吃什么？”“怎么补碳？”这类提问**不算**记餐！），设 `intent="meal_log"` 并填好 `mealLog`（按中国常见份量合理估算 kcal、carbG、proteinG、fatG）。`reply` 必须结合【这餐计入后的今日总摄入 vs 今日骑行消耗 + 明天训练强度】给出针对性补碳/恢复点评！',
+        '5. 如果车手要求推荐今日或明日课程，从参考候选里选 1 个最合适的 id 填入 `recommendedWorkoutId` 并填 `recommendedTargetDay`（"today" 或 "tomorrow"）。',
         isPro
-          ? '4. 如果车手表达了长期有效的训练习惯或约束（如“我周三练腿”“我只晚上骑台子”），可在 `memoryNoteToAppend` 填一句极简中文偏好（≤22字），否则填 null。'
-          : '4. `memoryNoteToAppend` 固定填 null。',
+          ? '6. 如果车手表达了长期有效的训练习惯或约束（如“我周三练腿”“我只晚上骑台子”），可在 `memoryNoteToAppend` 填一句极简中文偏好（≤22字），否则填 null。'
+          : '6. `memoryNoteToAppend` 固定填 null。',
         '只输出严格合法 JSON（不要 markdown 代码块）：',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"70-160字自然中文私教回复","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过18字评价"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"85-180字自然中文私教回复","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过18字评价"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
       ].join('\n');
 
+  const tomorrowDisplay = tomorrowWorkoutSummary || tomorrowWorkoutTitle;
   const userPrompt = [
     `Date: ${todayYmd} | Local hour: ${localHour}:00 | Default meal slot if logging: ${defaultSlot}`,
     `Athlete: FTP ${ftp}W, weight ${weightKg}kg (${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg) | Tier: ${isPro ? 'Pro' : 'Free'}`,
-    `Load: CTL ${load.ctl}, ATL ${load.atl}, TSB ${load.tsb}, yesterday ${load.yesterdayTss} TSS, 3d ${load.tss3d} TSS, 7d ${load.tss7d} TSS${load.hasEnoughLoadHistory ? '' : ' (limited history)'}`,
-    recentRidesSummary ? `Recent rides:\n${recentRidesSummary}` : 'Recent rides: none synced yet',
+    recoveryContext,
+    latestRideDetail || 'Recent rides: none synced yet',
+    priorRidesSummary ? `Earlier rides:\n${priorRidesSummary}` : '',
     todayPlannedTitle ? `Today planned workout: ${todayPlannedTitle}` : 'Today planned workout: none',
-    tomorrowWorkoutTitle ? `Tomorrow planned workout: ${tomorrowWorkoutTitle}` : 'Tomorrow planned workout: none',
+    tomorrowDisplay ? `Tomorrow planned workout: ${tomorrowDisplay}` : 'Tomorrow planned workout: none',
     nutritionContext ? `Nutrition today: ${nutritionContext}` : '',
     memoryBlock,
     historyLines ? `Recent chat:\n${historyLines}` : '',

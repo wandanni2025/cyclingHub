@@ -666,6 +666,47 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
           st.profile.weightKg = Math.round(Number(latestW.weight) * 10) / 10;
           profileMutated = true;
         }
+        // Persist compact 14-day wellness snapshots (HRV, RHR, sleep, ICU CTL/ATL) for recovery-calibrated coaching
+        const snapshots = wList
+          .filter((x) => x && typeof x.id === 'string' && /^\d{4}-\d{2}-\d{2}/.test(x.id))
+          .slice(-14)
+          .map((x) => {
+            const sleepSecs = Number(x.sleepSecs);
+            return {
+              date: String(x.id).slice(0, 10),
+              hrv: Number.isFinite(Number(x.hrv)) && Number(x.hrv) > 0 ? Math.round(Number(x.hrv) * 10) / 10 : null,
+              restingHr:
+                Number.isFinite(Number(x.restingHR)) && Number(x.restingHR) > 25 && Number(x.restingHR) < 120
+                  ? Math.round(Number(x.restingHR))
+                  : null,
+              sleepHours:
+                Number.isFinite(sleepSecs) && sleepSecs > 600 && sleepSecs < 86400
+                  ? Math.round((sleepSecs / 3600) * 10) / 10
+                  : null,
+              sleepScore:
+                Number.isFinite(Number(x.sleepScore)) && Number(x.sleepScore) > 0
+                  ? Math.round(Number(x.sleepScore))
+                  : null,
+              readiness:
+                Number.isFinite(Number(x.readiness)) && Number(x.readiness) > 0
+                  ? Math.round(Number(x.readiness))
+                  : null,
+              ctl: Number.isFinite(Number(x.ctl)) ? Math.round(Number(x.ctl) * 10) / 10 : null,
+              atl: Number.isFinite(Number(x.atl)) ? Math.round(Number(x.atl) * 10) / 10 : null,
+            };
+          })
+          .filter(
+            (s) =>
+              s.hrv !== null ||
+              s.restingHr !== null ||
+              s.sleepHours !== null ||
+              s.ctl !== null ||
+              s.atl !== null
+          );
+        if (snapshots.length > 0) {
+          st.wellnessRecent = snapshots;
+          profileMutated = true;
+        }
       } catch {
         // non-fatal
       }

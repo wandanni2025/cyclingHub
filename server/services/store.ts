@@ -24,6 +24,7 @@ import type {
   StravaWritebackSettings,
   StravaWritebackTemplate,
   TrainingPlan,
+  WellnessSnapshot,
 } from '../../src/types.ts';
 import { evaluateDynamicAdjustmentAlert, healWorkoutObject } from '../engines/racePlanEngine.ts';
 import { calculateDailyNutrition } from '../engines/nutrition.ts';
@@ -105,6 +106,7 @@ export interface UserTenantState {
   nutritionLogs: Record<string, MealLogEntry[]>;
   customFoods?: CustomFoodItem[];
   coachMemory?: CoachMemoryProfile;
+  wellnessRecent?: WellnessSnapshot[];
   coachChat?: {
     date: string;
     turnsUsedToday: number;

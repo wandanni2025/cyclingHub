@@ -1064,6 +1064,17 @@ export interface CoachChatQuota {
   date: string;
 }
 
+export interface WellnessSnapshot {
+  date: string; // YYYY-MM-DD
+  hrv?: number | null;
+  restingHr?: number | null;
+  sleepHours?: number | null;
+  sleepScore?: number | null;
+  readiness?: number | null;
+  ctl?: number | null;
+  atl?: number | null;
+}
+
 export interface ProgressCpComparisonRow {
   key: string;
   label: string;

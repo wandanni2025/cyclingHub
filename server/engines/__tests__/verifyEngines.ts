@@ -112,14 +112,21 @@ import {
   buildDeterministicCoachChatReply,
   buildDeterministicMealCoachReply,
   detectMealLogIntent,
+  formatLatestRideDetailForPrompt,
+  formatRecoveryCapacityForPrompt,
   FREE_DAILY_COACH_TURNS,
   inferMealSlotFromText,
   PRO_DAILY_COACH_TURNS,
   resolveCoachChatQuota,
   sanitizeMealItems,
   stripMealCommandWrapper,
+  summarizeWellnessForPrompt,
 } from '../coachChat.ts';
-import { buildCoachOpeningHook, computeTrainingLoadMetrics } from '../../../src/utils/coachOpeningHook.ts';
+import {
+  buildCoachOpeningHook,
+  computeRecoveryCapacityProfile,
+  computeTrainingLoadMetrics,
+} from '../../../src/utils/coachOpeningHook.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -4069,5 +4076,108 @@ await (async () => {
   assert.ok(detReview.reply.includes('Morning Tempo Loop'));
 }
 
+// 48. Personal Recovery Capacity Calibration (High-CTL Endurance vs Base-Building Rider + Full 4-Block/HR Prompt)
+{
+  const today = '2026-12-30';
+  const mkDay = (daysAgo: number) =>
+    new Date(Date.parse('2026-12-30T00:00:00Z') - daysAgo * 86_400_000).toISOString().slice(0, 10);
+
+  // High-capacity endurance rider: ~11h/wk, ~580 TSS/wk across 150 days, regular 3h weekend Z2 after quality
+  const highCapActs: ActivityRecord[] = [];
+  for (let d = 150; d >= 2; d--) {
+    const mod = d % 7;
+    if (mod === 0 || mod === 3) continue; // 2 rest days / week
+    const isLong = mod === 1; // 3h endurance right after quality day (mod===2)!
+    const isQuality = mod === 2 || mod === 5;
+    highCapActs.push({
+      ...sampleActivity,
+      id: `hc_${d}`,
+      name: isLong ? 'Weekend 3h Z2' : isQuality ? 'Threshold 4x10m' : 'Steady Z2',
+      date: mkDay(d),
+      movingSec: isLong ? 10800 : isQuality ? 4800 : 5400,
+      tss: isLong ? 155 : isQuality ? 100 : 85,
+      npWatts: isQuality ? 200 : 165,
+      avgWatts: isQuality ? 185 : 160,
+      avgHr: isQuality ? 166 : 142,
+      countsAsQuality: isQuality,
+      workBlocks: isQuality
+        ? [
+            { startSec: 600, endSec: 1500, durationSec: 900, avgWatts: 207, pctFtp: 100, avgHr: 168, kind: '阈值', score: 90, placement: 'fresh' },
+            { startSec: 1800, endSec: 2700, durationSec: 900, avgWatts: 207, pctFtp: 100, avgHr: 171, kind: '阈值', score: 90, placement: 'mid' },
+            { startSec: 3000, endSec: 3480, durationSec: 480, avgWatts: 207, pctFtp: 100, avgHr: 173, kind: '阈值', score: 85, placement: 'mid' },
+            { startSec: 3780, endSec: 4260, durationSec: 480, avgWatts: 206, pctFtp: 100, avgHr: 174, kind: '阈值', score: 85, placement: 'late' },
+          ]
+        : [],
+    });
+  }
+  // Today's threshold ride (103 TSS, 4 work blocks, avgHr recorded)
+  highCapActs.push({
+    ...sampleActivity,
+    id: 'hc_today',
+    name: 'Zwift - Intervals icu: 持续阈值',
+    date: today,
+    movingSec: 4860,
+    tss: 103,
+    npWatts: 183,
+    avgWatts: 172,
+    avgHr: 164,
+    decouplingPct: null,
+    countsAsQuality: true,
+    workBlocks: [
+      { startSec: 600, endSec: 1500, durationSec: 900, avgWatts: 207, pctFtp: 101, avgHr: 168, kind: '阈值', score: 90, placement: 'fresh' },
+      { startSec: 1800, endSec: 2700, durationSec: 900, avgWatts: 207, pctFtp: 101, avgHr: 171, kind: '阈值', score: 90, placement: 'mid' },
+      { startSec: 3000, endSec: 3480, durationSec: 480, avgWatts: 207, pctFtp: 101, avgHr: 173, kind: '阈值', score: 85, placement: 'mid' },
+      { startSec: 3780, endSec: 4260, durationSec: 480, avgWatts: 206, pctFtp: 100, avgHr: 175, kind: '阈值', score: 85, placement: 'late' },
+    ],
+  });
+
+  const highRec = computeRecoveryCapacityProfile(highCapActs, today, 205);
+  assert.equal(highRec.recoveryTier, 'high', `Expected high recovery tier, got ${highRec.recoveryTier} (CTL=${highRec.load.ctl})`);
+  assert.ok(highRec.readinessZone !== 'high_fatigue', `High-CTL rider at normal load must NOT be flagged high_fatigue, got ${highRec.readinessZone}`);
+  assert.equal(highRec.z2EnduranceNextDaySafe, true, 'High-CTL rider should be cleared for planned Z2 endurance tomorrow');
+  assert.ok(highRec.postQualityEnduranceCount90d >= 5, 'Should detect empirical next-day endurance absorption history');
+  assert.ok(highRec.tss3dRatio !== null && highRec.tss3dRatio < 1.35, `Expected normal 3d load ratio, got ${highRec.tss3dRatio}`);
+
+  // Full 4-block + HR prompt verification (must NOT drop block #4 or falsely claim HR missing!)
+  const ridePromptZh = formatLatestRideDetailForPrompt(highCapActs[highCapActs.length - 1], 205, 'zh');
+  assert.ok(ridePromptZh.includes('#4 [后程]'), 'Must include 4th work block in prompt');
+  assert.ok(ridePromptZh.includes('164bpm') && ridePromptZh.includes('HR 175'), 'Must include ride-level and block-level HR');
+  assert.ok(ridePromptZh.includes('对比各做功块心率与功率变化'), 'Must guide LLM to evaluate block-by-block HR trend on interval workouts');
+
+  // Contrast: Base-building beginner with same 3-day ~187 TSS spike MUST be flagged high_fatigue
+  const beginnerActs: ActivityRecord[] = [
+    ...[75, 65, 55, 45, 35, 25, 18, 12, 7].map((d) => ({
+      ...sampleActivity,
+      id: `beg_${d}`,
+      name: 'Easy Spin',
+      date: mkDay(d),
+      movingSec: 2700,
+      tss: 35,
+      countsAsQuality: false,
+      workBlocks: [],
+    })),
+    { ...sampleActivity, id: 'beg_2', name: 'Hard Group Ride', date: mkDay(2), movingSec: 4500, tss: 84, countsAsQuality: true, workBlocks: [] },
+    { ...sampleActivity, id: 'beg_0', name: 'Threshold Today', date: today, movingSec: 4860, tss: 103, countsAsQuality: true, workBlocks: [] },
+  ];
+  const begRec = computeRecoveryCapacityProfile(beginnerActs, today, 205);
+  assert.equal(begRec.recoveryTier, 'building', `Expected building tier, got ${begRec.recoveryTier}`);
+  assert.equal(begRec.readinessZone, 'high_fatigue', `Beginner with 187 TSS in 3d must be high_fatigue, got ${begRec.readinessZone}`);
+  assert.equal(begRec.z2EnduranceNextDaySafe, false, 'Beginner under acute spike must NOT be cleared for long next-day ride');
+
+  // Wellness baseline formatting
+  const wellnessLineZh = summarizeWellnessForPrompt(
+    [
+      { date: '2026-12-27', hrv: 66, restingHr: 48, sleepHours: 7.4 },
+      { date: '2026-12-28', hrv: 68, restingHr: 47, sleepHours: 7.6 },
+      { date: '2026-12-29', hrv: 72, restingHr: 46, sleepHours: 7.8 },
+    ],
+    'zh'
+  );
+  assert.ok(wellnessLineZh.includes('HRV 72ms') && wellnessLineZh.includes('静息心率 46bpm') && wellnessLineZh.includes('睡眠 7.8h'));
+
+  const recPromptZh = formatRecoveryCapacityForPrompt(highRec, [{ date: '2026-12-29', hrv: 72, restingHr: 46, sleepHours: 7.8 }], 'zh');
+  assert.ok(recPromptZh.includes('高底盘耐力车手') && recPromptZh.includes('不要无故把常规 2.5–3h 有氧砍半'));
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 47 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 48 TRAINING SCIENCE, RECOVERY CALIBRATION, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');

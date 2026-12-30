@@ -1,6 +1,7 @@
 /**
- * Zero-cost deterministic proactive opening hook generator for the Dashboard AI Coach card.
- * Pure TypeScript — runs instantly on client mount ($0 LLM cost) and can be unit-tested in Node.
+ * Zero-cost deterministic proactive opening hook & personal recovery-capacity calibration engine.
+ * Pure TypeScript — runs instantly on client mount ($0 LLM cost) and is shared with the backend
+ * AI Coach so fatigue/recovery advice always calibrates to THIS rider's chronic fitness & absorption level.
  */
 import type {
   ActivityRecord,
@@ -21,14 +22,51 @@ export interface CoachOpeningChip {
   mealHint?: string;
 }
 
+export type RecoveryCapacityTier = 'high' | 'moderate' | 'building' | 'limited_history';
+
+export type CalibratedReadinessZone =
+  | 'fresh'
+  | 'neutral'
+  | 'optimal_load'
+  | 'high_fatigue'
+  | 'unknown';
+
 export interface TrainingLoadMetrics {
-  ctl: number; // 42-day exponential moving average TSS
+  ctl: number; // 42-day exponential moving average TSS (180d warmup)
   atl: number; // 7-day exponential moving average TSS
   tsb: number; // Start-of-day Form (CTL_prev - ATL_prev)
+  formPct: number | null; // TSB / CTL * 100 (Intervals.icu Form% standard)
+  acwr: number | null; // Acute:Chronic Workload Ratio (ATL / CTL)
   yesterdayTss: number;
   tss3d: number;
   tss7d: number;
   hasEnoughLoadHistory: boolean;
+}
+
+export interface RecoveryCapacityProfile {
+  load: TrainingLoadMetrics;
+  recoveryTier: RecoveryCapacityTier;
+  readinessZone: CalibratedReadinessZone;
+  /** Personal 90-day volume baselines */
+  activeDays90d: number;
+  avgWeeklyHours90d: number;
+  avgWeeklyTss90d: number;
+  longestRideMin90d: number;
+  p75LongRideMin90d: number;
+  /** Today's short-term load expressed as ratio to THIS rider's own 90d average */
+  tss3dRatio: number | null; // e.g. 0.78 means 3d TSS is 78% of their usual 3-day norm
+  tss7dRatio: number | null;
+  /** Rider's own 90-day historical TSB working trough */
+  personalTsbP15: number | null;
+  personalTsbMin: number | null;
+  /** Empirical proof of how this rider absorbs next-day aerobic riding after a quality/hard day */
+  postQualityEnduranceCount90d: number;
+  postQualityEnduranceAvgMin90d: number;
+  postQualityEnduranceMaxMin90d: number;
+  /** Steady-state long-ride decoupling average (lower = stronger aerobic durability & faster recovery) */
+  avgSteadyDecoupling90d: number | null;
+  /** True when a planned Z2 endurance ride tomorrow fits this rider's fitness & recovery envelope */
+  z2EnduranceNextDaySafe: boolean;
 }
 
 export interface CoachOpeningHook {
@@ -37,6 +75,7 @@ export interface CoachOpeningHook {
   message: string;
   chips: [CoachOpeningChip, CoachOpeningChip, CoachOpeningChip];
   load: TrainingLoadMetrics;
+  recovery: RecoveryCapacityProfile;
   latestRide: ActivityRecord | null;
 }
 
@@ -66,15 +105,24 @@ function estimateActivityTss(a: ActivityRecord, ftp: number): number {
     const intensity = a.npWatts / safeFtp;
     return ((a.movingSec * a.npWatts * intensity) / (safeFtp * 3600)) * 100;
   }
-  // Rough aerobic fallback for heart-rate-only or unpowered rides
   if (a.movingSec > 0) {
     return (a.movingSec / 3600) * 42;
   }
   return 0;
 }
 
+function percentileAsc(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const idx = (sorted.length - 1) * Math.max(0, Math.min(1, q));
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
 /**
- * Computes Banister-style CTL (42d), ATL (7d), and start-of-day TSB (Form) from ride history.
+ * Computes Banister-style CTL (42d), ATL (7d), Form (TSB), Form% (TSB/CTL), and ACWR (ATL/CTL)
+ * using a 180-day EMA warmup so CTL closely matches Intervals.icu steady-state values.
  */
 export function computeTrainingLoadMetrics(
   activities: ActivityRecord[],
@@ -87,6 +135,8 @@ export function computeTrainingLoadMetrics(
       ctl: 0,
       atl: 0,
       tsb: 0,
+      formPct: null,
+      acwr: null,
       yesterdayTss: 0,
       tss3d: 0,
       tss7d: 0,
@@ -95,16 +145,17 @@ export function computeTrainingLoadMetrics(
   }
 
   const dailyTss = new Map<string, number>();
-  const activeDates = new Set<string>();
+  const activeDates90 = new Set<string>();
   for (const a of activities) {
     if (!a?.date) continue;
     const d = a.date.slice(0, 10);
     const tss = estimateActivityTss(a, ftp);
     dailyTss.set(d, (dailyTss.get(d) || 0) + tss);
-    activeDates.add(d);
+    const age = diffDaysYmd(todayYmd, d);
+    if (age >= 0 && age <= 90) activeDates90.add(d);
   }
 
-  const lookbackDays = 90;
+  const lookbackDays = 180;
   const ctlK = 1 - Math.exp(-1 / 42);
   const atlK = 1 - Math.exp(-1 / 7);
   let ctl = 0;
@@ -133,14 +184,243 @@ export function computeTrainingLoadMetrics(
     tss7d += v;
   }
 
+  const ctlRound = Math.round(ctl);
+  const atlRound = Math.round(atl);
+  const todayTss = dailyTss.get(todayYmd) || 0;
+  // When the rider already rode today, reflect post-ride Form (ctl - atl) for tomorrow's recovery readiness;
+  // on rest days before riding, use classic start-of-day Form (prevCtl - prevAtl).
+  const effCtl = todayTss > 0 ? ctl : prevCtl;
+  const effAtl = todayTss > 0 ? atl : prevAtl;
+  const tsbRound = Math.round(effCtl - effAtl);
+  const hasEnoughLoadHistory = activeDates90.size >= 5;
+  const formPct =
+    hasEnoughLoadHistory && effCtl >= 5
+      ? Math.round(((effCtl - effAtl) / effCtl) * 100)
+      : null;
+  const acwr =
+    hasEnoughLoadHistory && effCtl >= 5
+      ? Math.round((effAtl / effCtl) * 100) / 100
+      : null;
+
   return {
-    ctl: Math.round(ctl),
-    atl: Math.round(atl),
-    tsb: Math.round(prevCtl - prevAtl),
+    ctl: ctlRound,
+    atl: atlRound,
+    tsb: tsbRound,
+    formPct,
+    acwr,
     yesterdayTss: Math.round(dailyTss.get(yesterdayStr) || 0),
     tss3d: Math.round(tss3d),
     tss7d: Math.round(tss7d),
-    hasEnoughLoadHistory: activeDates.size >= 5,
+    hasEnoughLoadHistory,
+  };
+}
+
+/**
+ * Calibrates fatigue & next-day recovery readiness strictly against THIS rider's own 90-day fitness,
+ * working TSB envelope, habitual ride duration, and empirical post-quality absorption history.
+ */
+export function computeRecoveryCapacityProfile(
+  activities: ActivityRecord[],
+  todayYmd: string,
+  ftp = 200
+): RecoveryCapacityProfile {
+  const load = computeTrainingLoadMetrics(activities, todayYmd, ftp);
+  const todayMs = parseYmdUtcMs(todayYmd);
+
+  if (!Number.isFinite(todayMs) || !Array.isArray(activities) || activities.length === 0) {
+    return {
+      load,
+      recoveryTier: 'limited_history',
+      readinessZone: 'unknown',
+      activeDays90d: 0,
+      avgWeeklyHours90d: 0,
+      avgWeeklyTss90d: 0,
+      longestRideMin90d: 0,
+      p75LongRideMin90d: 0,
+      tss3dRatio: null,
+      tss7dRatio: null,
+      personalTsbP15: null,
+      personalTsbMin: null,
+      postQualityEnduranceCount90d: 0,
+      postQualityEnduranceAvgMin90d: 0,
+      postQualityEnduranceMaxMin90d: 0,
+      avgSteadyDecoupling90d: null,
+      z2EnduranceNextDaySafe: true,
+    };
+  }
+
+  // Group daily stats across 180d for TSB envelope & 90d for personal baselines
+  const dailyTssAll = new Map<string, number>();
+  const dailySec90 = new Map<string, number>();
+  const dailyTss90 = new Map<string, number>();
+  const dailyQuality90 = new Set<string>();
+  const rides90: ActivityRecord[] = [];
+  let earliestAgeIn90 = 0;
+
+  for (const a of activities) {
+    if (!a?.date) continue;
+    const d = a.date.slice(0, 10);
+    const tss = estimateActivityTss(a, ftp);
+    dailyTssAll.set(d, (dailyTssAll.get(d) || 0) + tss);
+
+    const age = diffDaysYmd(todayYmd, d);
+    if (age >= 0 && age <= 90) {
+      rides90.push(a);
+      earliestAgeIn90 = Math.max(earliestAgeIn90, age);
+      dailySec90.set(d, (dailySec90.get(d) || 0) + Math.max(0, a.movingSec || 0));
+      dailyTss90.set(d, (dailyTss90.get(d) || 0) + tss);
+      if (a.countsAsQuality || tss >= 85 || a.intensityFactor >= 0.85) {
+        dailyQuality90.add(d);
+      }
+    }
+  }
+
+  const activeDays90d = dailySec90.size;
+  // Span in weeks (at least 4 weeks once >=15 days of history exist, so a 2-week burst doesn't inflate weekly avg)
+  const observedSpanWeeks = Math.max(4, Math.min(90 / 7, (Math.max(28, earliestAgeIn90 + 1)) / 7));
+  const totalSec90 = Array.from(dailySec90.values()).reduce((s, v) => s + v, 0);
+  const totalTss90 = Array.from(dailyTss90.values()).reduce((s, v) => s + v, 0);
+  const avgWeeklyHours90d = Math.round((totalSec90 / 3600 / observedSpanWeeks) * 10) / 10;
+  const avgWeeklyTss90d = Math.round(totalTss90 / observedSpanWeeks);
+
+  const dailyMinsSorted = Array.from(dailySec90.values())
+    .map((s) => Math.round(s / 60))
+    .filter((m) => m >= 20)
+    .sort((a, b) => a - b);
+  const longestRideMin90d = dailyMinsSorted.length > 0 ? dailyMinsSorted[dailyMinsSorted.length - 1] : 0;
+  const p75LongRideMin90d =
+    dailyMinsSorted.length > 0 ? Math.round(percentileAsc(dailyMinsSorted, 0.75)) : 0;
+
+  // Replay 180d EMA to collect the rider's own 90-day daily TSB distribution (on days with CTL >= 15)
+  const ctlK = 1 - Math.exp(-1 / 42);
+  const atlK = 1 - Math.exp(-1 / 7);
+  let ctl = 0;
+  let atl = 0;
+  const tsbHistory90: number[] = [];
+  for (let offset = 180; offset >= 0; offset--) {
+    const dayStr = formatYmdUtcMs(todayMs - offset * 86_400_000);
+    if (offset <= 90 && ctl >= 15) {
+      tsbHistory90.push(Math.round(ctl - atl));
+    }
+    const tss = dailyTssAll.get(dayStr) || 0;
+    ctl += (tss - ctl) * ctlK;
+    atl += (tss - atl) * atlK;
+  }
+  tsbHistory90.sort((a, b) => a - b);
+  const personalTsbP15 =
+    tsbHistory90.length >= 14 ? Math.round(percentileAsc(tsbHistory90, 0.15)) : null;
+  const personalTsbMin = tsbHistory90.length >= 14 ? tsbHistory90[0] : null;
+
+  // Empirical proof: how often did THIS rider follow a quality/hard day with an aerobic/endurance ride (>=50m) the very next day?
+  const postQualityNextMins: number[] = [];
+  for (const qDate of dailyQuality90) {
+    const qMs = parseYmdUtcMs(qDate);
+    if (!Number.isFinite(qMs)) continue;
+    const nextDay = formatYmdUtcMs(qMs + 86_400_000);
+    const nextSec = dailySec90.get(nextDay) || 0;
+    if (nextSec >= 3000) {
+      postQualityNextMins.push(Math.round(nextSec / 60));
+    }
+  }
+  const postQualityEnduranceCount90d = postQualityNextMins.length;
+  const postQualityEnduranceAvgMin90d =
+    postQualityNextMins.length > 0
+      ? Math.round(postQualityNextMins.reduce((s, v) => s + v, 0) / postQualityNextMins.length)
+      : 0;
+  const postQualityEnduranceMaxMin90d =
+    postQualityNextMins.length > 0 ? Math.max(...postQualityNextMins) : 0;
+
+  // Steady long-ride aerobic decoupling baseline (VI <= 1.12, >= 60m)
+  const steadyDecs = rides90
+    .filter(
+      (r) =>
+        r.movingSec >= 3600 &&
+        r.avgWatts > 40 &&
+        r.npWatts > 40 &&
+        r.npWatts / r.avgWatts <= 1.12 &&
+        typeof r.decouplingPct === 'number' &&
+        Number.isFinite(r.decouplingPct) &&
+        r.decouplingPct >= -5 &&
+        r.decouplingPct <= 15
+    )
+    .map((r) => r.decouplingPct as number)
+    .sort((a, b) => a - b);
+  const avgSteadyDecoupling90d =
+    steadyDecs.length >= 2
+      ? Math.round((steadyDecs.reduce((s, v) => s + v, 0) / steadyDecs.length) * 10) / 10
+      : null;
+
+  // Relative 3d & 7d load ratios vs THIS rider's own 90d baseline
+  const norm3dTss = (avgWeeklyTss90d * 3) / 7;
+  const tss3dRatio =
+    activeDays90d >= 5 && norm3dTss >= 8
+      ? Math.round((load.tss3d / norm3dTss) * 100) / 100
+      : null;
+  const tss7dRatio =
+    activeDays90d >= 5 && avgWeeklyTss90d >= 20
+      ? Math.round((load.tss7d / avgWeeklyTss90d) * 100) / 100
+      : null;
+
+  // Classify personal chronic recovery tier
+  let recoveryTier: RecoveryCapacityTier = 'limited_history';
+  if (activeDays90d >= 5) {
+    if (load.ctl >= 65 || avgWeeklyHours90d >= 9 || avgWeeklyTss90d >= 450) {
+      recoveryTier = 'high';
+    } else if (load.ctl >= 35 || avgWeeklyHours90d >= 5 || avgWeeklyTss90d >= 240) {
+      recoveryTier = 'moderate';
+    } else {
+      recoveryTier = 'building';
+    }
+  }
+
+  // Intervals.icu Form% + ACWR + personal TSB floor calibrated readiness zone
+  let readinessZone: CalibratedReadinessZone = 'unknown';
+  if (load.hasEnoughLoadHistory) {
+    const formPct = load.formPct ?? 0;
+    const acwr = load.acwr ?? 1.0;
+    const belowPersonalFloor =
+      personalTsbP15 !== null && load.tsb < Math.min(personalTsbP15 - 4, -14);
+    const acuteSpike = (tss3dRatio !== null && tss3dRatio >= 1.75 && load.tss3d >= 120) || acwr >= 1.35;
+
+    if (
+      formPct < -30 ||
+      (belowPersonalFloor && acwr >= 1.25) ||
+      (recoveryTier === 'building' && (formPct < -22 || acuteSpike || load.tss3d >= 140))
+    ) {
+      readinessZone = 'high_fatigue';
+    } else if (formPct < -10) {
+      // Intervals.icu Green Optimal Training Zone (-10% to -30%): productive load, NOT overtraining!
+      readinessZone = 'optimal_load';
+    } else if (formPct >= 10 || load.tsb >= 8) {
+      readinessZone = 'fresh';
+    } else {
+      readinessZone = 'neutral';
+    }
+  }
+
+  const z2EnduranceNextDaySafe =
+    readinessZone !== 'high_fatigue' &&
+    (recoveryTier === 'high' ||
+      (recoveryTier === 'moderate' && (load.acwr === null || load.acwr <= 1.25)));
+
+  return {
+    load,
+    recoveryTier,
+    readinessZone,
+    activeDays90d,
+    avgWeeklyHours90d,
+    avgWeeklyTss90d,
+    longestRideMin90d,
+    p75LongRideMin90d,
+    tss3dRatio,
+    tss7dRatio,
+    personalTsbP15,
+    personalTsbMin,
+    postQualityEnduranceCount90d,
+    postQualityEnduranceAvgMin90d,
+    postQualityEnduranceMaxMin90d,
+    avgSteadyDecoupling90d,
+    z2EnduranceNextDaySafe,
   };
 }
 
@@ -253,7 +533,8 @@ export function buildCoachOpeningHook(params: {
   } = params;
   const isEn = locale === 'en';
   const safeActs = Array.isArray(activities) ? activities.filter((a) => a && typeof a.date === 'string') : [];
-  const load = computeTrainingLoadMetrics(safeActs, todayYmd, profile.ftp);
+  const recovery = computeRecoveryCapacityProfile(safeActs, todayYmd, profile.ftp);
+  const load = recovery.load;
   const latestRide = getLatestActivity(safeActs);
   const mealLoggedCount = nutritionToday?.meals?.length || 0;
   const targetKcal = nutritionToday?.budget?.targetKcal || 0;
@@ -300,6 +581,7 @@ export function buildCoachOpeningHook(params: {
         },
       ],
       load,
+      recovery,
       latestRide: null,
     };
   }
@@ -336,7 +618,9 @@ export function buildCoachOpeningHook(params: {
       daysAgo <= 0 ? (isEn ? 'Today’s ride' : '刚完成') : isEn ? 'Yesterday’s ride' : '昨日骑行',
     ];
     if (latestRide.tss > 0) eyebrowParts.push(`${Math.round(latestRide.tss)} TSS`);
-    if (load.hasEnoughLoadHistory) eyebrowParts.push(`TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}`);
+    if (load.hasEnoughLoadHistory) {
+      eyebrowParts.push(`CTL ${load.ctl}`, `TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}`);
+    }
 
     return {
       hookCase: 'recent_ride',
@@ -367,28 +651,37 @@ export function buildCoachOpeningHook(params: {
         },
       ],
       load,
+      recovery,
       latestRide,
     };
   }
 
   // ── Case B: Rest day / No ride within 48h ───────────────
   const daysSinceLast = latestRide ? Math.max(2, diffDaysYmd(todayYmd, latestRide.date.slice(0, 10))) : 0;
+  const tsbStr = load.tsb >= 0 ? `+${load.tsb}` : `${load.tsb}`;
+  const formSuffixZh = load.formPct !== null ? `，占底盘 ${load.formPct >= 0 ? `+${load.formPct}` : load.formPct}%` : '';
+  const formSuffixEn = load.formPct !== null ? `, ${load.formPct >= 0 ? `+${load.formPct}` : load.formPct}% of CTL` : '';
+
   const formTagZh = load.hasEnoughLoadHistory
-    ? load.tsb <= -11
-      ? `疲劳稍高（TSB ${load.tsb}），适合优先排酸恢复`
-      : load.tsb >= 5
-        ? `状态比较轻盈（TSB +${load.tsb}），随时可以上点质量刺激`
-        : `负荷节奏平稳（TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}）`
+    ? recovery.readinessZone === 'high_fatigue'
+      ? `相对你的体能底盘疲劳偏高（CTL ${load.ctl} · TSB ${tsbStr}${formSuffixZh}），优先轻松排酸恢复`
+      : recovery.readinessZone === 'optimal_load'
+        ? `处于高效训练区间（CTL ${load.ctl} · TSB ${tsbStr}${formSuffixZh}），负荷在你日常承受范围内`
+        : recovery.readinessZone === 'fresh'
+          ? `状态比较轻盈（CTL ${load.ctl} · TSB ${tsbStr}），随时可以上点质量刺激`
+          : `负荷节奏平稳（CTL ${load.ctl} · TSB ${tsbStr}）`
     : load.tss7d > 0
       ? `近 7 天累计 ${load.tss7d} TSS，恢复节奏挺稳`
       : `距上一场骑行已休息 ${daysSinceLast} 天`;
 
   const formTagEn = load.hasEnoughLoadHistory
-    ? load.tsb <= -11
-      ? `fatigue is elevated (TSB ${load.tsb}) — lean toward easy recovery`
-      : load.tsb >= 5
-        ? `legs look fresh (TSB +${load.tsb}) — good window for quality work`
-        : `form is balanced (TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb})`
+    ? recovery.readinessZone === 'high_fatigue'
+      ? `fatigue is high relative to your fitness base (CTL ${load.ctl} · TSB ${tsbStr}${formSuffixEn}) — lean toward easy recovery`
+      : recovery.readinessZone === 'optimal_load'
+        ? `you’re in a productive training zone (CTL ${load.ctl} · TSB ${tsbStr}${formSuffixEn}), well within your normal capacity`
+        : recovery.readinessZone === 'fresh'
+          ? `legs look fresh (CTL ${load.ctl} · TSB ${tsbStr}) — good window for quality work`
+          : `form is balanced (CTL ${load.ctl} · TSB ${tsbStr})`
     : load.tss7d > 0
       ? `7-day load sits at ${load.tss7d} TSS`
       : `it's been ${daysSinceLast} days since your last ride`;
@@ -423,7 +716,7 @@ export function buildCoachOpeningHook(params: {
 
   const eyebrowParts: string[] = [isEn ? 'Daily Check-In' : '今日状态'];
   if (load.hasEnoughLoadHistory) {
-    eyebrowParts.push(`CTL ${load.ctl}`, `TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}`);
+    eyebrowParts.push(`CTL ${load.ctl}`, `TSB ${tsbStr}`);
   } else if (load.tss7d > 0) {
     eyebrowParts.push(isEn ? `7d ${load.tss7d} TSS` : `近7天 ${load.tss7d} TSS`);
   }
@@ -447,7 +740,7 @@ export function buildCoachOpeningHook(params: {
       },
       {
         id: 'log_today_meal',
-        label: isEn ? "Log meal & check calorie gap" : '记一下今天吃了啥，看热量缺口',
+        label: isEn ? 'Log meal & check calorie gap' : '记一下今天吃了啥，看热量缺口',
         action: 'focus_meal',
         mealHint,
       },
@@ -461,6 +754,7 @@ export function buildCoachOpeningHook(params: {
       },
     ],
     load,
+    recovery,
     latestRide,
   };
 }

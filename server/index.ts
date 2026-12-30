@@ -2655,6 +2655,30 @@ const server = http.createServer(async (req, res) => {
           : null;
       const todayPlannedTitle = schedToday?.title || planToday?.title || null;
       const tomorrowWorkoutTitle = schedTomorrow?.title || planTomorrow?.title || null;
+      const tomorrowWorkoutObj = schedTomorrow?.workout || planTomorrow?.workout || null;
+      const tomorrowWorkoutSummary = tomorrowWorkoutTitle
+        ? (() => {
+            const parts = [tomorrowWorkoutTitle];
+            if (tomorrowWorkoutObj?.duration_seconds) {
+              parts.push(`${Math.round(tomorrowWorkoutObj.duration_seconds / 60)}m`);
+            }
+            if (tomorrowWorkoutObj?.normalized_power_pct) {
+              const ifPct = Math.round(tomorrowWorkoutObj.normalized_power_pct * 100);
+              const intensityTag =
+                ifPct <= 60
+                  ? 'Z1 recovery'
+                  : ifPct <= 75
+                    ? 'Z2 aerobic endurance (low intensity)'
+                    : ifPct <= 85
+                      ? 'Z3 tempo/sweetspot'
+                      : 'Z4/Z5 high-intensity quality';
+              parts.push(`IF ${ifPct}% · ${intensityTag}`);
+            } else if (planTomorrow?.dayType) {
+              parts.push(`dayType=${planTomorrow.dayType}`);
+            }
+            return parts.join(' | ');
+          })()
+        : null;
 
       const nutritionBefore = buildNutritionDashboardForDate(dateYmd, 0, 0, false);
       const history = getActiveDayCoachMessages(st.coachChat, dateYmd);
@@ -2681,9 +2705,11 @@ const server = http.createServer(async (req, res) => {
         weightKg: st.profile.weightKg,
         isPro,
         recentActivities: st.activities || [],
+        wellnessRecent: st.wellnessRecent,
         dashboard: nutritionBefore,
         todayPlannedTitle,
         tomorrowWorkoutTitle,
+        tomorrowWorkoutSummary,
         coachMemory: isPro ? { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) } : null,
         history,
         candidateWorkouts,
