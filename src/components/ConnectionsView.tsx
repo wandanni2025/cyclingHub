@@ -7,6 +7,7 @@ import { EcosystemPlatformsGrid, type BatchFitProgress } from './EcosystemPlatfo
 import { extractFitFilesFromZip } from '../utils/zipExtract';
 import { ConnectWithStravaButton, PoweredByStravaBadge } from './StravaBrand';
 import {
+  IcuStubDisconnectDialog,
   StravaStubNoticeCard,
   StravaStubPartialNoticeBar,
   shouldShowPartialStravaStubNotice,
@@ -19,6 +20,9 @@ interface ConnectionsViewProps {
   localDevAvailable?: boolean;
   stravaClientId?: string;
   stravaAtCapacity?: boolean;
+  fitUploadNonce?: number;
+  onRegisterFitUploader?: (fn: (() => void) | null) => void;
+  onIcuStubRescue?: (info: { skippedStravaStubs: number; surface: 'connections' }) => void;
   icuOauth: {
     connected: boolean;
     athlete: { id: string; name: string; ftp?: number } | null;
@@ -158,7 +162,19 @@ const CUSTOM_TEMPLATE_TOKENS: Array<{ label: string; labelEn: string; token: str
   { label: '私教短评', labelEn: 'Coach Note', token: '{coach}' },
 ];
 
-export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, stravaAtCapacity = false, icuOauth, onStateRefresh, onOpenPro, onGoLibrary }: ConnectionsViewProps) {
+export function ConnectionsView({
+  appState,
+  localDevAvailable = false,
+  stravaClientId,
+  stravaAtCapacity = false,
+  fitUploadNonce = 0,
+  onRegisterFitUploader,
+  onIcuStubRescue,
+  icuOauth,
+  onStateRefresh,
+  onOpenPro,
+  onGoLibrary,
+}: ConnectionsViewProps) {
   const { locale, isEn, pick } = useI18n();
   const defaultTemplate = isEn ? DEFAULT_CUSTOM_TEMPLATE_EN : DEFAULT_CUSTOM_TEMPLATE;
   const templateStarters = useMemo(
@@ -207,10 +223,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const [savingAccount, setSavingAccount] = useState(false);
   const [showStravaCapGuide, setShowStravaCapGuide] = useState(false);
   const [showStravaArchiveGuide, setShowStravaArchiveGuide] = useState(false);
+  const [showIcuDisconnectDialog, setShowIcuDisconnectDialog] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fitFileInputRef = useRef<HTMLInputElement>(null);
   const fitSectionRef = useRef<HTMLDivElement>(null);
   const stravaGuideDialogRef = useRef<HTMLDialogElement>(null);
+  const handledFitUploadNonceRef = useRef(0);
   const customTplTextareaRef = useRef<HTMLTextAreaElement>(null);
   const customDirtyRef = useRef(false);
   const customSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -266,6 +284,23 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     if (showStravaArchiveGuide && !dialog.open) dialog.showModal();
     else if (!showStravaArchiveGuide && dialog.open) dialog.close();
   }, [showStravaArchiveGuide]);
+
+  useEffect(() => {
+    if (!onRegisterFitUploader) return;
+    onRegisterFitUploader(() => {
+      fitSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      fitFileInputRef.current?.click();
+    });
+    return () => onRegisterFitUploader(null);
+  }, [onRegisterFitUploader]);
+
+  useEffect(() => {
+    if (!fitUploadNonce || fitUploadNonce === handledFitUploadNonceRef.current) return;
+    handledFitUploadNonceRef.current = fitUploadNonce;
+    fitSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const timer = window.setTimeout(() => fitFileInputRef.current?.click(), 180);
+    return () => window.clearTimeout(timer);
+  }, [fitUploadNonce]);
 
   const openStravaArchiveGuide = (source: string) => {
     analytics.track('strava_archive_guide_open', { source });
@@ -802,7 +837,19 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       onStateRefresh();
       const latestDate: string | null = res.sync.latestDate || null;
       const staleDays: number = Number(res.sync.staleDays || 0);
-      if (res.sync.added === 0 && res.sync.streamFetched === 0 && res.sync.fetched > 0 && latestDate && staleDays >= 14) {
+      const skippedStubs = Number(res.sync.skippedStravaStubs ?? 0);
+      const totalReal = Number(res.sync.totalReal ?? 0);
+      const fetchedCount = Number(res.sync.fetched ?? 0);
+      if (totalReal === 0 && fetchedCount === 0 && skippedStubs > 0) {
+        onIcuStubRescue?.({ skippedStravaStubs: skippedStubs, surface: 'connections' });
+        setStatusMsg({
+          type: 'ok',
+          text: pick(
+            `已跳过 ${skippedStubs} 条 Strava 无功率占位记录，当前有效骑行 0 场。`,
+            `Skipped ${skippedStubs} Strava placeholder stubs without power (0 valid rides).`
+          ),
+        });
+      } else if (res.sync.added === 0 && res.sync.streamFetched === 0 && res.sync.fetched > 0 && latestDate && staleDays >= 14) {
         setStatusMsg({
           type: 'ok',
           text: pick(
@@ -912,14 +959,9 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     <div className="space-y-5 sm:space-y-6">
       {localDevAvailable && (appState.isDemoData || !appState.connections.icu.connected || !appState.connections.strava.connected) && (
         <section className="bg-white rounded-[20px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-[#18181B]">
-              {pick('本机已配置 Intervals.icu / Strava 凭据', 'Local Intervals.icu / Strava credentials detected')}
-            </h2>
-            <p className="text-xs text-[#71717A] mt-0.5">
-              {pick('一键拉取近 1 年真实骑行与 1Hz 功率流', 'Pull the last 365 days of rides and 1Hz power streams in one click')}
-            </p>
-          </div>
+          <h2 className="text-sm font-semibold text-[#18181B]">
+            {pick('本机已配置 Intervals.icu / Strava 凭据', 'Local Intervals.icu / Strava credentials detected')}
+          </h2>
           <button
             type="button"
             disabled={syncingLocal}
@@ -993,6 +1035,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 <button
                   type="button"
                   onClick={async () => {
+                    if (appState.activities.length === 0 && icuSkippedStravaStubs > 0) {
+                      setShowIcuDisconnectDialog(true);
+                      return;
+                    }
                     if (
                       !window.confirm(
                         pick(
@@ -1078,12 +1124,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 </span>
               </span>
             ) : (
-              <span>
-                {pick(
-                  'Garmin / 高驰 / Wahoo / Zwift 用户推荐通过 ICU 自动汇聚',
-                  'Best for Garmin, COROS, Wahoo & Zwift — auto-aggregates rides & workouts'
-                )}
-              </span>
+              <span>{pick('未连接', 'Not connected')}</span>
             )}
           </div>
           {icuOauth.error && <div className="text-xs text-[#D94E1F]">{icuOauth.error}</div>}
@@ -1398,12 +1439,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   settings.template === 'custom' ? 'card-selected' : 'card-selectable'
                 }`}
               >
-                <div>
-                  <div className="text-[13px] font-semibold text-[#18181B]">{pick('自定义模板', 'Custom Template')}</div>
-                  <div className="text-[11px] text-[#8A8A93] mt-1">
-                    {pick('自由编排文案与变量占位符', 'Build your own layout with variable placeholders')}
-                  </div>
-                </div>
+                <div className="text-[13px] font-semibold text-[#18181B]">{pick('自定义模板', 'Custom Template')}</div>
                 <span className="text-xs text-[#71717A] shrink-0">
                   {settings.template === 'custom' ? pick('编辑中', 'Editing') : pick('编辑 →', 'Edit →')}
                 </span>
@@ -1810,6 +1846,23 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           </button>
         </div>
       </dialog>
+
+      <IcuStubDisconnectDialog
+        open={showIcuDisconnectDialog}
+        skippedStravaStubs={icuSkippedStravaStubs}
+        ftp={appState.profile.ftp}
+        weightKg={appState.profile.weightKg}
+        onUploadInstead={() => {
+          fitSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          fitFileInputRef.current?.click();
+        }}
+        onConfirmDisconnect={async () => {
+          analytics.track('provider_disconnect', { provider: 'icu' });
+          await icuOauth.disconnect();
+          onStateRefresh();
+        }}
+        onClose={() => setShowIcuDisconnectDialog(false)}
+      />
     </div>
   );
 }

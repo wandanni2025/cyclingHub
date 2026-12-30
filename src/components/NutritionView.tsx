@@ -494,6 +494,7 @@ export function NutritionView({
   const [foodCarb, setFoodCarb] = useState('');
   const [foodProtein, setFoodProtein] = useState('');
   const [foodFat, setFoodFat] = useState('');
+  const [foodLinkedMicros, setFoodLinkedMicros] = useState<MicronutrientKey[]>([]);
   const [savingFood, setSavingFood] = useState(false);
   const [quickSavingFoodKey, setQuickSavingFoodKey] = useState<string | null>(null);
 
@@ -811,6 +812,7 @@ export function NutritionView({
     setFoodCarb('');
     setFoodProtein('');
     setFoodFat('');
+    setFoodLinkedMicros([]);
   };
 
   const handlePrefillFood = (preset: Omit<CustomFoodItem, 'id' | 'updatedAt'>) => {
@@ -822,6 +824,7 @@ export function NutritionView({
     setFoodCarb(String(preset.carbG));
     setFoodProtein(String(preset.proteinG));
     setFoodFat(String(preset.fatG));
+    setFoodLinkedMicros((preset.linkedMicronutrients || []).map((m) => m.key));
   };
 
   const handleStartEditFood = (item: CustomFoodItem) => {
@@ -832,6 +835,7 @@ export function NutritionView({
     setFoodCarb(String(item.carbG));
     setFoodProtein(String(item.proteinG));
     setFoodFat(String(item.fatG));
+    setFoodLinkedMicros((item.linkedMicronutrients || []).map((m) => m.key));
     setShowCustomFoods(true);
   };
 
@@ -849,6 +853,7 @@ export function NutritionView({
         carbG: Number(foodCarb) || 0,
         proteinG: Number(foodProtein) || 0,
         fatG: Number(foodFat) || 0,
+        linkedMicronutrients: foodLinkedMicros.map((k) => ({ key: k })),
       });
       analytics.track('nutrition_custom_food_save', {
         isEdit: Boolean(editingFoodId),
@@ -1460,12 +1465,45 @@ export function NutritionView({
               const activeRoutineCount = ROUTINE_REMINDER_KEYS.filter((k) =>
                 activeReminderSet.has(k)
               ).length;
+              const actualRideMin = Math.round(
+                (dashboard.dayActivities || []).reduce((s, a) => s + (a.movingSec || 0), 0) / 60
+              );
+              const actualRideKj = Math.round(
+                (dashboard.dayActivities || []).reduce((s, a) => s + (a.workKj || 0), 0)
+              );
+              const plannedRideMin = dashboard.plannedRideEstimate?.included
+                ? Math.round(dashboard.plannedRideEstimate.durationMin || 0)
+                : 0;
+              const plannedRideKj = dashboard.plannedRideEstimate?.included
+                ? Math.round(dashboard.plannedRideEstimate.kj || 0)
+                : 0;
+              const dayRideMin = actualRideMin + plannedRideMin + Math.round(effectiveExtraMin || 0);
+              const dayRideKj = actualRideKj + plannedRideKj + Math.round(extraKj || 0);
+              const prioritizeSodium =
+                (dayRideMin >= 55 || dayRideKj >= 500) && !loggedByKey.has('sodium');
+              const hasStrengthDay = Boolean(dashboard.todayStrengthName);
+              const isStrengthPriority = (key: MicronutrientKey) =>
+                hasStrengthDay && (key === 'creatine' || key === 'magnesium') && !loggedByKey.has(key);
+              const orderedMicroPills = [...MICRONUTRIENT_PILLS].sort((a, b) => {
+                const rank = (k: MicronutrientKey) => {
+                  if (prioritizeSodium && k === 'sodium') return 0;
+                  if (isStrengthPriority(k)) return k === 'creatine' ? 1 : 2;
+                  return 3;
+                };
+                return rank(a.key) - rank(b.key);
+              });
+              const sodiumSceneTag =
+                dayRideMin >= 55 && dayRideKj >= 500
+                  ? `${dayRideMin}m · ${dayRideKj}kJ`
+                  : dayRideMin >= 55
+                    ? `${dayRideMin}m`
+                    : `${dayRideKj}kJ`;
               return (
                 <div className="pt-4 border-t border-[#F2F2EE] space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2">
                       <span className="font-medium text-[#18181B]">
-                        {pick('骑行微量元素 · 1 秒打卡', 'Cycling Micronutrients · 1-Tap')}
+                        {pick('骑行微量元素', 'Cycling Micronutrients')}
                       </span>
                       <span className="text-[11px] text-[#A1A1AA] num-tabular">
                         {loggedList.length}/6
@@ -1503,13 +1541,7 @@ export function NutritionView({
                   </div>
 
                   {showMicroReminderConfig && (
-                    <div className="rounded-xl bg-[#F7F7F5] px-3 py-2.5 space-y-2">
-                      <div className="text-[11px] text-[#71717A]">
-                        {pick(
-                          '点选后，每天打开首页若尚未打卡，私教区会轻提示 1 秒直打（也可直接对私教说“每天提醒我吃肌酸”）',
-                          'Selected items show a quiet 1-tap nudge on your Dashboard whenever unlogged for the day.'
-                        )}
-                      </div>
+                    <div className="rounded-xl bg-[#F7F7F5] px-3 py-2.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {ROUTINE_REMINDER_KEYS.map((rKey) => {
                           const meta = getMicroReminderMeta(rKey);
@@ -1537,9 +1569,12 @@ export function NutritionView({
                   )}
 
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {MICRONUTRIENT_PILLS.map((pill) => {
+                    {orderedMicroPills.map((pill) => {
                       const logged = loggedByKey.get(pill.key);
                       const pendingNudge = !logged ? pendingReminderMap.get(pill.key) : undefined;
+                      const isSodiumScene = pill.key === 'sodium' && prioritizeSodium;
+                      const isStrengthScene = isStrengthPriority(pill.key);
+                      const isScenePriority = isSodiumScene || isStrengthScene;
                       const isIronMealInferred =
                         pill.key === 'iron' && !logged && Boolean(dashboard.inferredIronFromMeals);
                       const busy = togglingMicroKey === pill.key;
@@ -1561,14 +1596,16 @@ export function NutritionView({
                               ? 'chip-selected'
                               : isIronMealInferred
                                 ? 'bg-[#EEFDF3] text-[#15803D] hover:bg-[#DCFCE7]'
-                                : 'chip-selectable'
+                                : isScenePriority
+                                  ? 'bg-[#FFF8F5] text-[#18181B] ring-1 ring-[#F3DFD6] hover:bg-[#FCEEE7]'
+                                  : 'chip-selectable'
                           }`}
                         >
                           {logged ? (
                             <span className="text-[10.5px] leading-none">✓</span>
                           ) : isIronMealInferred ? (
                             <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                          ) : pendingNudge ? (
+                          ) : isScenePriority || pendingNudge ? (
                             <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
                           ) : null}
                           <span>{isEn ? pill.labelEn : pill.labelZh}</span>
@@ -1578,16 +1615,22 @@ export function NutritionView({
                                 ? 'text-[#52525B]'
                                 : isIronMealInferred
                                   ? 'text-[#15803D]/80'
-                                  : 'text-[#A1A1AA]'
+                                  : isScenePriority
+                                    ? 'text-[#D94E1F] font-medium'
+                                    : 'text-[#A1A1AA]'
                             }`}
                           >
                             {logged
                               ? logged.amountText
                               : isIronMealInferred
                                 ? pick('餐食已含', 'in meals')
-                                : isEn
-                                  ? pill.defaultAmtEn
-                                  : pill.defaultAmtZh}
+                                : isSodiumScene
+                                  ? sodiumSceneTag
+                                  : isStrengthScene
+                                    ? pick('力量日', 'Strength')
+                                    : isEn
+                                      ? pill.defaultAmtEn
+                                      : pill.defaultAmtZh}
                           </span>
                         </button>
                       );
@@ -1737,6 +1780,36 @@ export function NutritionView({
                     </div>
                   </form>
 
+                  <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                    <span className="text-[#71717A] shrink-0">
+                      {pick('关联微量元素：', 'Link micronutrients:')}
+                    </span>
+                    {MICRONUTRIENT_PILLS.map((pill) => {
+                      const active = foodLinkedMicros.includes(pill.key);
+                      return (
+                        <button
+                          key={pill.key}
+                          type="button"
+                          onClick={() =>
+                            setFoodLinkedMicros((prev) =>
+                              prev.includes(pill.key)
+                                ? prev.filter((k) => k !== pill.key)
+                                : [...prev, pill.key]
+                            )
+                          }
+                          className={`px-2 py-0.5 rounded-md transition-colors ${
+                            active
+                              ? 'bg-[#18181B] text-white font-medium'
+                              : 'bg-white text-[#71717A] hover:text-[#18181B]'
+                          }`}
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {isEn ? pill.labelEn : pill.labelZh}
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   {customFoods.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {customFoods.map((f) => (
@@ -1747,6 +1820,18 @@ export function NutritionView({
                           <div className="min-w-0 truncate num-tabular">
                             <strong className="text-[#18181B]">{f.name}</strong>
                             <span className="text-[#A1A1AA] text-[11px]"> /{f.unit} · {f.kcal}kcal</span>
+                            {f.linkedMicronutrients && f.linkedMicronutrients.length > 0 && (
+                              <span className="ml-1.5 text-[10.5px] text-[#15803D] font-medium">
+                                · {pick('绑', '+')}
+                                {f.linkedMicronutrients
+                                  .map((lm) =>
+                                    isEn
+                                      ? getMicroReminderMeta(lm.key).labelEn
+                                      : getMicroReminderMeta(lm.key).labelZh
+                                  )
+                                  .join('/')}
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 shrink-0 text-[11px]">
                             <button
@@ -1919,17 +2004,9 @@ export function NutritionView({
             {/* 1. Reverse Gram Gap-Filler */}
             <div className="bg-white rounded-[20px] p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#18181B]">
-                    {pick('缺口克重凑餐', 'Macro Gap Filler')}
-                  </h3>
-                  <p className="text-xs text-[#A1A1AA] mt-0.5">
-                    {pick(
-                      '按今日剩余碳蛋脂倒推熟重 / 生重',
-                      'Reverse-calculate cooked/raw portions for remaining macros'
-                    )}
-                  </p>
-                </div>
+                <h3 className="text-sm font-semibold text-[#18181B]">
+                  {pick('缺口克重凑餐', 'Macro Gap Filler')}
+                </h3>
                 <button
                   type="button"
                   disabled={loadingGapFill}
@@ -2126,17 +2203,9 @@ export function NutritionView({
             {/* 3. Race-Week 3-Day Carb & Gel Calculator */}
             <div className="bg-white rounded-[20px] p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#18181B]">
-                    {pick('赛前 3 天充碳 & 补胶表', '3-Day Carb Loading & Gel Plan')}
-                  </h3>
-                  <p className="text-xs text-[#A1A1AA] mt-0.5 num-tabular">
-                    {pick(
-                      `按 ${profile.weightKg}kg 量化克重与补胶节点`,
-                      `Gram-level targets & gel timing for ${profile.weightKg} kg`
-                    )}
-                  </p>
-                </div>
+                <h3 className="text-sm font-semibold text-[#18181B]">
+                  {pick('赛前 3 天充碳 & 补胶表', '3-Day Carb Loading & Gel Plan')}
+                </h3>
                 <button
                   type="button"
                   disabled={loadingRaceCarb}

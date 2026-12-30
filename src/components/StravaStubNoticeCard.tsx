@@ -1,6 +1,34 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { analytics } from '../services/analytics';
+
+function useDialogLightDismissFallback(
+  ref: React.RefObject<HTMLDialogElement | null>,
+  onDismiss: () => void
+) {
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    const handleDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const handleUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) onDismiss();
+      pressedOutside = false;
+    };
+    dialog.addEventListener('pointerdown', handleDown);
+    dialog.addEventListener('pointerup', handleUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', handleDown);
+      dialog.removeEventListener('pointerup', handleUp);
+    };
+  }, [ref, onDismiss]);
+}
 
 export function shouldShowPartialStravaStubNotice(params: {
   icuConnected: boolean;
@@ -417,5 +445,257 @@ export function StravaStubNoticeCard({
         )}
       </div>
     </div>
+  );
+}
+
+interface IcuStubRescueDialogProps {
+  open: boolean;
+  skippedStravaStubs: number;
+  surface: 'dashboard' | 'radar' | 'connections';
+  onUploadFitZip: () => void;
+  onClose: () => void;
+}
+
+export function IcuStubRescueDialog({
+  open,
+  skippedStravaStubs,
+  surface,
+  onUploadFitZip,
+  onClose,
+}: IcuStubRescueDialogProps) {
+  const { pick } = useI18n();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const actionTakenRef = useRef(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open) {
+      actionTakenRef.current = false;
+      if (!dialog.open) {
+        dialog.showModal();
+        analytics.track('icu_stub_resync_rescue_open', {
+          surface,
+          skippedStravaStubs,
+        });
+      }
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [open, surface, skippedStravaStubs]);
+
+  const handleDismiss = useCallback(() => {
+    if (!actionTakenRef.current) {
+      actionTakenRef.current = true;
+      analytics.track('icu_stub_resync_rescue_action', {
+        action: 'dismiss',
+        surface,
+        skippedStravaStubs,
+      });
+    }
+    if (dialogRef.current?.open) dialogRef.current.close();
+    onClose();
+  }, [onClose, surface, skippedStravaStubs]);
+
+  useDialogLightDismissFallback(dialogRef, handleDismiss);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as any)}
+      aria-labelledby="icu-stub-rescue-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        handleDismiss();
+      }}
+      onClose={() => {
+        if (open) handleDismiss();
+      }}
+      className="m-auto w-[min(92vw,30rem)] rounded-[22px] border-0 bg-white p-0 text-[#18181B] shadow-2xl"
+    >
+      <div className="px-6 pt-5 pb-3 flex items-start justify-between gap-3">
+        <h1
+          id="icu-stub-rescue-title"
+          className="text-base font-semibold text-[#18181B] leading-snug num-tabular"
+        >
+          {pick(
+            `${skippedStravaStubs} 条 Strava 空占位无法通过重复同步拉出`,
+            `${skippedStravaStubs} Strava stubs cannot be synced directly`
+          )}
+        </h1>
+        <button
+          type="button"
+          onClick={handleDismiss}
+          aria-label={pick('关闭', 'Close')}
+          className="w-8 h-8 -mr-2 -mt-1 rounded-lg flex items-center justify-center text-[#71717A] hover:text-[#18181B] hover:bg-[#F5F5F2] shrink-0"
+        >
+          ×
+        </button>
+      </div>
+
+      <div className="px-6 pb-5 space-y-4">
+        <p className="text-[13px] text-[#52525B] leading-relaxed num-tabular">
+          {pick(
+            `Strava 官方 API 协议禁止第三方转发功率数据，Intervals.icu 内的这 ${skippedStravaStubs} 条占位记录不含功率与时长，继续点同步仍为 0 场有效骑行。`,
+            `Strava API terms prohibit forwarding power data to third parties, so these ${skippedStravaStubs} placeholder stubs inside Intervals.icu contain no power or duration streams. Repeating sync will keep returning 0 valid rides.`
+          )}
+        </p>
+
+        <div className="flex flex-col gap-2.5 pt-1">
+          <button
+            type="button"
+            autoFocus
+            onClick={() => {
+              actionTakenRef.current = true;
+              analytics.track('icu_stub_resync_rescue_action', {
+                action: 'upload_fit_zip',
+                surface,
+                skippedStravaStubs,
+              });
+              if (dialogRef.current?.open) dialogRef.current.close();
+              onClose();
+              onUploadFitZip();
+            }}
+            className="btn-primary w-full h-10 px-4 rounded-[11px] text-[13px] font-medium"
+          >
+            {pick('导入码表 .FIT / Strava 导出 .ZIP', 'Import .FIT / Strava .ZIP')}
+          </button>
+          <a
+            href="https://intervals.icu/settings"
+            target="_blank"
+            rel="noreferrer"
+            onClick={() => {
+              actionTakenRef.current = true;
+              analytics.track('icu_stub_resync_rescue_action', {
+                action: 'open_icu_settings',
+                surface,
+                skippedStravaStubs,
+              });
+              if (dialogRef.current?.open) dialogRef.current.close();
+              onClose();
+            }}
+            className="btn-surface w-full h-10 px-4 rounded-[11px] text-[13px] font-medium inline-flex items-center justify-center"
+          >
+            {pick(
+              '前往 Intervals.icu 开启码表 / Zwift 直连 ↗',
+              'Open Intervals.icu Head Unit / Zwift Sync ↗'
+            )}
+          </a>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+interface IcuStubDisconnectDialogProps {
+  open: boolean;
+  skippedStravaStubs: number;
+  ftp: number;
+  weightKg: number;
+  onUploadInstead: () => void;
+  onConfirmDisconnect: () => void;
+  onClose: () => void;
+}
+
+export function IcuStubDisconnectDialog({
+  open,
+  skippedStravaStubs,
+  ftp,
+  weightKg,
+  onUploadInstead,
+  onConfirmDisconnect,
+  onClose,
+}: IcuStubDisconnectDialogProps) {
+  const { pick } = useI18n();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    else if (!open && dialog.open) dialog.close();
+  }, [open]);
+
+  const handleClose = useCallback(() => {
+    if (dialogRef.current?.open) dialogRef.current.close();
+    onClose();
+  }, [onClose]);
+
+  useDialogLightDismissFallback(dialogRef, handleClose);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as any)}
+      aria-labelledby="icu-stub-disconnect-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        handleClose();
+      }}
+      onClose={() => {
+        if (open) handleClose();
+      }}
+      className="m-auto w-[min(92vw,29rem)] rounded-[22px] border-0 bg-white p-0 text-[#18181B] shadow-2xl"
+    >
+      <div className="px-6 pt-5 pb-3 flex items-start justify-between gap-3">
+        <h1
+          id="icu-stub-disconnect-title"
+          className="text-base font-semibold text-[#18181B] leading-snug"
+        >
+          {pick('无需断开 Intervals.icu', 'Keep Intervals.icu connected?')}
+        </h1>
+        <button
+          type="button"
+          onClick={handleClose}
+          aria-label={pick('关闭', 'Close')}
+          className="w-8 h-8 -mr-2 -mt-1 rounded-lg flex items-center justify-center text-[#71717A] hover:text-[#18181B] hover:bg-[#F5F5F2] shrink-0"
+        >
+          ×
+        </button>
+      </div>
+
+      <div className="px-6 pb-5 space-y-4">
+        <p className="text-[13px] text-[#52525B] leading-relaxed num-tabular">
+          {pick(
+            `已从 Intervals.icu 同步体能参数（${ftp}W · ${weightKg}kg）。当前 0 场有效骑行是因 ${skippedStravaStubs} 条 Strava 占位不含功率，无需断开连接，直接上传 .FIT / .ZIP 或去 ICU 绑定码表即可补齐历史骑行。`,
+            `Your fitness metrics (${ftp}W · ${weightKg} kg) are already synced from Intervals.icu. The 0 valid rides are caused by ${skippedStravaStubs} power-less Strava stubs — no need to disconnect. Upload .FIT / .ZIP files or link your head unit in Intervals.icu to backfill history.`
+          )}
+        </p>
+
+        <div className="flex flex-col sm:flex-row-reverse items-stretch sm:items-center gap-2 pt-1">
+          <button
+            type="button"
+            autoFocus
+            onClick={() => {
+              analytics.track('icu_stub_disconnect_intercept', {
+                action: 'upload_instead',
+                skippedStravaStubs,
+              });
+              if (dialogRef.current?.open) dialogRef.current.close();
+              onClose();
+              onUploadInstead();
+            }}
+            className="btn-primary flex-1 h-10 px-4 rounded-[11px] text-[13px] font-medium"
+          >
+            {pick('去上传 .FIT / .ZIP', 'Upload .FIT / .ZIP')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              analytics.track('icu_stub_disconnect_intercept', {
+                action: 'confirm_disconnect',
+                skippedStravaStubs,
+              });
+              if (dialogRef.current?.open) dialogRef.current.close();
+              onClose();
+              onConfirmDisconnect();
+            }}
+            className="btn-surface h-10 px-4 rounded-[11px] text-[13px] font-medium text-[#71717A] hover:text-[#18181B]"
+          >
+            {pick('仍要断开', 'Disconnect Anyway')}
+          </button>
+        </div>
+      </div>
+    </dialog>
   );
 }

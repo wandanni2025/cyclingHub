@@ -36,6 +36,7 @@ import {
 import { AuthModal } from './components/AuthModal';
 import { PrivacyView } from './components/PrivacyView';
 import { PoweredByStravaBadge } from './components/StravaBrand';
+import { IcuStubRescueDialog } from './components/StravaStubNoticeCard';
 
 const CustomWorkoutForm = lazyWithRetry(() =>
   import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }))
@@ -297,6 +298,12 @@ function App() {
     actionLabel?: string;
     surface: 'dashboard' | 'radar';
   } | null>(null);
+  const [icuStubRescue, setIcuStubRescue] = useState<{
+    skippedStravaStubs: number;
+    surface: 'dashboard' | 'radar' | 'connections';
+  } | null>(null);
+  const [fitUploadNonce, setFitUploadNonce] = useState(0);
+  const connectionsFitUploaderRef = useRef<(() => void) | null>(null);
   const lastSearchTrackedRef = useRef('');
   const mainStageRef = useRef<HTMLElement>(null);
   const libraryLoadMoreRef = useRef<HTMLDivElement>(null);
@@ -915,6 +922,9 @@ function App() {
       });
       await refreshBackendState();
 
+      const icuSkipped = Number(icuRes?.skippedStravaStubs ?? 0);
+      const icuTotalReal = Number(icuRes?.totalReal ?? 0);
+      const icuFetched = Number(icuRes?.fetched ?? 0);
       if (okSyncs.length === 0) {
         setQuickSyncFeedback({
           tone: 'err',
@@ -924,6 +934,17 @@ function App() {
             `Sync failed: ${errors[0] || 'Please check your connection or re-authorize your data source.'}`
           ),
           actionLabel: pick('检查连接', 'Check Connections'),
+        });
+      } else if (icuRes && icuTotalReal === 0 && icuFetched === 0 && icuSkipped > 0 && totalFetched === 0) {
+        setIcuStubRescue({ skippedStravaStubs: icuSkipped, surface });
+        setQuickSyncFeedback({
+          tone: 'warn',
+          surface,
+          text: pick(
+            `已跳过 ${icuSkipped} 条 Strava 无功率占位记录，当前有效骑行 0 场`,
+            `Skipped ${icuSkipped} Strava placeholder stubs without power (0 valid rides)`
+          ),
+          actionLabel: pick('去导入 .FIT / .ZIP', 'Import .FIT / .ZIP'),
         });
       } else if (totalAdded === 0 && totalStreams === 0 && totalFetched > 0 && latestDate && staleDays >= 14) {
         setQuickSyncFeedback({
@@ -1677,6 +1698,11 @@ function App() {
                     localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
                     stravaClientId={health?.oauth.stravaClientId}
                     stravaAtCapacity={Boolean(health?.oauth.stravaAtCapacity)}
+                    fitUploadNonce={fitUploadNonce}
+                    onRegisterFitUploader={(fn) => {
+                      connectionsFitUploaderRef.current = fn;
+                    }}
+                    onIcuStubRescue={(info) => setIcuStubRescue(info)}
                     icuOauth={oauth}
                     onStateRefresh={refreshBackendState}
                     onOpenPro={(trigger = 'connections') => openProDialog(trigger)}
@@ -1768,6 +1794,7 @@ function App() {
               onClose={() => setSelectedActivity(null)}
               onActivityUpdated={handleActivityUpdated}
               onBrainUpdated={handleBrainUpdated}
+              onNutritionChanged={() => setNutritionRefreshKey((k) => k + 1)}
               onGoNutrition={() => navigate('nutrition')}
               onJumpWorkoutsByTags={handleJumpToWorkoutsByTags}
             />
@@ -1887,6 +1914,20 @@ function App() {
           </Suspense>
         </ErrorBoundary>
       )}
+      <IcuStubRescueDialog
+        open={Boolean(icuStubRescue)}
+        skippedStravaStubs={icuStubRescue?.skippedStravaStubs ?? 0}
+        surface={icuStubRescue?.surface ?? 'dashboard'}
+        onUploadFitZip={() => {
+          if (activeTab === 'connections' && connectionsFitUploaderRef.current) {
+            connectionsFitUploaderRef.current();
+          } else {
+            navigate('connections', 'icu_stub_rescue');
+            setFitUploadNonce(Date.now());
+          }
+        }}
+        onClose={() => setIcuStubRescue(null)}
+      />
     </div>
   );
 }

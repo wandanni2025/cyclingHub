@@ -15,6 +15,7 @@ interface ActivityDetailModalProps {
   onClose: () => void;
   onActivityUpdated: (updated: ActivityRecord) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
+  onNutritionChanged?: () => void;
   onGoNutrition: () => void;
   onJumpWorkoutsByTags: (tags: string[]) => void;
 }
@@ -355,6 +356,7 @@ export function ActivityDetailModal({
   onClose,
   onActivityUpdated,
   onBrainUpdated,
+  onNutritionChanged,
   onGoNutrition,
   onJumpWorkoutsByTags,
 }: ActivityDetailModalProps) {
@@ -366,8 +368,57 @@ export function ActivityDetailModal({
   const [showAlt, setShowAlt] = useState(true);
   const [savingFeel, setSavingFeel] = useState(false);
   const [feelFeedback, setFeelFeedback] = useState<string | null>(null);
+  const [sodiumLogged, setSodiumLogged] = useState(false);
+  const [togglingSodium, setTogglingSodium] = useState(false);
+  const [sodiumError, setSodiumError] = useState<string | null>(null);
   const [writingStrava, setWritingStrava] = useState(false);
   const [stravaWriteToast, setStravaWriteToast] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const needsSodium = act.movingSec >= 55 * 60 || act.workKj >= 500;
+
+  useEffect(() => {
+    setSodiumLogged(false);
+    setSodiumError(null);
+    if (!needsSodium) return;
+    let active = true;
+    apiClient
+      .getNutritionDay(act.date)
+      .then((res) => {
+        if (!active) return;
+        const hasSodium = (res.dashboard.micronutrients || []).some((m) => m.key === 'sodium');
+        setSodiumLogged(hasSodium);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [act.id, act.date, needsSodium]);
+
+  const handleQuickSodiumToggle = async () => {
+    if (togglingSodium) return;
+    setTogglingSodium(true);
+    setSodiumError(null);
+    try {
+      const res = await apiClient.toggleNutritionMicronutrient({
+        date: act.date,
+        key: 'sodium',
+      });
+      setSodiumLogged(Boolean(res.added));
+      if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
+      onNutritionChanged?.();
+      analytics.track('activity_quick_sodium_toggle', {
+        activityId: act.id,
+        date: act.date,
+        added: Boolean(res.added),
+        movingMin: Math.round(act.movingSec / 60),
+        workKj: Math.round(act.workKj),
+      });
+    } catch (err: any) {
+      setSodiumError(err?.message || pick('记录补钠失败', 'Failed to log sodium'));
+    } finally {
+      setTogglingSodium(false);
+    }
+  };
 
   const isCurrentReview = (a: ActivityRecord) => Boolean(a.aiReview && (a.aiReviewVersion || 1) >= 2);
   const [review, setReview] = useState<string>(isCurrentReview(initialActivity) ? initialActivity.aiReview || '' : '');
@@ -966,9 +1017,6 @@ export function ActivityDetailModal({
                 <h3 className="text-sm font-semibold text-[#18181B]">
                   {pick('本场连续时间窗峰值（CP）', 'Ride Peak Power Curve (CP)')}
                 </h3>
-                <span className="text-[11px] text-[#A1A1AA]">
-                  {pick('不跨停表拼接', 'No pause stitching')}
-                </span>
               </div>
 
               {cpEntries.length > 0 ? (
@@ -1008,9 +1056,6 @@ export function ActivityDetailModal({
                   ? `Key Efforts (${act.workBlocks.length} blocks)`
                   : `核心做功块拆解（共 ${act.workBlocks.length} 段）`}
               </h3>
-              <span className="text-[11px] text-[#A1A1AA]">
-                {pick('自动识别爬坡、阈值、VO2 与团练拉扯', 'Auto-detected climbs, threshold, VO2max & surges')}
-              </span>
             </div>
 
             {act.workBlocks.length > 0 ? (
@@ -1081,17 +1126,9 @@ export function ActivityDetailModal({
           {/* AI Coach Deep Single-Ride Review */}
           <div className="bg-white rounded-[20px] p-5 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div>
-                <h3 className="text-sm font-semibold text-[#18181B]">
-                  {pick('单场私教点评', 'Coach Ride Readout')}
-                </h3>
-                <p className="text-[11px] text-[#A1A1AA] mt-0.5">
-                  {pick(
-                    '结合你的体能底盘与本场执行，3 句话抓重点',
-                    'Three crisp lines calibrated to your fitness base and execution.'
-                  )}
-                </p>
-              </div>
+              <h3 className="text-sm font-semibold text-[#18181B]">
+                {pick('单场私教点评', 'Coach Ride Readout')}
+              </h3>
               <button
                 type="button"
                 disabled={loadingReview}
@@ -1138,16 +1175,9 @@ export function ActivityDetailModal({
               </div>
             ) : loadingReview ? (
               <div className="p-4 rounded-xl bg-[#F7F7F5] text-xs text-[#71717A]">
-                {pick('正在结合你的体能底盘生成精简点评…', 'Generating concise coach readout…')}
+                {pick('正在生成单场点评…', 'Generating ride readout…')}
               </div>
-            ) : (
-              <div className="p-4 rounded-xl bg-[#F7F7F5] text-xs text-[#71717A]">
-                {pick(
-                  '点击「生成点评」，用 3 句大白话看清本场价值、执行亮点与下一步衔接。',
-                  'Click "Generate Readout" for a 3-line coach summary tailored to your fitness.'
-                )}
-              </div>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -1168,6 +1198,27 @@ export function ActivityDetailModal({
             >
               {pick('去营养页看当日预算 →', 'Daily Nutrition Budget →')}
             </button>
+            {needsSodium && (
+              <button
+                type="button"
+                disabled={togglingSodium}
+                onClick={handleQuickSodiumToggle}
+                className={`px-3.5 py-1.5 rounded-[9px] font-medium transition-colors disabled:opacity-50 ${
+                  sodiumLogged
+                    ? 'bg-[#EEFDF3] text-[#15803D] hover:bg-[#DCFCE7]'
+                    : 'bg-[#FFF8F5] text-[#D94E1F] ring-1 ring-[#F3DFD6] hover:bg-[#FCEEE7]'
+                }`}
+              >
+                {togglingSodium
+                  ? pick('记录中…', 'Saving…')
+                  : sodiumLogged
+                    ? pick('✓ 已记补钠', '✓ Sodium Logged')
+                    : pick('记本场补钠', 'Log Sodium')}
+              </button>
+            )}
+            {sodiumError && (
+              <span className="text-[11px] text-[#B42318]">{sodiumError}</span>
+            )}
             <button
               type="button"
               onClick={() => {
