@@ -23,6 +23,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
   const { pick } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const emailInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
   const [emailMode, setEmailMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -37,12 +38,16 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<
+    'ACCOUNT_NOT_FOUND' | 'OAUTH_ONLY_ACCOUNT' | 'ACCOUNT_ALREADY_EXISTS' | null
+  >(null);
 
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
     if (open && !el.open) {
       setError(null);
+      setErrorCode(null);
       setShowStravaCapGuide(false);
       el.showModal();
     } else if (!open && el.open) {
@@ -167,9 +172,43 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
     }
   };
 
+  const runQuickCreateWithEnteredCredentials = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || busy) return;
+    setError(null);
+    setErrorCode(null);
+    setEmailMode('register');
+    if (password.length < 6) {
+      window.setTimeout(() => passwordInputRef.current?.focus(), 40);
+      return;
+    }
+    analytics.track('auth_email_quick_register', { trigger: 'login_not_found' });
+    setBusy(true);
+    setBusyLabel(pick('正在用已填邮箱密码创建账号…', 'Creating account with your email & password…'));
+    try {
+      const res = await apiClient.register({
+        account: cleanEmail,
+        password,
+        nickname: nickname.trim() || undefined,
+      });
+      onAuthenticated(res.user, res.state);
+      onClose();
+    } catch (err: any) {
+      const rawCode = String(err?.code || '');
+      if (rawCode === 'OAUTH_ONLY_ACCOUNT' || rawCode === 'ACCOUNT_ALREADY_EXISTS') {
+        setErrorCode(rawCode);
+      }
+      setError(err.message);
+    } finally {
+      setBusy(false);
+      setBusyLabel('');
+    }
+  };
+
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setErrorCode(null);
     analytics.track('auth_email_submit', { mode: emailMode });
     setBusy(true);
     setBusyLabel(
@@ -192,6 +231,20 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       onAuthenticated(res.user, res.state);
       onClose();
     } catch (err: any) {
+      const rawCode = String(err?.code || '');
+      if (
+        rawCode === 'ACCOUNT_NOT_FOUND' ||
+        /尚未注册|not registered/i.test(String(err?.message || ''))
+      ) {
+        setErrorCode('ACCOUNT_NOT_FOUND');
+      } else if (rawCode === 'OAUTH_ONLY_ACCOUNT') {
+        setErrorCode('OAUTH_ONLY_ACCOUNT');
+      } else if (
+        rawCode === 'ACCOUNT_ALREADY_EXISTS' ||
+        /已注册|already registered/i.test(String(err?.message || ''))
+      ) {
+        setErrorCode('ACCOUNT_ALREADY_EXISTS');
+      }
       setError(err.message);
     } finally {
       setBusy(false);
@@ -228,8 +281,76 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-[#FEF2F0] text-xs text-[#B42318]">
-            {error}
+          <div
+            role="status"
+            className={`p-3.5 rounded-2xl text-xs space-y-2.5 ${
+              errorCode === 'ACCOUNT_NOT_FOUND' || errorCode === 'ACCOUNT_ALREADY_EXISTS' || errorCode === 'OAUTH_ONLY_ACCOUNT'
+                ? 'bg-[#FFF8F5] ring-1 ring-[#F3DFD6] text-[#18181B]'
+                : 'bg-[#FEF2F0] text-[#B42318]'
+            }`}
+          >
+            <div className="leading-relaxed">
+              {errorCode === 'ACCOUNT_NOT_FOUND'
+                ? pick(
+                    `「${email.trim()}」尚未注册账号，无需重填，可直接用刚输入的邮箱和密码创建并登录：`,
+                    `"${email.trim()}" isn't registered yet — create your account in one tap using the email & password you just entered:`
+                  )
+                : error}
+            </div>
+
+            {errorCode === 'ACCOUNT_NOT_FOUND' && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={runQuickCreateWithEnteredCredentials}
+                  className="btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
+                >
+                  {password.length >= 6
+                    ? pick('一键用该邮箱密码创建账号并登录 →', 'Create account & Sign in now →')
+                    : pick('切换到创建账号（已保留邮箱） →', 'Switch to Sign up (keep email) →')}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setEmailMode('register');
+                    setError(null);
+                    setErrorCode(null);
+                  }}
+                  className="btn-surface px-3 py-2 rounded-xl text-xs font-medium bg-white"
+                >
+                  {pick('先填昵称再注册', 'Add nickname first')}
+                </button>
+              </div>
+            )}
+
+            {errorCode === 'OAUTH_ONLY_ACCOUNT' && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleIcuOAuthLogin}
+                className="btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
+              >
+                {pick('一键使用 Intervals.icu 登录 →', 'Continue with Intervals.icu →')}
+              </button>
+            )}
+
+            {errorCode === 'ACCOUNT_ALREADY_EXISTS' && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setEmailMode('login');
+                  setError(null);
+                  setErrorCode(null);
+                  window.setTimeout(() => passwordInputRef.current?.focus(), 40);
+                }}
+                className="btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
+              >
+                {pick('切换到登录（已保留邮箱） →', 'Switch to Sign in (keep email) →')}
+              </button>
+            )}
           </div>
         )}
 
@@ -415,23 +536,39 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
         {/* Secondary: Email + Password Login / Register */}
         <form onSubmit={handleEmailSubmit} className="space-y-3 text-xs">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-[#71717A] font-medium">
+            <div className="segmented-track inline-flex p-0.5 rounded-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setEmailMode('login');
+                  setError(null);
+                  setErrorCode(null);
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] transition-all ${
+                  emailMode === 'login' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+                }`}
+              >
+                {pick('邮箱登录', 'Sign in')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmailMode('register');
+                  setError(null);
+                  setErrorCode(null);
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] transition-all ${
+                  emailMode === 'register' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+                }`}
+              >
+                {pick('注册新账号', 'Create account')}
+              </button>
+            </div>
+            <span className="text-[#A1A1AA]">
               {emailMode === 'login'
-                ? pick('邮箱 + 密码登录', 'Sign in with email')
-                : pick('注册新邮箱账号', 'Create an email account')}
+                ? pick('未注册也可一键转创建', 'Auto-creates if new')
+                : pick('免验证码 · 5 秒开通', 'No code needed · 5s')}
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setEmailMode(emailMode === 'login' ? 'register' : 'login');
-                setError(null);
-              }}
-              className="text-[#D94E1F] font-medium hover:underline"
-            >
-              {emailMode === 'login'
-                ? pick('没有账号？去注册', 'No account? Sign up')
-                : pick('已有账号？去登录', 'Have an account? Sign in')}
-            </button>
           </div>
 
           <input
@@ -439,12 +576,19 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             type="email"
             required
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              if (errorCode) {
+                setError(null);
+                setErrorCode(null);
+              }
+            }}
             placeholder={pick('输入邮箱地址（如 rider@example.com）', 'Email address (e.g. rider@example.com)')}
             className="field w-full px-3.5 py-2.5 rounded-xl"
           />
 
           <input
+            ref={passwordInputRef}
             type="password"
             required
             minLength={6}
