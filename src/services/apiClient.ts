@@ -243,6 +243,15 @@ export const apiClient = {
       body: JSON.stringify(patch),
     }),
 
+  addCoachBrainItem: (text: string) =>
+    apiFetch<{ ok: boolean; coachBrain: CoachBrainState; coachMemory?: CoachMemoryProfile }>(
+      '/api/coach/brain/item',
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, locale: getCurrentLocale() }),
+      }
+    ),
+
   deleteCoachBrainItem: (payload: { kind: 'fact' | 'correction' | 'state'; keyOrId: string }) =>
     apiFetch<{ ok: boolean; coachBrain: CoachBrainState; coachMemory?: CoachMemoryProfile }>(
       '/api/coach/brain/item',

@@ -3063,6 +3063,75 @@ const server = http.createServer(async (req, res) => {
       );
     }
 
+    if (req.method === 'POST' && pathname === '/api/coach/brain/item') {
+      const body = await readJsonBody<{ text?: string; locale?: 'zh' | 'en' }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      const cleanText = String(body.text || '').trim().slice(0, 140);
+      if (!cleanText) {
+        return sendJson(
+          res,
+          400,
+          { error: isEn ? 'Please enter a note' : '请输入想让教练记住的内容' },
+          allowOrigin
+        );
+      }
+      const st = getUserState(uid);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const det = extractDeterministicMemoryOps({
+        userMessage: cleanText,
+        todayYmd,
+        existingStrengthDays: st.coachMemory?.strengthDays,
+        sourcePlugin: 'user:impression',
+      });
+      const ops: CoachMemoryOp[] = [...det.ops];
+      const hasVisibleFactOrCorrection = ops.some(
+        (o) => o.op === 'upsert_fact' || o.op === 'retract_claim' || o.op === 'set_active_state'
+      );
+      if (!hasVisibleFactOrCorrection) {
+        const category = /深蹲|练腿|力量|硬拉|撸铁|squat|lift|strength/i.test(cleanText)
+          ? 'strength'
+          : /点|小时|睡|周一|周二|周三|周四|周五|周六|周日|晚课|早起|sleep|pm|am/i.test(cleanText)
+            ? 'chrono_schedule'
+            : /膝|腰|伤|痛|生理期|黄体|经期|出汗|盐|knee|injury|cycle/i.test(cleanText)
+              ? 'health_injury'
+              : /减脂|肌酸|吃素|牛肉|红肉|咖啡|饮食|diet|creatine|iron/i.test(cleanText)
+                ? 'diet_micronutrient'
+                : 'preference';
+        ops.push({
+          op: 'upsert_fact',
+          key: `user.note_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          category,
+          summaryZh: cleanText,
+          summaryEn: cleanText,
+          confidence: 'confirmed',
+          sourcePlugin: 'user:impression',
+        });
+      }
+      const committed = commitGlobalMemoryOps({
+        brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+        legacyMemory: st.coachMemory,
+        ops,
+        todayYmd,
+      });
+      st.coachBrain = committed.brain;
+      if (Object.keys(committed.legacyPatch).length > 0) {
+        st.coachMemory = {
+          ...getDefaultCoachMemory(),
+          ...(st.coachMemory || {}),
+          ...committed.legacyPatch,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      saveUserState(uid, st);
+      return sendJson(
+        res,
+        200,
+        { ok: true, coachBrain: st.coachBrain, coachMemory: st.coachMemory },
+        allowOrigin
+      );
+    }
+
     if (req.method === 'POST' && pathname === '/api/coach/today') {
       const st = getUserState(uid);
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';

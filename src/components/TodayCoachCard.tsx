@@ -137,6 +137,9 @@ export function TodayCoachCard({
 
   // Collapsible Coach Impressions ("教练印象") sticky-note drawer (replaces legacy 7-dropdown prefs form)
   const [showImpressions, setShowImpressions] = useState(false);
+  const [addingNote, setAddingNote] = useState(false);
+  const [newNoteText, setNewNoteText] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
   const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
 
   // 1. Zero-Cost Deterministic Proactive Opening Hook ($0 LLM cost, instant render)
@@ -573,6 +576,26 @@ export function TodayCoachCard({
     }
   };
 
+  const handleAddImpression = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newNoteText.trim();
+    if (!clean || savingNote) return;
+    setSavingNote(true);
+    setError(null);
+    try {
+      const res = await apiClient.addCoachBrainItem(clean);
+      onBrainUpdated?.(res.coachBrain);
+      if (res.coachMemory) onMemoryUpdated?.(res.coachMemory);
+      setNewNoteText('');
+      setAddingNote(false);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      setError(message || pick('添加印象失败', 'Failed to save note.'));
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
   const handleDeleteImpression = async (note: CoachImpressionNote) => {
     if (!note.deleteTarget || deletingNoteId) return;
     setDeletingNoteId(note.id);
@@ -673,21 +696,50 @@ export function TodayCoachCard({
                 </div>
               ))}
             </div>
+          ) : null}
+
+          {addingNote ? (
+            <form onSubmit={handleAddImpression} className="flex items-center gap-2">
+              <input
+                type="text"
+                autoFocus
+                value={newNoteText}
+                onChange={(e) => setNewNoteText(e.target.value)}
+                placeholder={pick(
+                  '如：周三固定练腿 / 周中 19–21 点骑台子 / 右膝敏感',
+                  'e.g. Lift Wednesdays / weekday rides end 9pm / sensitive right knee'
+                )}
+                className="flex-1 min-w-0 h-8.5 px-3 rounded-xl bg-white text-[#18181B] text-xs focus:outline-none focus:ring-1 focus:ring-[#18181B]/20"
+              />
+              <button
+                type="submit"
+                disabled={savingNote || !newNoteText.trim()}
+                className="btn-primary h-8.5 px-3.5 rounded-xl text-xs font-medium shrink-0 disabled:opacity-45"
+              >
+                {savingNote ? pick('保存中…', 'Saving…') : pick('保存', 'Save')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddingNote(false);
+                  setNewNoteText('');
+                }}
+                className="h-8.5 px-2 text-xs text-[#71717A] hover:text-[#18181B] shrink-0"
+              >
+                {pick('取消', 'Cancel')}
+              </button>
+            </form>
           ) : (
-            <div className="rounded-xl bg-white px-3.5 py-2.5 text-[#71717A] leading-relaxed">
-              {pick(
-                '教练会自动从你的骑行数据与对话中记住习惯、时间锚点、力量日和伤病保护。',
-                'Your coach automatically learns your schedule, strength days, sleep baseline, and riding style from synced rides and chat.'
-              )}
+            <div className="pt-0.5">
+              <button
+                type="button"
+                onClick={() => setAddingNote(true)}
+                className="btn-surface h-8 px-3 rounded-xl text-xs font-medium text-[#52525B] hover:text-[#18181B]"
+              >
+                {pick('+ 印象', '+ Note')}
+              </button>
             </div>
           )}
-
-          <p className="text-[11px] text-[#8A8A93] leading-relaxed px-0.5">
-            {pick(
-              '不用填表，直接在下方聊天里跟教练说一句就能更新或纠错（如“周三固定练腿”“周中 19–21 点骑台子”）。',
-              'No forms needed — just mention habits or corrections in chat (e.g. “I lift Wednesdays”, “weekday rides end at 9pm”).'
-            )}
-          </p>
         </div>
       )}
 
