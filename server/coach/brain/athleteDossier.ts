@@ -374,28 +374,62 @@ export function buildAthleteDossier(params: {
   const explicitLongDays = parseWeekdayListFromText(allNotes, /长骑|长距离|拉练|户外爬坡|long/i);
 
   const inferredRestDays: number[] = [];
+  const inferredQualityDays: number[] = [];
+  const inferredLongDays: number[] = [];
   if (habit90) {
+    // Count empirical quality rides per weekday across 90d
+    const qualByWd: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
+    const ridesByWd: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
+    for (const r of rides90) {
+      const dt = new Date(`${r.date.slice(0, 10)}T00:00:00Z`);
+      const wd = dt.getUTCDay() === 0 ? 7 : dt.getUTCDay();
+      ridesByWd[wd]++;
+      if (r.countsAsQuality || r.intensityFactor >= 0.83) qualByWd[wd]++;
+    }
     for (let wd = 1; wd <= 7; wd++) {
-      if ((habit90.perWeekdayFrequency[wd] || 0) < 0.25) inferredRestDays.push(wd);
+      const freq = habit90.perWeekdayFrequency[wd] || 0;
+      const typMin = habit90.perWeekdayTypicalMin[wd] || 0;
+      if (freq < 0.25) inferredRestDays.push(wd);
+      if (freq >= 0.38 && typMin >= 145) inferredLongDays.push(wd);
+      if (ridesByWd[wd] >= 2 && qualByWd[wd] / ridesByWd[wd] >= 0.45 && freq >= 0.34) {
+        inferredQualityDays.push(wd);
+      }
+    }
+    if (inferredLongDays.length === 0 && habit90.primaryLongDayWeekday) {
+      inferredLongDays.push(habit90.primaryLongDayWeekday);
     }
   }
   const fixedRestDays = explicitRestDays.length > 0 ? explicitRestDays : inferredRestDays;
-  const preferredQualityDays = explicitQualityDays;
+  const preferredQualityDays =
+    explicitQualityDays.length > 0 ? explicitQualityDays : inferredQualityDays;
   const preferredLongDays =
-    explicitLongDays.length > 0
-      ? explicitLongDays
-      : habit90?.primaryLongDayWeekday
-        ? [habit90.primaryLongDayWeekday]
-        : [];
+    explicitLongDays.length > 0 ? explicitLongDays : inferredLongDays;
 
   const rhythmPartsZh: string[] = [];
   const rhythmPartsEn: string[] = [];
   if (fixedRestDays.length > 0) {
-    rhythmPartsZh.push(`${fixedRestDays.map((d) => ISO_WD_ZH[d]).join('/')}固定休`);
+    rhythmPartsZh.push(`${fixedRestDays.map((d) => ISO_WD_ZH[d]).join('/')}习惯休息`);
     rhythmPartsEn.push(`Rest on ${fixedRestDays.map((d) => ISO_WD_EN[d]).join('/')}`);
   }
+  if (habit90) {
+    const activeDayTagsZh: string[] = [];
+    const activeDayTagsEn: string[] = [];
+    for (let wd = 1; wd <= 7; wd++) {
+      if (fixedRestDays.includes(wd)) continue;
+      if ((habit90.perWeekdayFrequency[wd] || 0) >= 0.35 && (habit90.perWeekdayTypicalMin[wd] || 0) >= 35) {
+        const mins = habit90.perWeekdayTypicalMin[wd];
+        const durTag = mins >= 120 && mins % 30 === 0 ? `${mins / 60}h` : `${mins}m`;
+        activeDayTagsZh.push(`${ISO_WD_ZH[wd]}~${durTag}`);
+        activeDayTagsEn.push(`${ISO_WD_EN[wd]}~${durTag}`);
+      }
+    }
+    if (activeDayTagsZh.length > 0) {
+      rhythmPartsZh.push(`常骑时长(${activeDayTagsZh.join('、')})`);
+      rhythmPartsEn.push(`Typical durations(${activeDayTagsEn.join(', ')})`);
+    }
+  }
   if (preferredQualityDays.length > 0) {
-    rhythmPartsZh.push(`${preferredQualityDays.map((d) => ISO_WD_ZH[d]).join('/')}偏好强度/阈值`);
+    rhythmPartsZh.push(`${preferredQualityDays.map((d) => ISO_WD_ZH[d]).join('/')}常排强度/阈值`);
     rhythmPartsEn.push(`Quality on ${preferredQualityDays.map((d) => ISO_WD_EN[d]).join('/')}`);
   }
   if (preferredLongDays.length > 0) {

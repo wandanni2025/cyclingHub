@@ -61,8 +61,11 @@ import {
 } from '../../coach/plugins/index.ts';
 import {
   buildFallbackCalendarOpsIfNeeded,
+  buildPersonalWeekHabitBlueprint,
   executeCoachCalendarOps,
+  formatPersonalHabitBlueprintForPrompt,
   formatUpcoming14dCalendarForPrompt,
+  getIsoWeekday,
   sanitizeLlmCalendarOps,
 } from '../../coach/calendarOps.ts';
 import {
@@ -5268,7 +5271,7 @@ await (async () => {
     activities: lowThrActs,
     locale: 'zh',
   });
-  assert.ok(fallbackOps.length >= 4, `Expected >=4 scheduled workouts for next week, got ${fallbackOps.length}`);
+  assert.equal(fallbackOps.length, 3, `3-day/wk Tue/Thu/Sun rider must get exact 3 habitual days scheduled, got ${fallbackOps.length}`);
   assert.ok(fallbackOps.every((o) => o.date >= '2027-01-04' && o.date <= '2027-01-10'), 'All ops must target next week Mon..Sun');
   assert.ok(
     fallbackOps.some((o) => o.focus === 'threshold' || o.focus === 'sweetspot'),
@@ -5329,5 +5332,94 @@ await (async () => {
   );
 }
 
+// ── 62. Personal 7-Day Habit Blueprint Alignment (Rest Days, Per-Weekday Durations & Quality Slot Habits) ──
+{
+  // Simulate a serious ~13.5-14h/week rider:
+  // Mon (1) & Fri (5) = ALWAYS REST
+  // Tue (2) = 120m steady Z2
+  // Wed (3) = 110m Threshold quality
+  // Thu (4) = 150m long Z2 aerobic
+  // Sat (6) = 180m weekend endurance + threshold/climb
+  // Sun (7) = 240m Sunday anchor long ride
+  const habitHistory: ActivityRecord[] = [];
+  const weekMondays = ['2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28'];
+  for (const mon of weekMondays) {
+    const addRide = (offset: number, sec: number, isQ: boolean, ifVal: number, name: string) => {
+      const date = new Date(Date.parse(`${mon}T00:00:00Z`) + offset * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      if (date > '2026-12-30') return;
+      habitHistory.push({
+        ...sampleActivity,
+        id: `hb_${date}`,
+        date,
+        name,
+        movingSec: sec,
+        workKj: Math.round(sec * 0.14),
+        countsAsQuality: isQ,
+        intensityFactor: ifVal,
+        zoneSeconds: isQ
+          ? { Z1: 600, Z2: sec - 3300, Z3: 600, Z4: 2100, Z5: 0, Z6: 0, Z7: 0 }
+          : { Z1: 600, Z2: sec - 700, Z3: 100, Z4: 0, Z5: 0, Z6: 0, Z7: 0 },
+      });
+    };
+    addRide(1, 7200, false, 0.66, '周二有氧耐力 2h'); // Tue
+    addRide(2, 6600, true, 0.88, '周三持续阈值 3x15m'); // Wed
+    addRide(3, 9000, false, 0.67, '周四长有氧耐力 2.5h'); // Thu
+    addRide(5, 10800, true, 0.83, '周六长骑+阈值 3h'); // Sat
+    addRide(6, 14400, false, 0.69, '周日长距离耐力 4h'); // Sun
+  }
+
+  const bp = buildPersonalWeekHabitBlueprint({
+    todayYmd: '2026-12-30',
+    activities: habitHistory,
+  });
+  assert.deepEqual(bp.habitualActiveDays, [2, 3, 4, 6, 7], 'Must detect exact Tue/Wed/Thu/Sat/Sun riding habit');
+  assert.deepEqual(bp.habitualRestDays, [1, 5], 'Must preserve Mon & Fri as habitual rest days');
+  assert.equal(bp.primaryLongWeekday, 7, 'Sunday 4h must be detected as primary anchor long ride');
+  assert.deepEqual(
+    bp.recommendedQualityPair,
+    [3, 6],
+    'Must select Wed & Sat (72h apart) matching the rider’s real quality habit!'
+  );
+  assert.ok(bp.typicalWeeklyHours >= 12.5, `Expected >=12.5h/wk habit volume, got ${bp.typicalWeeklyHours}`);
+
+  const promptStr = formatPersonalHabitBlueprintForPrompt({
+    blueprint: bp,
+    todayYmd: '2026-12-30',
+    locale: 'zh',
+  });
+  assert.ok(promptStr.includes('周一、周五') && promptStr.includes('2027-01-05 (周二)'), 'Prompt must inject 7-day habit table & next-week reference');
+
+  // Even if a misaligned LLM output put Friday (rest day!) + skipped Tuesday + slashed Saturday to 45m:
+  const misalignedLlmOps = sanitizeLlmCalendarOps(
+    [
+      { action: 'schedule', date: '2027-01-06', focus: 'threshold', durationMin: 90, title: '持续阈值' }, // Wed
+      { action: 'schedule', date: '2027-01-07', focus: 'endurance', durationMin: 60, title: '有氧恢复' }, // Thu
+      { action: 'schedule', date: '2027-01-08', focus: 'threshold', durationMin: 90, title: '周五错误排课' }, // Fri (REST!)
+      { action: 'schedule', date: '2027-01-09', focus: 'recovery', durationMin: 45, title: '轻松排酸' }, // Sat (45m?!)
+      { action: 'schedule', date: '2027-01-10', focus: 'endurance', durationMin: 120, title: '周日长骑' }, // Sun
+    ],
+    '2026-12-30'
+  );
+  const repairedOps = buildFallbackCalendarOpsIfNeeded({
+    userMessage: '我希望你按照我最近忽略的地方安排下周的课',
+    existingOps: misalignedLlmOps,
+    todayYmd: '2026-12-30',
+    activities: habitHistory,
+    locale: 'zh',
+  });
+  const scheduledWds = repairedOps.map((o) => getIsoWeekday(o.date));
+  assert.deepEqual(
+    scheduledWds,
+    [2, 3, 4, 6, 7],
+    'Guardrail must reject Friday rest-day violation & restore Tue/Wed/Thu/Sat/Sun habit!'
+  );
+  const satOp = repairedOps.find((o) => getIsoWeekday(o.date) === 6)!;
+  const sunOp = repairedOps.find((o) => getIsoWeekday(o.date) === 7)!;
+  assert.ok((satOp.durationMin || 0) >= 165, `Saturday must preserve ~3h habit, got ${satOp.durationMin}m`);
+  assert.ok((sunOp.durationMin || 0) >= 210, `Sunday must preserve ~4h habit, got ${sunOp.durationMin}m`);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 61 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 62 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

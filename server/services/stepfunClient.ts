@@ -50,6 +50,8 @@ import { computeRecoveryCapacityProfile } from '../../src/utils/coachOpeningHook
 import { compileCoachContext } from '../coach/brain/contextCompiler.ts';
 import { extractDeterministicMemoryOps } from '../coach/brain/memoryBus.ts';
 import {
+  buildPersonalWeekHabitBlueprint,
+  formatPersonalHabitBlueprintForPrompt,
   formatUpcoming14dCalendarForPrompt,
   sanitizeLlmCalendarOps,
   type LlmCalendarOp,
@@ -3972,6 +3974,18 @@ export async function generateDailyCoachChatReply(params: {
     .join('\n');
 
   const customFoodsBlock = formatCustomFoodsForPrompt(customFoods, locale);
+  const personalHabitBlueprint = buildPersonalWeekHabitBlueprint({
+    todayYmd,
+    activities: recentActivities,
+    strengthActivities,
+    coachBrain,
+    coachMemory,
+  });
+  const personalHabitPromptBlock = formatPersonalHabitBlueprintForPrompt({
+    blueprint: personalHabitBlueprint,
+    todayYmd,
+    locale,
+  });
   const upcomingCalendarBlock = formatUpcoming14dCalendarForPrompt({
     todayYmd,
     scheduledWorkouts,
@@ -4014,7 +4028,7 @@ export async function generateDailyCoachChatReply(params: {
         '   - `reminderOps`: Populate whenever the rider asks to set or stop daily/morning/evening/post-ride reminders for any of the 6 tracked micronutrients (any wording!). Use `action: "set" | "cancel"`, `key`, `timing: "any" | "morning" | "evening" | "post_ride"`. Otherwise `[]`.',
         '   - `dietaryAvoidances`: Populate with concise food names whenever the rider mentions dislikes, avoidances, or allergies (e.g. `["cilantro", "mushrooms"]`). Otherwise `[]`.',
         '   - `strengthLog`: Populate ONLY when the rider reports a strength/gym/core workout they ALREADY finished (`focus: "lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel: "easy"|"normal"|"sore"`, `rpe`, `day`). Otherwise `null`.',
-        '   - `calendarOps`: Populate whenever the rider asks to arrange, schedule, adjust, swap, or cancel workouts on their Training Calendar (for today, tomorrow, specific weekdays, this week, or next week — e.g. "plan next week around my limiters", "schedule a 60m threshold session Thursday", "cancel tomorrow’s ride"). Use exact `YYYY-MM-DD` dates from `Upcoming Training Calendar`! Each op is `{"action":"schedule"|"clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max|anaerobic|sprint","durationMin":60,"title":"Short workout title","note":"<=12 words"}`. When scheduling a full week, space high-intensity days >=48h apart, keep weekend long ride volume realistic, and set `recommendedWorkoutId: null`. Otherwise `[]`.',
+        '   - `calendarOps`: Populate whenever the rider asks to arrange, schedule, adjust, swap, or cancel workouts on their Training Calendar (for today, tomorrow, specific weekdays, this week, or next week — e.g. "plan next week around my limiters", "schedule a 60m threshold session Thursday", "cancel tomorrow’s ride"). Use exact `YYYY-MM-DD` dates from `Upcoming Training Calendar`! **CRITICAL HABIT RULE**: When arranging a week, strictly follow `Rider\'s 7-Day Personal Habit Blueprint` & `Habit-Matched Next-Week Reference Template` — NEVER schedule rides on their habitual REST weekdays, NEVER skip their habitual ride weekdays, and match EACH day\'s `durationMin` to their real habitual duration on that weekday (never slash a 2h–4h rider down to 45–60m unless they asked to cut volume!). Space high-intensity days >=48h apart and set `recommendedWorkoutId: null`. Otherwise `[]`.',
         '5. **Be concise & never repeat yourself**: Check `Recent chat` — never repeat advice you already said in the last 2 turns. For light logging/saving/reminders/quick acks, keep `reply` to **15–35 words** (DO NOT recite kcal/macros already shown in the green receipt badge below!). For ride reviews or training adjustments, keep `reply` to **45–90 words** (2–3 punchy sentences). Only set `recommendedWorkoutId` when suggesting a single unscheduled option without writing `calendarOps`.',
         isPro
           ? '6. If the rider shares another durable training habit/preference not covered by reminders/avoidances, put one short note (<12 words) in `memoryNoteToAppend`; otherwise null.'
@@ -4041,7 +4055,7 @@ export async function generateDailyCoachChatReply(params: {
         '   - `reminderOps`：只要车手表达了开启或取消这 6 项补剂提醒（无论怎么说，如“每晚睡前盯着我别忘了补镁”“肌酸不用再叫我了”），输出 `[{"action":"set|cancel","key":"...","timing":"any|morning|evening|post_ride"}]`；无提醒诉求填 `[]`。',
         '   - `dietaryAvoidances`：只要车手表达了忌口、不爱吃或过敏的食材（如“香菇和芹菜我绝对不碰”），提取简短食材名数组 `["香菇","芹菜"]`；无则填 `[]`。',
         '   - `strengthLog`：仅当车手汇报**已练完**的力量/撸铁/核心训练时填写（`focus:"lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel:"easy"|"normal"|"sore"`, `rpe`, `day`）；否则填 `null`。',
-        '   - `calendarOps`（**与训练日历直连**）：只要车手要求**安排、排课、调整、替换或取消**某天/本周/下周的训练（如“按照我最近忽略的地方安排下周的课”“帮我排一下下周训练”“周四加一节阈值课”“把明天的课取消/改成休息”），**必须直接输出 `calendarOps` 数组写入他的训练日历**！严格从下方 `未来训练日历` 中取对应星期几的准确 `YYYY-MM-DD` 日期：每项为 `{"action":"schedule"|"clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max|anaerobic|sprint","durationMin":60,"title":"直白中文课名","note":"≤20字排课目的"}`。排整周课时：重点强度课每周最多 2 次且中间留足 ≥48 小时（穿插低强度有氧或休息）、匹配车手近 90 天周均时长与周日长骑习惯；输出 `calendarOps` 时将 `recommendedWorkoutId` 设为 `null`。无排课/改日历诉求时填 `[]`。',
+        '   - `calendarOps`（**与训练日历直连 + 100% 顺应个人周习惯**）：只要车手要求**安排、排课、调整、替换或取消**某天/本周/下周的训练（如“按照我最近忽略的地方安排下周的课”“帮我排一下下周训练”“周四加一节阈值课”“把明天的课取消/改成休息”），**必须直接输出 `calendarOps` 数组写入他的训练日历**！严格从下方 `未来训练日历` 取准确 `YYYY-MM-DD` 日期，并且**排整周课时必须 100% 贴合下方【用户 7 天个人骑行习惯指纹】与【贴合个人习惯的下周参考排课骨架】**：① 用户习惯固定休息的星期几（如周一、周五）**严禁排课**（除非用户本轮明确点名那天要骑）；② 用户习惯固定骑行的星期几（如周二、周三、周四、周六、周日）**不要漏排**；③ 每天的 `durationMin` 必须对齐该星期几的真实习惯时长（平时骑 2h/2.5h/3h/4h 的日子绝不能缩水成 45m/60m！中间有氧恢复日也按平时习惯时长安排低强度稳态 Z2 有氧，别乱砍成 45 分钟排酸骑）；④ 你的文字 `reply` 里提到的星期几必须与 `calendarOps` 完全一致，重点强度课每周最多 2 次且间隔 ≥48 小时；输出 `calendarOps` 时 `recommendedWorkoutId` 填 `null`。无排课诉求填 `[]`。',
         '4. **【极简不啰嗦 & 精准附带课表】**：记餐、记补剂、存套餐、设提醒、记忌口这类轻量轮次，`reply` **严格 18–50 字（1–2 句短话）**：① **绝不复读**下方绿条已经写出的千卡/碳水/蛋白克重；② **绝不每轮重复**前两轮刚说过的建议，只补 1 句最新增量或干脆确认动作已完成；③ 当已通过 `calendarOps` 写入日历时，在 `reply` 末尾自然点一句“已直接帮你排进训练日历”，且不再重复设 `recommendedWorkoutId`！',
         '5. **反复读 & 按场景控字数死线**：先看 `Recent chat`，**最近 2 轮已说过的建议绝不车轱辘重说**！聊训练表现、复盘或排周计划时，字数严格 **60–115 字（2–3 句）**；轻量记录/设置严格 **18–50 字（1–2 句）**。零 `**` 符号、零 1-2-3-4 清单！',
         isPro
@@ -4061,6 +4075,7 @@ export async function generateDailyCoachChatReply(params: {
     priorRidesSummary ? `Earlier rides:\n${priorRidesSummary}` : '',
     todayPlannedTitle ? `Today planned workout: ${todayPlannedTitle}` : 'Today planned workout: none',
     tomorrowDisplay ? `Tomorrow planned workout: ${tomorrowDisplay}` : 'Tomorrow planned workout: none',
+    personalHabitPromptBlock,
     upcomingCalendarBlock,
     nutritionContext ? `Nutrition today: ${nutritionContext}` : '',
     customFoodsBlock,

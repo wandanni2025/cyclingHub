@@ -169,6 +169,7 @@ import {
 import {
   buildFallbackCalendarOpsIfNeeded,
   executeCoachCalendarOps,
+  getIsoWeekday,
 } from './coach/calendarOps.ts';
 import {
   commitGlobalMemoryOps,
@@ -4297,6 +4298,7 @@ const server = http.createServer(async (req, res) => {
           existingOps: llmOut.calendarOps || [],
           todayYmd: dateYmd,
           activities: st.activities || [],
+          strengthActivities: st.strengthActivities || [],
           coachBrain: st.coachBrain,
           coachMemory: st.coachMemory,
           locale,
@@ -4320,13 +4322,36 @@ const server = http.createServer(async (req, res) => {
             recommendedTargetDate = null;
             updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
 
-            if (!llmOut.live && calExec.receipt.addedItems.length >= 2) {
-              const firstD = calExec.receipt.addedItems[0].date.slice(5);
-              const lastD =
-                calExec.receipt.addedItems[calExec.receipt.addedItems.length - 1].date.slice(5);
+            const rawDatesKey = (llmOut.calendarOps || [])
+              .filter((o) => o.action === 'schedule')
+              .map((o) => o.date)
+              .join(',');
+            const effDatesKey = effectiveCalOps
+              .filter((o) => o.action === 'schedule')
+              .map((o) => o.date)
+              .join(',');
+            const datesRepairedByHabitGuard =
+              rawDatesKey.length > 0 && rawDatesKey !== effDatesKey;
+
+            if ((!llmOut.live || datesRepairedByHabitGuard) && calExec.receipt.addedItems.length >= 2) {
+              const wdZh = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+              const wdEn = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+              const added = calExec.receipt.addedItems;
+              const totalHrs =
+                Math.round((added.reduce((s, x) => s + x.durationMin, 0) / 60) * 10) / 10;
+              const qualityDays = added.filter(
+                (x) =>
+                  x.category === 'threshold' ||
+                  x.category === 'sweetspot' ||
+                  x.category === 'vo2max'
+              );
+              const qLabelsZh = qualityDays.map((x) => wdZh[getIsoWeekday(x.date)]).join('、');
+              const qLabelsEn = qualityDays.map((x) => wdEn[getIsoWeekday(x.date)]).join(' & ');
+              const allDaysZh = added.map((x) => wdZh[getIsoWeekday(x.date)]).join('、');
+              const allDaysEn = added.map((x) => wdEn[getIsoWeekday(x.date)]).join('/');
               replyText = isEn
-                ? `Scheduled ${calExec.receipt.addedItems.length} sessions (${firstD} – ${lastD}) directly onto your Training Calendar: 2 focused threshold/sweet-spot workouts spaced >=48h apart, easy Z2 recovery spins, and your Sunday endurance ride.`
-                : `已结合你近 90 天训练结构，直接把 ${calExec.receipt.addedItems.length} 节课（${firstD} 至 ${lastD}）排进你的训练日历：安排了 2 节重点阈值/甜区课（中间留足 48 小时恢复），穿插低强度有氧并保留周日长骑。`;
+                ? `Matched your habitual riding rhythm (${allDaysEn}, ~${totalHrs}h total) and scheduled ${added.length} workouts directly onto your Calendar${qLabelsEn ? ` — placing focused quality work on ${qLabelsEn} (>=48h apart)` : ''} while keeping your usual rest days and weekend endurance intact.`
+                : `已严格按你平时的作息与时长习惯（${allDaysZh}骑行，共约 ${totalHrs} 小时，保留你习惯的休息日）直接排进下周训练日历：重点强度放在${qLabelsZh || '周中'}（留足 48 小时以上恢复），其余天数保持稳态有氧与周末长骑。`;
             }
 
             trackServerEvent('server_coach_chat_calendar_schedule', {

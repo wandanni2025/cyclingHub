@@ -780,7 +780,7 @@ export function CalendarScheduleReceiptCard({
           </div>
 
           {added.length > 0 && (
-            <div className="max-h-[124px] overflow-y-auto divide-y divide-[#F5F5F2] border-t border-[#F2F2EE] pt-1">
+            <div className="max-h-[196px] overflow-y-auto divide-y divide-[#F5F5F2] border-t border-[#F2F2EE] pt-1">
               {added.map((entry) => (
                 <button
                   key={entry.itemId}
@@ -797,7 +797,7 @@ export function CalendarScheduleReceiptCard({
                     </span>
                   </div>
                   <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
-                    {entry.durationMin}m · {entry.npPct}%
+                    {formatDuration(entry.durationMin * 60, locale)} · {entry.npPct}%
                   </span>
                 </button>
               ))}

@@ -1430,28 +1430,64 @@ export function buildTailoredDurationWorkout(params: {
     const basePow = focus === 'threshold' ? 0.95 : focus === 'sweetspot' ? 0.88 : 0.8;
     const progOffset = phase === 'Capacity' ? (wk === 1 ? -0.02 : 0) : phase === 'Specificity' ? 0.02 : 0.03;
     const targetPow = Math.round(Math.min(1.02, Math.max(0.76, basePow + progOffset)) * 100) / 100;
-    // Vary interval geometry across weeks (e.g. 4x shorter -> 3x medium -> 2x longer sustained)
-    const desiredReps = mainSec >= 2400 ? ([4, 3, 2][(wk - 1) % 3] || 3) : mainSec >= 1500 ? ([3, 2][(wk - 1) % 2] || 2) : 2;
-    const recEach = focus === 'threshold' ? 300 : 240;
-    const workEach = Math.max(300, Math.floor((mainSec - (desiredReps - 1) * recEach) / desiredReps / 30) * 30);
-    const leftover = mainSec - (desiredReps * workEach + (desiredReps - 1) * recEach);
     const zh = focus === 'threshold' ? '阈值' : focus === 'sweetspot' ? '甜区' : '节奏巡航';
+    // Cap total high-intensity work time to realistic physiological limits (e.g. 42-54m threshold/sweetspot inside a 2h-3.5h ride)
+    const maxTotalWorkSec =
+      focus === 'threshold' ? 2880 : focus === 'sweetspot' ? 3600 : 4500;
+    const maxSingleRepSec =
+      focus === 'threshold' ? 960 : focus === 'sweetspot' ? 1200 : 1500;
+    const desiredReps = mainSec >= 2400 ? ([3, 4, 3][(wk - 1) % 3] || 3) : mainSec >= 1500 ? 3 : 2;
+    const recEach = focus === 'threshold' ? 300 : 240;
+    const rawWorkPool = Math.min(maxTotalWorkSec, mainSec - (desiredReps - 1) * recEach);
+    const workEach = Math.max(
+      300,
+      Math.min(maxSingleRepSec, Math.floor(rawWorkPool / desiredReps / 60) * 60)
+    );
+    const totalIntervalSpan = desiredReps * workEach + (desiredReps - 1) * recEach;
+    const z2Rem = Math.max(0, mainSec - totalIntervalSpan);
+    const z2Front = z2Rem >= 600 ? Math.round((z2Rem * 0.48) / 30) * 30 : 0;
+    const z2Back = Math.max(0, z2Rem - z2Front);
 
+    if (z2Front >= 180) {
+      blocks.push({
+        type: 'SteadyState',
+        duration: z2Front,
+        power: 0.67,
+        cadence: 89,
+        text: targetMin >= 150 ? '前程稳态 Z2 有氧铺垫（每小时补碳）' : '前段稳态 Z2 有氧热机',
+      });
+    }
     for (let i = 0; i < desiredReps; i++) {
       blocks.push({
         type: 'SteadyState',
         duration: workEach,
         power: targetPow,
-        cadence: 86 + (wk % 2) * 2,
+        cadence: 87 + (wk % 2) * 2,
         text: `${zh}主段 #${i + 1} (${Math.round(targetPow * 100)}%FTP)`,
       });
       if (i < desiredReps - 1) blocks.push({ type: 'SteadyState', duration: recEach, power: 0.56, cadence: 90 });
     }
-    if (leftover >= 60) blocks.push({ type: 'SteadyState', duration: leftover, power: 0.65, cadence: 88 });
-    name = `${baseLabel || `定制${zh}`} W${wk}｜${durLabel} (${desiredReps}×${Math.round(workEach / 60)}m @${Math.round(targetPow * 100)}%)`;
-    desc = `${name}：随第 ${wk} 周周期递进延长单组持续抗压能力。`;
+    if (z2Back >= 60) {
+      blocks.push({
+        type: 'SteadyState',
+        duration: z2Back,
+        power: 0.66,
+        cadence: 88,
+        text: '后段稳态 Z2 有氧续航（守住有氧上限）',
+      });
+    }
+    const eachMin = Math.round(workEach / 60);
+    name = baseLabel
+      ? `${baseLabel}｜${durLabel} (${desiredReps}×${eachMin}m @${Math.round(targetPow * 100)}%)`
+      : targetMin >= 135
+        ? `耐力长骑 + ${zh}推进｜${durLabel} (${desiredReps}×${eachMin}m @${Math.round(targetPow * 100)}%)`
+        : `持续${zh}推进｜${durLabel} (${desiredReps}×${eachMin}m @${Math.round(targetPow * 100)}%)`;
+    desc =
+      targetMin >= 105
+        ? `${name}：贴合你的日常骑行时长，在稳态有氧底盘中嵌入 ${desiredReps}×${eachMin} 分钟高质量${zh}刺激。`
+        : `${name}：精准积累 ${desiredReps * eachMin} 分钟有效${zh}时间。`;
     category = focus;
-    tags = [focus];
+    tags = targetMin >= 135 ? [focus, 'endurance'] : [focus];
   } else {
     // vo2max progressive rotation: W1 3m@110% -> W2 4m@112% -> W3 4.5m@113% -> W4 2m@117%
     const durChoices = [180, 240, 270, 150];
