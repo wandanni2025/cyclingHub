@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { Workout, formatDuration, getIntensityLevel } from '../types';
-import { translateWorkoutCategory, useI18n } from '../i18n';
+import { localizeWorkoutName, translateWorkoutCategory, useI18n } from '../i18n';
 import { WorkoutBarChart } from './WorkoutBarChart';
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -88,7 +88,7 @@ export const WorkoutCard = memo(function WorkoutCard({
 
       {/* Info */}
       <h3 className="text-sm font-semibold text-[#111214] truncate group-hover:text-[#D94E1F] transition-colors tracking-tight">
-        {workout.name}
+        {localizeWorkoutName(workout.name, locale)}
       </h3>
 
       <div className="flex items-center justify-between mt-2 text-xs text-[#5E626B] num-tabular">

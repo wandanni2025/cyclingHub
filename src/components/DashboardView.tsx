@@ -20,7 +20,7 @@ import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
 import { StravaStubNoticeCard } from './StravaStubNoticeCard';
-import { useI18n, type Locale } from '../i18n';
+import { localizeWorkoutName, useI18n, type Locale } from '../i18n';
 
 function getTodayYmdLocal(): string {
   const now = new Date();
@@ -415,7 +415,7 @@ export function DashboardView({
                     </span>
                   </div>
                   <h3 className="text-base font-semibold text-[#18181B] group-hover:text-[#D94E1F] transition-colors truncate">
-                    {featuredWorkout.name}
+                    {localizeWorkoutName(featuredWorkout.name, locale)}
                   </h3>
                   <WorkoutBarChart workout={featuredWorkout} compact height={76} ftp={200} />
                 </div>
@@ -935,7 +935,7 @@ export function DashboardView({
                   </div>
 
                   <h3 className="text-base font-semibold text-[#18181B] leading-snug line-clamp-2">
-                    {activeWorkout.name}
+                    {localizeWorkoutName(activeWorkout.name, locale)}
                   </h3>
 
                   <p className="text-xs text-[#71717A] leading-relaxed">

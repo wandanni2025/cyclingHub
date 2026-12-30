@@ -18,7 +18,7 @@ import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
 import { analytics } from './services/analytics';
 import { offlineCache, sanitizeClientAppState } from './services/offlineCache';
 import { apiClient, type AuthUserInfo, type ClientAppState, type ServerHealth } from './services/apiClient';
-import { useI18n } from './i18n';
+import { useI18n, localizeWorkoutName } from './i18n';
 import { LocaleSwitcher } from './components/LocaleSwitcher';
 import { WorkoutCard } from './components/WorkoutCard';
 import { WorkoutModal } from './components/WorkoutModal';
@@ -563,6 +563,7 @@ function App() {
     return workouts.filter(
       (w) =>
         w.name.toLowerCase().includes(q) ||
+        localizeWorkoutName(w.name, 'en').toLowerCase().includes(q) ||
         w.description?.toLowerCase().includes(q) ||
         w.category.toLowerCase().includes(q) ||
         w.tags.some((t) => t.toLowerCase().includes(q))

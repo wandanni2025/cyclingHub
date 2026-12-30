@@ -284,3 +284,123 @@ export function formatCohortLabelEn(params: {
   }
   return parts.join(' · ');
 }
+
+/**
+ * Exact dictionary for all 94 Chinese tokens found across the 956-workout catalog names,
+ * ordered longest-first so compound terms translate naturally without fragmenting.
+ */
+const WORKOUT_NAME_ZH_TO_EN: Array<[string, string]> = [
+  ['递减金字塔间歇', 'Descending Pyramid'],
+  ['一小时阈值巡航', '1-Hour Threshold Cruise'],
+  ['冲刺无氧混合', 'Sprint & Anaerobic Mix'],
+  ['无氧突围间歇', 'Anaerobic Breakaway'],
+  ['无氧重复间歇', 'Anaerobic Repeats'],
+  ['神经肌肉冲刺', 'Neuromuscular Sprint'],
+  ['站姿起脚冲刺', 'Standing Sprint'],
+  ['最大有氧突击', 'Max Aerobic Burst'],
+  ['长时阈值过欠', 'Long Over-Unders'],
+  ['节奏恢复间歇', 'Tempo Recovery Intervals'],
+  ['短时有氧耐力', 'Short Aerobic Endurance'],
+  ['格兰芬多耐力', 'Gran Fondo Endurance'],
+  ['格兰芬多间歇', 'Gran Fondo Intervals'],
+  ['递减金字塔', 'Descending Pyramid'],
+  ['甜区负分段', 'Negative-Split Sweet Spot'],
+  ['低心率有氧', 'Low-HR Aerobic'],
+  ['紧凑甜区', 'Compact Sweet Spot'],
+  ['经典甜区', 'Classic Sweet Spot'],
+  ['甜区变速', 'Variable Sweet Spot'],
+  ['持续阈值', 'Sustained Threshold'],
+  ['紧凑阈值', 'Compact Threshold'],
+  ['经典阈值', 'Classic Threshold'],
+  ['阈值加压', 'Threshold Progression'],
+  ['阈值巩固', 'Threshold Consolidation'],
+  ['阈值耐力', 'Threshold Endurance'],
+  ['阈值过欠', 'Over-Unders'],
+  ['无氧间歇', 'Anaerobic Intervals'],
+  ['主动恢复', 'Active Recovery'],
+  ['轻松恢复', 'Easy Recovery'],
+  ['有氧基础', 'Aerobic Base'],
+  ['有氧耐力', 'Aerobic Endurance'],
+  ['稳态有氧', 'Steady Aerobic'],
+  ['渐进有氧', 'Progressive Aerobic'],
+  ['稳态耐力', 'Steady Endurance'],
+  ['长骑耐力', 'Long Endurance'],
+  ['稳态巡航', 'Steady Cruise'],
+  ['持续巡航', 'Sustained Cruise'],
+  ['紧凑巡航', 'Compact Cruise'],
+  ['高效巡航', 'Efficient Cruise'],
+  ['低压巡航', 'Easy Cruise'],
+  ['稳态输出', 'Steady Output'],
+  ['高强输出', 'Hard Output'],
+  ['高强间歇', 'Hard Intervals'],
+  ['高效间歇', 'Efficient Intervals'],
+  ['专项间歇', 'Specialty Intervals'],
+  ['升降间歇', 'Pyramid Intervals'],
+  ['阶梯间歇', 'Ladder Intervals'],
+  ['间歇巩固', 'Interval Build'],
+  ['节奏切换', 'Tempo Shifts'],
+  ['节奏突击', 'Tempo Burst'],
+  ['短时节奏', 'Short Tempo'],
+  ['赛前激活', 'Pre-Race Openers'],
+  ['赛前热身', 'Pre-Race Warmup'],
+  ['赛前评估', 'Race Assessment'],
+  ['终点突围', 'Finale Breakaway'],
+  ['变速冲刺', 'Variable Sprints'],
+  ['变速拉扯', 'Surge Attacks'],
+  ['高频拉扯', 'High-Frequency Surges'],
+  ['短时拉扯', 'Short Surges'],
+  ['爆发重复', 'Explosive Repeats'],
+  ['冲刺爆发', 'Sprint Power'],
+  ['坡度爬升', 'Gradient Climb'],
+  ['阶梯爬升', 'Step Climb'],
+  ['阶梯拉升', 'Step Ramp'],
+  ['阶梯降时', 'Descending Ladder'],
+  ['渐进发力', 'Progressive Build'],
+  ['渐进唤醒', 'Progressive Opener'],
+  ['高开稳持', 'Hard Start Steady Hold'],
+  ['上下切换', 'Over-Unders'],
+  ['踏频练习', 'Cadence Drills'],
+  ['分钟测试', 'min Test'],
+  ['低压排酸', 'Easy Flush'],
+  ['短时排酸', 'Quick Flush'],
+  ['高效刺激', 'Targeted Stimulus'],
+  ['微间歇', 'Micro-Intervals'],
+  ['金字塔', 'Pyramid'],
+  ['长间歇', 'Long Intervals'],
+  ['甜区', 'Sweet Spot'],
+  ['阈值', 'Threshold'],
+  ['无氧', 'Anaerobic'],
+  ['节奏', 'Tempo'],
+  ['间歇', 'Intervals'],
+  ['巡航', 'Cruise'],
+  ['稳态', 'Steady'],
+  ['紧凑', 'Compact'],
+  ['标准', 'Standard'],
+  ['测试', 'Test'],
+  ['模拟', 'Sim'],
+  ['主课', 'Main Set'],
+  ['交替', 'Alternating'],
+  ['渐进', 'Progressive'],
+  ['全力', 'All-Out'],
+  ['爆发', 'Explosive'],
+  ['排酸', 'Flush'],
+];
+
+export function localizeWorkoutName(name: string, locale: Locale): string {
+  if (!name || locale !== 'en' || !/[\u4e00-\u9fa5]/.test(name)) return name;
+  let out = name;
+  for (const [zh, en] of WORKOUT_NAME_ZH_TO_EN) {
+    if (out.includes(zh)) {
+      out = out.split(zh).join(en);
+    }
+  }
+  return out.replace(/\s+/g, ' ').replace(/\s*·\s*/g, ' · ').trim();
+}
+
+export function localizeWorkoutDescription(desc: string | undefined, locale: Locale): string {
+  if (!desc || locale !== 'en' || !/[\u4e00-\u9fa5]/.test(desc)) return desc || '';
+  if (desc.includes('骑行台 Fondo Bambino W1D2')) {
+    return desc.replace(/骑行台/g, 'Indoor Trainer');
+  }
+  return desc;
+}

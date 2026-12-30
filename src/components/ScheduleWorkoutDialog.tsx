@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatDuration, type Workout } from '../types';
-import { useI18n } from '../i18n';
+import { useI18n, localizeWorkoutName } from '../i18n';
 import { WorkoutBarChart } from './WorkoutBarChart';
 
 interface ScheduleWorkoutDialogProps {
@@ -196,7 +196,9 @@ export function ScheduleWorkoutDialog({
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="text-xs font-semibold text-[#18181B] leading-snug line-clamp-1">{w.name}</div>
+                      <div className="text-xs font-semibold text-[#18181B] leading-snug line-clamp-1">
+                        {localizeWorkoutName(w.name, locale)}
+                      </div>
                       <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
                         {formatDuration(w.duration_seconds, locale)}
                       </span>

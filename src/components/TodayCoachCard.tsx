@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { syncToIntervals } from '../services/intervalsSync';
-import { useI18n, WEEKDAY_SHORT_I18N } from '../i18n';
+import { useI18n, WEEKDAY_SHORT_I18N, localizeWorkoutName } from '../i18n';
 import type {
   AthleteProfile,
   CoachMemoryProfile,
@@ -504,7 +504,9 @@ export function TodayCoachCard({
                 >
                   <div className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="font-semibold text-[13px] text-[#18181B] leading-snug">{w.name}</div>
+                      <div className="font-semibold text-[13px] text-[#18181B] leading-snug">
+                        {localizeWorkoutName(w.name, locale)}
+                      </div>
                       <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
                         {formatDuration(w.duration_seconds, locale)} · {Math.round(w.normalized_power_pct * 100)}%
                       </span>

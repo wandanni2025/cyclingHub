@@ -28,4 +28,6 @@ export {
   translateWorkoutCategory,
   translateBlockKind,
   formatCohortLabelEn,
+  localizeWorkoutName,
+  localizeWorkoutDescription,
 } from './cyclingTerms';

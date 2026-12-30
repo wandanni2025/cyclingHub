@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
 import { Workout, formatDuration, getIntensityLevel, expandBlocks } from '../types';
-import { useI18n } from '../i18n';
+import { useI18n, localizeWorkoutName, localizeWorkoutDescription } from '../i18n';
 import { WorkoutBarChart, ZoneDistribution } from './WorkoutBarChart';
 import { BlockList } from './BlockList';
 import { syncToIntervals } from '../services/intervalsSync';
@@ -211,7 +211,9 @@ export function WorkoutModal({
         <div className="px-5 sm:px-7 pt-5 sm:pt-6 pb-4 border-b border-[#F2F2EE]">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <h2 className="text-lg sm:text-xl font-semibold text-[#18181B] truncate tracking-tight">{hydrated.name}</h2>
+              <h2 className="text-lg sm:text-xl font-semibold text-[#18181B] truncate tracking-tight">
+                {localizeWorkoutName(hydrated.name, locale)}
+              </h2>
               <div className="flex items-center gap-2.5 mt-1.5 text-xs text-[#71717A] flex-wrap num-tabular">
                 <span>{formatDuration(hydrated.duration_seconds, locale)}</span>
                 <span>·</span>
@@ -260,7 +262,9 @@ export function WorkoutModal({
           </div>
 
           {hydrated.description && (
-            <p className="mt-3 text-[13px] text-[#71717A] leading-relaxed">{hydrated.description}</p>
+            <p className="mt-3 text-[13px] text-[#71717A] leading-relaxed">
+              {localizeWorkoutDescription(hydrated.description, locale)}
+            </p>
           )}
         </div>
 
