@@ -395,22 +395,28 @@ function buildLongEnduranceWorkout(durationSec: number, phase: PlanPhase): Worko
 }
 
 function buildEasyRecoveryWorkout(durationSec: number): Workout {
-  const dur = Math.max(2400, Math.min(4500, Math.round(durationSec / 300) * 300));
+  const dur = Math.max(2400, Math.min(8100, Math.round(durationSec / 300) * 300));
+  const isExtendedZ2 = dur >= 5400;
+  const pow = isExtendedZ2 ? 0.63 : 0.6;
   return {
     id: `ai_easy_${dur}`,
-    name: `轻松有氧 / 主动恢复｜${Math.round(dur / 60)}m`,
-    description: '保持高踏频（88–95 rpm）轻松骑行，促进血液循环排酸，不拉高心率。',
-    category: 'recovery',
+    name: isExtendedZ2
+      ? `稳态低心率有氧巡航｜${Math.round(dur / 60)}m (@63% Z2)`
+      : `轻松有氧 / 主动恢复｜${Math.round(dur / 60)}m`,
+    description: isExtendedZ2
+      ? '贴合你日常有氧时长习惯安排低心率稳态 Z2 巡航（88–92 rpm），夯实有氧底座且不叠加神经疲劳。'
+      : '保持高踏频（88–95 rpm）轻松骑行，促进血液循环排酸，不拉高心率。',
+    category: isExtendedZ2 ? 'endurance' : 'recovery',
     source: 'CyclingHub AI',
     sportType: 'bike',
-    tags: ['recovery', 'endurance'],
+    tags: isExtendedZ2 ? ['endurance', 'recovery'] : ['recovery', 'endurance'],
     author: 'CyclingHub AI',
     duration_seconds: dur,
-    normalized_power_pct: 0.58,
+    normalized_power_pct: isExtendedZ2 ? 0.62 : 0.58,
     blocks: [
-      { type: 'Warmup', duration: 600, powerLow: 0.48, powerHigh: 0.58 },
-      { type: 'SteadyState', duration: Math.max(1200, dur - 1200), power: 0.6, cadence: 90 },
-      { type: 'Cooldown', duration: 600, powerLow: 0.58, powerHigh: 0.45 },
+      { type: 'Warmup', duration: 600, powerLow: 0.48, powerHigh: pow },
+      { type: 'SteadyState', duration: Math.max(1200, dur - 1200), power: pow, cadence: 90 },
+      { type: 'Cooldown', duration: 600, powerLow: pow, powerHigh: 0.45 },
     ],
     raw_zwo_file: '',
   };
@@ -2126,16 +2132,20 @@ export function generateRacePlan(params: {
   const punchyGpxClimbs = gpx ? gpx.climbs.filter((c) => c.estMinutes >= 2 && c.estMinutes <= 9) : [];
 
   const startDate = input.startDate || toYmd(new Date());
+  const effectiveImpWeeks =
+    input.durationWeeks && input.durationWeeks >= 2
+      ? Math.max(2, Math.min(16, Math.round(input.durationWeeks)))
+      : 6;
   const effectiveTargetDate = isWeeklyFree
     ? addDays(startDate, 6)
-    : isImprovement && input.durationWeeks && input.durationWeeks >= 2
-      ? addDays(startDate, Math.max(2, Math.min(16, Math.round(input.durationWeeks))) * 7 - 1)
+    : isImprovement
+      ? addDays(startDate, effectiveImpWeeks * 7 - 1)
       : input.raceDate;
   const normalizedInput: RacePlanInput = {
     ...input,
     goalMode: isWeeklyFree ? 'weekly_free' : isImprovement ? 'improvement' : 'race',
     weeklyFocus: isWeeklyFree ? weeklyFocus : input.weeklyFocus,
-    durationWeeks: isWeeklyFree ? 1 : input.durationWeeks,
+    durationWeeks: isWeeklyFree ? 1 : isImprovement ? effectiveImpWeeks : input.durationWeeks,
     targetLimiter: isImprovement ? resolvedLimiter : input.targetLimiter,
     raceDate: effectiveTargetDate,
   };
@@ -2399,9 +2409,11 @@ export function generateRacePlan(params: {
         !w1DirectiveSlots.some((w1) => w1.offset === c.offset)
     );
 
-    // Prefer placing the primary endurance/weekend anchor on Sat/Sun (weekday >= 6) within this chunk if available,
-    // else the latest non-override available slot in the chunk (provided daysToRace >= 6).
-    // Skip automatic mega-long ride in Week 1 if user explicitly declared "本周降量" and already specified their Saturday ride!
+    const habit = !isWeeklyFree || weeklyFocus !== 'recovery' ? audit?.habitProfile : undefined;
+
+    // Prefer placing the primary endurance anchor according to the rider's 90-day habit:
+    // - Weekday-heavy riders (e.g. sunsun: Mon–Wed 2.5–3.5h, Sat ~1h) get their long anchor on their habitual longest weekday!
+    // - Weekend-anchored & dual-weekend riders get their primary anchor on their longest weekend day (Sat/Sun).
     const w1HasWeekendDirective =
       weekIndex === 0 && w1DirectiveSlots.some((s) => s.weekday >= 6 || s.offset >= 4);
     const anchorEligibleSlots =
@@ -2409,12 +2421,37 @@ export function generateRacePlan(params: {
         ? []
         : nonOverrideSlots.filter((c) => isWeeklyFree || c.daysToRace >= 6);
     const weekendEligible = anchorEligibleSlots.filter((c) => c.weekday >= 6);
-    const preferredAnchorSlot =
-      weekendEligible.length > 0
-        ? weekendEligible[weekendEligible.length - 1]
-        : anchorEligibleSlots.length > 0
-          ? anchorEligibleSlots[anchorEligibleSlots.length - 1]
-          : null;
+
+    const maxWeekdayHabitMin = habit
+      ? Math.max(...[1, 2, 3, 4, 5].map((wd) => habit.perWeekdayTypicalMin[wd] || 0))
+      : 0;
+    const maxWeekendHabitMin = habit
+      ? Math.max(habit.perWeekdayTypicalMin[6] || 0, habit.perWeekdayTypicalMin[7] || 0)
+      : 0;
+    const preferWeekdayLongAnchor =
+      Boolean(
+        habit &&
+          habit.archetype === 'weekday_heavy' &&
+          !normalizedInput.weekendHardRide &&
+          maxWeekdayHabitMin >= Math.max(120, maxWeekendHabitMin * 1.35)
+      );
+
+    let preferredAnchorSlot: (typeof anchorEligibleSlots)[number] | null = null;
+    if (preferWeekdayLongAnchor && anchorEligibleSlots.length > 0) {
+      preferredAnchorSlot = [...anchorEligibleSlots].sort(
+        (a, b) =>
+          (habit!.perWeekdayTypicalMin[a.weekday] || 0) - (habit!.perWeekdayTypicalMin[b.weekday] || 0) ||
+          a.offset - b.offset
+      )[anchorEligibleSlots.length - 1];
+    } else if (weekendEligible.length > 0) {
+      preferredAnchorSlot = [...weekendEligible].sort(
+        (a, b) =>
+          (habit?.perWeekdayTypicalMin[a.weekday] || 0) - (habit?.perWeekdayTypicalMin[b.weekday] || 0) ||
+          a.offset - b.offset
+      )[weekendEligible.length - 1];
+    } else if (anchorEligibleSlots.length > 0) {
+      preferredAnchorSlot = anchorEligibleSlots[anchorEligibleSlots.length - 1];
+    }
 
     const simWeekendOffset: number | null =
       !chunkIsTaper &&
@@ -2426,11 +2463,18 @@ export function generateRacePlan(params: {
         ? preferredAnchorSlot.offset
         : null;
 
+    // Do NOT cancel the weekend long ride when a rider's 90-day habit proves they still ride big weekend hours (>=4.5h) alongside mid-week overrides!
+    const keepWeekendLongAlongsideOverride =
+      longOverrideSlots.length > 0 &&
+      preferredAnchorSlot !== null &&
+      preferredAnchorSlot.weekday >= 6 &&
+      Boolean(habit && (habit.dualLongWeekendHabit || habit.avgWeekendTotalHours >= 4.5));
+
     let longOffset: number | null = chunkIsTaper
       ? null
       : simWeekendOffset !== null
         ? simWeekendOffset
-        : longOverrideSlots.length > 0
+        : longOverrideSlots.length > 0 && !keepWeekendLongAlongsideOverride
           ? null
           : preferredAnchorSlot
             ? preferredAnchorSlot.offset
@@ -2446,13 +2490,54 @@ export function generateRacePlan(params: {
 
     if (longOffset !== null) {
       longAnchorOffsets.add(longOffset);
-      if (simWeekendOffset === longOffset || (normalizedInput.weekendHardRide && !chunkIsTaper)) {
+      if (
+        simWeekendOffset === longOffset ||
+        (normalizedInput.weekendHardRide && !chunkIsTaper) ||
+        Boolean(habit?.dualLongWeekendHabit && !chunkIsTaper)
+      ) {
         hardOrLongOffsets.add(longOffset);
+      }
+      if (simWeekendOffset === longOffset || (normalizedInput.weekendHardRide && !chunkIsTaper)) {
         anchorQualityCount++;
       }
     }
 
-    const qualityCandidateSlots = nonOverrideSlots.filter((c) => c.offset !== longOffset);
+    // Dual-Weekend Long Block ("周中 2h，周末 7–10h"): when 90-day history proves the rider routinely rides
+    // >=2.5h on BOTH Saturday AND Sunday, schedule a cohesive 2-day Sat+Sun endurance block while keeping
+    // weekday quality sessions >=48h spaced on Tue/Thu!
+    let secondaryLongOffset: number | null = null;
+    if (
+      habit?.dualLongWeekendHabit &&
+      !chunkIsTaper &&
+      !isDeloadWeek &&
+      !explicitWeekendCapSec &&
+      longOffset !== null &&
+      longOverrideSlots.length === 0 &&
+      normalizedInput.weeklyHours >= 10.5 &&
+      goalProfile.weekendStyle !== 'crit_surges' &&
+      goalProfile.weekendStyle !== 'short_neuro_base' &&
+      weekendEligible.length >= 2 &&
+      nonOverrideSlots.length >= 4
+    ) {
+      const otherWknd = weekendEligible.find((c) => c.offset !== longOffset);
+      if (otherWknd) {
+        const cand = otherWknd.offset;
+        const hasH = (off: number) => off === cand || hardOrLongOffsets.has(off);
+        const streak3 =
+          (hasH(cand - 2) && hasH(cand - 1) && hasH(cand)) ||
+          (hasH(cand - 1) && hasH(cand) && hasH(cand + 1)) ||
+          (hasH(cand) && hasH(cand + 1) && hasH(cand + 2));
+        if (!streak3) {
+          secondaryLongOffset = cand;
+          longAnchorOffsets.add(cand);
+          hardOrLongOffsets.add(cand);
+        }
+      }
+    }
+
+    const qualityCandidateSlots = nonOverrideSlots.filter(
+      (c) => c.offset !== longOffset && c.offset !== secondaryLongOffset
+    );
     const maxWeeklyQuality = isWeeklyFree
       ? weeklyFocus === 'recovery'
         ? 0
@@ -2501,7 +2586,19 @@ export function generateRacePlan(params: {
               : 35;
         const longScore = goalProfile.wantsBackToBack && longGap === 1 ? 24 : longGap <= 1 ? -10 : 8;
         const weekendBonus = (longOverrideSlots.length > 0 || goalProfile.wantsBackToBack) && cand.weekday >= 6 ? 12 : 0;
-        const score = gapScore + longScore + weekendBonus;
+        // 2-slot packing lookahead: avoid greedily picking the center day (e.g. Wed between Sun & Sat) when picking Tue+Thu fits 2 spaced quality sessions!
+        let secondSlotBonus = 0;
+        if (qualityOffsets.length === 0 && qualitySlotsNeeded >= 2 && minHardGap >= 2 && !streak3) {
+          const leavesSecondSpaced = remainingCands.some((other) => {
+            if (other.offset === cand.offset || Math.abs(other.offset - cand.offset) < 2) return false;
+            for (const h of hardOrLongOffsets) {
+              if (Math.abs(other.offset - h) < 2) return false;
+            }
+            return true;
+          });
+          if (leavesSecondSpaced) secondSlotBonus = 32;
+        }
+        const score = gapScore + longScore + weekendBonus + secondSlotBonus;
         if (score > bestScore) {
           bestScore = score;
           bestSlot = cand;
@@ -2532,9 +2629,77 @@ export function generateRacePlan(params: {
     const unanchoredCount = Math.max(1, nonOverrideSlots.length);
     const remainingWeekSec = Math.max(unanchoredCount * 2700, targetWeekSec - anchoredOverrideSec);
 
+    // Precompute weekend / long-anchor budget & habit-weighted per-slot duration targets
+    const hasDualLongBlock = longOffset !== null && secondaryLongOffset !== null;
+    const primaryLongWd =
+      longOffset !== null ? chunkDates.find((x) => x.offset === longOffset)?.weekday || 7 : 7;
+    const secondaryLongWd =
+      secondaryLongOffset !== null
+        ? chunkDates.find((x) => x.offset === secondaryLongOffset)?.weekday || 6
+        : 6;
+
+    let primaryLongTargetSec = 0;
+    let secondaryLongTargetSec = 0;
+    if (hasDualLongBlock) {
+      const combinedShare = Math.min(
+        0.64,
+        Math.max(0.46, ((habit?.weekendVolumeSharePct || 52) / 100) * 1.04)
+      );
+      const combinedWeekendSec = Math.min(
+        Math.round(targetWeekSec * 0.66),
+        Math.max(5 * 3600, Math.round(remainingWeekSec * combinedShare))
+      );
+      const wPrimary = Math.max(140, habit?.perWeekdayTypicalMin[primaryLongWd] || 220);
+      const wSecondary = Math.max(130, habit?.perWeekdayTypicalMin[secondaryLongWd] || 200);
+      primaryLongTargetSec = Math.round(((combinedWeekendSec * wPrimary) / (wPrimary + wSecondary)) / 300) * 300;
+      secondaryLongTargetSec = Math.max(7200, combinedWeekendSec - primaryLongTargetSec);
+    } else if (longOffset !== null) {
+      const baseShare =
+        overrideSlots.length > 0
+          ? Math.min(0.44, goalProfile.weekendShareRatio + 0.04)
+          : goalProfile.weekendShareRatio;
+      let rawSec = remainingWeekSec * baseShare;
+      const habitAnchorMin = habit?.perWeekdayTypicalMin[primaryLongWd] || 0;
+      if (habitAnchorMin >= 150 && !chunkIsTaper) {
+        rawSec = Math.min(
+          remainingWeekSec * 0.48,
+          Math.max(rawSec, Math.round(habitAnchorMin * 60 * weekScale * 0.92))
+        );
+      }
+      primaryLongTargetSec = Math.min(
+        goalProfile.weekendDurationBoundsSec[1],
+        Math.max(goalProfile.weekendDurationBoundsSec[0], Math.round(rawSec / 300) * 300)
+      );
+    }
+
+    const totalLongBudgetUsed = primaryLongTargetSec + secondaryLongTargetSec;
+    const nonLongSlotList = nonOverrideSlots.filter(
+      (c) => c.offset !== longOffset && c.offset !== secondaryLongOffset
+    );
+    const nonLongPoolSec = Math.max(
+      Math.max(1, nonLongSlotList.length) * 2400,
+      remainingWeekSec - totalLongBudgetUsed
+    );
+    const avgNonLongMin = Math.max(
+      45,
+      Math.round(nonLongPoolSec / Math.max(1, nonLongSlotList.length) / 60)
+    );
+    const weightForWeekday = (wd: number): number => {
+      const hm = habit?.perWeekdayTypicalMin?.[wd] || 0;
+      if (hm <= 0) return avgNonLongMin;
+      return Math.round(0.72 * Math.max(35, Math.min(220, hm)) + 0.28 * avgNonLongMin);
+    };
+    const totalNonLongWeight = Math.max(
+      1,
+      nonLongSlotList.reduce((s, sl) => s + weightForWeekday(sl.weekday), 0)
+    );
+    const getHabitSlotTargetSec = (wd: number): number =>
+      Math.round(((nonLongPoolSec * weightForWeekday(wd)) / totalNonLongWeight) / 300) * 300;
+
     for (const c of chunkDates) {
       const { date, weekday, offset, isRaceDay, daysToRace, isAvailable } = c;
       const isTaperProtected = chunkIsTaper || (!isWeeklyFree && daysToRace >= 1 && daysToRace <= 5);
+      const effectiveDayPhase: PlanPhase = isTaperProtected ? 'Taper' : phase;
 
       if (isRaceDay) {
         if (isImprovement) {
@@ -2790,7 +2955,7 @@ export function generateRacePlan(params: {
           date,
           weekday,
           weekIndex: weekIndex + 1,
-          phase,
+          phase: effectiveDayPhase,
           dayType: 'rest',
           title: isDoneToday ? '今日骑行已完成 · 恢复休息' : '完全休息日',
           purpose: isDoneToday
@@ -2820,7 +2985,7 @@ export function generateRacePlan(params: {
           date,
           weekday,
           weekIndex: weekIndex + 1,
-          phase,
+          phase: effectiveDayPhase,
           dayType: 'rest',
           title: isStrength ? (isTaperProtected ? '轻量核心 & 拉伸恢复日' : '核心力量 & 恢复日') : '完全休息日',
           purpose: isStrength
@@ -2875,26 +3040,33 @@ export function generateRacePlan(params: {
                 ? `周期递进定制「${dayOverride.label}」（第 ${weekIndex + 1} 周阶段进阶 · ${Math.round(workout.duration_seconds / 60)}m）`
                 : `按固定时长进行第 ${weekIndex + 1} 周周期递进训练（${Math.round(workout.duration_seconds / 60)}m）`;
         stimulusTag = `weekday_override_${dayOverride.focus || 'custom'}`;
-      } else if (longOffset !== null && offset === longOffset) {
-        if (gpx && gpx.estimatedFinishMin > 95 && phase === 'Simulation' && daysToRace >= 7) {
+      } else if (
+        (longOffset !== null && offset === longOffset) ||
+        (secondaryLongOffset !== null && offset === secondaryLongOffset)
+      ) {
+        const isPrimaryLong = offset === longOffset;
+        if (isPrimaryLong && gpx && gpx.estimatedFinishMin > 95 && phase === 'Simulation' && daysToRace >= 7) {
           workout = buildGpxRouteSimulationWorkout(gpx);
           purpose = `GPX 1:1 全程赛道模拟：按 ${gpx.distanceKm}km 完整路书地形与预计完赛耗时实景预演目标配速、踏频与每小时补碳节奏`;
           stimulusTag = 'gpx_route_sim';
           dayType = workout.duration_seconds >= 10800 ? 'long' : 'quality';
         } else {
-          const shareRatio =
-            overrideSlots.length > 0
-              ? Math.min(0.44, goalProfile.weekendShareRatio + 0.05)
-              : goalProfile.weekendShareRatio;
-          let rawLongSec = remainingWeekSec * shareRatio;
-          if (gpx && !isTaperProtected && longOverrideSlots.length === 0 && goalProfile.weekendStyle !== 'crit_surges') {
+          let rawLongSec = isPrimaryLong ? primaryLongTargetSec : secondaryLongTargetSec;
+          if (
+            isPrimaryLong &&
+            gpx &&
+            !isTaperProtected &&
+            longOverrideSlots.length === 0 &&
+            goalProfile.weekendStyle !== 'crit_surges'
+          ) {
             const gpxTargetSec = gpx.estimatedFinishMin * 60 * (phase === 'Simulation' ? 0.88 : 0.74);
-            rawLongSec = Math.min(targetWeekSec * 0.45, Math.max(rawLongSec, gpxTargetSec));
+            rawLongSec = Math.min(targetWeekSec * 0.46, Math.max(rawLongSec, gpxTargetSec));
           }
           if (dayCapSec) rawLongSec = Math.min(rawLongSec, dayCapSec);
-          const isBackToBackDay2 =
-            goalProfile.wantsBackToBack &&
-            (qualityOffsets.includes(offset - 1) || hardOrLongOffsets.has(offset - 1));
+          const isSecondDayOfWeekendBlock = hasDualLongBlock
+            ? offset > Math.min(longOffset!, secondaryLongOffset!)
+            : goalProfile.wantsBackToBack &&
+              (qualityOffsets.includes(offset - 1) || hardOrLongOffsets.has(offset - 1));
           const composedWeekend = composeGoalSpecificWeekendWorkout({
             profile: goalProfile,
             phase,
@@ -2903,7 +3075,7 @@ export function generateRacePlan(params: {
             isDeloadWeek,
             targetDurationSec: rawLongSec,
             raceName: normalizedInput.raceName,
-            isBackToBackDay2,
+            isBackToBackDay2: isSecondDayOfWeekendBlock,
             weekendHardRide: Boolean(normalizedInput.weekendHardRide && !isTaperProtected),
           });
           workout = composedWeekend.workout;
@@ -2918,17 +3090,17 @@ export function generateRacePlan(params: {
         }
       } else if (qualityOffsets.includes(offset)) {
         const qIdx = qualityOffsets.indexOf(offset);
-        const weekendBudgetUsed =
-          longOffset !== null
-            ? Math.min(
-                goalProfile.weekendDurationBoundsSec[1],
-                Math.max(goalProfile.weekendDurationBoundsSec[0], Math.round(remainingWeekSec * goalProfile.weekendShareRatio))
-              )
-            : 0;
-        const nonLongPoolSec = Math.max(unanchoredCount * 2400, remainingWeekSec - weekendBudgetUsed);
-        const nonLongSlots = Math.max(1, nonOverrideSlots.length - (longOffset !== null ? 1 : 0));
-        const slotTargetSec = Math.round((nonLongPoolSec / nonLongSlots) / 300) * 300;
-        const highVolQualityCap = normalizedInput.weeklyHours >= 12 && avail.length <= 5 ? 7800 : 6000;
+        const slotTargetSec = getHabitSlotTargetSec(weekday);
+        const habitDaySec = (habit?.perWeekdayTypicalMin?.[weekday] || 0) * 60;
+        const isBigHabitWeekendQuality =
+          weekday >= 6 && Boolean(habit?.dualLongWeekendHabit) && !explicitWeekendCapSec && !isTaperProtected;
+        const highVolQualityCap = isBigHabitWeekendQuality
+          ? 10200 // up to ~2.8h on Saturday when Wed=3h + dual-weekend habit so Sat+Sun still hits ~7h!
+          : habitDaySec >= 6600
+            ? Math.min(8400, Math.max(6600, habitDaySec + 600))
+            : normalizedInput.weeklyHours >= 12 && avail.length <= 5
+              ? 7800
+              : 6000;
         const maxQualityDurSec = isTaperProtected
           ? 3600
           : dayCapSec
@@ -2976,29 +3148,35 @@ export function generateRacePlan(params: {
         const isWeekendAerobicSlot =
           weekday >= 6 && longOverrideSlots.length > 0 && !isDayAfterLongOrHard && !isDayBeforeLong;
         const easySeed = archetypeSeed + weekIndex * 7 + weekday;
-        const nonLongSlots = Math.max(1, nonOverrideSlots.length - (longOffset !== null ? 1 : 0));
-        const fairEasyShareSec = Math.round(((remainingWeekSec * (1 - (longOffset !== null ? goalProfile.weekendShareRatio : 0))) / nonLongSlots) / 300) * 300;
+        const fairEasyShareSec = getHabitSlotTargetSec(weekday);
+        const habitDayMin = habit?.perWeekdayTypicalMin?.[weekday] || 0;
+        // Never let an easy recovery/primer day reach >= 8400s (140m), keeping it strictly below the hard/long streak threshold while honoring 2h (120m) weekday habits!
+        const habitEasyCapSec =
+          habitDayMin >= 95 && !isTaperProtected
+            ? Math.min(7500, Math.round(habitDayMin * 60 * 0.96))
+            : 0;
 
         if (isDayAfterLongOrHard) {
           const prevWasLongAnchor = longAnchorOffsets.has(offset - 1);
-          const recCap = prevWasLongAnchor
+          const baseRecCap = prevWasLongAnchor
             ? 3900
             : normalizedInput.weeklyHours >= 12 && avail.length <= 5
               ? 6000
               : normalizedInput.weeklyHours < 11.5
                 ? 3600
                 : 4500;
+          const recCap = Math.max(baseRecCap, prevWasLongAnchor ? Math.min(6600, habitEasyCapSec) : habitEasyCapSec);
           const recSec = Math.max(
             2400,
-            Math.min(dayCapSec || recCap, Math.min(recCap, Math.round((fairEasyShareSec * 0.85) / 300) * 300))
+            Math.min(dayCapSec || recCap, Math.min(recCap, Math.round((fairEasyShareSec * 0.9) / 300) * 300))
           );
           workout = matchWorkoutFromCatalog(
             catalog,
             recSec,
-            { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: 0.63 },
+            { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: 0.64 },
             usedIds,
             {
-              minDurationSec: Math.max(2100, recSec - 600),
+              minDurationSec: Math.max(2100, Math.round(recSec * 0.8)),
               maxDurationSec: Math.max(3300, recSec + 300),
               varietySeed: easySeed,
               fallback: () => buildEasyRecoveryWorkout(recSec),
@@ -3008,15 +3186,16 @@ export function generateRacePlan(params: {
           stimulusTag = 'post_hard_recovery';
           dayType = 'easy';
         } else if (isDayBeforeLong) {
-          const primerCap = normalizedInput.weeklyHours >= 13 ? 3900 : 3000;
-          const primerSec = Math.max(2400, Math.min(dayCapSec || 3900, Math.min(primerCap, fairEasyShareSec)));
+          const basePrimerCap = normalizedInput.weeklyHours >= 13 ? 4200 : 3000;
+          const primerCap = Math.max(basePrimerCap, Math.min(6900, habitEasyCapSec));
+          const primerSec = Math.max(2400, Math.min(dayCapSec || primerCap, Math.min(primerCap, fairEasyShareSec)));
           workout = matchWorkoutFromCatalog(
             catalog,
             primerSec,
-            { searchTags: ['recovery', 'endurance'], minNp: 0.48, maxNp: 0.64 },
+            { searchTags: ['recovery', 'endurance'], minNp: 0.48, maxNp: 0.65 },
             usedIds,
             {
-              minDurationSec: Math.max(2100, primerSec - 600),
+              minDurationSec: Math.max(2100, Math.round(primerSec * 0.8)),
               maxDurationSec: Math.max(3600, primerSec + 300),
               varietySeed: easySeed,
               fallback: () => buildEasyRecoveryWorkout(primerSec),
@@ -3028,7 +3207,7 @@ export function generateRacePlan(params: {
         } else if (isWeekendAerobicSlot) {
           const wkndAeroSec = Math.max(
             4200,
-            Math.min(dayCapSec || 8400, Math.round((remainingWeekSec / Math.max(2, unanchoredCount)) / 300) * 300)
+            Math.min(dayCapSec || 8100, Math.max(fairEasyShareSec, habitEasyCapSec))
           );
           workout = matchWorkoutFromCatalog(
             catalog,
@@ -3037,16 +3216,27 @@ export function generateRacePlan(params: {
             usedIds,
             {
               minDurationSec: Math.max(3600, Math.round(wkndAeroSec * 0.8)),
-              maxDurationSec: Math.max(4800, dayCapSec || wkndAeroSec + 900),
+              maxDurationSec: Math.max(4800, dayCapSec || wkndAeroSec + 600),
               varietySeed: easySeed,
-              fallback: () => buildLongEnduranceWorkout(Math.max(5400, wkndAeroSec), phase),
+              fallback: () => buildEasyRecoveryWorkout(wkndAeroSec),
             }
           );
           purpose = '配合周中长骑平衡全周有氧容量，稳态 Z2 巡航巩固耐力底座而不重复透支';
           stimulusTag = 'easy_aerobic';
           dayType = workout.duration_seconds >= 10800 ? 'long' : 'easy';
         } else {
-          const maxEasySec = isTaperProtected ? 3600 : dayCapSec || (longOverrideSlots.length > 0 ? 7800 : 6600);
+          // If weekday-heavy rider has a short habitual weekend slot (e.g. sunsun Sat ~65m), honor that ceiling on weekend easy spins!
+          const shortHabitCapSec =
+            !isTaperProtected && weekday >= 6 && habitDayMin > 0 && habitDayMin <= 80 && habit?.archetype === 'weekday_heavy'
+              ? Math.max(3600, Math.round(habitDayMin * 60 * 1.25))
+              : 0;
+          const isShortEventStyle =
+            goalProfile.weekendStyle === 'crit_surges' || goalProfile.weekendStyle === 'short_neuro_base';
+          const maxEasySec = isTaperProtected
+            ? 3600
+            : isShortEventStyle
+              ? Math.min(dayCapSec || 5400, 5400)
+              : dayCapSec || shortHabitCapSec || Math.max(longOverrideSlots.length > 0 ? 7800 : 6900, habitEasyCapSec);
           const easySec = Math.max(2400, Math.min(maxEasySec, fairEasyShareSec));
           workout = matchWorkoutFromCatalog(
             catalog,
@@ -3054,13 +3244,14 @@ export function generateRacePlan(params: {
             { searchTags: ['recovery', 'endurance'], minNp: 0.45, maxNp: isTaperProtected ? 0.65 : 0.69 },
             usedIds,
             {
-              minDurationSec: isTaperProtected ? 2100 : Math.max(2400, Math.round(easySec * 0.78)),
-              maxDurationSec: isTaperProtected ? 3900 : Math.max(3900, easySec + 600),
+              minDurationSec: isTaperProtected ? 2100 : Math.max(2400, Math.round(easySec * 0.8)),
+              maxDurationSec: isTaperProtected
+                ? 3900
+                : isShortEventStyle
+                  ? Math.min(6300, easySec + 600)
+                  : Math.max(3900, easySec + 600),
               varietySeed: easySeed,
-              fallback: () =>
-                easySec >= 5700 && !isTaperProtected
-                  ? buildLongEnduranceWorkout(easySec, phase)
-                  : buildEasyRecoveryWorkout(easySec),
+              fallback: () => buildEasyRecoveryWorkout(easySec),
             }
           );
           purpose = isTaperProtected
@@ -3086,7 +3277,7 @@ export function generateRacePlan(params: {
         date,
         weekday,
         weekIndex: weekIndex + 1,
-        phase,
+        phase: effectiveDayPhase,
         dayType,
         title: workout.name,
         purpose,
@@ -3244,8 +3435,11 @@ export function applyPlanRevisionOps(params: {
   ops: PlanRevisionOp[];
   catalog: Workout[];
   gender?: 'M' | 'F';
+  audit?: TrainingAudit30d;
+  coachMemory?: CoachMemoryProfile | null;
+  recentActivities?: ActivityRecord[];
 }): { plan: TrainingPlan; appliedChanges: string[] } {
-  const { catalog, gender = 'F' } = params;
+  const { catalog, gender = 'F', audit, coachMemory, recentActivities } = params;
   const nextPlan: TrainingPlan = {
     ...params.plan,
     days: params.plan.days.map((d) => ({ ...d })),
@@ -3448,9 +3642,15 @@ export function applyPlanRevisionOps(params: {
         }
 
         const reorchestrated = generateRacePlan({
-          input: nextPlan.input,
+          input: {
+            ...nextPlan.input,
+            startDate: nextPlan.input.startDate || nextPlan.days[0]?.date,
+          },
           catalog,
           gender,
+          audit,
+          coachMemory,
+          recentActivities,
         });
         nextPlan.phases = reorchestrated.phases;
         nextPlan.totalWeeks = reorchestrated.totalWeeks;

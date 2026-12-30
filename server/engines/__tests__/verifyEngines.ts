@@ -3074,5 +3074,114 @@ await (async () => {
   }
 }
 
+// 41. 90-Day Rider Habit Analyzer & Personalized Weekday-vs-Weekend Volume Distribution ("周中2h / 周末7-10h" vs sunsun "周中主力 / 周末~1h")
+{
+  const addDaysUtc = (ymd: string, delta: number) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    dt.setUTCDate(dt.getUTCDate() + delta);
+    return dt.toISOString().slice(0, 10);
+  };
+  const isoWdUtc = (ymd: string) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d)).getUTCDay() || 7;
+  };
+  const mkHistRide = (date: string, min: number, isQ = false) => ({
+    ...sampleActivity,
+    id: `hab_${date}_${min}`,
+    date,
+    movingSec: min * 60,
+    tss: Math.round((min / 60) * (isQ ? 75 : 54)),
+    workKj: Math.round(min * 10),
+    countsAsQuality: isQ,
+    workBlocks: [],
+  });
+  const refNowMs = Date.UTC(2026, 11, 29, 12, 0, 0);
+
+  // A) Dual-weekend long rider: ~2h Tue-Fri, 3.8h-5h Sat + Sun (7.5-9.5h weekend total)
+  const dualWkndRides = [];
+  for (let d = -84; d <= -1; d++) {
+    const ymd = addDaysUtc('2026-12-29', d);
+    const wd = isoWdUtc(ymd);
+    if (wd >= 2 && wd <= 5) dualWkndRides.push(mkHistRide(ymd, 120, wd === 2 || wd === 4));
+    if (wd === 6) dualWkndRides.push(mkHistRide(ymd, 240));
+    if (wd === 7) dualWkndRides.push(mkHistRide(ymd, 260));
+  }
+  const dualAudit = buildLast30DaysAudit(dualWkndRides, 210, 50, refNowMs);
+  assert.ok(dualAudit.habitProfile, 'Must infer habitProfile from 90d ride history');
+  assert.equal(dualAudit.habitProfile!.archetype, 'dual_weekend_block');
+  assert.equal(dualAudit.habitProfile!.dualLongWeekendHabit, true);
+  assert.deepEqual(dualAudit.habitProfile!.inferredAvailableDays, [2, 3, 4, 5, 6, 7]);
+
+  const dualPlan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      raceName: '西進武嶺',
+      raceDate: '2027-02-08',
+      raceType: 'gran_fondo',
+      distanceKm: 109,
+      elevationM: 2930,
+      weeklyHours: dualAudit.habitProfile!.typicalWeeklyHours,
+      availableDays: dualAudit.habitProfile!.inferredAvailableDays,
+      strengthDays: [1],
+      weekendHardRide: false,
+      weightKg: 50,
+      ftp: 210,
+      startDate: '2026-12-29',
+    },
+    catalog: [repeatFixtureWorkout],
+    gender: 'F',
+    audit: dualAudit,
+  });
+  const dualW2 = dualPlan.days.filter((x) => x.weekIndex === 2);
+  const dualW2QualCount = dualW2.filter((x) => x.dayType === 'quality').length;
+  const dualW2WeekendHours =
+    dualW2.filter((x) => x.weekday >= 6 && x.workout).reduce((s, x) => s + x.workout!.duration_seconds, 0) / 3600;
+  assert.equal(dualW2QualCount, 2, `Dual-weekend rider W2 must pack 2 spaced weekday quality rides (Tue & Thu), got ${dualW2QualCount}`);
+  assert.ok(dualW2WeekendHours >= 7.0, `Dual-weekend rider W2 Sat+Sun must total >=7.0h, got ${dualW2WeekendHours.toFixed(1)}h`);
+
+  // B) Weekday-heavy rider (sunsun archetype): Mon 200m, Tue 145m, Wed 140m, Fri 95m, Sat 60m
+  const wkdayHeavyRides = [];
+  for (let d = -84; d <= -1; d++) {
+    const ymd = addDaysUtc('2026-12-29', d);
+    const wd = isoWdUtc(ymd);
+    if (wd === 1) wkdayHeavyRides.push(mkHistRide(ymd, 200));
+    if (wd === 2) wkdayHeavyRides.push(mkHistRide(ymd, 145, true));
+    if (wd === 3) wkdayHeavyRides.push(mkHistRide(ymd, 140));
+    if (wd === 5) wkdayHeavyRides.push(mkHistRide(ymd, 95, true));
+    if (wd === 6) wkdayHeavyRides.push(mkHistRide(ymd, 60));
+  }
+  const wkdayAudit = buildLast30DaysAudit(wkdayHeavyRides, 275, 75, refNowMs);
+  assert.equal(wkdayAudit.habitProfile?.archetype, 'weekday_heavy');
+  assert.deepEqual(wkdayAudit.habitProfile?.inferredAvailableDays, [1, 2, 3, 5, 6]);
+  assert.equal(wkdayAudit.habitProfile?.primaryLongDayWeekday, 1);
+
+  const wkdayPlan = generateRacePlan({
+    input: {
+      goalMode: 'race',
+      raceName: '长爬坡赛',
+      raceDate: '2027-02-23',
+      raceType: 'climb',
+      distanceKm: 35,
+      elevationM: 1150,
+      weeklyHours: wkdayAudit.habitProfile!.typicalWeeklyHours,
+      availableDays: wkdayAudit.habitProfile!.inferredAvailableDays,
+      strengthDays: [4],
+      weekendHardRide: false,
+      weightKg: 75,
+      ftp: 275,
+      startDate: '2026-12-29',
+    },
+    catalog: [repeatFixtureWorkout],
+    gender: 'M',
+    audit: wkdayAudit,
+  });
+  const wkdayW2 = wkdayPlan.days.filter((x) => x.weekIndex === 2);
+  const monSec = wkdayW2.find((x) => x.weekday === 1)?.workout?.duration_seconds || 0;
+  const satSec = wkdayW2.find((x) => x.weekday === 6)?.workout?.duration_seconds || 0;
+  assert.ok(monSec >= 9600, `Weekday-heavy rider Monday must host primary long ride (>=160m), got ${monSec / 60}m`);
+  assert.ok(satSec <= 6000, `Weekday-heavy rider Saturday must stay compact (<=100m, never 5h!), got ${satSec / 60}m`);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 40 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, GOAL DIFFERENTIATION & 50-CASE E2E COACH ASSERTIONS PASSED!');
+console.log('✅ ALL 41 TRAINING SCIENCE, FIT V2 ENCODER, GPX PHYSICS, CALENDAR ENGINE, 90D HABIT ENGINE & 50-CASE E2E COACH ASSERTIONS PASSED!');

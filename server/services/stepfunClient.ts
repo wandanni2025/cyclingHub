@@ -677,6 +677,7 @@ export async function chatForRacePlanIntake(params: {
   const userTurns = params.messages.filter((m) => m.role === 'user');
   const latestUser = userTurns[userTurns.length - 1]?.content || '';
   const explicitlyAbandonRace = /不比赛|放弃路书|取消比赛|不跑这场|改回纯短板|改成个人提升/.test(latestUser);
+  const explicitNoRace = /没有比赛|没比赛|无比赛|暂无比赛|近期没赛事|不参加比赛|不跑比赛/.test(latestUser);
   const isPureInitialRoadbookAsk =
     Boolean(gpx) &&
     userTurns.length <= 1 &&
@@ -697,7 +698,8 @@ export async function chatForRacePlanIntake(params: {
     '硬性禁令与训练学底线：',
     '- 只要已上传 GPX（hasGpx=true），除非车手明确说“不跑这场/改自由排本周”，否则必须保持 `goalMode="race"`！',
     '- 不同目标必须有明确差异化训练抓手：长爬坡重低踏频坐姿阈值与爬坡耐力、绕圈赛重 30/15s 与 40/20s 出弯拉扯（绝不建议 3h 慢骑）、格兰芬多/环湖重低漂移耐力与后程抗衰减；减量保锋周严控赛前最后 72h（D-2 休补碳、D-1 仅 40m 开腿）。',
-    '- 背靠背双日训练属于软策略：车手主动提出“周末连练两天 / 背靠背 / 只有六日能骑”时应设为 `allowBackToBack: true` 并说明「Day1 强度 + Day2 疲劳态续航 + 随后留恢复日」；未提且可骑日分散时默认拉开 ≥48h。',
+    '- **优先读取并尊重车手近 90 天骑行作息与时长分布偏好**（见下方【近 90 天个人骑行作息与时长分布偏好】）：若车手平时是“周中主力型”（如周中骑得多、周末只轻骑 1h）或“周末双日长骑型”（如周中每次 2h、周末两天合计 7–10h），在车手未主动要求改时间前，默认沿用其 90 天真实可骑日与周时长习惯，并在回复中自然点明已贴合其日常周中/周末节奏！',
+    '- 背靠背双日训练属于软策略：车手主动提出“周末连练两天 / 背靠背 / 只有六日能骑”或近 90 天本身就是周末双日长骑型时，支持双日负荷块并说明「Day1 主课 + Day2 疲劳态续航 + 随后留恢复日」；严禁连续 3 天高负荷。',
     '- `coachNotes` 只记录车手明确的策略或约束，绝不照抄提问句；严禁编造数据；回复精炼自然（120–240字），少废话降噪音。',
     '严格只输出合法 JSON 对象（不要 markdown 代码块）：',
     '{',
@@ -786,6 +788,17 @@ export async function chatForRacePlanIntake(params: {
       : null;
 
   const enrichIntakePatch = (patch: Partial<RacePlanInput>) => {
+    const hp = audit90.habitProfile;
+    if (hp && userTurns.length <= 1) {
+      const userMentionedDays = parseChineseWeekdayMentions(latestUser).length >= 2;
+      const userMentionedHours = /\d+(?:\.\d+)?\s*(?:个?小时|h\b)/i.test(latestUser);
+      if (!userMentionedDays && !patch.availableDays && hp.inferredAvailableDays.length >= 2) {
+        patch.availableDays = hp.inferredAvailableDays;
+      }
+      if (!userMentionedHours && !patch.weeklyHours && hp.typicalWeeklyHours >= 3.5) {
+        patch.weeklyHours = hp.typicalWeeklyHours;
+      }
+    }
     if (explicitlyAbandonRace) {
       patch.gpxProfile = null;
       if (/这周|本周|这一周|只排一周|排一周|自由|随便排/.test(latestUser)) {
@@ -793,6 +806,22 @@ export async function chatForRacePlanIntake(params: {
         patch.durationWeeks = 1;
       } else if (!patch.goalMode || patch.goalMode === 'race') {
         patch.goalMode = 'improvement';
+      }
+    } else if (!gpx && explicitNoRace && (!patch.goalMode || patch.goalMode === 'race')) {
+      patch.goalMode = /这周|本周|这一周|只排一周|排一周|自由|随便排/.test(latestUser)
+        ? 'weekly_free'
+        : 'improvement';
+    } else if (!gpx && params.currentInput.goalMode === 'improvement' && patch.goalMode === 'race') {
+      const stripped = latestUser.replace(/(?:没有|没|无|不|暂无)[^，。；\n]{0,6}?(?:比赛|赛事)/g, '');
+      if (!/比赛|赛事|参赛|备赛|赛段|刷坡|路书|gpx|\bpr\b/i.test(stripped)) {
+        patch.goalMode = 'improvement';
+      }
+    }
+    const effectiveMode = patch.goalMode || params.currentInput.goalMode;
+    if (effectiveMode === 'improvement' && (!patch.durationWeeks || patch.durationWeeks < 2)) {
+      const wkM = latestUser.match(/([2-9]|1[0-6])\s*(?:个)?周/);
+      if (wkM) {
+        patch.durationWeeks = Number(wkM[1]);
       }
     }
     if (chatStimulus?.isGlobal && !patch.stimulusEmphasis) {
@@ -1766,6 +1795,7 @@ export async function reviseTrainingPlanWithAi(params: {
     '   - 仅当车手在本次意见中明确提到固定星期几骑多久/什么专项（如“每周三长骑”、“每周周三固定 3 小时长坡”）时，使用 `op: "set_weekday_rule"`（只传 `weekday`、`durationMin`、`focus`、`label`，严禁塞单一静态 `customWorkout`）。',
     '3. 【单日定制或单周局部微调，标题与 blocks 必须 100% 数值一致】',
     '   - 当车手只针对某一个具体日期或当前单周提出间歇要求（如“把这周六改成 4×8m 90% 68rpm 低踏频爬坡”）时，使用 `mode: "patch_days"` 与 `op: "set_custom_workout"` / `replace_workout` / `set_rest` / `swap_day` / `scale_week_intensity`。',
+    '   - 若车手要求将某天换成「GPX 1:1 赛道模拟 / 路书模拟课」且已上传路书，使用 `{ "op": "replace_workout", "date": "YYYY-MM-DD", "targetCategory": "gpx_sim" }`。',
     '   - `set_custom_workout` 字段名规范：`Warmup`/`Cooldown` 用 `{type, durationMin, powerLowPct, powerHighPct}`，`SteadyState` 用 `{type, durationMin, powerPct, cadence}`，`IntervalsT` 用 `{type, repeat, onMin, offMin, onPowerPct, offPowerPct, cadence}`——**标题里写的总时长、组数、%FTP 必须与 `blocks` 严格一致（VO2max 单组 ≤5m、总高强度段 ≤20m）**！',
     '   - 若车手明确要求“周六周日背靠背连练”，设置 `inputPatch.allowBackToBack: true`。',
     '4. 回复（70-140字）必须实事求是，直接说明本次新增/修改的课程（如全周期各阶段如何递进增加 VO2max 主课，以及同周前后恢复日的 ≥48h 联动安排）。所有日期严格使用给定排期里的 YYYY-MM-DD（当前焦点第 ' +
@@ -2037,6 +2067,41 @@ export async function reviseTrainingPlanWithAi(params: {
             patch.coachNotes = rp.coachNotes.trim().slice(0, 260);
           }
           if (Object.keys(patch).length > 0) inputPatch = patch;
+        }
+
+        // Truthfulness Guardrail A0: if user explicitly asks for a GPX 1:1 route simulation on a day when GPX exists,
+        // guarantee authentic physics-backed `targetCategory: 'gpx_sim'` instead of an improvised generic block!
+        if (
+          plan.input.gpxProfile &&
+          /gpx|赛道模拟|1\s*[:：]\s*1.*模拟|路书模拟/i.test(feedback) &&
+          !explicitRule?.isRecurring
+        ) {
+          const wkM = feedback.match(/第\s*(\d+)\s*周/);
+          const targetWk = wkM
+            ? Math.max(1, Math.min(plan.totalWeeks, Number(wkM[1])))
+            : focusWeek;
+          const wkDays = plan.days.filter(
+            (d) => d.weekIndex === targetWk && d.stimulusTag !== 'race_day' && d.stimulusTag !== 'milestone_retest'
+          );
+          const gpxDay =
+            (mentionedWeekdays[0] && wkDays.find((d) => d.weekday === mentionedWeekdays[0])) ||
+            wkDays.find((d) => d.dayType === 'long') ||
+            wkDays.find((d) => d.weekday >= 6 && d.dayType !== 'rest') ||
+            wkDays[0];
+          if (gpxDay) {
+            mode = 'patch_days';
+            const filtered = dayOps.filter((op) => !('date' in op && op.date === gpxDay.date));
+            dayOps.length = 0;
+            dayOps.push(
+              ...filtered,
+              {
+                op: 'replace_workout',
+                date: gpxDay.date,
+                targetCategory: 'gpx_sim',
+                focusNote: '按你的要求替换为 GPX 路书 1:1 全程赛道模拟课',
+              }
+            );
+          }
         }
 
         // Truthfulness Guardrail A: if user explicitly requested a global stimulus emphasis (e.g. "我想要更多的vo2max"),

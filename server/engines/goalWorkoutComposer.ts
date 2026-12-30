@@ -549,6 +549,19 @@ export function resolveGoalProfile(params: {
     weekendShareRatio = 0.39;
   }
 
+  const hp = audit?.habitProfile;
+  if (hp && weekendStyle !== 'crit_surges' && weekendStyle !== 'short_neuro_base') {
+    const maxHistWeekendMin = Math.max(hp.perWeekdayTypicalMin[6] || 0, hp.perWeekdayTypicalMin[7] || 0);
+    const maxHistAnyMin = Math.max(...Object.values(hp.perWeekdayTypicalMin));
+    const refLongMin = hp.archetype === 'weekday_heavy' ? maxHistAnyMin : maxHistWeekendMin;
+    if (refLongMin >= 180) {
+      weekendDurationBoundsSec = [
+        weekendDurationBoundsSec[0],
+        Math.min(19800, Math.max(weekendDurationBoundsSec[1], Math.round(refLongMin * 60 * 1.15))),
+      ];
+    }
+  }
+
   const notes = [input.coachNotes, coachMemory?.customNotes].filter(Boolean).join(' ');
   const avgDecoupling = audit?.window90d?.avgDecouplingPct ?? audit?.avgDecouplingPct ?? null;
   const longest90m = audit?.window90d?.longestRideMin ?? audit?.longestRideMin ?? 0;

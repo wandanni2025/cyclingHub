@@ -9,6 +9,8 @@
 import type {
   ActivityRecord,
   AthleteProfile,
+  RiderHabitArchetype,
+  RiderHabitProfile,
   TrainingAudit30d,
 } from '../../src/types.ts';
 import { estimateCurrentFtp } from './ftpEstimator.ts';
@@ -79,6 +81,235 @@ function calcAvgDecoupling(rides: ActivityRecord[]): number | null {
     : null;
 }
 
+const ISO_WD_ZH = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+function parseIsoWeekdayYmd(ymd: string): number {
+  const [y, m, d] = ymd.slice(0, 10).split('-').map(Number);
+  const utcDay = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1)).getUTCDay();
+  return utcDay === 0 ? 7 : utcDay;
+}
+
+function getMondayWeekKey(ymd: string): string {
+  const [y, m, d] = ymd.slice(0, 10).split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+  const wd = dt.getUTCDay() === 0 ? 7 : dt.getUTCDay();
+  dt.setUTCDate(dt.getUTCDate() - (wd - 1));
+  return dt.toISOString().slice(0, 10);
+}
+
+function percentileSorted(sortedAsc: number[], q: number): number {
+  if (sortedAsc.length === 0) return 0;
+  if (sortedAsc.length === 1) return sortedAsc[0];
+  const pos = (sortedAsc.length - 1) * Math.max(0, Math.min(1, q));
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return sortedAsc[lo] + (sortedAsc[hi] - sortedAsc[lo]) * (pos - lo);
+}
+
+function fmtDurShort(min: number): string {
+  if (min >= 95) {
+    const h = Math.round((min / 60) * 10) / 10;
+    return `${Number.isInteger(h) ? h.toFixed(0) : h.toFixed(1)}h`;
+  }
+  return `${Math.round(min)}m`;
+}
+
+/**
+ * Analyzes 90 days of actual riding activities (grouped by calendar day & ISO week)
+ * to extract the rider's personal weekday-vs-weekend duration preferences, habitual riding days,
+ * dual-weekend block habits (e.g. "周中 2h，周末 7–10h"), or weekday-heavy focus (e.g. sunsun).
+ */
+export function buildRiderHabitProfile(rides90: ActivityRecord[]): RiderHabitProfile | undefined {
+  const qualifying = (rides90 || []).filter(
+    (r) => r && typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(r.date) && (r.movingSec || 0) >= 900
+  );
+  if (qualifying.length < 6) return undefined;
+
+  // Group same-day multi-rides (e.g. morning + afternoon or warmup + main ride) into true daily riding duration
+  const dailySecByDate = new Map<string, number>();
+  for (const r of qualifying) {
+    const d = r.date.slice(0, 10);
+    dailySecByDate.set(d, (dailySecByDate.get(d) || 0) + (r.movingSec || 0));
+  }
+  if (dailySecByDate.size < 5) return undefined;
+
+  const weekTotalSec = new Map<string, number>();
+  const weekWeekdaySec = new Map<string, number>();
+  const weekWeekendSec = new Map<string, number>();
+  const weekRideDays = new Map<string, number>();
+  const minsByWeekday: Record<number, number[]> = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
+
+  let totalWeekdaySecAll = 0;
+  let totalWeekendSecAll = 0;
+
+  for (const [date, sec] of dailySecByDate.entries()) {
+    if (sec < 1200) continue; // >=20m daily riding counts as an active riding day
+    const wd = parseIsoWeekdayYmd(date);
+    const wk = getMondayWeekKey(date);
+    minsByWeekday[wd].push(sec / 60);
+    weekTotalSec.set(wk, (weekTotalSec.get(wk) || 0) + sec);
+    weekRideDays.set(wk, (weekRideDays.get(wk) || 0) + 1);
+    if (wd >= 6) {
+      totalWeekendSecAll += sec;
+      weekWeekendSec.set(wk, (weekWeekendSec.get(wk) || 0) + sec);
+    } else {
+      totalWeekdaySecAll += sec;
+      weekWeekdaySec.set(wk, (weekWeekdaySec.get(wk) || 0) + sec);
+    }
+  }
+
+  const totalSecAll = totalWeekdaySecAll + totalWeekendSecAll;
+  if (totalSecAll < 3600 * 4) return undefined;
+
+  const activeWeeks = Math.max(3, weekTotalSec.size);
+  const perWeekdayTypicalMin: Record<number, number> = {};
+  const perWeekdayFrequency: Record<number, number> = {};
+
+  for (let wd = 1; wd <= 7; wd++) {
+    const arr = [...minsByWeekday[wd]].sort((a, b) => a - b);
+    const freq = Math.round((arr.length / activeWeeks) * 100) / 100;
+    perWeekdayFrequency[wd] = Math.min(1, freq);
+    if (arr.length === 0) {
+      perWeekdayTypicalMin[wd] = 0;
+    } else {
+      const avg = arr.reduce((s, v) => s + v, 0) / arr.length;
+      const p75 = percentileSorted(arr, 0.75);
+      // 50/50 blend of mean & p75 captures typical full training sessions without being skewed down by short commutes
+      perWeekdayTypicalMin[wd] = Math.max(30, Math.round(((avg * 0.5 + p75 * 0.5) / 5)) * 5);
+    }
+  }
+
+  // Infer habitual available riding days (ridden in >= 50% of active weeks; fallback to >= 34% if < 3 days)
+  let inferredAvailableDays: number[] = [];
+  for (let wd = 1; wd <= 7; wd++) {
+    if (minsByWeekday[wd].length >= Math.max(2, Math.ceil(activeWeeks * 0.5))) {
+      inferredAvailableDays.push(wd);
+    }
+  }
+  if (inferredAvailableDays.length < 3) {
+    inferredAvailableDays = [];
+    for (let wd = 1; wd <= 7; wd++) {
+      if (minsByWeekday[wd].length >= Math.max(2, Math.ceil(activeWeeks * 0.34))) {
+        inferredAvailableDays.push(wd);
+      }
+    }
+  }
+  if (inferredAvailableDays.length < 2) {
+    inferredAvailableDays = [1, 2, 3, 4, 5, 6, 7]
+      .filter((wd) => minsByWeekday[wd].length > 0)
+      .sort((a, b) => minsByWeekday[b].length - minsByWeekday[a].length || perWeekdayTypicalMin[b] - perWeekdayTypicalMin[a])
+      .slice(0, Math.min(4, Math.max(2, dailySecByDate.size)))
+      .sort((a, b) => a - b);
+  }
+  if (inferredAvailableDays.length < 2) inferredAvailableDays = [2, 4, 6, 7];
+
+  // Typical weekly hours across non-trivial active weeks (>=2 rides in that week if available)
+  const steadyWeekHours = Array.from(weekTotalSec.entries())
+    .filter(([wk]) => (weekRideDays.get(wk) || 0) >= 2)
+    .map(([, s]) => s / 3600)
+    .sort((a, b) => a - b);
+  const allWeekHours = Array.from(weekTotalSec.values())
+    .map((s) => s / 3600)
+    .sort((a, b) => a - b);
+  const refWeekHours = steadyWeekHours.length >= 2 ? steadyWeekHours : allWeekHours;
+  const meanWkH = refWeekHours.reduce((s, v) => s + v, 0) / Math.max(1, refWeekHours.length);
+  const p75WkH = percentileSorted(refWeekHours, 0.75);
+  const typicalWeeklyHours = Math.max(3.5, Math.min(24, Math.round(((meanWkH * 0.55 + p75WkH * 0.45) * 2)) / 2));
+
+  // Weekday vs Weekend session & weekly totals
+  const allWeekdayMins = [1, 2, 3, 4, 5].flatMap((wd) => minsByWeekday[wd]).sort((a, b) => a - b);
+  const allWeekendMins = [6, 7].flatMap((wd) => minsByWeekday[wd]).sort((a, b) => a - b);
+  const typicalWeekdaySessionMin =
+    allWeekdayMins.length > 0
+      ? Math.max(35, Math.round(((allWeekdayMins.reduce((s, v) => s + v, 0) / allWeekdayMins.length) * 0.5 + percentileSorted(allWeekdayMins, 0.75) * 0.5) / 5) * 5)
+      : 60;
+  const typicalWeekendSessionMin =
+    allWeekendMins.length > 0
+      ? Math.max(45, Math.round(((allWeekendMins.reduce((s, v) => s + v, 0) / allWeekendMins.length) * 0.5 + percentileSorted(allWeekendMins, 0.75) * 0.5) / 5) * 5)
+      : typicalWeekdaySessionMin;
+
+  const activeWeekendHoursList = Array.from(weekWeekendSec.values())
+    .map((s) => s / 3600)
+    .sort((a, b) => a - b);
+  const avgWeekdayTotalHours = Math.round(((totalWeekdaySecAll / 3600) / activeWeeks) * 10) / 10;
+  const avgWeekendTotalHours = Math.round(((totalWeekendSecAll / 3600) / activeWeeks) * 10) / 10;
+  const p75WeekendTotalHours =
+    activeWeekendHoursList.length > 0
+      ? Math.round(percentileSorted(activeWeekendHoursList, 0.75) * 10) / 10
+      : avgWeekendTotalHours;
+  const weekendVolumeSharePct = Math.round((totalWeekendSecAll / Math.max(1, totalSecAll)) * 100);
+
+  // Identify primary habitual long-ride weekday (weighted by typical duration * sqrt(frequency))
+  let primaryLongDayWeekday = 7;
+  let bestLongScore = -1;
+  for (let wd = 1; wd <= 7; wd++) {
+    if (minsByWeekday[wd].length < 2) continue;
+    const score = perWeekdayTypicalMin[wd] * Math.sqrt(Math.max(0.2, perWeekdayFrequency[wd]));
+    if (score > bestLongScore) {
+      bestLongScore = score;
+      primaryLongDayWeekday = wd;
+    }
+  }
+
+  const maxWeekdayTypical = Math.max(...[1, 2, 3, 4, 5].map((wd) => perWeekdayTypicalMin[wd]));
+  const maxWeekendTypical = Math.max(perWeekdayTypicalMin[6], perWeekdayTypicalMin[7]);
+
+  const dualLongWeekendHabit =
+    perWeekdayFrequency[6] >= 0.42 &&
+    perWeekdayFrequency[7] >= 0.42 &&
+    perWeekdayTypicalMin[6] >= 145 &&
+    perWeekdayTypicalMin[7] >= 145;
+
+  let archetype: RiderHabitArchetype;
+  let archetypeLabel: string;
+  if (weekendVolumeSharePct <= 28 || (maxWeekdayTypical >= 135 && maxWeekendTypical <= 95)) {
+    archetype = 'weekday_heavy';
+    archetypeLabel = '周中主力型';
+  } else if (dualLongWeekendHabit) {
+    archetype = 'dual_weekend_block';
+    archetypeLabel = '周末双日长骑型';
+  } else if (weekendVolumeSharePct >= 43) {
+    archetype = 'weekend_anchored';
+    archetypeLabel = '周中紧凑 + 周末长骑型';
+  } else {
+    archetype = 'balanced_all_week';
+    archetypeLabel = '全周均衡容量型';
+  }
+
+  const wkndRangeStr =
+    dualLongWeekendHabit && p75WeekendTotalHours > avgWeekendTotalHours + 0.6
+      ? `${avgWeekendTotalHours.toFixed(1)}–${p75WeekendTotalHours.toFixed(1)}h`
+      : `${Math.max(avgWeekendTotalHours, p75WeekendTotalHours).toFixed(1)}h`;
+
+  const habitSummary =
+    archetype === 'weekday_heavy'
+      ? `周中主力（单次 ~${fmtDurShort(typicalWeekdaySessionMin)}，占全周 ${100 - weekendVolumeSharePct}%）· 周末轻骑 ~${fmtDurShort(typicalWeekendSessionMin)}`
+      : archetype === 'dual_weekend_block'
+        ? `周中单次 ~${fmtDurShort(typicalWeekdaySessionMin)} · 周末双日合计 ${wkndRangeStr}`
+        : archetype === 'weekend_anchored'
+          ? `周中单次 ~${fmtDurShort(typicalWeekdaySessionMin)} · 周末长骑 ~${fmtDurShort(maxWeekendTypical)}`
+          : `全周均衡（周中 ~${fmtDurShort(typicalWeekdaySessionMin)} · 周末 ~${fmtDurShort(typicalWeekendSessionMin)}）`;
+
+  return {
+    archetype,
+    archetypeLabel,
+    habitSummary,
+    activeWeeks,
+    inferredAvailableDays,
+    typicalWeeklyHours,
+    typicalWeekdaySessionMin,
+    typicalWeekendSessionMin,
+    avgWeekdayTotalHours,
+    avgWeekendTotalHours,
+    p75WeekendTotalHours,
+    weekendVolumeSharePct,
+    primaryLongDayWeekday,
+    dualLongWeekendHabit,
+    perWeekdayTypicalMin,
+    perWeekdayFrequency,
+  };
+}
+
 export function buildLast30DaysAudit(
   activities: ActivityRecord[],
   ftp: number,
@@ -118,6 +349,7 @@ export function buildLast30DaysAudit(
     rides90.length > 0 ? Math.round(Math.max(0, ...rides90.map((a) => a.movingSec || 0)) / 60) : 0;
   const avgDecoupling90 = calcAvgDecoupling(rides90);
   const cpPeaks90d = extractWindowCpPeaks(rides90, safeFtp, safeW);
+  const habitProfile = buildRiderHabitProfile(rides90);
 
   const monthlyBuckets = [
     { label: '前3月', minAge: 60, maxAge: 89 },
@@ -365,6 +597,7 @@ export function buildLast30DaysAudit(
       })),
       prescriptionHeadline,
     },
+    habitProfile,
   };
 }
 
@@ -410,6 +643,24 @@ export function formatAudit30dForPrompt(audit: TrainingAudit30d): string {
       }`,
       `- 六维分项：${dimsStr}`,
       `- 核心优势：${ab.strength.label}（${ab.strength.rawValue}${ab.strength.rawUnit}）；第一短板：${ab.limiter.label}（推荐补强标签：${ab.limiter.recommendedTags.join(', ')}）；第二短板：${ab.secondaryLimiter.label}`
+    );
+  }
+
+  if (audit.habitProfile) {
+    const hp = audit.habitProfile;
+    const perDayStr = [1, 2, 3, 4, 5, 6, 7]
+      .filter((wd) => hp.perWeekdayTypicalMin[wd] > 0)
+      .map(
+        (wd) =>
+          `${ISO_WD_ZH[wd]} ~${hp.perWeekdayTypicalMin[wd]}m (出勤${Math.round(hp.perWeekdayFrequency[wd] * 100)}%)`
+      )
+      .join('、');
+    lines.push(
+      `【近 90 天个人骑行作息与时长分布偏好（排课必须默认尊重此习惯，除非车手明确要求改变）】`,
+      `- 作息类型：${hp.archetypeLabel}（${hp.habitSummary}），常规可骑日：${hp.inferredAvailableDays
+        .map((wd) => ISO_WD_ZH[wd])
+        .join('、')}，稳定活跃周均时长约 ${hp.typicalWeeklyHours}h（周末容量占比 ${hp.weekendVolumeSharePct}%，历史最长骑行常在${ISO_WD_ZH[hp.primaryLongDayWeekday]}）`,
+      `- 逐星期单日习惯时长：${perDayStr}`
     );
   }
 

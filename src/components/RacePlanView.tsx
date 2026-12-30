@@ -287,9 +287,11 @@ export function RacePlanView({
   ): PlanChatMessage => {
     const w90 = audit?.window90d;
     const ab = audit?.abilityProfile;
+    const hp = audit?.habitProfile;
     const hasRides = Boolean(audit && (w90 ? w90.totalRides : audit.totalRides) > 0);
+    const habitNote = hp ? `，习惯${hp.habitSummary}` : '';
     const baseLine = hasRides
-      ? `已读取你近 90 天训练数据（周均 ${w90 ? w90.avgWeeklyHours : audit!.avgWeeklyHours}h${
+      ? `已读取你近 90 天训练数据（周均 ${w90 ? w90.avgWeeklyHours : audit!.avgWeeklyHours}h${habitNote}${
           ab ? `，第一短板「${ab.limiter.shortLabel}」` : ''
         }）。`
       : `当前按 FTP ${profile.ftp}W / ${profile.weightKg}kg 为基准。`;
@@ -344,6 +346,7 @@ export function RacePlanView({
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const planPreviewRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
+  const userTouchedScheduleRef = useRef(false);
   const activePlanIdRef = useRef<string | null>(activePlan?.id || null);
   const briefInFlightPlanIdRef = useRef<string | null>(null);
   const pendingGenerateRef = useRef<{
@@ -379,10 +382,16 @@ export function RacePlanView({
             ? [buildWelcomeMsg(res.audit, goalMode, Boolean(gpxProfile))]
             : prev
         );
-        const baseHours = res.audit.window90d?.avgWeeklyHours ?? res.audit.avgWeeklyHours;
-        if (!activePlan && baseHours >= 3) {
-          const suggested = Math.min(20, Math.max(4, Math.round(baseHours * 2) / 2));
-          setWeeklyHours(suggested);
+        const hp = res.audit.habitProfile;
+        const baseHours = hp?.typicalWeeklyHours ?? res.audit.window90d?.avgWeeklyHours ?? res.audit.avgWeeklyHours;
+        if (!activePlan && !userTouchedScheduleRef.current) {
+          if (baseHours >= 3) {
+            const suggested = Math.min(22, Math.max(4, Math.round(baseHours * 2) / 2));
+            setWeeklyHours(suggested);
+          }
+          if (hp && hp.inferredAvailableDays.length >= 2) {
+            setAvailableDays(hp.inferredAvailableDays);
+          }
         }
         if (!activePlan && !coachPreset && res.audit.abilityProfile?.limiter.key) {
           setTargetLimiter(res.audit.abilityProfile.limiter.key);
@@ -1204,6 +1213,7 @@ export function RacePlanView({
 
   const w90 = audit30d?.window90d;
   const ab = audit30d?.abilityProfile;
+  const hp = audit30d?.habitProfile;
   const has90dRides = Boolean(w90 ? w90.totalRides > 0 : audit30d && audit30d.totalRides > 0);
   const trendBuckets = w90?.monthlyBuckets || audit30d?.weeklyBuckets || [];
 
@@ -1284,6 +1294,14 @@ export function RacePlanView({
                   <span>
                     周均 <strong className="text-[#18181B]">{w90 ? w90.avgWeeklyHours : audit30d.avgWeeklyHours}h</strong>
                   </span>
+                  {hp && (
+                    <>
+                      <span className="text-[#D4D4D8]">·</span>
+                      <span>
+                        偏好 <strong className="text-[#18181B]">{hp.habitSummary}</strong>
+                      </span>
+                    </>
+                  )}
                   {ab && (
                     <>
                       <span className="text-[#D4D4D8] hidden sm:inline">·</span>
@@ -1307,28 +1325,50 @@ export function RacePlanView({
               </div>
 
               {auditExpanded && (
-                <div className="pt-2.5 border-t border-[#F2F2EE] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[11.5px] text-[#71717A] num-tabular">
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <span>状态：{audit30d.statusTag}</span>
-                    <span>周均 {w90 ? w90.avgWeeklyTss : audit30d.avgWeeklyTss} TSS</span>
-                    <span>最长单次 {w90 ? w90.longestRideMin : audit30d.longestRideMin}m</span>
-                    {ab?.estimatedFtp && <span>估算 eFTP {ab.estimatedFtp}W</span>}
-                    {ab && (
-                      <span>
-                        优势：{ab.strength.shortLabel}
-                        {isPro || FREE_VISIBLE_DIM_KEYS.has(ab.strength.key)
-                          ? ` (Top ${Math.max(1, Math.round(100 - ab.strength.percentile))}%)`
-                          : ''}
-                      </span>
+                <div className="pt-2.5 border-t border-[#F2F2EE] space-y-2 text-[11.5px] text-[#71717A] num-tabular">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <span>状态：{audit30d.statusTag}</span>
+                      <span>周均 {w90 ? w90.avgWeeklyTss : audit30d.avgWeeklyTss} TSS</span>
+                      <span>最长单次 {w90 ? w90.longestRideMin : audit30d.longestRideMin}m</span>
+                      {ab?.estimatedFtp && <span>估算 eFTP {ab.estimatedFtp}W</span>}
+                      {ab && (
+                        <span>
+                          优势：{ab.strength.shortLabel}
+                          {isPro || FREE_VISIBLE_DIM_KEYS.has(ab.strength.key)
+                            ? ` (Top ${Math.max(1, Math.round(100 - ab.strength.percentile))}%)`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+                    {trendBuckets.length > 0 && (
+                      <div className="flex items-center gap-3 shrink-0">
+                        {trendBuckets.map((bk) => (
+                          <span key={bk.label} className="text-[11px]">
+                            {bk.label} <strong className="text-[#18181B]">{bk.hours}h</strong>
+                          </span>
+                        ))}
+                      </div>
                     )}
                   </div>
-                  {trendBuckets.length > 0 && (
-                    <div className="flex items-center gap-3 shrink-0">
-                      {trendBuckets.map((bk) => (
-                        <span key={bk.label} className="text-[11px]">
-                          {bk.label} <strong className="text-[#18181B]">{bk.hours}h</strong>
-                        </span>
-                      ))}
+                  {hp && (
+                    <div className="flex items-center gap-2 flex-wrap text-[11px] text-[#52525B] pt-1.5 border-t border-[#F7F7F5]">
+                      <span className="text-[#8C9099]">90天作息画像（{hp.archetypeLabel}）：</span>
+                      {WEEKDAY_LABELS.map(([wdNum, wdFull]) => {
+                        const typMin = hp.perWeekdayTypicalMin[wdNum] || 0;
+                        if (typMin <= 0) return null;
+                        const isCore = hp.inferredAvailableDays.includes(wdNum);
+                        return (
+                          <span
+                            key={wdNum}
+                            className={`px-2 py-0.5 rounded-md ${
+                              isCore ? 'bg-[#F7F7F5] text-[#18181B] font-medium' : 'text-[#A1A1AA]'
+                            }`}
+                          >
+                            {wdFull} ~{typMin >= 120 ? `${(typMin / 60).toFixed(1)}h` : `${typMin}m`}
+                          </span>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1666,7 +1706,10 @@ export function RacePlanView({
                     max={25}
                     step={0.5}
                     value={weeklyHours}
-                    onChange={(e) => setWeeklyHours(Number(e.target.value))}
+                    onChange={(e) => {
+                      userTouchedScheduleRef.current = true;
+                      setWeeklyHours(Number(e.target.value));
+                    }}
                     className="field w-full h-10 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs num-tabular"
                   />
                 </div>
@@ -1737,7 +1780,10 @@ export function RacePlanView({
                       max={25}
                       step={0.5}
                       value={weeklyHours}
-                      onChange={(e) => setWeeklyHours(Number(e.target.value))}
+                      onChange={(e) => {
+                        userTouchedScheduleRef.current = true;
+                        setWeeklyHours(Number(e.target.value));
+                      }}
                       className="field w-full h-10 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs num-tabular"
                     />
                   </div>
@@ -1925,7 +1971,10 @@ export function RacePlanView({
                       max={25}
                       step={0.5}
                       value={weeklyHours}
-                      onChange={(e) => setWeeklyHours(Number(e.target.value))}
+                      onChange={(e) => {
+                        userTouchedScheduleRef.current = true;
+                        setWeeklyHours(Number(e.target.value));
+                      }}
                       className="field w-full h-10 sm:h-9 px-3 rounded-[10px] text-[16px] sm:text-xs num-tabular"
                     />
                   </div>
@@ -1935,23 +1984,56 @@ export function RacePlanView({
 
             {/* Shared Essential Control: Available Riding Days + Progressive Disclosure for Advanced Options */}
             <div className="space-y-3 pt-3 border-t border-[#F2F2EE]">
-              <div>
-                <span className="block text-[11px] text-[#A1A1AA] mb-1.5">可骑日</span>
-                <div className="grid grid-cols-7 gap-1">
-                  {WEEKDAY_LABELS.map(([num, , shortLabel]) => (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => toggleDay(availableDays, setAvailableDays, num)}
-                      className={`h-9 rounded-lg text-xs font-medium touch-manipulation ${
-                        availableDays.includes(num) ? 'chip-selected' : 'chip-selectable'
-                      }`}
-                    >
-                      {shortLabel}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="text-[11px] text-[#A1A1AA]">
+                        可骑日
+                        {hp &&
+                        JSON.stringify([...availableDays].sort()) ===
+                          JSON.stringify([...hp.inferredAvailableDays].sort())
+                          ? '（已贴合近 90 天习惯）'
+                          : ''}
+                      </span>
+                      {hp &&
+                        hp.inferredAvailableDays.length >= 2 &&
+                        (JSON.stringify([...availableDays].sort()) !==
+                          JSON.stringify([...hp.inferredAvailableDays].sort()) ||
+                          Math.abs(weeklyHours - hp.typicalWeeklyHours) >= 1.5) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              userTouchedScheduleRef.current = true;
+                              setAvailableDays(hp.inferredAvailableDays);
+                              if (hp.typicalWeeklyHours >= 3) {
+                                setWeeklyHours(
+                                  Math.min(22, Math.max(4, Math.round(hp.typicalWeeklyHours * 2) / 2))
+                                );
+                              }
+                            }}
+                            className="text-[11px] font-medium text-[#D94E1F] hover:opacity-80 touch-manipulation"
+                          >
+                            按 90 天习惯填充 ({hp.typicalWeeklyHours}h)
+                          </button>
+                        )}
+                    </div>
+                    <div className="grid grid-cols-7 gap-1">
+                      {WEEKDAY_LABELS.map(([num, , shortLabel]) => (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => {
+                            userTouchedScheduleRef.current = true;
+                            toggleDay(availableDays, setAvailableDays, num);
+                          }}
+                          className={`h-9 rounded-lg text-xs font-medium touch-manipulation ${
+                            availableDays.includes(num) ? 'chip-selected' : 'chip-selectable'
+                          }`}
+                        >
+                          {shortLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
               <details className="group rounded-xl bg-[#F7F7F5] px-3 py-2">
                 <summary className="list-none flex items-center justify-between gap-2 text-[11.5px] text-[#52525B] cursor-pointer select-none">

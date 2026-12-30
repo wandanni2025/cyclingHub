@@ -581,6 +581,34 @@ export interface PlanChatMessage {
   recommendGpxUpload?: boolean;
 }
 
+export type RiderHabitArchetype =
+  | 'weekday_heavy'
+  | 'dual_weekend_block'
+  | 'weekend_anchored'
+  | 'balanced_all_week';
+
+export interface RiderHabitProfile {
+  archetype: RiderHabitArchetype;
+  archetypeLabel: string;
+  /** Concise 1-line summary, e.g. "周中单次 ~2.0h · 周末双日合计 7.2–9.3h" */
+  habitSummary: string;
+  activeWeeks: number;
+  inferredAvailableDays: number[]; // ISO weekdays 1..7
+  typicalWeeklyHours: number;
+  typicalWeekdaySessionMin: number;
+  typicalWeekendSessionMin: number;
+  avgWeekdayTotalHours: number;
+  avgWeekendTotalHours: number;
+  p75WeekendTotalHours: number;
+  weekendVolumeSharePct: number;
+  primaryLongDayWeekday: number; // 1..7
+  dualLongWeekendHabit: boolean;
+  /** Typical daily riding minutes per ISO weekday 1..7 (0 if rarely ridden) */
+  perWeekdayTypicalMin: Record<number, number>;
+  /** Ride frequency ratio (0..1) per ISO weekday 1..7 across active weeks */
+  perWeekdayFrequency: Record<number, number>;
+}
+
 export interface TrainingAudit30d {
   startDate: string;
   endDate: string;
@@ -705,6 +733,8 @@ export interface TrainingAudit30d {
     }>;
     prescriptionHeadline: string;
   };
+  /** 90-day personal riding schedule, weekday-vs-weekend duration & habitual riding days fingerprint */
+  habitProfile?: RiderHabitProfile;
 }
 
 export interface PlanDayItem {

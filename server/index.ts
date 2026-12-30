@@ -2148,13 +2148,13 @@ const server = http.createServer(async (req, res) => {
       let updatedPlan = st.activePlan;
       let changesSummary: string[] = [];
       const focusWeek = Math.max(1, Math.min(st.activePlan.totalWeeks, body.selectedWeek || 1));
+      const audit90d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
+        profile: st.profile,
+        empiricalPool: getEmpiricalPool(),
+      });
 
       if (rev.mode === 'regenerate_with_patch' && rev.inputPatch) {
         const prevInput = st.activePlan.input;
-        const audit90d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
-          profile: st.profile,
-          empiricalPool: getEmpiricalPool(),
-        });
         const mergedInput: RacePlanInput = {
           ...prevInput,
           ...rev.inputPatch,
@@ -2185,6 +2185,9 @@ const server = http.createServer(async (req, res) => {
             ops: rev.dayOps,
             catalog,
             gender: st.profile.gender,
+            audit: audit90d,
+            coachMemory: st.coachMemory,
+            recentActivities: st.activities,
           });
           regenerated = patchedAfterRegen.plan;
           changesSummary.push(...patchedAfterRegen.appliedChanges);
@@ -2291,12 +2294,16 @@ const server = http.createServer(async (req, res) => {
           ops: rev.dayOps,
           catalog,
           gender: st.profile.gender,
+          audit: audit90d,
+          coachMemory: st.coachMemory,
+          recentActivities: st.activities,
         });
         applied.plan.days = applied.plan.days.map((d) =>
           d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
         );
         updatedPlan = enrichPlanWithCoachNotes(applied.plan, {
           ftp: st.profile.ftp,
+          audit: audit90d,
           coachMemory: st.coachMemory,
         });
         changesSummary = applied.appliedChanges;
@@ -2398,6 +2405,9 @@ const server = http.createServer(async (req, res) => {
             ops: bespokeOps,
             catalog,
             gender: st.profile.gender,
+            audit: audit90d,
+            coachMemory: st.coachMemory,
+            recentActivities: st.activities,
           }).plan;
         }
         plan.aiCoachBrief = brief.text;
