@@ -1396,6 +1396,9 @@ export function getSafeClientState(userId: string) {
     coachBrain: st.coachBrain || null,
     strengthActivities: (st.strengthActivities || []).slice(0, 20),
     wellnessRecent: (st.wellnessRecent || []).slice(-14),
+    nutritionGoal: st.nutritionGoal || 'maintain',
+    customDeficitKcal: st.customDeficitKcal ?? null,
+    dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
     orders: st.orders.slice(0, 10),
   };
 }

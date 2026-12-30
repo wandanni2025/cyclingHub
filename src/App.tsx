@@ -1529,6 +1529,9 @@ function App() {
                     profile={profile}
                     activities={appState?.activities || []}
                     initialDate={nutritionDate}
+                    initialGoal={appState?.nutritionGoal}
+                    initialCustomDeficit={appState?.customDeficitKcal}
+                    initialDynamicProtect={appState?.dynamicDeficitProtectQuality}
                     refreshKey={nutritionRefreshKey}
                     onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
                   />

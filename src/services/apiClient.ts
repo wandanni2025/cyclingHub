@@ -119,6 +119,8 @@ export interface ClientAppState {
   coachBrain?: CoachBrainState;
   strengthActivities?: StrengthActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
+  nutritionGoal?: NutritionGoal;
+  customDeficitKcal?: number | null;
   dynamicDeficitProtectQuality?: boolean;
   syncStatus?: {
     running: boolean;

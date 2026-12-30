@@ -22,6 +22,9 @@ interface NutritionViewProps {
   profile: AthleteProfile;
   activities: ActivityRecord[];
   initialDate?: string;
+  initialGoal?: NutritionGoal;
+  initialCustomDeficit?: number | null;
+  initialDynamicProtect?: boolean;
   refreshKey?: number;
   onOpenPro: (trigger?: string) => void;
 }
@@ -396,13 +399,50 @@ function formatGelScheduleLine(line: string, isEn: boolean): string {
   return line;
 }
 
-export function NutritionView({ profile, activities, initialDate, refreshKey = 0, onOpenPro }: NutritionViewProps) {
+export function NutritionView({
+  profile,
+  activities,
+  initialDate,
+  initialGoal,
+  initialCustomDeficit,
+  initialDynamicProtect,
+  refreshKey = 0,
+  onOpenPro,
+}: NutritionViewProps) {
   const { locale, isEn, pick } = useI18n();
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
   const slotShort = SLOT_SHORT_LABELS[locale];
   const slotFull = SLOT_FULL_LABELS[locale];
   const customFoodPresets = isEn ? CUSTOM_FOOD_PRESETS_EN : CUSTOM_FOOD_PRESETS_ZH;
   const quickFoodChips = isEn ? QUICK_FOOD_CHIPS_EN : QUICK_FOOD_CHIPS_ZH;
+
+  const goalCacheKey = `chub_nutr_goal_${profile.id}`;
+  const [selectedGoal, setSelectedGoal] = useState<NutritionGoal>(() => {
+    if (initialGoal) return initialGoal;
+    try {
+      const cached = window.localStorage?.getItem(goalCacheKey);
+      if (cached === 'fat_loss' || cached === 'maintain' || cached === 'performance') return cached;
+    } catch {
+      // ignore storage errors
+    }
+    return 'maintain';
+  });
+  const [optProtectQuality, setOptProtectQuality] = useState<boolean>(
+    initialDynamicProtect !== false
+  );
+  const [optCustomDeficit, setOptCustomDeficit] = useState<number | null>(
+    initialCustomDeficit ?? null
+  );
+
+  useEffect(() => {
+    if (initialGoal) setSelectedGoal(initialGoal);
+  }, [initialGoal]);
+  useEffect(() => {
+    if (initialDynamicProtect !== undefined) setOptProtectQuality(initialDynamicProtect);
+  }, [initialDynamicProtect]);
+  useEffect(() => {
+    if (initialCustomDeficit !== undefined) setOptCustomDeficit(initialCustomDeficit);
+  }, [initialCustomDeficit]);
 
   const [selectedDate, setSelectedDate] = useState<string>(() => initialDate || getTodayYmd());
   useEffect(() => {
@@ -525,6 +565,14 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
       try {
         const res = await apiClient.getNutritionDay(dateStr, kj, mins, incPlanned);
         setDashboard(res.dashboard);
+        setSelectedGoal(res.dashboard.budget.goal);
+        setOptProtectQuality(res.dashboard.budget.dynamicDeficitProtectQuality !== false);
+        setOptCustomDeficit(res.dashboard.budget.customDeficitKcal ?? null);
+        try {
+          window.localStorage?.setItem(goalCacheKey, res.dashboard.budget.goal);
+        } catch {
+          // ignore
+        }
       } catch (e: any) {
         setError(e.message);
       } finally {
@@ -557,18 +605,27 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
 
   const handleGoalChange = async (goal: NutritionGoal) => {
     setError(null);
+    setSelectedGoal(goal);
+    try {
+      window.localStorage?.setItem(goalCacheKey, goal);
+    } catch {
+      // ignore
+    }
     analytics.track('nutrition_goal_change', { goal });
     try {
       const res = await apiClient.updateNutritionGoal({
         goal,
-        customDeficitKcal: goal === 'fat_loss' ? dashboard?.budget.customDeficitKcal ?? null : null,
-        dynamicDeficitProtectQuality: dashboard?.budget.dynamicDeficitProtectQuality !== false,
+        customDeficitKcal: goal === 'fat_loss' ? optCustomDeficit : null,
+        dynamicDeficitProtectQuality: optProtectQuality,
         date: selectedDate,
         extraKj,
         extraMin,
         includePlanned,
       });
       setDashboard(res.dashboard);
+      setSelectedGoal(res.dashboard.budget.goal);
+      setOptProtectQuality(res.dashboard.budget.dynamicDeficitProtectQuality !== false);
+      setOptCustomDeficit(res.dashboard.budget.customDeficitKcal ?? null);
     } catch (e: any) {
       setError(e.message);
     }
@@ -582,11 +639,13 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
     const nextProtect =
       patch.dynamicDeficitProtectQuality !== undefined
         ? patch.dynamicDeficitProtectQuality
-        : dashboard?.budget.dynamicDeficitProtectQuality !== false;
+        : optProtectQuality;
     const nextCustom =
       patch.customDeficitKcal !== undefined
         ? patch.customDeficitKcal
-        : dashboard?.budget.customDeficitKcal ?? null;
+        : optCustomDeficit;
+    setOptProtectQuality(nextProtect);
+    setOptCustomDeficit(nextCustom);
     analytics.track('nutrition_fatloss_setting_change', {
       dynamicProtect: nextProtect,
       customDeficit: nextCustom ?? -350,
@@ -602,6 +661,8 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
         includePlanned,
       });
       setDashboard(res.dashboard);
+      setOptProtectQuality(res.dashboard.budget.dynamicDeficitProtectQuality !== false);
+      setOptCustomDeficit(res.dashboard.budget.customDeficitKcal ?? null);
     } catch (e: any) {
       setError(e.message);
     }
@@ -863,7 +924,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="segmented-track inline-grid grid-cols-3 p-[3px] rounded-[10px] gap-0.5">
           {GOAL_META.map((g) => {
-            const active = (budget?.goal || 'maintain') === g.id;
+            const active = selectedGoal === g.id;
             return (
               <button
                 key={g.id}
@@ -942,26 +1003,26 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
       </section>
 
       {/* Periodized Fat-Loss Controls: Dynamic Quality-Day Protection Toggle + Optional Deficit Size */}
-      {budget?.goal === 'fat_loss' && (
+      {selectedGoal === 'fat_loss' && (
         <section className="rounded-2xl bg-white px-4 py-3 sm:px-5 sm:py-3.5 flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
               <button
                 type="button"
                 role="switch"
-                aria-checked={budget.dynamicDeficitProtectQuality !== false}
+                aria-checked={optProtectQuality}
                 onClick={() =>
                   handleFatLossSettingChange({
-                    dynamicDeficitProtectQuality: !(budget.dynamicDeficitProtectQuality !== false),
+                    dynamicDeficitProtectQuality: !optProtectQuality,
                   })
                 }
                 className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                  budget.dynamicDeficitProtectQuality !== false ? 'bg-[#18181B]' : 'bg-[#D4D4D8]'
+                  optProtectQuality ? 'bg-[#18181B]' : 'bg-[#D4D4D8]'
                 }`}
               >
                 <span
                   className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                    budget.dynamicDeficitProtectQuality !== false ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                    optProtectQuality ? 'translate-x-[18px]' : 'translate-x-[3px]'
                   }`}
                 />
               </button>
@@ -978,8 +1039,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                 { val: -450, labelZh: '-450', labelEn: '-450' },
                 { val: -550, labelZh: '-550', labelEn: '-550' },
               ].map((opt) => {
-                const currentCustom = budget.customDeficitKcal ?? null;
-                const active = currentCustom === opt.val;
+                const active = optCustomDeficit === opt.val;
                 return (
                   <button
                     key={String(opt.val)}
@@ -997,7 +1057,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
           </div>
 
           <p className="text-[11px] text-[#71717A] leading-relaxed">
-            {budget.dynamicDeficitProtectQuality !== false
+            {optProtectQuality
               ? pick(
                   '已开启：休息与轻松 Z1/Z2 日执行缺口，自动切换「低碳 + 高蛋白 + 稳激素脂肪」；阈值 / VO2 质量课日自动切 0 缺口并拉高碳水、下调脂肪，护住瓦数与吸收。',
                   'On: Rest & easy Z1/Z2 days run the deficit with low carbs, higher protein & healthy fats; Threshold/VO2 quality days switch to 0 deficit with high carbs & leaner fat to fuel watts.'
