@@ -131,8 +131,11 @@ import {
   buildRaceCarbLoadPlan,
   calculateDailyNutrition,
   calculateGoalAwareDailyBudget,
+  composeComboFoodName,
+  detectSaveComboIntent,
   fallbackParseChineseMeal,
   matchCustomFoodsFromMealText,
+  stripSaveComboCommand,
   suggestGapFillMeals,
 } from './engines/nutrition.ts';
 import {
@@ -160,6 +163,14 @@ import {
   buildAthleteDossier,
 } from './coach/brain/athleteDossier.ts';
 import {
+  buildMicronutrientEntriesFromLlmLogs,
+  buildStrengthRecordFromLlmLog,
+} from './coach/llmActions.ts';
+import {
+  buildFallbackCalendarOpsIfNeeded,
+  executeCoachCalendarOps,
+} from './coach/calendarOps.ts';
+import {
   commitGlobalMemoryOps,
   ensureCoachBrain,
   extractDeterministicMemoryOps,
@@ -179,8 +190,11 @@ import type {
   ActivityRecord,
   CoachChatLoggedMicronutrients,
   CoachChatLoggedStrength,
+  CoachChatSavedCustomFood,
   CoachMemoryOp,
   CoachOnboardingFocus,
+  CustomFoodItem,
+  CustomFoodLinkedMicro,
   DailyNutritionDashboard,
   FoodItemEstimate,
   GpxRouteProfile,
@@ -2170,6 +2184,100 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { customFoods: st.customFoods || [] }, allowOrigin);
     }
 
+    const VALID_MICRO_KEYS = new Set<MicronutrientKey>([
+      'sodium',
+      'iron',
+      'magnesium',
+      'vitamin_d',
+      'creatine',
+      'caffeine',
+    ]);
+    const sanitizeLinkedMicros = (raw: unknown): CustomFoodLinkedMicro[] => {
+      if (!Array.isArray(raw)) return [];
+      const seen = new Set<MicronutrientKey>();
+      const out: CustomFoodLinkedMicro[] = [];
+      for (const item of raw) {
+        const key = String((item as any)?.key || '') as MicronutrientKey;
+        if (!VALID_MICRO_KEYS.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        const amt = String((item as any)?.amountText || '').trim().slice(0, 16);
+        out.push(amt ? { key, amountText: amt } : { key });
+      }
+      return out;
+    };
+    const buildMicroEntriesFromLinked = (
+      linked: CustomFoodLinkedMicro[],
+      dateYmd: string,
+      locale: 'zh' | 'en',
+      source: 'tap' | 'chat'
+    ): MicronutrientLogEntry[] => {
+      const nowIso = new Date().toISOString();
+      const isEn = locale === 'en';
+      return linked.map((lm) => {
+        const cat = MICRONUTRIENT_CATALOG[lm.key];
+        return {
+          id: `micro_${lm.key}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          date: dateYmd,
+          key: lm.key,
+          label: isEn ? cat.labelEn : cat.labelZh,
+          amountText: lm.amountText || (isEn ? cat.defaultAmountEn : cat.defaultAmountZh),
+          timing: cat.defaultTiming,
+          source,
+          createdAt: nowIso,
+        };
+      });
+    };
+    const upsertCustomFoodInState = (
+      st: ReturnType<typeof getUserState>,
+      payload: {
+        id?: string;
+        name: string;
+        unit: string;
+        kcal: number;
+        carbG: number;
+        proteinG: number;
+        fatG: number;
+        linkedMicronutrients?: CustomFoodLinkedMicro[];
+      }
+    ): CustomFoodItem => {
+      if (!st.customFoods) st.customFoods = [];
+      const nowIso = new Date().toISOString();
+      const cleanLinked = sanitizeLinkedMicros(payload.linkedMicronutrients);
+      const existingIdx = payload.id
+        ? st.customFoods.findIndex((f) => f.id === payload.id)
+        : st.customFoods.findIndex(
+            (f) => f.name.trim().toLowerCase() === payload.name.trim().toLowerCase()
+          );
+      if (existingIdx >= 0) {
+        const updated: CustomFoodItem = {
+          ...st.customFoods[existingIdx],
+          name: payload.name,
+          unit: payload.unit,
+          kcal: payload.kcal,
+          carbG: payload.carbG,
+          proteinG: payload.proteinG,
+          fatG: payload.fatG,
+          linkedMicronutrients: cleanLinked.length > 0 ? cleanLinked : undefined,
+          updatedAt: nowIso,
+        };
+        st.customFoods[existingIdx] = updated;
+        return updated;
+      }
+      const created: CustomFoodItem = {
+        id: `food_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: payload.name,
+        unit: payload.unit,
+        kcal: payload.kcal,
+        carbG: payload.carbG,
+        proteinG: payload.proteinG,
+        fatG: payload.fatG,
+        ...(cleanLinked.length > 0 ? { linkedMicronutrients: cleanLinked } : {}),
+        updatedAt: nowIso,
+      };
+      st.customFoods.unshift(created);
+      return created;
+    };
+
     if (req.method === 'POST' && pathname === '/api/nutrition/custom-foods') {
       const body = await readJsonBody<{
         id?: string;
@@ -2179,6 +2287,7 @@ const server = http.createServer(async (req, res) => {
         carbG?: number;
         proteinG?: number;
         fatG?: number;
+        linkedMicronutrients?: CustomFoodLinkedMicro[];
       }>(req);
       const name = String(body.name || '').trim().slice(0, 28);
       const unit = String(body.unit || '份').trim().slice(0, 12) || '份';
@@ -2186,43 +2295,30 @@ const server = http.createServer(async (req, res) => {
       const carbG = Math.max(0, Math.round((Number(body.carbG) || 0) * 10) / 10);
       const proteinG = Math.max(0, Math.round((Number(body.proteinG) || 0) * 10) / 10);
       const fatG = Math.max(0, Math.round((Number(body.fatG) || 0) * 10) / 10);
+      const linkedMicronutrients = sanitizeLinkedMicros(body.linkedMicronutrients);
       if (!name) return sendJson(res, 400, { error: '请输入食物名称' }, allowOrigin);
 
       const st = getUserState(uid);
-      if (!st.customFoods) st.customFoods = [];
-      const nowIso = new Date().toISOString();
-      const existingIdx = body.id
-        ? st.customFoods.findIndex((f) => f.id === body.id)
-        : st.customFoods.findIndex((f) => f.name.trim().toLowerCase() === name.toLowerCase());
-
-      if (existingIdx >= 0) {
-        st.customFoods[existingIdx] = {
-          ...st.customFoods[existingIdx],
-          name,
-          unit,
-          kcal,
-          carbG,
-          proteinG,
-          fatG,
-          updatedAt: nowIso,
-        };
-      } else {
-        st.customFoods.unshift({
-          id: `food_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          name,
-          unit,
-          kcal,
-          carbG,
-          proteinG,
-          fatG,
-          updatedAt: nowIso,
-        });
-      }
+      const existed = Boolean(
+        (st.customFoods || []).some((f) =>
+          body.id ? f.id === body.id : f.name.trim().toLowerCase() === name.toLowerCase()
+        )
+      );
+      upsertCustomFoodInState(st, {
+        id: body.id,
+        name,
+        unit,
+        kcal,
+        carbG,
+        proteinG,
+        fatG,
+        linkedMicronutrients,
+      });
       saveUserState(uid, st);
       trackServerEvent('server_nutrition_custom_food_save', {
         userId: uid,
         path: pathname,
-        props: { isEdit: existingIdx >= 0, kcal },
+        props: { isEdit: existed, kcal, linkedMicroCount: linkedMicronutrients.length },
       });
       return sendJson(res, 200, { ok: true, customFoods: st.customFoods }, allowOrigin);
     }
@@ -2259,19 +2355,43 @@ const server = http.createServer(async (req, res) => {
       const st = getUserState(uid);
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
 
-      // Priority 1: Always resolve against the user's custom food table first
-      const { matchedItems, unmatchedClauses } = matchCustomFoodsFromMealText(
-        rawText,
+      // Priority 1: Resolve against user's saved custom foods/combos first (exact, instant, 0 tokens).
+      // For offline/Free fallback, strip trailing save-combo commands before matching.
+      const fallbackComboSave = detectSaveComboIntent(rawText);
+      const cleanedForMatch = isPro
+        ? rawText
+        : fallbackComboSave.wantsSave
+          ? stripSaveComboCommand(rawText) || rawText
+          : rawText;
+      const { matchedItems, unmatchedClauses, matchedCustomFoods } = matchCustomFoodsFromMealText(
+        cleanedForMatch,
         st.customFoods || []
       );
 
       let restItems: typeof matchedItems = [];
       let aiNote = '';
+      let aiParsedLive = false;
+      let llmMicroLogs: ReturnType<typeof buildMicronutrientEntriesFromLlmLogs> = null;
+      let llmSaveCustomFood: Awaited<ReturnType<typeof parseMealWithAi>>['saveCustomFood'] = null;
+
       if (unmatchedClauses.length > 0) {
         const restText = unmatchedClauses.join(isEn ? ', ' : '、');
         if (isPro) {
-          const parsed = await parseMealWithAi(restText, slot, locale);
+          const parsed = await parseMealWithAi(restText, slot, locale, st.customFoods || []);
+          aiParsedLive = parsed.live;
           restItems = parsed.items;
+          if (parsed.live && parsed.micronutrients.length > 0) {
+            llmMicroLogs = buildMicronutrientEntriesFromLlmLogs({
+              logs: parsed.micronutrients,
+              todayYmd: dateYmd,
+              message: rawText,
+              locale,
+              source: 'tap',
+            });
+          }
+          if (parsed.live && parsed.saveCustomFood) {
+            llmSaveCustomFood = parsed.saveCustomFood;
+          }
           aiNote =
             matchedItems.length > 0
               ? isEn
@@ -2279,9 +2399,8 @@ const server = http.createServer(async (req, res) => {
                 : `已优先按你的自定义食物表匹配 ${matchedItems.length} 项${parsed.aiNote ? `；${parsed.aiNote}` : ''}`
               : parsed.aiNote;
         } else {
-          restItems = isEn
-            ? (await parseMealWithAi(restText, slot, 'en')).items
-            : fallbackParseChineseMeal(restText);
+          const freeParsed = isEn ? await parseMealWithAi(restText, slot, 'en', st.customFoods || []) : null;
+          restItems = freeParsed ? freeParsed.items : fallbackParseChineseMeal(restText);
           aiNote =
             matchedItems.length > 0
               ? isEn
@@ -2297,7 +2416,65 @@ const server = http.createServer(async (req, res) => {
           : `已全部从你的自定义食物表精准匹配（${matchedItems.length} 项）`;
       }
 
+      // Micronutrients: LLM-first when live AI parsed; regex detector strictly as offline / Free fallback
+      const linkedFromCustom: CustomFoodLinkedMicro[] = sanitizeLinkedMicros(
+        matchedCustomFoods.flatMap((cf) => cf.linkedMicronutrients || [])
+      );
+      const parsedMealMicro = aiParsedLive
+        ? llmMicroLogs
+        : detectAndParseMicronutrientLog({
+            message: `吃了 ${cleanedForMatch}`,
+            todayYmd: dateYmd,
+            locale,
+          });
+      const combinedMicroEntries: MicronutrientLogEntry[] = [
+        ...(parsedMealMicro?.entries || []),
+        ...buildMicroEntriesFromLinked(linkedFromCustom, dateYmd, locale, 'tap'),
+      ];
+      const dedupMicroByKey = new Map<MicronutrientKey, MicronutrientLogEntry>();
+      for (const me of combinedMicroEntries) {
+        if (!dedupMicroByKey.has(me.key)) dedupMicroByKey.set(me.key, me);
+      }
+      const triggeredMicroEntries = Array.from(dedupMicroByKey.values());
+      if (triggeredMicroEntries.length > 0) {
+        upsertMicronutrientEntries(uid, dateYmd, triggeredMicroEntries);
+        st.micronutrientLogs = getUserState(uid).micronutrientLogs;
+        const microSummary = triggeredMicroEntries.map((m) => `${m.label} ${m.amountText}`).join(' · ');
+        aiNote = aiNote
+          ? `${aiNote}${isEn ? ` · Linked: ${microSummary}` : ` · 已联动微量元素：${microSummary}`}`
+          : isEn
+            ? `Linked micronutrients: ${microSummary}`
+            : `已联动微量元素：${microSummary}`;
+      }
+
       const items = [...matchedItems, ...restItems];
+      // Auto-save combo/custom food: LLM-first when live AI parsed; regex fallback when offline/Free
+      const shouldSaveCombo = aiParsedLive
+        ? Boolean(llmSaveCustomFood)
+        : fallbackComboSave.wantsSave && (items.length > 0 || triggeredMicroEntries.length > 0);
+      if (shouldSaveCombo) {
+        const totalKcal = items.reduce((s, i) => s + i.kcal, 0);
+        const totalCarb = items.reduce((s, i) => s + i.carbG, 0);
+        const totalProtein = items.reduce((s, i) => s + i.proteinG, 0);
+        const totalFat = items.reduce((s, i) => s + i.fatG, 0);
+        const mergedSaveLinked = sanitizeLinkedMicros([
+          ...(llmSaveCustomFood?.linkedMicronutrients || []),
+          ...triggeredMicroEntries.map((m) => ({ key: m.key, amountText: m.amountText })),
+        ]);
+        const comboName =
+          (llmSaveCustomFood?.name || fallbackComboSave.customName || '').trim() ||
+          composeComboFoodName(items, mergedSaveLinked, locale);
+        upsertCustomFoodInState(st, {
+          name: comboName,
+          unit: llmSaveCustomFood?.unit || (isEn ? 'set' : '份'),
+          kcal: llmSaveCustomFood?.kcal !== undefined ? llmSaveCustomFood.kcal : totalKcal,
+          carbG: llmSaveCustomFood?.carbG !== undefined ? llmSaveCustomFood.carbG : totalCarb,
+          proteinG: llmSaveCustomFood?.proteinG !== undefined ? llmSaveCustomFood.proteinG : totalProtein,
+          fatG: llmSaveCustomFood?.fatG !== undefined ? llmSaveCustomFood.fatG : totalFat,
+          linkedMicronutrients: mergedSaveLinked,
+        });
+        aiNote = `${aiNote ? `${aiNote} · ` : ''}${isEn ? `Saved "${comboName}"` : `已存套餐「${comboName}」`}`;
+      }
       const entry: MealLogEntry = {
         id: `meal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         date: dateYmd,
@@ -2312,9 +2489,11 @@ const server = http.createServer(async (req, res) => {
         createdAt: new Date().toISOString(),
       };
 
-      if (!st.nutritionLogs) st.nutritionLogs = {};
-      if (!st.nutritionLogs[dateYmd]) st.nutritionLogs[dateYmd] = [];
-      st.nutritionLogs[dateYmd].unshift(entry);
+      if (items.length > 0 || triggeredMicroEntries.length === 0) {
+        if (!st.nutritionLogs) st.nutritionLogs = {};
+        if (!st.nutritionLogs[dateYmd]) st.nutritionLogs[dateYmd] = [];
+        st.nutritionLogs[dateYmd].unshift(entry);
+      }
       // Plugin: Nutrition -> write cross-day micronutrient & glycogen insights back to global Coach Brain
       const nutrDashboardNow = buildNutritionDashboardForDate(
         dateYmd,
@@ -3902,6 +4081,9 @@ const server = http.createServer(async (req, res) => {
         strengthActivities: st.strengthActivities,
         nutritionLogs: st.nutritionLogs,
         micronutrientLogs: st.micronutrientLogs,
+        customFoods: st.customFoods || [],
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        activePlan: st.activePlan || null,
         dashboard: nutritionBefore,
         todayPlannedTitle,
         tomorrowWorkoutTitle,
@@ -3913,14 +4095,18 @@ const server = http.createServer(async (req, res) => {
         locale,
       });
 
-      const isPureReminderSetup =
+      // LLM-first intent decision when live; regex heuristics strictly as offline (!live) fallback
+      const isPureReminderFallback =
         /(?:每天|每日|定时|记得|帮我|请)?提醒我|(?:别|不要|不用|取消)(?:再)?提醒|remind me to|stop reminding/i.test(
           userMessage
         ) &&
         !/(?:刚|刚才|刚刚|已经|昨晚|昨天)(?:吃了|喝了)|just ate|already ate/i.test(userMessage);
-      const shouldAutoLogMeal =
-        !isPureReminderSetup &&
-        ((llmOut.intent === 'meal_log' && Boolean(llmOut.mealLog)) || detectMealLogIntent(userMessage));
+      const isReminderOnlyTurn = llmOut.live
+        ? llmOut.reminderOps.length > 0 && !llmOut.mealLog && llmOut.micronutrientLogs.length === 0
+        : isPureReminderFallback;
+      const shouldAutoLogMeal = llmOut.live
+        ? Boolean(llmOut.mealLog && llmOut.mealLog.items.length > 0)
+        : !isPureReminderFallback && detectMealLogIntent(userMessage);
 
       let loggedMealPayload: {
         mealId: string;
@@ -3934,7 +4120,9 @@ const server = http.createServer(async (req, res) => {
         fatG: number;
         aiNote?: string;
         source: 'ai' | 'custom' | 'fallback';
+        savedCustomFood?: CoachChatSavedCustomFood;
       } | null = null;
+      let matchedCustomFoodsInChat: CustomFoodItem[] = [];
       let updatedDashboard = nutritionBefore;
       let replyText = llmOut.reply;
       let resolvedIntent = llmOut.intent || (shouldAutoLogMeal ? 'meal_log' : 'general_coach');
@@ -3945,14 +4133,27 @@ const server = http.createServer(async (req, res) => {
 
       if (shouldAutoLogMeal) {
         resolvedIntent = 'meal_log';
-        const rawFoodText = llmOut.mealLog?.rawText || stripMealCommandWrapper(userMessage);
+        const rawFoodText = stripSaveComboCommand(
+          llmOut.mealLog?.rawText || stripMealCommandWrapper(userMessage)
+        ) || stripMealCommandWrapper(userMessage);
         const mealSlot: MealSlot = llmOut.mealLog?.slot || inferMealSlotFromText(userMessage, localHour);
 
-        // Priority 1: Always match user's custom food table first
-        const { matchedItems, unmatchedClauses } = matchCustomFoodsFromMealText(
+        // Priority 1: Always match user's custom food table first (exact saved macros & linked micronutrients)
+        const { matchedItems, unmatchedClauses, matchedCustomFoods } = matchCustomFoodsFromMealText(
           rawFoodText,
           st.customFoods || []
         );
+        matchedCustomFoodsInChat = [...matchedCustomFoods];
+
+        // Also match if the live LLM resolved a fuzzy custom-food name in mealLog.items
+        if (matchedCustomFoodsInChat.length === 0 && llmOut.mealLog?.items.length && (st.customFoods || []).length > 0) {
+          const itemNamesLower = new Set(llmOut.mealLog.items.map((i) => i.name.trim().toLowerCase()));
+          for (const cf of st.customFoods || []) {
+            if (itemNamesLower.has(cf.name.trim().toLowerCase())) {
+              matchedCustomFoodsInChat.push(cf);
+            }
+          }
+        }
 
         let restItems: typeof matchedItems = [];
         let mealSource: 'ai' | 'custom' | 'fallback' = 'ai';
@@ -3964,7 +4165,7 @@ const server = http.createServer(async (req, res) => {
             mealSource = 'ai';
           } else {
             const restText = unmatchedClauses.join(isEn ? ', ' : '、');
-            const parsed = await parseMealWithAi(restText, mealSlot, locale);
+            const parsed = await parseMealWithAi(restText, mealSlot, locale, st.customFoods || []);
             if (parsed.items.length > 0) {
               restItems = parsed.items;
               mealSource = parsed.items.some((x) => x.source === 'ai') ? 'ai' : 'fallback';
@@ -4071,7 +4272,11 @@ const server = http.createServer(async (req, res) => {
           /课|练|骑|训练|换课|排课|排酸|酸痛|加班|压缩|明天|workout|ride|train|plan|sore/i.test(
             userMessage
           );
-        if (asksForWorkout && !isPureReminderSetup && resolvedIntent !== 'meal_log') {
+        const isLightUtilityTurn =
+          isReminderOnlyTurn ||
+          resolvedIntent === 'meal_log' ||
+          Boolean(llmOut.saveCustomFood);
+        if (asksForWorkout && !isLightUtilityTurn) {
           recommendedWorkout =
             candidateWorkouts.find((w) => w.id === llmOut.recommendedWorkoutId) || null;
           recommendedTargetDate =
@@ -4079,88 +4284,292 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      // Global Unified Coach Brain write-back (deterministic ops + LLM memory notes + nutrition, strength & micronutrient plugins)
+      // Global Unified Coach Brain write-back (LLM structured actions + deterministic guardrails & plugins)
       let loggedStrengthPayload: CoachChatLoggedStrength | null = null;
       let loggedMicronutrientsPayload: CoachChatLoggedMicronutrients | null = null;
       const pendingOps: CoachMemoryOp[] = [...(llmOut.memoryOps || [])];
 
-      // 1-Sentence Automatic Micronutrient / Supplement Logging (can even run alongside a meal!)
-      const parsedMicro = detectAndParseMicronutrientLog({
-        message: userMessage,
-        todayYmd: dateYmd,
-        localHour,
-        locale,
-      });
-      if (parsedMicro) {
-        upsertMicronutrientEntries(uid, parsedMicro.date, parsedMicro.entries);
+      // Plugin: Bidirectional Training Calendar Scheduler (single-day & full-week scheduling / clearing)
+      let scheduledCalendarPayload: import('../src/types.ts').CoachChatScheduledCalendar | null = null;
+      if (!isReminderOnlyTurn && resolvedIntent !== 'meal_log' && !loggedMealPayload) {
+        const effectiveCalOps = buildFallbackCalendarOpsIfNeeded({
+          userMessage,
+          existingOps: llmOut.calendarOps || [],
+          todayYmd: dateYmd,
+          activities: st.activities || [],
+          coachBrain: st.coachBrain,
+          coachMemory: st.coachMemory,
+          locale,
+        });
+        if (effectiveCalOps.length > 0) {
+          const calExec = executeCoachCalendarOps({
+            ops: effectiveCalOps,
+            todayYmd: dateYmd,
+            scheduledWorkouts: st.scheduledWorkouts || [],
+            activePlan: st.activePlan || null,
+            catalog,
+            hydrateWorkout: hydrateWorkoutServerSide,
+          });
+          if (calExec.receipt) {
+            st.scheduledWorkouts = calExec.nextScheduledWorkouts;
+            saveUserState(uid, st);
+            scheduledCalendarPayload = calExec.receipt;
+            resolvedIntent = 'plan_adjust';
+            // Suppress duplicate single-workout card when calendar items were directly scheduled
+            recommendedWorkout = null;
+            recommendedTargetDate = null;
+            updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
+
+            if (!llmOut.live && calExec.receipt.addedItems.length >= 2) {
+              const firstD = calExec.receipt.addedItems[0].date.slice(5);
+              const lastD =
+                calExec.receipt.addedItems[calExec.receipt.addedItems.length - 1].date.slice(5);
+              replyText = isEn
+                ? `Scheduled ${calExec.receipt.addedItems.length} sessions (${firstD} – ${lastD}) directly onto your Training Calendar: 2 focused threshold/sweet-spot workouts spaced >=48h apart, easy Z2 recovery spins, and your Sunday endurance ride.`
+                : `已结合你近 90 天训练结构，直接把 ${calExec.receipt.addedItems.length} 节课（${firstD} 至 ${lastD}）排进你的训练日历：安排了 2 节重点阈值/甜区课（中间留足 48 小时恢复），穿插低强度有氧并保留周日长骑。`;
+            }
+
+            trackServerEvent('server_coach_chat_calendar_schedule', {
+              userId: uid,
+              path: pathname,
+              props: {
+                addedCount: calExec.receipt.addedItems.length,
+                clearedCount: calExec.receipt.clearedDates.length,
+                viaLlm: (llmOut.calendarOps || []).length > 0,
+              },
+            });
+          }
+        }
+      }
+
+      // 1-Sentence Automatic Micronutrient / Supplement Logging (LLM-first when live; regex fallback when offline!)
+      // Also trigger any `linkedMicronutrients` from matched custom foods / supplement combos!
+      if (
+        matchedCustomFoodsInChat.length === 0 &&
+        !isReminderOnlyTurn &&
+        (!llmOut.live || llmOut.micronutrientLogs.length > 0 || Boolean(loggedMealPayload))
+      ) {
+        const probeMatch = matchCustomFoodsFromMealText(
+          stripMealCommandWrapper(userMessage),
+          st.customFoods || []
+        );
+        if (probeMatch.matchedCustomFoods.length > 0) {
+          matchedCustomFoodsInChat = probeMatch.matchedCustomFoods;
+        }
+      }
+      const linkedFromMatchedCustom = isReminderOnlyTurn
+        ? []
+        : sanitizeLinkedMicros(
+            matchedCustomFoodsInChat.flatMap((cf) => cf.linkedMicronutrients || [])
+          );
+      const parsedMicro = llmOut.live
+        ? buildMicronutrientEntriesFromLlmLogs({
+            logs: llmOut.micronutrientLogs,
+            todayYmd: dateYmd,
+            localHour,
+            message: userMessage,
+            locale,
+            source: 'chat',
+          })
+        : detectAndParseMicronutrientLog({
+            message: userMessage,
+            todayYmd: dateYmd,
+            localHour,
+            locale,
+          });
+      const linkedMicroEntries =
+        linkedFromMatchedCustom.length > 0
+          ? buildMicroEntriesFromLinked(linkedFromMatchedCustom, dateYmd, locale, 'chat')
+          : [];
+      const mergedMicroMap = new Map<MicronutrientKey, MicronutrientLogEntry>();
+      // Put explicit LLM/parsed entries first so user-specified doses override combo defaults
+      for (const e of [...(parsedMicro?.entries || []), ...linkedMicroEntries]) {
+        if (!mergedMicroMap.has(e.key)) mergedMicroMap.set(e.key, e);
+      }
+      const mergedMicroEntries = Array.from(mergedMicroMap.values());
+      const microLogDate = parsedMicro?.date || dateYmd;
+
+      if (mergedMicroEntries.length > 0) {
+        upsertMicronutrientEntries(uid, microLogDate, mergedMicroEntries);
         const freshMicroSt = getUserState(uid);
         st.micronutrientLogs = freshMicroSt.micronutrientLogs;
-        if (parsedMicro.date === dateYmd) {
+        if (microLogDate === dateYmd) {
           updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
         }
         loggedMicronutrientsPayload = {
-          date: parsedMicro.date,
-          entries: parsedMicro.entries.map((e) => ({
+          date: microLogDate,
+          entries: mergedMicroEntries.map((e) => ({
             id: e.id,
             key: e.key,
             label: e.label,
             amountText: e.amountText,
           })),
-          warningHint: parsedMicro.warningHint,
+          warningHint: parsedMicro?.warningHint || null,
         };
-        pendingOps.push(...parsedMicro.memoryOps);
+        pendingOps.push(
+          ...buildMicronutrientPluginMemoryOps({ entries: mergedMicroEntries, date: microLogDate })
+        );
         trackServerEvent('server_coach_chat_micronutrient_autolog', {
           userId: uid,
           path: pathname,
           props: {
-            keys: parsedMicro.entries.map((e) => e.key),
-            date: parsedMicro.date,
+            keys: mergedMicroEntries.map((e) => e.key),
+            date: microLogDate,
+            fromLinkedCustomFood: linkedMicroEntries.length > 0,
+            viaLlm: llmOut.live,
           },
         });
       }
 
-      // 1-Sentence Automatic Strength Session Logging (mirrors 1-sentence meal auto-logging!)
-      if (!loggedMealPayload) {
-        const parsedStrength = detectAndParseStrengthLog({
-          message: userMessage,
-          todayYmd: dateYmd,
-          weightKg: st.profile.weightKg,
-          locale,
-        });
-        if (parsedStrength) {
-          upsertStrengthActivities(uid, [parsedStrength.record]);
-          const freshSt = getUserState(uid);
-          st.strengthActivities = freshSt.strengthActivities;
-          if (parsedStrength.record.date === dateYmd) {
-            updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
-          }
-          loggedStrengthPayload = {
-            strengthId: parsedStrength.record.id,
-            date: parsedStrength.record.date,
-            focus: parsedStrength.record.focus,
-            durationMin: parsedStrength.record.durationMin,
-            name: parsedStrength.record.name,
-            rpe: parsedStrength.record.rpe ?? null,
-            feel: parsedStrength.record.feel ?? null,
-            bonusKcal: parsedStrength.bonusKcal,
-            bonusProteinG: parsedStrength.bonusProteinG,
+      // Auto-Save Reusable Combo / Food Library Entry (LLM-first when live; regex fallback when offline!)
+      let savedCustomFoodPayload: CoachChatSavedCustomFood | null = null;
+      if (llmOut.live) {
+        if (llmOut.saveCustomFood) {
+          const sf = llmOut.saveCustomFood;
+          const microEntriesForCombo = loggedMicronutrientsPayload?.entries || [];
+          const comboLinkedMicros = sanitizeLinkedMicros([
+            ...sf.linkedMicronutrients,
+            ...microEntriesForCombo.map((e) => ({ key: e.key, amountText: e.amountText })),
+          ]);
+          const comboName =
+            sf.name ||
+            composeComboFoodName(loggedMealPayload?.items || [], comboLinkedMicros, locale);
+          const hasExplicitMacros =
+            sf.kcal !== undefined ||
+            sf.carbG !== undefined ||
+            sf.proteinG !== undefined ||
+            sf.fatG !== undefined;
+          const savedFood = upsertCustomFoodInState(st, {
+            name: comboName,
+            unit: sf.unit || (isEn ? 'set' : '份'),
+            kcal: hasExplicitMacros ? sf.kcal ?? loggedMealPayload?.totalKcal ?? 0 : loggedMealPayload?.totalKcal ?? 0,
+            carbG: hasExplicitMacros ? sf.carbG ?? loggedMealPayload?.carbG ?? 0 : loggedMealPayload?.carbG ?? 0,
+            proteinG: hasExplicitMacros ? sf.proteinG ?? loggedMealPayload?.proteinG ?? 0 : loggedMealPayload?.proteinG ?? 0,
+            fatG: hasExplicitMacros ? sf.fatG ?? loggedMealPayload?.fatG ?? 0 : loggedMealPayload?.fatG ?? 0,
+            linkedMicronutrients: comboLinkedMicros,
+          });
+          saveUserState(uid, st);
+          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
+          savedCustomFoodPayload = {
+            id: savedFood.id,
+            name: savedFood.name,
+            unit: savedFood.unit,
+            kcal: savedFood.kcal,
+            ...(savedFood.linkedMicronutrients?.length
+              ? { linkedMicronutrients: savedFood.linkedMicronutrients }
+              : {}),
           };
-          pendingOps.push(
-            ...buildStrengthSyncPluginMemoryOps({
-              strengthActivities: [parsedStrength.record],
-              todayYmd: dateYmd,
-            })
-          );
-          trackServerEvent('server_coach_chat_strength_autolog', {
+          if (loggedMealPayload) {
+            loggedMealPayload = { ...loggedMealPayload, savedCustomFood: savedCustomFoodPayload };
+          }
+          trackServerEvent('server_nutrition_custom_food_save', {
             userId: uid,
             path: pathname,
             props: {
-              focus: parsedStrength.record.focus,
-              durationMin: parsedStrength.record.durationMin,
-              date: parsedStrength.record.date,
+              via: 'coach_chat_llm_combo',
+              kcal: savedFood.kcal,
+              linkedMicroCount: comboLinkedMicros.length,
             },
           });
         }
+      } else {
+        const comboSaveIntent = detectSaveComboIntent(userMessage);
+        if (comboSaveIntent.wantsSave && (loggedMealPayload || loggedMicronutrientsPayload)) {
+          const mealItemsForCombo = loggedMealPayload?.items || [];
+          const microEntriesForCombo = loggedMicronutrientsPayload?.entries || [];
+          const comboName =
+            comboSaveIntent.customName ||
+            composeComboFoodName(mealItemsForCombo, microEntriesForCombo, locale);
+          const comboLinkedMicros: CustomFoodLinkedMicro[] = microEntriesForCombo.map((e) => ({
+            key: e.key,
+            amountText: e.amountText,
+          }));
+          const savedFood = upsertCustomFoodInState(st, {
+            name: comboName,
+            unit: isEn ? 'set' : '份',
+            kcal: loggedMealPayload?.totalKcal || 0,
+            carbG: loggedMealPayload?.carbG || 0,
+            proteinG: loggedMealPayload?.proteinG || 0,
+            fatG: loggedMealPayload?.fatG || 0,
+            linkedMicronutrients: comboLinkedMicros,
+          });
+          saveUserState(uid, st);
+          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
+          savedCustomFoodPayload = {
+            id: savedFood.id,
+            name: savedFood.name,
+            unit: savedFood.unit,
+            kcal: savedFood.kcal,
+            ...(savedFood.linkedMicronutrients?.length
+              ? { linkedMicronutrients: savedFood.linkedMicronutrients }
+              : {}),
+          };
+          if (loggedMealPayload) {
+            loggedMealPayload = { ...loggedMealPayload, savedCustomFood: savedCustomFoodPayload };
+          }
+          trackServerEvent('server_nutrition_custom_food_save', {
+            userId: uid,
+            path: pathname,
+            props: {
+              via: 'coach_chat_combo_fallback',
+              kcal: savedFood.kcal,
+              linkedMicroCount: comboLinkedMicros.length,
+            },
+          });
+        }
+      }
+
+      // 1-Sentence Automatic Strength Session Logging (LLM-first when live; regex fallback when offline!)
+      const parsedStrength = llmOut.live
+        ? llmOut.strengthLog
+          ? buildStrengthRecordFromLlmLog({
+              log: llmOut.strengthLog,
+              todayYmd: dateYmd,
+              weightKg: st.profile.weightKg,
+            })
+          : null
+        : !loggedMealPayload
+          ? detectAndParseStrengthLog({
+              message: userMessage,
+              todayYmd: dateYmd,
+              weightKg: st.profile.weightKg,
+              locale,
+            })
+          : null;
+      if (parsedStrength) {
+        upsertStrengthActivities(uid, [parsedStrength.record]);
+        const freshSt = getUserState(uid);
+        st.strengthActivities = freshSt.strengthActivities;
+        if (parsedStrength.record.date === dateYmd) {
+          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
+        }
+        loggedStrengthPayload = {
+          strengthId: parsedStrength.record.id,
+          date: parsedStrength.record.date,
+          focus: parsedStrength.record.focus,
+          durationMin: parsedStrength.record.durationMin,
+          name: parsedStrength.record.name,
+          rpe: parsedStrength.record.rpe ?? null,
+          feel: parsedStrength.record.feel ?? null,
+          bonusKcal: parsedStrength.bonusKcal,
+          bonusProteinG: parsedStrength.bonusProteinG,
+        };
+        pendingOps.push(
+          ...buildStrengthSyncPluginMemoryOps({
+            strengthActivities: [parsedStrength.record],
+            todayYmd: dateYmd,
+          })
+        );
+        trackServerEvent('server_coach_chat_strength_autolog', {
+          userId: uid,
+          path: pathname,
+          props: {
+            focus: parsedStrength.record.focus,
+            durationMin: parsedStrength.record.durationMin,
+            date: parsedStrength.record.date,
+            viaLlm: llmOut.live,
+          },
+        });
       }
       if (isPro && llmOut.memoryNoteToAppend) {
         const note = llmOut.memoryNoteToAppend.trim();
@@ -4246,6 +4655,8 @@ const server = http.createServer(async (req, res) => {
         loggedMeal: loggedMealPayload,
         loggedStrength: loggedStrengthPayload,
         loggedMicronutrients: loggedMicronutrientsPayload,
+        ...(savedCustomFoodPayload ? { savedCustomFood: savedCustomFoodPayload } : {}),
+        ...(scheduledCalendarPayload ? { scheduledCalendar: scheduledCalendarPayload } : {}),
         recommendedWorkout: recommendedWorkout || null,
         recommendedTargetDate: recommendedTargetDate || null,
         memoryUpdated,
@@ -4271,6 +4682,7 @@ const server = http.createServer(async (req, res) => {
           live: llmOut.live,
           autoLoggedMeal: Boolean(loggedMealPayload),
           hasWorkoutRec: Boolean(recommendedWorkout),
+          scheduledCalendarCount: scheduledCalendarPayload?.addedItems.length || 0,
           memoryUpdated,
           source: body.source || 'input',
           chipId: body.chipId || null,
@@ -4288,6 +4700,9 @@ const server = http.createServer(async (req, res) => {
           loggedMeal: loggedMealPayload,
           loggedStrength: loggedStrengthPayload,
           loggedMicronutrients: loggedMicronutrientsPayload,
+          savedCustomFood: savedCustomFoodPayload,
+          scheduledCalendar: scheduledCalendarPayload,
+          ...(scheduledCalendarPayload ? { scheduledWorkouts: st.scheduledWorkouts || [] } : {}),
           nutritionDashboard: updatedDashboard,
           coachBrain: st.coachBrain,
           ...(loggedStrengthPayload ? { strengthActivities: st.strengthActivities || [] } : {}),
@@ -4418,6 +4833,53 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
           quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat/undo-calendar') {
+      const body = await readJsonBody<{
+        messageId?: string;
+        date?: string;
+      }>(req);
+      const dateYmd = resolveSafeCoachDate(body.date);
+      const st = getUserState(uid);
+      let targetReceipt: import('../src/types.ts').CoachChatScheduledCalendar | null = null;
+      if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
+        st.coachChat.messages = st.coachChat.messages.map((m) => {
+          if (m.scheduledCalendar && body.messageId && m.id === body.messageId) {
+            targetReceipt = m.scheduledCalendar;
+            return { ...m, scheduledCalendar: { ...m.scheduledCalendar, undone: true } };
+          }
+          return m;
+        });
+      }
+      if (targetReceipt && !(targetReceipt as any).undone) {
+        const rec = targetReceipt as import('../src/types.ts').CoachChatScheduledCalendar;
+        const addedIds = new Set(rec.addedItems.map((x) => x.itemId));
+        const kept = (st.scheduledWorkouts || []).filter((item) => item && !addedIds.has(item.id));
+        const restored = [...kept, ...(rec.previousItems || [])].sort((a, b) =>
+          a.date.localeCompare(b.date)
+        );
+        st.scheduledWorkouts = restored;
+      }
+      saveUserState(uid, st);
+      trackServerEvent('server_coach_chat_undo', {
+        userId: uid,
+        path: pathname,
+        props: { kind: 'calendar' },
+      });
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
+          quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+          scheduledWorkouts: st.scheduledWorkouts || [],
           nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
         },
         allowOrigin

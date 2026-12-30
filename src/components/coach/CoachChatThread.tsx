@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useI18n } from '../../i18n';
+import { getMicroReminderMeta } from '../../utils/supplementReminders';
 import {
+  CalendarScheduleReceiptCard,
   InlineWorkoutCard,
   MealReceiptCard,
   MicronutrientReceiptCard,
@@ -23,7 +25,7 @@ interface CoachChatThreadProps {
   nutritionToday: DailyNutritionDashboard | null;
   onOpenPro?: (trigger?: string) => void;
   onGoNutrition?: () => void;
-  onGoCalendar?: () => void;
+  onGoCalendar?: (focusDate?: string) => void;
   onCalendarChanged?: () => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
@@ -116,6 +118,15 @@ export function CoachChatThread({
                 <MealReceiptCard
                   messageId={msg.id}
                   meal={msg.loggedMeal}
+                  savedCustomFood={msg.savedCustomFood}
+                  linkedMicronutrients={
+                    msg.loggedMicronutrients && !msg.loggedMicronutrients.undone
+                      ? msg.loggedMicronutrients.entries.map((e) => ({
+                          key: e.key,
+                          amountText: e.amountText,
+                        }))
+                      : undefined
+                  }
                   isPro={isPro}
                   nutritionToday={nutritionToday}
                   onGoNutrition={onGoNutrition}
@@ -148,6 +159,56 @@ export function CoachChatThread({
                   onError={onError}
                 />
               )}
+
+              {!msg.loggedMeal && msg.savedCustomFood && (
+                <div className="rounded-xl bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[#15803D] font-medium">
+                    {pick(
+                      `✓ 已存食物库套餐「${msg.savedCustomFood.name}」${
+                        msg.savedCustomFood.linkedMicronutrients?.length
+                          ? ` · 绑${msg.savedCustomFood.linkedMicronutrients
+                              .map((m) => getMicroReminderMeta(m.key).labelZh)
+                              .join('/')}`
+                          : ''
+                      }`,
+                      `✓ Saved "${msg.savedCustomFood.name}" to Food Library${
+                        msg.savedCustomFood.linkedMicronutrients?.length
+                          ? ` · +${msg.savedCustomFood.linkedMicronutrients
+                              .map((m) => getMicroReminderMeta(m.key).labelEn)
+                              .join('/')}`
+                          : ''
+                      }`
+                    )}
+                  </span>
+                  {onGoNutrition && (
+                    <button
+                      type="button"
+                      onClick={onGoNutrition}
+                      className="text-[#18181B] hover:text-[#D94E1F] font-medium transition-colors"
+                    >
+                      {pick('营养 →', 'Nutrition →')}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {msg.scheduledCalendar &&
+                (msg.scheduledCalendar.addedItems.length > 0 ||
+                  msg.scheduledCalendar.clearedDates.length > 0) && (
+                  <CalendarScheduleReceiptCard
+                    messageId={msg.id}
+                    scheduled={msg.scheduledCalendar}
+                    todayYmd={todayYmd}
+                    ftp={ftp}
+                    icuConnected={icuConnected}
+                    onGoCalendar={onGoCalendar}
+                    onCalendarChanged={onCalendarChanged}
+                    onSelectWorkout={onSelectWorkout}
+                    onNutritionUpdated={onNutritionUpdated}
+                    onSessionUpdated={onSessionUpdated}
+                    onError={onError}
+                  />
+                )}
 
               {msg.recommendedWorkout && (
                 <InlineWorkoutCard

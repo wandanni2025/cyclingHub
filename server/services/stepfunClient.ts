@@ -37,6 +37,7 @@ import type {
   PlanStimulusEmphasis,
   RacePlanInput,
   RaceType,
+  ScheduledWorkoutItem,
   StrengthActivityRecord,
   TodayCoachRecommendation,
   TrainingAudit30d,
@@ -48,6 +49,11 @@ import type {
 import { computeRecoveryCapacityProfile } from '../../src/utils/coachOpeningHook.ts';
 import { compileCoachContext } from '../coach/brain/contextCompiler.ts';
 import { extractDeterministicMemoryOps } from '../coach/brain/memoryBus.ts';
+import {
+  formatUpcoming14dCalendarForPrompt,
+  sanitizeLlmCalendarOps,
+  type LlmCalendarOp,
+} from '../coach/calendarOps.ts';
 import { clampWorkoutsToTimeWindow } from '../coach/brain/arbitration.ts';
 import {
   buildMemoryOpsFromLlmActions,
@@ -3776,6 +3782,7 @@ export interface DailyCoachChatLlmOutput {
   reminderOps: LlmReminderOp[];
   dietaryAvoidances: string[];
   strengthLog: LlmStrengthLog | null;
+  calendarOps: LlmCalendarOp[];
   recommendedWorkoutId: string | null;
   recommendedTargetDay: 'today' | 'tomorrow' | null;
   memoryNoteToAppend: string | null;
@@ -3804,6 +3811,8 @@ export async function generateDailyCoachChatReply(params: {
   nutritionLogs?: Record<string, MealLogEntry[]>;
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   customFoods?: CustomFoodItem[];
+  scheduledWorkouts?: ScheduledWorkoutItem[];
+  activePlan?: TrainingPlan | null;
   dashboard: DailyNutritionDashboard | null;
   todayPlannedTitle?: string | null;
   tomorrowWorkoutTitle?: string | null;
@@ -3828,6 +3837,8 @@ export async function generateDailyCoachChatReply(params: {
     nutritionLogs,
     micronutrientLogs,
     customFoods,
+    scheduledWorkouts,
+    activePlan,
     dashboard,
     todayPlannedTitle,
     tomorrowWorkoutTitle,
@@ -3948,12 +3959,26 @@ export async function generateDailyCoachChatReply(params: {
       if (m.savedCustomFood) {
         tags.push(`[Saved custom food: "${m.savedCustomFood.name}"]`);
       }
+      if (m.scheduledCalendar && !m.scheduledCalendar.undone && m.scheduledCalendar.addedItems.length > 0) {
+        tags.push(
+          `[Scheduled to calendar: ${m.scheduledCalendar.addedItems
+            .map((x) => `${x.date} "${x.title}"(${x.durationMin}m)`)
+            .join(', ')}]`
+        );
+      }
       const suffix = tags.length > 0 ? ` ${tags.join(' ')}` : '';
       return `${m.role === 'user' ? 'Rider' : 'Coach'}: ${m.content.slice(0, 220)}${suffix}`;
     })
     .join('\n');
 
   const customFoodsBlock = formatCustomFoodsForPrompt(customFoods, locale);
+  const upcomingCalendarBlock = formatUpcoming14dCalendarForPrompt({
+    todayYmd,
+    scheduledWorkouts,
+    activePlan,
+    strengthActivities,
+    locale,
+  });
 
   const candidateLines = candidateWorkouts
     .slice(0, 6)
@@ -3989,12 +4014,13 @@ export async function generateDailyCoachChatReply(params: {
         '   - `reminderOps`: Populate whenever the rider asks to set or stop daily/morning/evening/post-ride reminders for any of the 6 tracked micronutrients (any wording!). Use `action: "set" | "cancel"`, `key`, `timing: "any" | "morning" | "evening" | "post_ride"`. Otherwise `[]`.',
         '   - `dietaryAvoidances`: Populate with concise food names whenever the rider mentions dislikes, avoidances, or allergies (e.g. `["cilantro", "mushrooms"]`). Otherwise `[]`.',
         '   - `strengthLog`: Populate ONLY when the rider reports a strength/gym/core workout they ALREADY finished (`focus: "lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel: "easy"|"normal"|"sore"`, `rpe`, `day`). Otherwise `null`.',
-        '5. **Be concise & never repeat yourself**: Check `Recent chat` — never repeat advice you already said in the last 2 turns. For light logging/saving/reminders/quick acks, keep `reply` to **15–35 words** (DO NOT recite kcal/macros already shown in the green receipt badge below!). For ride reviews or training adjustments, keep `reply` to **45–90 words** (2–3 punchy sentences). Only set `recommendedWorkoutId` when the rider explicitly wants a workout or schedule swap.',
+        '   - `calendarOps`: Populate whenever the rider asks to arrange, schedule, adjust, swap, or cancel workouts on their Training Calendar (for today, tomorrow, specific weekdays, this week, or next week — e.g. "plan next week around my limiters", "schedule a 60m threshold session Thursday", "cancel tomorrow’s ride"). Use exact `YYYY-MM-DD` dates from `Upcoming Training Calendar`! Each op is `{"action":"schedule"|"clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max|anaerobic|sprint","durationMin":60,"title":"Short workout title","note":"<=12 words"}`. When scheduling a full week, space high-intensity days >=48h apart, keep weekend long ride volume realistic, and set `recommendedWorkoutId: null`. Otherwise `[]`.',
+        '5. **Be concise & never repeat yourself**: Check `Recent chat` — never repeat advice you already said in the last 2 turns. For light logging/saving/reminders/quick acks, keep `reply` to **15–35 words** (DO NOT recite kcal/macros already shown in the green receipt badge below!). For ride reviews or training adjustments, keep `reply` to **45–90 words** (2–3 punchy sentences). Only set `recommendedWorkoutId` when suggesting a single unscheduled option without writing `calendarOps`.',
         isPro
           ? '6. If the rider shares another durable training habit/preference not covered by reminders/avoidances, put one short note (<12 words) in `memoryNoteToAppend`; otherwise null.'
           : '6. Always set `memoryNoteToAppend` to null.',
         'Output ONLY strictly valid JSON (no markdown fences):',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"15-35 words for logging/reminders; 45-90 words for coaching/reviews","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=10 words"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1 cap","day":"today|yesterday"}],"saveCustomFood":null|{"name":"Morning Stack","unit":"set","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"reminderOps":[{"action":"set|cancel","key":"creatine","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["cilantro"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"Lower-Body Strength","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"short habit note"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"15-35 words for logging/reminders; 45-90 words for coaching/reviews","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=10 words"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1 cap","day":"today|yesterday"}],"saveCustomFood":null|{"name":"Morning Stack","unit":"set","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"reminderOps":[{"action":"set|cancel","key":"creatine","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["cilantro"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"Lower-Body Strength","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[{"action":"schedule|clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max","durationMin":60,"title":"Threshold 3x12m","note":"<=12 words"}],"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"short habit note"}',
         EN_ONLY_GUARD,
       ].join('\n')
     : [
@@ -4015,13 +4041,14 @@ export async function generateDailyCoachChatReply(params: {
         '   - `reminderOps`：只要车手表达了开启或取消这 6 项补剂提醒（无论怎么说，如“每晚睡前盯着我别忘了补镁”“肌酸不用再叫我了”），输出 `[{"action":"set|cancel","key":"...","timing":"any|morning|evening|post_ride"}]`；无提醒诉求填 `[]`。',
         '   - `dietaryAvoidances`：只要车手表达了忌口、不爱吃或过敏的食材（如“香菇和芹菜我绝对不碰”），提取简短食材名数组 `["香菇","芹菜"]`；无则填 `[]`。',
         '   - `strengthLog`：仅当车手汇报**已练完**的力量/撸铁/核心训练时填写（`focus:"lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel:"easy"|"normal"|"sore"`, `rpe`, `day`）；否则填 `null`。',
-        '4. **【极简不啰嗦 & 精准附带课表】**：记餐、记补剂、存套餐、设提醒、记忌口这类轻量轮次，`reply` **严格 18–50 字（1–2 句短话）**：① **绝不复读**下方绿条已经写出的千卡/碳水/蛋白克重；② **绝不每轮重复**前两轮刚说过的建议，只补 1 句最新增量或干脆确认动作已完成；③ 除非车手明确问训练或触发换课，否则 `recommendedWorkoutId` 一律填 `null`！',
-        '5. **反复读 & 按场景控字数死线**：先看 `Recent chat`，**最近 2 轮已说过的建议绝不车轱辘重说**！聊训练表现或复盘时，有实测高光先拿具体数字夸到位，再给唯一主因与动作，字数严格 **60–115 字（2–3 句）**；轻量记录/设置严格 **18–50 字（1–2 句）**。零 `**` 符号、零 1-2-3-4 清单！',
+        '   - `calendarOps`（**与训练日历直连**）：只要车手要求**安排、排课、调整、替换或取消**某天/本周/下周的训练（如“按照我最近忽略的地方安排下周的课”“帮我排一下下周训练”“周四加一节阈值课”“把明天的课取消/改成休息”），**必须直接输出 `calendarOps` 数组写入他的训练日历**！严格从下方 `未来训练日历` 中取对应星期几的准确 `YYYY-MM-DD` 日期：每项为 `{"action":"schedule"|"clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max|anaerobic|sprint","durationMin":60,"title":"直白中文课名","note":"≤20字排课目的"}`。排整周课时：重点强度课每周最多 2 次且中间留足 ≥48 小时（穿插低强度有氧或休息）、匹配车手近 90 天周均时长与周日长骑习惯；输出 `calendarOps` 时将 `recommendedWorkoutId` 设为 `null`。无排课/改日历诉求时填 `[]`。',
+        '4. **【极简不啰嗦 & 精准附带课表】**：记餐、记补剂、存套餐、设提醒、记忌口这类轻量轮次，`reply` **严格 18–50 字（1–2 句短话）**：① **绝不复读**下方绿条已经写出的千卡/碳水/蛋白克重；② **绝不每轮重复**前两轮刚说过的建议，只补 1 句最新增量或干脆确认动作已完成；③ 当已通过 `calendarOps` 写入日历时，在 `reply` 末尾自然点一句“已直接帮你排进训练日历”，且不再重复设 `recommendedWorkoutId`！',
+        '5. **反复读 & 按场景控字数死线**：先看 `Recent chat`，**最近 2 轮已说过的建议绝不车轱辘重说**！聊训练表现、复盘或排周计划时，字数严格 **60–115 字（2–3 句）**；轻量记录/设置严格 **18–50 字（1–2 句）**。零 `**` 符号、零 1-2-3-4 清单！',
         isPro
           ? '6. 如果车手表达了其他长期训练习惯、作息或纠错（除提醒/忌口外），在 `memoryNoteToAppend` 填一句极简中文偏好（≤28字），否则填 null。'
           : '6. `memoryNoteToAppend` 固定填 null。',
         '只输出严格合法 JSON（不要 markdown 代码块）：',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"记餐/设提醒/存套餐18-50字，训练复盘/诊断60-115字；利落真人话，零**、零清单、零复读","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"记餐/设提醒/存套餐18-50字，训练复盘/排课60-115字；利落真人话，零**、零清单、零复读","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[{"action":"schedule|clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max","durationMin":60,"title":"持续阈值 3×12分钟","note":"补近90天阈值短板"}],"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
       ].join('\n');
 
   const tomorrowDisplay = tomorrowWorkoutSummary || tomorrowWorkoutTitle;
@@ -4034,6 +4061,7 @@ export async function generateDailyCoachChatReply(params: {
     priorRidesSummary ? `Earlier rides:\n${priorRidesSummary}` : '',
     todayPlannedTitle ? `Today planned workout: ${todayPlannedTitle}` : 'Today planned workout: none',
     tomorrowDisplay ? `Tomorrow planned workout: ${tomorrowDisplay}` : 'Tomorrow planned workout: none',
+    upcomingCalendarBlock,
     nutritionContext ? `Nutrition today: ${nutritionContext}` : '',
     customFoodsBlock,
     memoryBlock,
@@ -4084,6 +4112,7 @@ export async function generateDailyCoachChatReply(params: {
         const reminderOpsOut = sanitizeLlmReminderOps(parsed.reminderOps);
         const dietaryAvoidancesOut = sanitizeLlmDietaryAvoidances(parsed.dietaryAvoidances);
         const strengthLogOut = sanitizeLlmStrengthLog(parsed.strengthLog, locale);
+        const calendarOpsOut = sanitizeLlmCalendarOps(parsed.calendarOps, todayYmd);
 
         const intent: CoachChatMessage['intent'] = validIntents.includes(parsed.intent)
           ? parsed.intent
@@ -4167,8 +4196,9 @@ export async function generateDailyCoachChatReply(params: {
             reminderOps: reminderOpsOut,
             dietaryAvoidances: dietaryAvoidancesOut,
             strengthLog: strengthLogOut,
-            recommendedWorkoutId,
-            recommendedTargetDay,
+            calendarOps: calendarOpsOut,
+            recommendedWorkoutId: calendarOpsOut.length > 0 ? null : recommendedWorkoutId,
+            recommendedTargetDay: calendarOpsOut.length > 0 ? null : recommendedTargetDay,
             memoryNoteToAppend: rawMemNote || null,
             memoryPatch: hasMemoryPatch ? mergedLegacyPatch : null,
             memoryOps: mergedOps.length > 0 ? mergedOps : undefined,
@@ -4191,6 +4221,7 @@ export async function generateDailyCoachChatReply(params: {
     reminderOps: [],
     dietaryAvoidances: [],
     strengthLog: null,
+    calendarOps: [],
     recommendedWorkoutId: null,
     recommendedTargetDay: null,
     memoryNoteToAppend: null,

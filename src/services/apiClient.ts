@@ -8,6 +8,7 @@ import type {
   CoachChatLoggedStrength,
   CoachChatMessage,
   CoachChatQuota,
+  CoachChatScheduledCalendar,
   CoachMemoryProfile,
   CustomFoodItem,
   DailyNutritionDashboard,
@@ -309,6 +310,8 @@ export const apiClient = {
       loggedMeal?: CoachChatLoggedMeal | null;
       loggedStrength?: CoachChatLoggedStrength | null;
       loggedMicronutrients?: CoachChatLoggedMicronutrients | null;
+      scheduledCalendar?: CoachChatScheduledCalendar | null;
+      scheduledWorkouts?: ScheduledWorkoutItem[];
       nutritionDashboard?: DailyNutritionDashboard | null;
       coachBrain?: CoachBrainState;
       coachMemory?: CoachMemoryProfile;
@@ -348,6 +351,18 @@ export const apiClient = {
       quota: CoachChatQuota;
       nutritionDashboard?: DailyNutritionDashboard | null;
     }>('/api/coach/chat/undo-micronutrients', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  undoCoachChatCalendar: (payload: { messageId: string; date: string }) =>
+    apiFetch<{
+      ok: boolean;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+      scheduledWorkouts?: ScheduledWorkoutItem[];
+      nutritionDashboard?: DailyNutritionDashboard | null;
+    }>('/api/coach/chat/undo-calendar', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -764,6 +779,7 @@ export const apiClient = {
     carbG: number;
     proteinG: number;
     fatG: number;
+    linkedMicronutrients?: Array<{ key: MicronutrientKey; amountText?: string }>;
   }) =>
     apiFetch<{ ok: boolean; customFoods: CustomFoodItem[] }>('/api/nutrition/custom-foods', {
       method: 'POST',

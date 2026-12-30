@@ -275,6 +275,10 @@ function App() {
   const [showFtpEstimator, setShowFtpEstimator] = useState(false);
   const [nutritionDate, setNutritionDate] = useState<string | undefined>(undefined);
   const [nutritionRefreshKey, setNutritionRefreshKey] = useState(0);
+  const [calendarRefreshKey, setCalendarRefreshKey] = useState(0);
+  const [calendarFocusReq, setCalendarFocusReq] = useState<{ date: string; nonce: number } | null>(
+    null
+  );
   const [coachPreset, setCoachPreset] = useState<{
     limiter: HexagonDimensionKey;
     durationWeeks?: number;
@@ -1350,6 +1354,13 @@ function App() {
                 icuSkippedStravaStubs={appState?.connections.icu.skippedStravaStubs ?? 0}
                 stravaConnected={Boolean(appState?.connections.strava.connected)}
                 onNavigate={(r) => navigate(r, 'dashboard_cta')}
+                onOpenCalendarDate={(focusDate) => {
+                  if (focusDate) {
+                    setCalendarFocusReq({ date: focusDate, nonce: Date.now() });
+                  }
+                  setCalendarRefreshKey((k) => k + 1);
+                  navigate('calendar', 'dashboard_coach_calendar');
+                }}
                 onOpenAuth={() => openAuthModal('dashboard_hero')}
                 onOpenPro={(trigger = 'dashboard_cta') => openProDialog(trigger)}
                 onOpenFtpEstimator={() => openFtpEstimator('dashboard_card')}
@@ -1362,7 +1373,10 @@ function App() {
                 totalCatalogCount={catalogWorkouts.length}
                 onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}
                 onQuickSyncLocalDev={handleQuickSyncLocalDev}
-                onCalendarChanged={refreshBackendState}
+                onCalendarChanged={() => {
+                  setCalendarRefreshKey((k) => k + 1);
+                  refreshBackendState();
+                }}
                 onNutritionChanged={() => setNutritionRefreshKey((k) => k + 1)}
                 syncingReal={syncingReal || isBackgroundSyncing}
                 syncFeedback={quickSyncFeedback?.surface === 'dashboard' ? quickSyncFeedback : null}
@@ -1610,6 +1624,12 @@ function App() {
                     profile={profile}
                     activePlan={appState?.activePlan || null}
                     activitiesVersion={radarDataVersion}
+                    calendarVersion={
+                      calendarRefreshKey +
+                      (appState?.scheduledWorkouts?.length || 0) * 17 +
+                      (appState?.strengthActivities?.length || 0) * 31
+                    }
+                    focusRequest={calendarFocusReq}
                     icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
                     workouts={workouts}
                     isFavorite={isFavorite}

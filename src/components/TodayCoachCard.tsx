@@ -46,7 +46,7 @@ export interface TodayCoachCardProps {
   onActivityUpdated?: (updated: ActivityRecord) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onGoConnect?: () => void;
-  onGoCalendar?: () => void;
+  onGoCalendar?: (focusDate?: string) => void;
   onGoNutrition?: () => void;
   onGoPlan?: () => void;
   onCalendarChanged?: () => void;

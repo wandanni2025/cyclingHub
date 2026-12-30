@@ -48,6 +48,7 @@ interface DashboardViewProps {
   featuredWorkout?: Workout;
   totalCatalogCount?: number;
   onNavigate: (route: AppRoute) => void;
+  onOpenCalendarDate?: (focusDate?: string) => void;
   onOpenAuth: () => void;
   onOpenPro: (trigger?: string) => void;
   onOpenFtpEstimator?: () => void;
@@ -197,6 +198,7 @@ export function DashboardView({
   featuredWorkout,
   totalCatalogCount = 956,
   onNavigate,
+  onOpenCalendarDate,
   onOpenAuth,
   onOpenPro,
   onOpenFtpEstimator,
@@ -437,8 +439,7 @@ export function DashboardView({
                   <WorkoutBarChart workout={featuredWorkout} compact height={76} ftp={200} />
                 </div>
 
-                <div className="flex items-center justify-between text-xs text-[#71717A]">
-                  <span>{pick('点击查看分段功率与导出', 'Click to view intervals & export')}</span>
+                <div className="flex items-center justify-end text-xs">
                   <span className="text-[#18181B] font-medium">{pick('详情 →', 'Details →')}</span>
                 </div>
               </div>
@@ -655,7 +656,9 @@ export function DashboardView({
           onNutritionChanged?.();
         }}
         onGoConnect={() => onNavigate('connections')}
-        onGoCalendar={() => onNavigate('calendar')}
+        onGoCalendar={(focusDate) =>
+          onOpenCalendarDate ? onOpenCalendarDate(focusDate) : onNavigate('calendar')
+        }
         onGoNutrition={() => onNavigate('nutrition')}
         onGoPlan={() => onNavigate('plan')}
         onCalendarChanged={onCalendarChanged}

@@ -202,6 +202,18 @@ export function useCoachChatSession({
           action: 'log',
         });
       }
+      if (
+        res.scheduledCalendar &&
+        (res.scheduledCalendar.addedItems.length > 0 ||
+          res.scheduledCalendar.clearedDates.length > 0)
+      ) {
+        analytics.track('coach_chat_calendar_autolog', {
+          addedCount: res.scheduledCalendar.addedItems.length,
+          clearedCount: res.scheduledCalendar.clearedDates.length,
+          action: 'schedule',
+        });
+        onCalendarChanged?.();
+      }
       if (res.coachBrain) {
         onBrainUpdated?.(res.coachBrain);
       }

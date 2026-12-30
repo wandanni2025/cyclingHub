@@ -60,6 +60,12 @@ import {
   detectAndParseStrengthLog,
 } from '../../coach/plugins/index.ts';
 import {
+  buildFallbackCalendarOpsIfNeeded,
+  executeCoachCalendarOps,
+  formatUpcoming14dCalendarForPrompt,
+  sanitizeLlmCalendarOps,
+} from '../../coach/calendarOps.ts';
+import {
   buildMemoryOpsFromLlmActions,
   buildMicronutrientEntriesFromLlmLogs,
   buildStrengthRecordFromLlmLog,
@@ -5192,5 +5198,136 @@ await (async () => {
   assert.ok(promptBlock.includes('早间固定搭配') && promptBlock.includes('iron 1粒'));
 }
 
+// ── 61. Bidirectional Daily Coach <-> Training Calendar Scheduling & 1-Click Undo ──
+{
+  const calTestZ2 = healWorkoutObject({
+    id: 'w_cal_test_z2',
+    name: '长距离有氧耐力',
+    description: 'Z2 有氧耐力',
+    category: 'endurance',
+    source: 'library',
+    sportType: 'bike',
+    tags: ['endurance'],
+    author: 'CyclingHub',
+    duration_seconds: 3600,
+    normalized_power_pct: 0.66,
+    blocks: [{ type: 'SteadyState', duration: 3600, power: 0.66 }],
+    raw_zwo_file: '',
+  });
+  const calTestThr = healWorkoutObject({
+    id: 'w_cal_test_thr',
+    name: '持续阈值 3×12分钟',
+    description: '阈值训练',
+    category: 'threshold',
+    source: 'library',
+    sportType: 'bike',
+    tags: ['threshold'],
+    author: 'CyclingHub',
+    duration_seconds: 3900,
+    normalized_power_pct: 0.89,
+    blocks: [{ type: 'SteadyState', duration: 3900, power: 0.89 }],
+    raw_zwo_file: '',
+  });
+  const calTestCatalog = [calTestZ2, calTestThr];
+
+  const calPrompt = formatUpcoming14dCalendarForPrompt({
+    todayYmd: '2026-12-30',
+    scheduledWorkouts: [
+      {
+        id: 'existing_thu',
+        date: '2026-12-31',
+        source: 'library',
+        workoutId: 'w_z2',
+        workout: calTestZ2,
+        title: '长距离有氧耐力',
+        status: 'planned',
+        createdAt: '',
+        updatedAt: '',
+      },
+    ],
+    locale: 'zh',
+  });
+  assert.ok(calPrompt.includes('2026-12-31 (周四, 明天/本周): "长距离有氧耐力"'), 'Must show existing scheduled workouts with exact date & weekday');
+  assert.ok(calPrompt.includes('2027-01-05 (周一, 下周一)') || calPrompt.includes('2027-01-04 (周一, 下周一)'), 'Must list next week Monday explicitly');
+
+  // Rider says: "我希望你按照我最近忽略的地方安排下周的课"
+  const lowThrActs: ActivityRecord[] = [1, 3, 6, 8, 10, 13, 15].map((ago, idx) => ({
+    ...sampleActivity,
+    id: `cal_act_${idx}`,
+    date: new Date(Date.parse('2026-12-30T00:00:00Z') - ago * 86_400_000).toISOString().slice(0, 10),
+    movingSec: 7200,
+    workKj: 1100,
+    countsAsQuality: false,
+    intensityFactor: 0.66,
+    zoneSeconds: { Z1: 1000, Z2: 5800, Z3: 300, Z4: 100, Z5: 0, Z6: 0, Z7: 0 },
+  }));
+  const fallbackOps = buildFallbackCalendarOpsIfNeeded({
+    userMessage: '我希望你按照我最近忽略的地方安排下周的课',
+    existingOps: [],
+    todayYmd: '2026-12-30',
+    activities: lowThrActs,
+    locale: 'zh',
+  });
+  assert.ok(fallbackOps.length >= 4, `Expected >=4 scheduled workouts for next week, got ${fallbackOps.length}`);
+  assert.ok(fallbackOps.every((o) => o.date >= '2027-01-04' && o.date <= '2027-01-10'), 'All ops must target next week Mon..Sun');
+  assert.ok(
+    fallbackOps.some((o) => o.focus === 'threshold' || o.focus === 'sweetspot'),
+    'Must target neglected threshold/sweetspot zone'
+  );
+
+  // Also verify consecutive hard-day physical safety guardrail & previousItems snapshot for 1-click Undo
+  const sanitizedConsecutive = sanitizeLlmCalendarOps(
+    [
+      { action: 'schedule', date: '2027-01-05', focus: 'threshold', durationMin: 65, title: '周二持续阈值' },
+      { action: 'schedule', date: '2027-01-06', focus: 'vo2max', durationMin: 60, title: '背靠背高强度违规测试' },
+    ],
+    '2026-12-30'
+  );
+  const priorOnTue = {
+    id: 'old_tue',
+    date: '2027-01-05',
+    source: 'library' as const,
+    workoutId: calTestZ2.id,
+    workout: calTestZ2,
+    title: '旧课表',
+    status: 'planned' as const,
+    createdAt: '',
+    updatedAt: '',
+  };
+  const execRes = executeCoachCalendarOps({
+    ops: sanitizedConsecutive,
+    todayYmd: '2026-12-30',
+    scheduledWorkouts: [priorOnTue],
+    catalog: calTestCatalog,
+    hydrateWorkout: healWorkoutObject,
+  });
+  assert.ok(execRes.receipt, 'Must produce calendar receipt');
+  assert.equal(execRes.receipt!.addedItems.length, 2);
+  assert.equal(execRes.receipt!.previousItems?.length, 1, 'Must snapshot replaced item for 1-click Undo');
+  assert.equal(
+    execRes.receipt!.addedItems[1].category,
+    'endurance',
+    'Second consecutive hard day must be auto-downgraded to steady endurance (>=48h guard)'
+  );
+
+  // Verify /api/calendar range payload immediately reflects the newly scheduled next-week workouts!
+  const nextWeekCal = buildCalendarRangePayload({
+    profile,
+    activities: lowThrActs,
+    activePlan: null,
+    scheduledWorkouts: execRes.nextScheduledWorkouts,
+    nutritionGoal: 'fat_loss',
+    from: '2027-01-04',
+    to: '2027-01-10',
+    today: '2026-12-30',
+  });
+  assert.equal(nextWeekCal.plannedEntries.length, 2, 'Training Calendar must immediately display scheduled workouts');
+  assert.ok(
+    (nextWeekCal.nutritionByDate['2027-01-05']?.carbLowG || 0) >
+      (nextWeekCal.nutritionByDate['2027-01-04']?.carbLowG || 0) + 80,
+    'Periodized fat-loss nutrition on scheduled quality Tuesday must automatically boost carbs vs rest Monday!'
+  );
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 60 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 61 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

@@ -7,6 +7,7 @@ import {
   buildCustomFoodPayloadFromItem,
   normalizeFoodNameKey,
 } from '../../utils/customFoodFromMealItem';
+import { getMicroReminderMeta } from '../../utils/supplementReminders';
 import { WorkoutBarChart } from '../WorkoutBarChart';
 import {
   formatDuration,
@@ -15,6 +16,9 @@ import {
   type CoachChatLoggedStrength,
   type CoachChatMessage,
   type CoachChatQuota,
+  type CoachChatSavedCustomFood,
+  type CoachChatScheduledCalendar,
+  type CustomFoodLinkedMicro,
   type DailyNutritionDashboard,
   type FoodItemEstimate,
   type Workout,
@@ -23,6 +27,8 @@ import {
 interface MealReceiptCardProps {
   messageId: string;
   meal: CoachChatLoggedMeal;
+  savedCustomFood?: CoachChatSavedCustomFood | null;
+  linkedMicronutrients?: CustomFoodLinkedMicro[];
   isPro: boolean;
   nutritionToday: DailyNutritionDashboard | null;
   onGoNutrition?: () => void;
@@ -34,6 +40,8 @@ interface MealReceiptCardProps {
 export function MealReceiptCard({
   messageId,
   meal,
+  savedCustomFood,
+  linkedMicronutrients,
   isPro,
   nutritionToday,
   onGoNutrition,
@@ -77,28 +85,44 @@ export function MealReceiptCard({
     ];
   }, [isEn, meal, nutritionToday?.meals]);
 
+  const autoSavedCombo = meal.savedCustomFood || savedCustomFood || null;
+  const comboMicroLabel = autoSavedCombo?.linkedMicronutrients?.length
+    ? autoSavedCombo.linkedMicronutrients
+        .map((m) =>
+          isEn ? getMicroReminderMeta(m.key).labelEn : getMicroReminderMeta(m.key).labelZh
+        )
+        .join('/')
+    : '';
+
   const unsavedItems = mealItems.filter(
     (it) =>
       !existingCustomFoodKeys.has(normalizeFoodNameKey(buildCustomFoodPayloadFromItem(it).name))
   );
-  const allSaved = mealItems.length > 0 && unsavedItems.length === 0;
+  const allSaved = Boolean(autoSavedCombo) || (mealItems.length > 0 && unsavedItems.length === 0);
   const isSingleItem = mealItems.length === 1;
   const isSavingSingle =
     isSingleItem &&
     savingFoodKey === normalizeFoodNameKey(buildCustomFoodPayloadFromItem(mealItems[0]).name);
 
-  const handleQuickSaveFoodItem = async (item: FoodItemEstimate) => {
+  const handleQuickSaveFoodItem = async (
+    item: FoodItemEstimate,
+    bindMicros?: CustomFoodLinkedMicro[]
+  ) => {
     const payload = buildCustomFoodPayloadFromItem(item);
     const nameKey = normalizeFoodNameKey(payload.name);
     if (savingFoodKey) return;
     setSavingFoodKey(nameKey);
     onError(null);
     try {
-      const res = await apiClient.saveCustomFood(payload);
+      const res = await apiClient.saveCustomFood({
+        ...payload,
+        ...(bindMicros?.length ? { linkedMicronutrients: bindMicros } : {}),
+      });
       analytics.track('nutrition_custom_food_quick_save', {
         surface: 'coach_chat',
         kcal: payload.kcal,
         unit: payload.unit,
+        linkedMicroCount: bindMicros?.length || 0,
       });
       setSavedFoodKeys((prev) => ({ ...prev, [nameKey]: true }));
       if (nutritionToday) {
@@ -185,7 +209,29 @@ export function MealReceiptCard({
             </div>
             <div className="flex items-center gap-3 shrink-0">
               {mealItems.length > 0 &&
-                (allSaved ? (
+                (autoSavedCombo ? (
+                  <span
+                    className="text-[#15803D] font-medium"
+                    title={
+                      comboMicroLabel
+                        ? pick(
+                            `已自动存入食物库「${autoSavedCombo.name}」，下次记录自动联动打卡：${comboMicroLabel}`,
+                            `Saved "${autoSavedCombo.name}" to Food Library (auto-logs: ${comboMicroLabel})`
+                          )
+                        : pick(
+                            `已自动存入食物库「${autoSavedCombo.name}」`,
+                            `Saved "${autoSavedCombo.name}" to Food Library`
+                          )
+                    }
+                  >
+                    {comboMicroLabel
+                      ? pick(
+                          `✓ 已存「${autoSavedCombo.name}」· 绑${comboMicroLabel}`,
+                          `✓ Saved "${autoSavedCombo.name}" · +${comboMicroLabel}`
+                        )
+                      : pick(`✓ 已存「${autoSavedCombo.name}」`, `✓ Saved "${autoSavedCombo.name}"`)}
+                  </span>
+                ) : allSaved ? (
                   <span className="text-[#15803D] font-medium">
                     {pick('✓ 已存食物库', '✓ Saved')}
                   </span>
@@ -195,7 +241,7 @@ export function MealReceiptCard({
                     disabled={Boolean(savingFoodKey)}
                     onClick={() => {
                       if (isSingleItem) {
-                        void handleQuickSaveFoodItem(mealItems[0]);
+                        void handleQuickSaveFoodItem(mealItems[0], linkedMicronutrients);
                       } else {
                         setExpanded((v) => !v);
                       }
@@ -288,7 +334,7 @@ interface StrengthReceiptCardProps {
   messageId: string;
   strength: CoachChatLoggedStrength;
   todayYmd: string;
-  onGoCalendar?: () => void;
+  onGoCalendar?: (focusDate?: string) => void;
   onCalendarChanged?: () => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onSessionUpdated: (messages: CoachChatMessage[], quota: CoachChatQuota) => void;
@@ -351,7 +397,7 @@ export function StrengthReceiptCard({
             {onGoCalendar && (
               <button
                 type="button"
-                onClick={onGoCalendar}
+                onClick={() => onGoCalendar(strength.date)}
                 className="text-[#18181B] hover:text-[#D94E1F] font-medium transition-colors"
               >
                 {pick('日历 →', 'Calendar →')}
@@ -472,7 +518,7 @@ interface InlineWorkoutCardProps {
   todayYmd: string;
   ftp: number;
   icuConnected: boolean;
-  onGoCalendar?: () => void;
+  onGoCalendar?: (focusDate?: string) => void;
   onCalendarChanged?: () => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onError: (msg: string | null) => void;
@@ -561,7 +607,7 @@ export function InlineWorkoutCard({
         {scheduledNotice && onGoCalendar ? (
           <button
             type="button"
-            onClick={onGoCalendar}
+            onClick={() => onGoCalendar(targetDate || todayYmd)}
             className="px-2.5 py-1.5 text-xs text-[#71717A] hover:text-[#18181B] shrink-0"
           >
             {pick('看日历 →', 'Calendar →')}
@@ -576,6 +622,189 @@ export function InlineWorkoutCard({
           </button>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+const WEEKDAY_SHORT_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const WEEKDAY_SHORT_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function formatScheduleDateLabel(ymd: string, isEn: boolean): string {
+  const [y, m, d] = ymd.slice(0, 10).split('-').map(Number);
+  const dow = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1)).getUTCDay();
+  const wd = isEn ? WEEKDAY_SHORT_EN[dow] : WEEKDAY_SHORT_ZH[dow];
+  return `${wd} ${ymd.slice(5)}`;
+}
+
+interface CalendarScheduleReceiptCardProps {
+  messageId: string;
+  scheduled: CoachChatScheduledCalendar;
+  todayYmd: string;
+  ftp: number;
+  icuConnected: boolean;
+  onGoCalendar?: (focusDate?: string) => void;
+  onCalendarChanged?: () => void;
+  onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
+  onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
+  onSessionUpdated: (messages: CoachChatMessage[], quota: CoachChatQuota) => void;
+  onError: (msg: string | null) => void;
+}
+
+export function CalendarScheduleReceiptCard({
+  messageId,
+  scheduled,
+  todayYmd,
+  ftp,
+  icuConnected,
+  onGoCalendar,
+  onCalendarChanged,
+  onSelectWorkout,
+  onNutritionUpdated,
+  onSessionUpdated,
+  onError,
+}: CalendarScheduleReceiptCardProps) {
+  const { locale, isEn, pick } = useI18n();
+  const [undoing, setUndoing] = useState(false);
+  const [syncingIcu, setSyncingIcu] = useState(false);
+  const [icuSyncedDone, setIcuSyncedDone] = useState(false);
+
+  const added = scheduled.addedItems || [];
+  const cleared = scheduled.clearedDates || [];
+  const firstFocusDate = added[0]?.date || cleared[0] || todayYmd;
+
+  const handleUndo = async () => {
+    setUndoing(true);
+    onError(null);
+    try {
+      const res = await apiClient.undoCoachChatCalendar({
+        messageId,
+        date: todayYmd,
+      });
+      analytics.track('coach_chat_calendar_autolog', {
+        addedCount: added.length,
+        clearedCount: cleared.length,
+        action: 'undo',
+      });
+      onSessionUpdated(res.messages, res.quota);
+      if (res.nutritionDashboard) {
+        onNutritionUpdated?.(res.nutritionDashboard);
+      }
+      onCalendarChanged?.();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      onError(message || pick('撤销排课失败，请前往日历调整', 'Could not undo — please adjust in Calendar.'));
+    } finally {
+      setUndoing(false);
+    }
+  };
+
+  const handleBatchSyncIcu = async () => {
+    if (syncingIcu || added.length === 0) return;
+    setSyncingIcu(true);
+    onError(null);
+    try {
+      for (const item of added) {
+        await syncToIntervals(item.workout, ftp, item.date, true);
+      }
+      setIcuSyncedDone(true);
+      analytics.track('coach_chat_calendar_sync_icu', { count: added.length });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      onError(message || pick('同步至 Intervals.icu 失败', 'Failed to sync to Intervals.icu.'));
+    } finally {
+      setSyncingIcu(false);
+    }
+  };
+
+  const summaryText =
+    added.length > 1
+      ? isEn
+        ? `Added ${added.length} workouts to Calendar (${added[0].date.slice(5)} – ${added[added.length - 1].date.slice(5)})`
+        : `已排入训练日历 · 共 ${added.length} 节课（${added[0].date.slice(5)} 至 ${added[added.length - 1].date.slice(5)}）`
+      : added.length === 1
+        ? isEn
+          ? `Scheduled ${formatScheduleDateLabel(added[0].date, true)} · ${localizeWorkoutName(added[0].title, locale)} (${added[0].durationMin}m)`
+          : `已排入 ${formatScheduleDateLabel(added[0].date, false)} 日历 · ${localizeWorkoutName(added[0].title, locale)}（${added[0].durationMin}m）`
+        : isEn
+          ? `Cleared scheduled ride (${cleared.map((d) => d.slice(5)).join(', ')})`
+          : `已从日历移除排课（${cleared.map((d) => d.slice(5)).join('、')}）`;
+
+  return (
+    <div className="rounded-xl bg-white px-3 py-2.5 space-y-2 text-xs">
+      {scheduled.undone ? (
+        <span className="text-[#A1A1AA]">
+          {pick('已撤销本次日历排课', 'Calendar update undone')}
+        </span>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
+              <span className="font-medium text-[#18181B]">{summaryText}</span>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              {icuConnected &&
+                added.length > 0 &&
+                (icuSyncedDone ? (
+                  <span className="text-[#15803D] font-medium">
+                    {pick('✓ 已同步 ICU', '✓ Synced ICU')}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={syncingIcu}
+                    onClick={handleBatchSyncIcu}
+                    className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors disabled:opacity-50"
+                  >
+                    {syncingIcu ? pick('同步中…', 'Syncing…') : pick('同步 ICU', 'Sync ICU')}
+                  </button>
+                ))}
+              {onGoCalendar && (
+                <button
+                  type="button"
+                  onClick={() => onGoCalendar(firstFocusDate)}
+                  className="text-[#D94E1F] hover:opacity-80 font-medium transition-opacity"
+                >
+                  {pick('看日历 →', 'Calendar →')}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={undoing}
+                onClick={handleUndo}
+                className="text-[#71717A] hover:text-[#B42318] transition-colors disabled:opacity-50"
+              >
+                {undoing ? pick('撤销中…', 'Undoing…') : pick('撤销', 'Undo')}
+              </button>
+            </div>
+          </div>
+
+          {added.length > 0 && (
+            <div className="max-h-[124px] overflow-y-auto divide-y divide-[#F5F5F2] border-t border-[#F2F2EE] pt-1">
+              {added.map((entry) => (
+                <button
+                  key={entry.itemId}
+                  type="button"
+                  onClick={() => onSelectWorkout?.(entry.workout, entry.date)}
+                  className="w-full py-1.5 px-1 rounded-md hover:bg-[#F7F7F5] flex items-center justify-between gap-2 text-left transition-colors"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
+                      {formatScheduleDateLabel(entry.date, isEn)}
+                    </span>
+                    <span className="text-[12px] font-medium text-[#18181B] truncate">
+                      {localizeWorkoutName(entry.title, locale)}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
+                    {entry.durationMin}m · {entry.npPct}%
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

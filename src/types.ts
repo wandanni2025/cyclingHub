@@ -835,6 +835,11 @@ export interface FoodItemEstimate {
   source?: 'custom' | 'ai' | 'builtin';
 }
 
+export interface CustomFoodLinkedMicro {
+  key: MicronutrientKey;
+  amountText?: string;
+}
+
 export interface CustomFoodItem {
   id: string;
   name: string;
@@ -843,6 +848,8 @@ export interface CustomFoodItem {
   carbG: number;
   proteinG: number;
   fatG: number;
+  /** Optional micronutrients automatically checked off whenever this food/combo is logged */
+  linkedMicronutrients?: CustomFoodLinkedMicro[];
   updatedAt: string;
 }
 
@@ -1120,6 +1127,14 @@ export interface TodayCoachRecommendation {
   recommendedWorkouts: Workout[];
 }
 
+export interface CoachChatSavedCustomFood {
+  id: string;
+  name: string;
+  unit: string;
+  kcal: number;
+  linkedMicronutrients?: CustomFoodLinkedMicro[];
+}
+
 export interface CoachChatLoggedMeal {
   mealId: string;
   date: string;
@@ -1133,6 +1148,7 @@ export interface CoachChatLoggedMeal {
   aiNote?: string;
   source?: 'ai' | 'custom' | 'fallback';
   undone?: boolean;
+  savedCustomFood?: CoachChatSavedCustomFood;
 }
 
 export interface CoachChatLoggedStrength {
@@ -1160,6 +1176,23 @@ export interface CoachChatLoggedMicronutrients {
   undone?: boolean;
 }
 
+export interface CoachChatScheduledCalendarEntry {
+  itemId: string;
+  date: string;
+  title: string;
+  durationMin: number;
+  category: Workout['category'];
+  npPct: number;
+  workout: Workout;
+}
+
+export interface CoachChatScheduledCalendar {
+  addedItems: CoachChatScheduledCalendarEntry[];
+  clearedDates: string[];
+  previousItems?: ScheduledWorkoutItem[];
+  undone?: boolean;
+}
+
 export interface CoachChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -1169,6 +1202,8 @@ export interface CoachChatMessage {
   loggedMeal?: CoachChatLoggedMeal | null;
   loggedStrength?: CoachChatLoggedStrength | null;
   loggedMicronutrients?: CoachChatLoggedMicronutrients | null;
+  savedCustomFood?: CoachChatSavedCustomFood | null;
+  scheduledCalendar?: CoachChatScheduledCalendar | null;
   recommendedWorkout?: Workout | null;
   recommendedTargetDate?: string | null;
   memoryUpdated?: boolean;

@@ -341,6 +341,8 @@ interface CalendarHubViewProps {
   profile: AthleteProfile;
   activePlan: TrainingPlan | null;
   activitiesVersion: number;
+  calendarVersion?: number;
+  focusRequest?: { date: string; nonce: number } | null;
   icuConnected: boolean;
   workouts: Workout[];
   isFavorite: (id: string) => boolean;
@@ -364,6 +366,8 @@ export function CalendarHubView({
   profile,
   activePlan,
   activitiesVersion,
+  calendarVersion = 0,
+  focusRequest = null,
   icuConnected,
   workouts,
   isFavorite,
@@ -412,6 +416,13 @@ export function CalendarHubView({
     setVisitedStudio(true);
     setSubtab('studio');
   }, [coachPreset?.nonce]);
+
+  useEffect(() => {
+    if (!focusRequest?.date || !/^\d{4}-\d{2}-\d{2}$/.test(focusRequest.date)) return;
+    setSubtab('calendar');
+    setAnchorDate(focusRequest.date);
+    setMobileDay(focusRequest.date);
+  }, [focusRequest?.nonce, focusRequest?.date]);
 
   const switchSubtab = (next: 'calendar' | 'studio') => {
     if (subtab !== next) {
@@ -473,6 +484,7 @@ export function CalendarHubView({
     subtab,
     loadCalendar,
     activitiesVersion,
+    calendarVersion,
     activePlan?.id,
     activePlan?.appliedToCalendar,
     profile.ftp,
