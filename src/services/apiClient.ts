@@ -56,6 +56,7 @@ export interface MembershipRuntimeConfig {
 export interface ServerHealth {
   ok: boolean;
   deployRegion: string;
+  clientCountry?: string;
   llm: {
     provider: string;
     model: string;

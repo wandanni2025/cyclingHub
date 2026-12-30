@@ -2,6 +2,8 @@ export type { Locale } from './types';
 export {
   LOCALE_STORAGE_KEY,
   detectInitialLocale,
+  resolveDefaultLocale,
+  applyServerRegionHint,
   getCurrentLocale,
   setLocale,
   toggleLocale,
@@ -9,6 +11,7 @@ export {
   pick,
   useI18n,
 } from './locale';
+export type { LocaleDetectionSignals, LocaleDetectionResult } from './locale';
 export {
   ZONE_LABELS_I18N,
   TAG_LABELS_I18N,

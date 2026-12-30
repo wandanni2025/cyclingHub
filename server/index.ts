@@ -655,12 +655,22 @@ const server = http.createServer(async (req, res) => {
           cfg.stravaAthleteLimit > 0 &&
           stravaConnectedCount >= cfg.stravaAthleteLimit
       );
+      const rawCountryHeader =
+        req.headers['cf-ipcountry'] ||
+        req.headers['x-vercel-ip-country'] ||
+        req.headers['x-country-code'] ||
+        req.headers['x-geo-country'];
+      const clientCountry =
+        typeof rawCountryHeader === 'string' && /^[A-Za-z]{2}$/.test(rawCountryHeader.trim())
+          ? rawCountryHeader.trim().toUpperCase()
+          : undefined;
       return sendJson(
         res,
         200,
         {
           ok: true,
           deployRegion: cfg.deployRegion,
+          ...(clientCountry ? { clientCountry } : {}),
           llm: {
             provider: 'StepFun 阶跃星辰',
             model: cfg.stepfunModel,

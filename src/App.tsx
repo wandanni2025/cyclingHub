@@ -18,7 +18,7 @@ import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
 import { analytics } from './services/analytics';
 import { offlineCache, sanitizeClientAppState } from './services/offlineCache';
 import { apiClient, type AuthUserInfo, type ClientAppState, type ServerHealth } from './services/apiClient';
-import { useI18n, localizeWorkoutName } from './i18n';
+import { applyServerRegionHint, useI18n, localizeWorkoutName } from './i18n';
 import { LocaleSwitcher } from './components/LocaleSwitcher';
 import { WorkoutCard } from './components/WorkoutCard';
 import { WorkoutModal } from './components/WorkoutModal';
@@ -522,7 +522,13 @@ function App() {
       });
     }
     refreshBackendState();
-    apiClient.getHealth().then(setHealth).catch(() => {});
+    apiClient
+      .getHealth()
+      .then((h) => {
+        setHealth(h);
+        if (h.clientCountry) applyServerRegionHint(h.clientCountry);
+      })
+      .catch(() => {});
   }, [isOAuthCallback]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Fetch workout catalog immediately for routes that consume it, AND warm-prefetch all tabs on idle
