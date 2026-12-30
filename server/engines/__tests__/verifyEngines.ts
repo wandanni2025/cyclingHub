@@ -477,10 +477,19 @@ const newerActivityOutlier: ActivityRecord = {
   id: 'act_new_outlier',
   date: '2026-12-12',
   avgHr: 152,
-  decouplingPct: 14.2, // single outlier ride inside [-5..15] -> median must stay ~2.8%, NOT jump to mean 6.5%!
+  decouplingPct: 14.2, // single outlier ride inside [-5..15] -> MAD+IQR trimmed mean must drop it (2.6%), NOT jump to 6.5%!
+};
+const newerActivityZ1Recovery: ActivityRecord = {
+  ...newerActivity,
+  id: 'act_new_z1',
+  date: '2026-12-10',
+  avgWatts: 112,
+  npWatts: 114, // < 60% FTP Z1 recovery spin -> MUST be excluded from EF so resting HR floor doesn't depress EF!
+  avgHr: 118,
+  decouplingPct: 2.5,
 };
 const progress = buildProgressCompareReport({
-  activities: [newerActivity, newerActivity2, newerActivityOutlier, olderActivity, olderActivity2, olderHighViMountain, halfYearAgoActivity],
+  activities: [newerActivity, newerActivity2, newerActivityOutlier, newerActivityZ1Recovery, olderActivity, olderActivity2, olderHighViMountain, halfYearAgoActivity],
   currentFtp: 205,
   weightKg: 52,
   preset: '1m_vs_prev1m',
@@ -489,7 +498,8 @@ const progress = buildProgressCompareReport({
 const row20 = progress.cpRows.find((r) => r.key === '1200');
 assert.ok(row20 && row20.deltaWatts !== null && row20.deltaWatts >= 10, `Expected 20m gain >=10W, got ${row20?.deltaWatts}`);
 assert.ok(progress.efDeltaPct !== null && progress.efDeltaPct > 0, 'Lower HR at same NP should show positive EF gain');
-assert.equal(progress.recentAvgDecoupling, 2.8, `Median decoupling must ignore single 14.2% outlier, got ${progress.recentAvgDecoupling}`);
+assert.equal(progress.recentEfCount, 3, `Z1 <60% FTP recovery ride must be excluded from EF, got count ${progress.recentEfCount}`);
+assert.equal(progress.recentAvgDecoupling, 2.6, `Outlier-trimmed mean decoupling must drop single 14.2% outlier, got ${progress.recentAvgDecoupling}`);
 assert.equal(progress.baselineAvgDecoupling, 5.5, `High-VI 1.48 mountain climb must be excluded from steady baseline decoupling, got ${progress.baselineAvgDecoupling}`);
 assert.equal(progress.baselineDecouplingCount, 2, 'High-VI mountain ride must not be counted in baselineDecouplingCount');
 assert.ok(progress.highlights.length >= 2);

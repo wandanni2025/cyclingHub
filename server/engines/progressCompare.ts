@@ -7,7 +7,9 @@
  *
  * Strictly zero-hallucination:
  * - Never estimates eFTP from low-confidence summary NP without 1Hz streams.
- * - Uses outlier-resistant MEDIAN (never single-ride or raw mean) for Aerobic EF & Decoupling.
+ * - Uses outlier-trimmed MEAN (MAD + Tukey 1.5xIQR outlier removal, never raw mean or single-ride)
+ *   for Aerobic EF & Decoupling.
+ * - Excludes Z1 active recovery spins (<60% FTP) from EF so resting-HR floor doesn't depress EF.
  * - Filters decoupling strictly to steady-state long rides (>=75m, VI <= 1.12, -5%..+15%) and
  *   requires >=2 rides (30d) or >=3 rides (90d) so 1 noisy ride or high-VI mountain climb
  *   can never distort a period comparison.
@@ -54,19 +56,45 @@ function hasRealStreams(r: ActivityRecord): boolean {
   return Object.values(r.cpWindows || {}).some((v) => Boolean(v && v.watts > 0));
 }
 
-function calcMedian(values: number[]): number {
+function calcTrimmedMean(
+  values: number[],
+  minSpreadFloor: number
+): { value: number; count: number; dropped: number } {
+  if (values.length <= 2) {
+    const avg = values.reduce((s, v) => s + v, 0) / Math.max(1, values.length);
+    return { value: avg, count: values.length, dropped: 0 };
+  }
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const absDevs = sorted.map((v) => Math.abs(v - median)).sort((a, b) => a - b);
+  const rawMad = absDevs.length % 2 === 1 ? absDevs[mid] : (absDevs[mid - 1] + absDevs[mid]) / 2;
+  const mad = Math.max(rawMad, minSpreadFloor);
+
+  let lo = median - (3.5 * mad) / 0.6745;
+  let hi = median + (3.5 * mad) / 0.6745;
+  if (sorted.length >= 4) {
+    const q1 = sorted[Math.floor((sorted.length - 1) * 0.25)];
+    const q3 = sorted[Math.floor((sorted.length - 1) * 0.75)];
+    const iqr = Math.max(q3 - q1, minSpreadFloor);
+    lo = Math.max(lo, q1 - 1.5 * iqr);
+    hi = Math.min(hi, q3 + 1.5 * iqr);
+  }
+  const inliers = sorted.filter((v) => v >= lo && v <= hi);
+  const finalVals = inliers.length >= 2 ? inliers : sorted;
+  const avg = finalVals.reduce((s, v) => s + v, 0) / finalVals.length;
+  return { value: avg, count: finalVals.length, dropped: sorted.length - finalVals.length };
 }
 
-function calcMedianAerobicEf(
+function calcTrimmedAerobicEf(
   rides: ActivityRecord[],
+  ftp: number,
   minCount = 2
 ): { value: number | null; count: number } {
+  const minAerobicNp = Math.max(70, Math.round(Math.max(100, ftp || 200) * 0.6));
   const valid = rides
     .filter((r) => {
-      if (r.movingSec < 2400 || r.npWatts <= 70 || !r.avgHr || r.avgHr < 105 || r.avgHr > 190) {
+      if (r.movingSec < 2400 || r.npWatts < minAerobicNp || !r.avgHr || r.avgHr < 105 || r.avgHr > 190) {
         return false;
       }
       // Exclude extreme stochastic sprint/criterium rides (VI > 1.20) where NP inflates EF
@@ -75,13 +103,14 @@ function calcMedianAerobicEf(
     })
     .map((r) => r.npWatts / (r.avgHr as number));
   if (valid.length < minCount) return { value: null, count: valid.length };
+  const stat = calcTrimmedMean(valid, 0.04);
   return {
-    value: Math.round(calcMedian(valid) * 100) / 100,
-    count: valid.length,
+    value: Math.round(stat.value * 100) / 100,
+    count: stat.count,
   };
 }
 
-function calcMedianDecoupling(
+function calcTrimmedDecoupling(
   rides: ActivityRecord[],
   minCount = 2
 ): { value: number | null; count: number } {
@@ -98,9 +127,10 @@ function calcMedianDecoupling(
     })
     .map((r) => r.decouplingPct as number);
   if (valid.length < minCount) return { value: null, count: valid.length };
+  const stat = calcTrimmedMean(valid, 1.0);
   return {
-    value: Math.round(calcMedian(valid) * 10) / 10,
-    count: valid.length,
+    value: Math.round(stat.value * 10) / 10,
+    count: stat.count,
   };
 }
 
@@ -220,12 +250,12 @@ export function buildProgressCompareReport(params: {
       ? recentEFtp - baselineEFtp
       : null;
 
-  // Never let a single ride represent an entire month or quarter (median requires >=2 rides in 30d, >=3 in 90d)
+  // Never let a single ride represent an entire month or quarter (trimmed mean requires >=2 rides in 30d, >=3 in 90d)
   const minMetricRides = spec.windowDays >= 90 ? 3 : 2;
-  const recentEfStat = calcMedianAerobicEf(recentRides, minMetricRides);
+  const recentEfStat = calcTrimmedAerobicEf(recentRides, params.currentFtp, minMetricRides);
   const baselineEfStat = baselineInsufficient
     ? { value: null, count: 0 }
-    : calcMedianAerobicEf(baselineRides, minMetricRides);
+    : calcTrimmedAerobicEf(baselineRides, params.currentFtp, minMetricRides);
   const recentEf = recentEfStat.value;
   const baselineEf = baselineEfStat.value;
   const efDeltaPct =
@@ -233,10 +263,10 @@ export function buildProgressCompareReport(params: {
       ? Math.round(((recentEf - baselineEf) / baselineEf) * 1000) / 10
       : null;
 
-  const recentDecStat = calcMedianDecoupling(recentRides, minMetricRides);
+  const recentDecStat = calcTrimmedDecoupling(recentRides, minMetricRides);
   const baselineDecStat = baselineInsufficient
     ? { value: null, count: 0 }
-    : calcMedianDecoupling(baselineRides, minMetricRides);
+    : calcTrimmedDecoupling(baselineRides, minMetricRides);
   const recentAvgDecoupling = recentDecStat.value;
   const baselineAvgDecoupling = baselineDecStat.value;
 
@@ -274,7 +304,7 @@ export function buildProgressCompareReport(params: {
       highlights.push(`估算 eFTP 较${spec.baselineLabel}提升 +${eFtpDeltaWatts}W（${baselineEFtp}W → ${recentEFtp}W）`);
     }
     if (efDeltaPct !== null && efDeltaPct >= 1.5) {
-      highlights.push(`有氧效率 EF 中位数提升 +${efDeltaPct}%（同等功率下心率更低更稳）`);
+      highlights.push(`有氧效率 EF 均值提升 +${efDeltaPct}%（同等功率下心率更低更稳）`);
     }
     if (
       recentAvgDecoupling !== null &&
@@ -282,7 +312,7 @@ export function buildProgressCompareReport(params: {
       recentAvgDecoupling < baselineAvgDecoupling - 0.8
     ) {
       highlights.push(
-        `长骑后程解耦中位数从 ${baselineAvgDecoupling}% 降至 ${recentAvgDecoupling}%（${baselineDecStat.count} 场 vs ${recentDecStat.count} 场稳态长骑），抗衰减明显变强`
+        `长骑后程解耦均值从 ${baselineAvgDecoupling}% 降至 ${recentAvgDecoupling}%（${baselineDecStat.count} 场 vs ${recentDecStat.count} 场稳态长骑），抗衰减明显变强`
       );
     }
   }

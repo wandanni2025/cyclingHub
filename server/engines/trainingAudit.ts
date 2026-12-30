@@ -65,7 +65,7 @@ function extractWindowCpPeaks(
   return peaks;
 }
 
-function calcMedianDecoupling(rides: ActivityRecord[], minCount = 2): number | null {
+function calcTrimmedDecoupling(rides: ActivityRecord[], minCount = 2): number | null {
   const validDec = rides
     .filter(
       (r) =>
@@ -81,9 +81,26 @@ function calcMedianDecoupling(rides: ActivityRecord[], minCount = 2): number | n
     .map((r) => r.decouplingPct as number)
     .sort((a, b) => a - b);
   if (validDec.length < minCount) return null;
+  if (validDec.length <= 2) {
+    return Math.round((validDec.reduce((s, v) => s + v, 0) / validDec.length) * 10) / 10;
+  }
   const mid = Math.floor(validDec.length / 2);
   const med = validDec.length % 2 === 1 ? validDec[mid] : (validDec[mid - 1] + validDec[mid]) / 2;
-  return Math.round(med * 10) / 10;
+  const absDevs = validDec.map((v) => Math.abs(v - med)).sort((a, b) => a - b);
+  const rawMad = absDevs.length % 2 === 1 ? absDevs[mid] : (absDevs[mid - 1] + absDevs[mid]) / 2;
+  const mad = Math.max(rawMad, 1.0);
+  let lo = med - (3.5 * mad) / 0.6745;
+  let hi = med + (3.5 * mad) / 0.6745;
+  if (validDec.length >= 4) {
+    const q1 = validDec[Math.floor((validDec.length - 1) * 0.25)];
+    const q3 = validDec[Math.floor((validDec.length - 1) * 0.75)];
+    const iqr = Math.max(q3 - q1, 1.0);
+    lo = Math.max(lo, q1 - 1.5 * iqr);
+    hi = Math.min(hi, q3 + 1.5 * iqr);
+  }
+  const inliers = validDec.filter((v) => v >= lo && v <= hi);
+  const finalVals = inliers.length >= 2 ? inliers : validDec;
+  return Math.round((finalVals.reduce((s, v) => s + v, 0) / finalVals.length) * 10) / 10;
 }
 
 const ISO_WD_ZH = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -352,7 +369,7 @@ export function buildLast30DaysAudit(
   const qualityCount90 = rides90.filter((a) => a.countsAsQuality).length;
   const longestRideMin90 =
     rides90.length > 0 ? Math.round(Math.max(0, ...rides90.map((a) => a.movingSec || 0)) / 60) : 0;
-  const avgDecoupling90 = calcMedianDecoupling(rides90, 3);
+  const avgDecoupling90 = calcTrimmedDecoupling(rides90, 3);
   const cpPeaks90d = extractWindowCpPeaks(rides90, safeFtp, safeW);
   const habitProfile = buildRiderHabitProfile(rides90);
 
@@ -465,7 +482,7 @@ export function buildLast30DaysAudit(
   }
 
   const cpPeaks = extractWindowCpPeaks(rides, safeFtp, safeW);
-  const avgDecouplingPct = calcMedianDecoupling(rides, 2);
+  const avgDecouplingPct = calcTrimmedDecoupling(rides, 2);
 
   const last7 = weeklyBuckets[3];
   const prev3AvgHours = (weeklyBuckets[0].hours + weeklyBuckets[1].hours + weeklyBuckets[2].hours) / 3;
@@ -630,7 +647,7 @@ export function formatAudit30dForPrompt(audit: TrainingAudit30d): string {
     lines.push(
       `【近 90 天能力与训练量综合评估（${w90.startDate} 至 ${w90.endDate}）】`,
       `- 90天总量：共 ${w90.totalRides} 场，总时长 ${w90.totalHours}h（周均 ${w90.avgWeeklyHours}h），总距离 ${w90.totalDistanceKm}km，累计爬升 ${w90.totalElevationM}m，总做功 ${w90.totalKj}kJ，总 TSS ${w90.totalTss}（周均 ${w90.avgWeeklyTss} TSS），质量刺激 ${w90.qualityCount} 次，最长单骑 ${w90.longestRideMin} 分钟${
-        w90.avgDecouplingPct !== null ? `，稳态长骑解耦中位数 ${w90.avgDecouplingPct}%` : ''
+        w90.avgDecouplingPct !== null ? `，稳态长骑解耦均值 ${w90.avgDecouplingPct}%` : ''
       }，负荷趋势：${w90.loadTrendLabel}`,
       `- 90天逐月趋势：${monthLine}`,
       `- 90天连续窗峰值：${cp90Line}`

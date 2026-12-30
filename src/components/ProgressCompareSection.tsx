@@ -164,11 +164,11 @@ export function ProgressCompareSection({
 
         <div
           className="p-4 rounded-2xl bg-[#F7F7F5]"
-          title="统计 ≥40m 且功率相对平稳（VI ≤ 1.20）骑行的有氧效率 EF = NP / 均心率中位数，排除单次心率漂移异常"
+          title="统计 ≥40m、≥60% FTP 且功率平稳（VI ≤ 1.20）骑行的有氧效率 EF = NP / 均心率，自动剔除 Z1 排酸骑与异常极值后取均值"
         >
           <div className="flex items-center justify-between gap-1 text-[11px] text-[#A1A1AA]">
             <span>有氧效率 EF</span>
-            <span>中位数</span>
+            <span>去异常均值</span>
           </div>
           <div className="mt-2 flex items-baseline gap-1.5 num-tabular">
             <span className="text-xl font-bold text-[#18181B]">
@@ -204,11 +204,11 @@ export function ProgressCompareSection({
 
         <div
           className="p-4 rounded-2xl bg-[#F7F7F5]"
-          title="仅统计 ≥75m 且功率平稳（VI ≤ 1.12）长骑的后程解耦中位数，自动排除高爬升变速与单次异常样本"
+          title="仅统计 ≥75m 且功率平稳（VI ≤ 1.12）长骑的后程解耦，自动剔除高爬升变速与异常极值后取均值"
         >
           <div className="flex items-center justify-between gap-1 text-[11px] text-[#A1A1AA]">
             <span>长骑后程解耦</span>
-            <span>中位数</span>
+            <span>去异常均值</span>
           </div>
           <div className="mt-2 flex items-baseline gap-1.5 num-tabular">
             <span className="text-xl font-bold text-[#18181B]">
