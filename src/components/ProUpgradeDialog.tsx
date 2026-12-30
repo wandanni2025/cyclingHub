@@ -1,8 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient, type MembershipRuntimeConfig } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import type { AthleteProfile } from '../types';
-import { encodeQrMatrix, qrMatrixToSvgPath, renderQrPngDataUrl } from '../utils/qrCode';
 
 interface ProUpgradeDialogProps {
   open: boolean;
@@ -185,14 +184,9 @@ export function ProUpgradeDialog({
   const [skuPulse, setSkuPulse] = useState(false);
   const [copiedWechat, setCopiedWechat] = useState(false);
   const [copiedNote, setCopiedNote] = useState(false);
-  const [copiedMbdLink, setCopiedMbdLink] = useState(false);
   const [awaitingRedeemHint, setAwaitingRedeemHint] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const isWechatBrowser = useMemo(
-    () => typeof navigator !== 'undefined' && /MicroMessenger/i.test(navigator.userAgent || ''),
-    []
-  );
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
 
   useEffect(() => {
@@ -259,31 +253,12 @@ export function ProUpgradeDialog({
   }, [open, awaitingRedeemHint]);
 
   const activePlan = PLANS.find((p) => p.sku === selectedSku) || PLANS[0];
-  const directMbdUrl = membershipConfig?.mbdUrls?.[selectedSku] || '';
-  const fallbackStoreUrl = membershipConfig?.mbdStoreUrl || '';
-  const mbdBuyUrl = directMbdUrl || fallbackStoreUrl;
-
-  const qrData = useMemo(() => {
-    if (!mbdBuyUrl) return null;
-    try {
-      const matrix = encodeQrMatrix(mbdBuyUrl);
-      const svg = qrMatrixToSvgPath(matrix, 3);
-      const pngUrl = renderQrPngDataUrl(matrix, {
-        scale: 8,
-        quietZone: 3,
-        darkColor: '#18181B',
-        lightColor: '#FFFFFF',
-      });
-      return { svg, pngUrl };
-    } catch {
-      return null;
-    }
-  }, [mbdBuyUrl]);
 
   const handleSelectSku = (sku: PlanSku) => {
     analytics.track('pro_sku_select', { sku });
     setSelectedSku(sku);
-    setCopiedMbdLink(false);
+    setCopiedWechat(false);
+    setCopiedNote(false);
     if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
     setSkuPulse(true);
     pulseTimerRef.current = window.setTimeout(() => setSkuPulse(false), 450);
@@ -301,76 +276,34 @@ export function ProUpgradeDialog({
     setAwaitingRedeemHint(true);
   };
 
-  const handleMbdClick = (via: 'wechat_inapp' = 'wechat_inapp') => {
-    analytics.track('pro_mbd_buy_click', {
-      sku: selectedSku,
-      price: activePlan.price,
-      hasDirectUrl: Boolean(directMbdUrl),
-      targetType: directMbdUrl ? 'sku' : 'store',
-      via,
-    });
-    markPendingCheckout();
-    window.setTimeout(() => {
-      redeemFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      redeemInputRef.current?.focus({ preventScroll: true });
-    }, 180);
-  };
-
-  const handleCopyMbdLink = async () => {
-    if (!mbdBuyUrl) return;
-    analytics.track('pro_mbd_link_copy', {
-      sku: selectedSku,
-      price: activePlan.price,
-    });
-    markPendingCheckout();
-    try {
-      await navigator.clipboard.writeText(mbdBuyUrl);
-      setCopiedMbdLink(true);
-      window.setTimeout(() => setCopiedMbdLink(false), 4500);
-    } catch {
-      setMsg({ type: 'ok', text: `请长按复制链接到微信内打开：${mbdBuyUrl}` });
-    }
-  };
-
-  const handleSaveQrImage = () => {
-    if (!qrData?.pngUrl) return;
-    analytics.track('pro_mbd_qr_save', {
-      sku: selectedSku,
-      price: activePlan.price,
-    });
-    markPendingCheckout();
-    const a = document.createElement('a');
-    a.href = qrData.pngUrl;
-    a.download = `CyclingHub_${selectedSku}_微信扫码购买.png`;
-    a.click();
-  };
-
   const handleCopyWechat = async () => {
     analytics.track('pro_earlybird_contact_copy', {
       channel: 'wechat',
       sku: selectedSku,
       price: activePlan.price,
     });
+    markPendingCheckout();
     try {
       await navigator.clipboard.writeText('18573242037');
       setCopiedWechat(true);
-      window.setTimeout(() => setCopiedWechat(false), 2500);
+      window.setTimeout(() => setCopiedWechat(false), 3500);
     } catch {
       setMsg({ type: 'ok', text: '微信号：18573242037（请长按手动复制）' });
     }
   };
 
   const handleCopyApplyNote = async () => {
-    const note = `你好，想领 CyclingHub「${activePlan.name}」(¥${activePlan.price}) 兑换码`;
+    const note = `你好，想开通 CyclingHub「${activePlan.name}」(¥${activePlan.price})`;
     analytics.track('pro_earlybird_contact_copy', {
       channel: 'wechat_note',
       sku: selectedSku,
       price: activePlan.price,
     });
+    markPendingCheckout();
     try {
       await navigator.clipboard.writeText(note);
       setCopiedNote(true);
-      window.setTimeout(() => setCopiedNote(false), 2500);
+      window.setTimeout(() => setCopiedNote(false), 3000);
     } catch {
       setMsg({ type: 'ok', text: note });
     }
@@ -599,7 +532,7 @@ export function ProUpgradeDialog({
                     1
                   </span>
                   <span className="text-xs font-semibold text-[#18181B] truncate">
-                    微信免登录支付 · {activePlan.shortName}
+                    加微信直接购买 · {activePlan.shortName}
                   </span>
                 </div>
                 <span className="text-sm font-bold text-[#D94E1F] num-tabular shrink-0">
@@ -607,167 +540,49 @@ export function ProUpgradeDialog({
                 </span>
               </div>
 
-              {mbdBuyUrl ? (
-                <>
-                  {isWechatBrowser ? (
-                    <div className="space-y-2">
-                      <a
-                        href={mbdBuyUrl}
-                        onClick={() => handleMbdClick('wechat_inapp')}
-                        className="btn-primary flex items-center justify-center gap-1.5 w-full h-11 px-4 rounded-xl font-semibold text-[13px]"
-                      >
-                        <span>
-                          微信一键支付「{activePlan.shortName}」
-                          <span className="num-tabular ml-1">¥{activePlan.price}</span>
-                        </span>
-                        <span aria-hidden="true">→</span>
-                      </a>
-                      <p className="text-[11px] text-[#71717A] leading-snug">
-                        付完自动发放 <span className="font-display text-[#18181B] font-medium">{activePlan.codePrefix}-...</span> 兑换码，粘贴到下方第 2 步秒开 Pro
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      {/* Mobile External Browser: Primary 1-Tap Copy Link + Compact QR Row */}
-                      <div className="md:hidden space-y-2">
-                        <button
-                          type="button"
-                          onClick={handleCopyMbdLink}
-                          className="btn-primary w-full h-10 px-3.5 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5"
-                        >
-                          <span>
-                            {copiedMbdLink
-                              ? '✓ 链接已复制！去微信粘贴点开即付'
-                              : `复制「${activePlan.shortName} ¥${activePlan.price}」微信购买链接`}
-                          </span>
-                        </button>
-
-                        <div className="rounded-xl bg-[#F7F7F5] p-2.5 flex items-center gap-3">
-                          {qrData && (
-                            <div className="w-[60px] h-[60px] rounded-lg bg-white p-1 shrink-0 flex items-center justify-center">
-                              {qrData.pngUrl ? (
-                                <img
-                                  src={qrData.pngUrl}
-                                  alt={`${activePlan.name} 微信扫码购买二维码`}
-                                  onContextMenu={() =>
-                                    analytics.track('pro_mbd_qr_save', {
-                                      sku: selectedSku,
-                                      price: activePlan.price,
-                                      via: 'longpress',
-                                    })
-                                  }
-                                  className="w-full h-full object-contain select-auto"
-                                />
-                              ) : (
-                                <svg
-                                  viewBox={`0 0 ${qrData.svg.viewBoxSize} ${qrData.svg.viewBoxSize}`}
-                                  className="w-full h-full"
-                                  aria-label={`${activePlan.name} 微信扫码购买二维码`}
-                                >
-                                  <rect width={qrData.svg.viewBoxSize} height={qrData.svg.viewBoxSize} fill="#FFFFFF" />
-                                  <path d={qrData.svg.pathD} fill="#18181B" />
-                                </svg>
-                              )}
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <p className="text-[11px] text-[#52525B] leading-snug">
-                              发到微信点开免手机号直接支付，付完复制{' '}
-                              <span className="font-display font-semibold text-[#18181B]">
-                                {activePlan.codePrefix}-...
-                              </span>{' '}
-                              兑换码回下方激活
-                            </p>
-                            {qrData?.pngUrl && (
-                              <button
-                                type="button"
-                                onClick={handleSaveQrImage}
-                                className="text-[11px] font-medium text-[#D94E1F] hover:underline"
-                              >
-                                或保存二维码到相册用微信扫一扫 →
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Desktop External Browser: Prominent Eye-Level QR Code + Secondary Copy/Save */}
-                      <div className="hidden md:flex flex-col items-center rounded-xl bg-[#F7F7F5] p-3.5 text-center space-y-2">
-                        {qrData && (
-                          <div className="w-[132px] h-[132px] rounded-xl bg-white p-1.5 shadow-2xs flex items-center justify-center">
-                            {qrData.pngUrl ? (
-                              <img
-                                src={qrData.pngUrl}
-                                alt={`${activePlan.name} 微信扫码购买二维码`}
-                                onContextMenu={() =>
-                                  analytics.track('pro_mbd_qr_save', {
-                                    sku: selectedSku,
-                                    price: activePlan.price,
-                                    via: 'longpress',
-                                  })
-                                }
-                                className="w-full h-full object-contain select-auto"
-                              />
-                            ) : (
-                              <svg
-                                viewBox={`0 0 ${qrData.svg.viewBoxSize} ${qrData.svg.viewBoxSize}`}
-                                className="w-full h-full"
-                                aria-label={`${activePlan.name} 微信扫码购买二维码`}
-                              >
-                                <rect width={qrData.svg.viewBoxSize} height={qrData.svg.viewBoxSize} fill="#FFFFFF" />
-                                <path d={qrData.svg.pathD} fill="#18181B" />
-                              </svg>
-                            )}
-                          </div>
-                        )}
-                        <div className="text-[11px] text-[#52525B] leading-relaxed">
-                          手机<strong className="text-[#18181B] font-semibold">微信扫一扫</strong>免验证码支付，付完复制{' '}
-                          <span className="font-display font-semibold text-[#18181B]">
-                            {activePlan.codePrefix}-...
-                          </span>{' '}
-                          卡密粘贴至第 2 步
-                        </div>
-                        <div className="flex items-center justify-center gap-2 pt-0.5">
-                          <button
-                            type="button"
-                            onClick={handleCopyMbdLink}
-                            className="btn-surface px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-white hover:bg-[#EFEFED]"
-                          >
-                            {copiedMbdLink ? '✓ 微信链接已复制' : '复制微信购买链接'}
-                          </button>
-                          {qrData?.pngUrl && (
-                            <button
-                              type="button"
-                              onClick={handleSaveQrImage}
-                              className="btn-surface px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-white hover:bg-[#EFEFED]"
-                            >
-                              保存二维码
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </>
-              ) : (
-                <div className="rounded-xl bg-[#F7F7F5] p-3 flex items-center justify-between gap-2 text-xs">
+              <div className="rounded-xl bg-[#F7F7F5] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="font-semibold text-[#18181B]">
-                      加微信 <span className="num-tabular font-display text-[#D94E1F] select-all">18573242037</span> 领码
-                    </div>
-                    <div className="text-[11px] text-[#71717A] mt-0.5">
-                      所选：{activePlan.name} ¥{activePlan.price}
+                    <div className="text-[11px] text-[#71717A]">作者微信号（直连秒发码 · 免第三方验证）</div>
+                    <div className="mt-0.5 text-base font-bold font-display text-[#18181B] tracking-wide num-tabular select-all">
+                      18573242037
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleCopyWechat}
-                    className="btn-primary px-3 py-1.5 rounded-lg text-xs font-medium shrink-0"
-                  >
-                    {copiedWechat ? '已复制 ✓' : '复制微信号'}
-                  </button>
+                  <span className="px-2 py-0.5 rounded-md bg-white text-[10px] font-medium text-[#52525B] shrink-0">
+                    单次买断
+                  </span>
                 </div>
-              )}
+
+                <button
+                  type="button"
+                  onClick={handleCopyWechat}
+                  className="btn-primary w-full h-10 px-4 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <span>
+                    {copiedWechat
+                      ? '✓ 微信号已复制，打开微信添加好友'
+                      : `复制微信号 · 微信买「${activePlan.shortName} ¥${activePlan.price}」`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCopyApplyNote}
+                  className="btn-surface w-full h-9 px-3 rounded-xl text-xs font-medium bg-white hover:bg-[#EFEFED] text-[#52525B]"
+                >
+                  {copiedNote
+                    ? '✓ 购卡备注已复制，添加好友直接粘贴'
+                    : `复制好友备注：开通 ${activePlan.shortName} (¥${activePlan.price})`}
+                </button>
+
+                <p className="text-[11px] text-[#71717A] leading-relaxed">
+                  微信付款后秒发{' '}
+                  <span className="font-display font-semibold text-[#18181B]">
+                    {activePlan.codePrefix}-XXXX-XXXX
+                  </span>{' '}
+                  兑换码，复制到下方第 2 步立即开通；如已有 Pro 自动顺延天数。
+                </p>
+              </div>
             </div>
 
             {/* Step 2: Redeem Code Activation */}
@@ -803,8 +618,9 @@ export function ProUpgradeDialog({
 
               {awaitingRedeemHint && (
                 <p className="text-[11px] text-[#D94E1F] leading-snug bg-[#FFF4F0] px-2.5 py-1.5 rounded-lg">
-                  微信付款后在订单页或「面包多」公众号复制{' '}
-                  <span className="font-display font-semibold">{activePlan.codePrefix}-XXXX-XXXX</span> 粘贴激活：
+                  微信收到{' '}
+                  <span className="font-display font-semibold">{activePlan.codePrefix}-XXXX-XXXX</span>{' '}
+                  兑换码后，直接点右上角「一键粘贴」或粘贴至此秒开 Pro：
                 </p>
               )}
 
@@ -843,34 +659,6 @@ export function ProUpgradeDialog({
                 </div>
               )}
             </form>
-
-            {/* Quiet 1-Line Personal WeChat Fallback */}
-            {mbdBuyUrl && (
-              <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-[#71717A] px-1">
-                <span>
-                  遇到问题？加微信{' '}
-                  <span className="num-tabular font-display text-[#18181B] font-medium select-all">
-                    18573242037
-                  </span>
-                </span>
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleCopyWechat}
-                    className="text-[#D94E1F] hover:underline font-medium"
-                  >
-                    {copiedWechat ? '微信号已复制 ✓' : '复制微信号'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCopyApplyNote}
-                    className="text-[#52525B] hover:text-[#18181B] hover:underline"
-                  >
-                    {copiedNote ? '备注已复制 ✓' : '复制备注'}
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         </div>
       </div>
