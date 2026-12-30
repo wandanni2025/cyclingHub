@@ -770,6 +770,17 @@ export interface TrainingAudit30d {
   habitProfile?: RiderHabitProfile;
 }
 
+export interface PlanDaySnapshot {
+  dayType: DayType;
+  title: string;
+  purpose: string;
+  stimulusTag: string;
+  workoutId?: string;
+  workout?: Workout;
+  nutrition: NutritionDayPlan;
+  coachNote?: string;
+}
+
 export interface PlanDayItem {
   date: string; // YYYY-MM-DD
   weekday: number; // 1-7
@@ -784,6 +795,7 @@ export interface PlanDayItem {
   nutrition: NutritionDayPlan;
   replacedByActivityId?: string;
   replacementReason?: string;
+  preReplacementSnapshot?: PlanDaySnapshot;
   icuSyncedWorkoutId?: string;
   icuSyncedNoteId?: string;
 }
@@ -802,6 +814,13 @@ export interface TrainingPlan {
   appliedAt?: string | null;
   /** Keys (`${activityId}:${targetReplaceDate}`) explicitly dismissed by the user */
   dismissedDynamicAlertKeys?: string[];
+  lastAppliedReplacement?: {
+    targetDate: string;
+    activityId: string;
+    originalTitle: string;
+    replacedTitle: string;
+    appliedAt: string;
+  } | null;
   dynamicAdjustmentAlert?: {
     activityId: string;
     activityName: string;
@@ -1544,6 +1563,7 @@ export interface CalendarPlannedEntry {
   notes?: string;
   lockedForFree?: boolean;
   longRideRuleApplied?: boolean;
+  canUndoReplacement?: boolean;
   nutrition?: NutritionDayPlan;
 }
 

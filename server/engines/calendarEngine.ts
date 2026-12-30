@@ -8,6 +8,7 @@
  * - Weekly Plan-vs-Actual telemetry & 3-band strain distribution (Low / Threshold / High)
  */
 import { calculateGoalAwareDailyBudget } from './nutrition.ts';
+import { findBestActivityMatchForWorkout } from '../../src/utils/workoutCompletionMatch.ts';
 import type {
   ActivityRecord,
   AthleteProfile,
@@ -158,11 +159,12 @@ export function buildCalendarRangePayload(params: {
     let completedActivityId = item.completedActivityId ?? null;
 
     if (status === 'planned' && dayActs.length > 0) {
-      const bestMatch = dayActs.find(
-        (a) =>
-          (est.durationSec > 0 && a.movingSec >= est.durationSec * 0.55) ||
-          (est.tss > 0 && a.tss >= est.tss * 0.55)
-      );
+      const bestMatch = findBestActivityMatchForWorkout({
+        title: item.title,
+        workout: item.workout,
+        dayActivities: dayActs,
+        ftp: profile.ftp,
+      });
       if (bestMatch) {
         status = 'completed';
         completedActivityId = bestMatch.id;
@@ -201,12 +203,13 @@ export function buildCalendarRangePayload(params: {
       let completedActivityId: string | null = day.replacedByActivityId || null;
 
       if (dayActs.length > 0) {
-        const bestMatch = dayActs.find(
-          (a) =>
-            (est.durationSec > 0 && a.movingSec >= est.durationSec * 0.55) ||
-            (est.tss > 0 && a.tss >= est.tss * 0.55) ||
-            est.durationSec === 0
-        );
+        const bestMatch = findBestActivityMatchForWorkout({
+          title: day.title,
+          workout: day.workout,
+          dayActivities: dayActs,
+          ftp: profile.ftp,
+          allowZeroDurationFallback: true,
+        });
         if (bestMatch) {
           status = 'completed';
           completedActivityId = bestMatch.id;
@@ -239,6 +242,7 @@ export function buildCalendarRangePayload(params: {
         icuSyncedWorkoutId: day.icuSyncedWorkoutId,
         lockedForFree: !isPro && day.weekIndex > 1,
         longRideRuleApplied: Boolean(day.nutrition?.longRideRuleApplied || est.durationSec >= 10800),
+        canUndoReplacement: Boolean(day.preReplacementSnapshot),
         nutrition: day.nutrition,
       });
     }

@@ -12,6 +12,7 @@ import {
   findUserById,
   getUserState,
   readConnectionTokens,
+  reconcileUserScheduledWorkouts,
   resolveAndMergeProviderAccount,
   saveConnectionTokens,
   saveUserState,
@@ -1073,6 +1074,13 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     if (detectedZwiftDirectSync !== null) freshSt.connections.icu.zwiftDirectSync = detectedZwiftDirectSync;
     if (detectedGarminDirectSync !== null) freshSt.connections.icu.garminDirectSync = detectedGarminDirectSync;
     saveUserState(userId, freshSt);
+    const icuReconcile = reconcileUserScheduledWorkouts(userId);
+    if (icuReconcile.reconciledCount > 0) {
+      trackServerEvent('server_scheduled_workout_reconciled', {
+        userId,
+        props: { count: icuReconcile.reconciledCount, trigger: 'icu_sync' },
+      });
+    }
     refreshEmpiricalBenchmarkForUser(userId);
 
     const latestDate = yearRides[0] ? String(yearRides[0].start_date_local || '').slice(0, 10) : null;
@@ -1467,6 +1475,13 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
     const freshSt = getUserState(userId);
     freshSt.connections.strava.lastSyncAt = new Date().toISOString();
     saveUserState(userId, freshSt);
+    const stravaReconcile = reconcileUserScheduledWorkouts(userId);
+    if (stravaReconcile.reconciledCount > 0) {
+      trackServerEvent('server_scheduled_workout_reconciled', {
+        userId,
+        props: { count: stravaReconcile.reconciledCount, trigger: 'strava_sync' },
+      });
+    }
 
     const totalAdded = phase1Stats.added + mergeStats.added;
 
@@ -1763,6 +1778,26 @@ export async function syncNativeWorkoutToIcu(
   }
 
   return { event: created, verification };
+}
+
+export async function deleteIcuPlannedEvent(
+  userId: string,
+  eventId: string,
+  overrideBearer?: string
+): Promise<{ deleted: boolean; alreadyMissing: boolean }> {
+  const cleanId = String(eventId || '').trim();
+  if (!cleanId) return { deleted: false, alreadyMissing: true };
+  const { headers, athleteId } = getIcuAuthContext(userId, overrideBearer);
+  const url = `${ICU_BASE}/athlete/${athleteId}/events/${encodeURIComponent(cleanId)}`;
+  const resp = await relayFetch(url, { method: 'DELETE', headers }, 15000);
+  if (resp.status === 404) {
+    return { deleted: true, alreadyMissing: true };
+  }
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`删除 Intervals.icu 计划课表失败 (${resp.status}): ${errText.slice(0, 140)}`);
+  }
+  return { deleted: true, alreadyMissing: false };
 }
 
 export async function syncNutritionNoteToIcu(

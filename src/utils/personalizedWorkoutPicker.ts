@@ -23,6 +23,7 @@ import type {
 import { formatDuration } from '../types';
 import { getCurrentLocale } from '../i18n';
 import { enrichPersonalizedCandidatesWithNotes } from './coachWorkoutNotes';
+import { findBestActivityMatchForWorkout } from './workoutCompletionMatch';
 
 const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const WEEKDAY_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -114,6 +115,8 @@ export interface DashboardCalendarScheduledSlot {
   title: string;
   purpose?: string;
   status: 'planned' | 'completed';
+  completedActivityId?: string | null;
+  completedActivity?: ActivityRecord | null;
   todayCompletedNote?: string;
   workout: Workout;
 }
@@ -176,16 +179,23 @@ function medianDurationSec(rides: ActivityRecord[], fallbackSec: number, minSec:
   return Math.max(minSec, Math.min(maxSec, Math.round(mid / 300) * 300));
 }
 
-function isEntryCompletedByRides(workout: Workout, dayRides: ActivityRecord[]): boolean {
-  if (dayRides.length === 0) return false;
-  const dur = Math.max(0, workout.duration_seconds || 0);
-  const ifv = Math.max(0.4, workout.normalized_power_pct || 0.68);
-  const estTss = (dur * ifv * ifv) / 36;
-  return dayRides.some(
-    (a) =>
-      (dur > 0 && (a.movingSec || 0) >= dur * 0.55) ||
-      (estTss > 0 && (a.tss || 0) >= estTss * 0.55)
-  );
+function findMatchedCompletedActivity(
+  title: string | undefined,
+  workout: Workout,
+  dayRides: ActivityRecord[],
+  ftp: number,
+  completedActivityId?: string | null
+): ActivityRecord | null {
+  if (completedActivityId) {
+    const byId = dayRides.find((a) => a.id === completedActivityId);
+    if (byId) return byId;
+  }
+  return findBestActivityMatchForWorkout({
+    title,
+    workout,
+    dayActivities: dayRides,
+    ftp,
+  });
 }
 
 function inferClientFallbackLimiter(
@@ -317,6 +327,8 @@ export function resolveDashboardWorkoutSlot(params: {
     title: string;
     purpose?: string;
     status: 'planned' | 'completed';
+    completedActivityId?: string | null;
+    completedActivity?: ActivityRecord | null;
     workout: Workout;
     priority: number; // manual/override/icu > applied race plan on same day
   }
@@ -329,8 +341,14 @@ export function resolveDashboardWorkoutSlot(params: {
     if (item.date < todayYmd || item.date > horizonEndYmd) continue;
     if (item.source === 'plan_override') overriddenDates.add(item.date);
     const dayRides = actsByDate.get(item.date) || [];
-    const completed =
-      item.status === 'completed' || isEntryCompletedByRides(item.workout, dayRides);
+    const matchedAct = findMatchedCompletedActivity(
+      item.title,
+      item.workout,
+      dayRides,
+      profile.ftp,
+      item.completedActivityId
+    );
+    const completed = item.status === 'completed' || Boolean(matchedAct);
     calEntries.push({
       id: item.id,
       date: item.date,
@@ -340,6 +358,8 @@ export function resolveDashboardWorkoutSlot(params: {
       title: item.title || item.workout.name,
       purpose: item.notes || item.workout.description?.slice(0, 90),
       status: completed ? 'completed' : 'planned',
+      completedActivityId: item.completedActivityId || matchedAct?.id || null,
+      completedActivity: matchedAct,
       workout: item.workout,
       priority: item.source === 'today_coach' || item.source === 'plan_override' ? 0 : 1,
     });
@@ -352,8 +372,14 @@ export function resolveDashboardWorkoutSlot(params: {
       if (overriddenDates.has(day.date)) continue;
       if (!isPro && day.weekIndex > 1) continue;
       const dayRides = actsByDate.get(day.date) || [];
-      const completed =
-        Boolean(day.replacedByActivityId) || isEntryCompletedByRides(day.workout, dayRides);
+      const matchedAct = findMatchedCompletedActivity(
+        day.title,
+        day.workout,
+        dayRides,
+        profile.ftp,
+        day.replacedByActivityId
+      );
+      const completed = Boolean(day.replacedByActivityId) || Boolean(matchedAct);
       calEntries.push({
         id: `plan_${activePlan.id}_${day.date}`,
         date: day.date,
@@ -361,6 +387,8 @@ export function resolveDashboardWorkoutSlot(params: {
         title: day.title || day.workout.name,
         purpose: day.purpose,
         status: completed ? 'completed' : 'planned',
+        completedActivityId: day.replacedByActivityId || matchedAct?.id || null,
+        completedActivity: matchedAct,
         workout: day.workout,
         priority: 2,
       });
@@ -392,6 +420,8 @@ export function resolveDashboardWorkoutSlot(params: {
     title: chosen.title,
     purpose: chosen.purpose,
     status: chosen.status,
+    completedActivityId: chosen.completedActivityId ?? null,
+    completedActivity: chosen.completedActivity ?? null,
     todayCompletedNote,
     workout: chosen.workout,
   });

@@ -1711,13 +1711,13 @@ export function RacePlanView({
   const handleApplyReplacement = async () => {
     try {
       const res = await apiClient.applyPlanReplacement();
-      analytics.track('plan_apply_replacement', { ok: true });
+      analytics.track('plan_apply_replacement', { ok: true, icuSynced: Boolean(res.icuSynced) });
       onPlanUpdated(res.plan);
       setToast({
         type: 'ok',
         text: pick(
-          '已应用动态调课：目标质量课已替换为轻松有氧恢复',
-          'Dynamic adjustment applied: target quality session swapped to easy recovery.'
+          `已应用动态调课：目标质量课已替换为轻松有氧恢复${res.icuSynced ? '（已同步 Intervals.icu）' : ''}`,
+          `Dynamic adjustment applied: swapped to easy recovery${res.icuSynced ? ' (synced to Intervals.icu)' : ''}`
         ),
       });
     } catch (e: any) {
@@ -1728,6 +1728,40 @@ export function RacePlanView({
       });
     }
   };
+
+  const handleUndoReplacement = async () => {
+    try {
+      const res = await apiClient.undoPlanReplacement();
+      analytics.track('calendar_dynamic_adjustment', { action: 'undo', icuSynced: Boolean(res.icuSynced) });
+      onPlanUpdated(res.plan);
+      setToast({
+        type: 'ok',
+        text: pick(
+          `已恢复原课表「${res.restoredTitle}」${res.icuSynced ? '（已同步 Intervals.icu）' : ''}`,
+          `Restored original workout "${res.restoredTitle}"${res.icuSynced ? ' (synced to Intervals.icu)' : ''}`
+        ),
+      });
+    } catch (e: any) {
+      setToast({
+        type: 'err',
+        text: localizeErrorMsg(e?.message, 'Failed to restore original workout.', isEn),
+      });
+    }
+  };
+
+  const undoableReplacementTarget = useMemo(() => {
+    if (!activePlan?.days) return null;
+    if (activePlan.lastAppliedReplacement?.targetDate) {
+      return activePlan.lastAppliedReplacement;
+    }
+    const dayWithSnap = activePlan.days.find((d) => Boolean(d.preReplacementSnapshot));
+    if (!dayWithSnap?.preReplacementSnapshot) return null;
+    return {
+      targetDate: dayWithSnap.date,
+      originalTitle: dayWithSnap.preReplacementSnapshot.title,
+      replacedTitle: dayWithSnap.title,
+    };
+  }, [activePlan]);
 
   const handleDismissReplacement = async () => {
     try {
@@ -1792,14 +1826,21 @@ export function RacePlanView({
     setToast(null);
     try {
       const res = await apiClient.unapplyPlanFromCalendar();
-      analytics.track('plan_unapply_calendar', { surface: 'studio' });
+      const icuRemovedCount = res.icuRemovedCount || 0;
+      analytics.track('plan_unapply_calendar', { surface: 'studio', icuRemovedCount });
       onPlanUpdated(res.plan);
       setToast({
         type: 'ok',
-        text: pick(
-          '已从训练日历撤回该方案，可随时继续调整或重新应用',
-          'Removed plan from Training Calendar. You can keep editing or re-apply anytime.'
-        ),
+        text:
+          icuRemovedCount > 0
+            ? pick(
+                `已从训练日历撤回「${res.plan.input.raceName}」（已同步清理 Intervals.icu 待练课表 ${icuRemovedCount} 节）`,
+                `Removed "${res.plan.input.raceName}" from Training Calendar (removed ${icuRemovedCount} planned workout${icuRemovedCount === 1 ? '' : 's'} from Intervals.icu)`
+              )
+            : pick(
+                `已从训练日历撤回「${res.plan.input.raceName}」`,
+                `Removed "${res.plan.input.raceName}" from Training Calendar`
+              ),
       });
     } catch (e: any) {
       setToast({
@@ -3195,7 +3236,7 @@ export function RacePlanView({
             mobileStudioTab === 'plan' ? 'block' : 'hidden lg:block'
           }`}
         >
-          {activePlan.dynamicAdjustmentAlert && (
+          {activePlan.dynamicAdjustmentAlert ? (
             <div className="px-4 sm:px-5 py-3.5 rounded-[16px] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
               <div className="flex items-start sm:items-center gap-2.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 sm:mt-0 shrink-0" />
@@ -3223,7 +3264,26 @@ export function RacePlanView({
                 </button>
               </div>
             </div>
-          )}
+          ) : undoableReplacementTarget ? (
+            <div className="px-4 sm:px-5 py-3 rounded-[16px] bg-white flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] shrink-0" />
+                <span className="text-[#52525B] truncate num-tabular">
+                  {pick(
+                    `已调课 ${undoableReplacementTarget.targetDate.slice(5)}：${undoableReplacementTarget.replacedTitle}`,
+                    `Adjusted ${undoableReplacementTarget.targetDate.slice(5)}: ${undoableReplacementTarget.replacedTitle}`
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleUndoReplacement}
+                className="btn-surface h-8 px-3 rounded-[9px] text-xs font-medium text-[#18181B] hover:text-[#D94E1F] shrink-0 touch-manipulation"
+              >
+                {pick('恢复原课表', 'Restore Original')}
+              </button>
+            </div>
+          ) : null}
 
           {/* Decluttered Plan Control Header + 1-Line Holistic Revision Bar */}
           <div className="bg-white rounded-[20px] p-4 sm:p-6 space-y-4">

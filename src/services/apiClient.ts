@@ -718,8 +718,24 @@ export const apiClient = {
     }),
 
   applyPlanReplacement: () =>
-    apiFetch<{ ok: boolean; plan: TrainingPlan }>('/api/plan/apply-replacement', {
+    apiFetch<{ ok: boolean; plan: TrainingPlan; icuSynced?: boolean; icuWarning?: string }>(
+      '/api/plan/apply-replacement',
+      {
+        method: 'POST',
+      }
+    ),
+
+  undoPlanReplacement: () =>
+    apiFetch<{
+      ok: boolean;
+      plan: TrainingPlan;
+      restoredTitle: string;
+      targetDate: string;
+      icuSynced?: boolean;
+      icuWarning?: string;
+    }>('/api/plan/undo-replacement', {
       method: 'POST',
+      body: JSON.stringify({}),
     }),
 
   dismissPlanReplacement: () =>
@@ -739,10 +755,13 @@ export const apiClient = {
     }),
 
   unapplyPlanFromCalendar: () =>
-    apiFetch<{ ok: boolean; plan: TrainingPlan }>('/api/plan/unapply-from-calendar', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
+    apiFetch<{ ok: boolean; plan: TrainingPlan; icuRemovedCount?: number; icuWarning?: string }>(
+      '/api/plan/unapply-from-calendar',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    ),
 
   // ── In-App Nutrition Tracker & AI Coach ───────────────
   getNutritionDay: (date: string, extraKj = 0, extraMin = 0, includePlanned = false) =>

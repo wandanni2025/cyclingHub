@@ -34,6 +34,10 @@ import type {
 import { evaluateDynamicAdjustmentAlert, healWorkoutObject } from '../engines/racePlanEngine.ts';
 import { calculateDailyNutrition } from '../engines/nutrition.ts';
 import { enrichPlanWithCoachNotes } from '../../src/utils/coachWorkoutNotes.ts';
+import {
+  reconcileScheduledWorkoutsWithActivities,
+  type ReconcileScheduledWorkoutsResult,
+} from '../../src/utils/workoutCompletionMatch.ts';
 import type { BenchmarkSample } from '../engines/hexagonBenchmark.ts';
 import { encryptSecret, decryptSecret } from './tokenVault.ts';
 import {
@@ -390,6 +394,8 @@ export function loadMultiUserDb(): MultiUserDb {
                 }
               }
             }
+            const rec = reconcileScheduledWorkoutsWithActivities(user.state);
+            if (rec.changed) healedCorruptRecords += rec.reconciledCount + rec.revertedCount;
           }
         }
         cachedDb = loaded;
@@ -1292,6 +1298,13 @@ export function upsertImportedIcuScheduledWorkouts(
   };
 }
 
+export function reconcileUserScheduledWorkouts(userId: string): ReconcileScheduledWorkoutsResult {
+  const state = getUserState(userId);
+  const res = reconcileScheduledWorkoutsWithActivities(state);
+  if (res.changed) saveUserState(userId, state);
+  return res;
+}
+
 export function disconnectProvider(userId: string, provider: 'icu' | 'strava') {
   const db = loadMultiUserDb();
   const state = getUserState(userId);
@@ -1303,6 +1316,7 @@ export function disconnectProvider(userId: string, provider: 'icu' | 'strava') {
   if (provider === 'strava') {
     // Comply with Strava API agreement: remove cached Strava-derived activities on disconnect/deauth
     state.activities = state.activities.filter((a) => !a.isStravaDerived);
+    reconcileScheduledWorkoutsWithActivities(state);
   }
   saveUserState(userId, state);
 }
@@ -1354,6 +1368,8 @@ export function getSafeClientState(userId: string) {
   const user = findUserById(userId);
   if (!user) throw new Error('用户不存在');
   const st = getUserState(userId);
+  const rec = reconcileScheduledWorkoutsWithActivities(st);
+  if (rec.changed) saveUserState(userId, st);
   return {
     user: getSafeAuthUser(user),
     profile: st.profile,

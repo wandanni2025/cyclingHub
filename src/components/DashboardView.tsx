@@ -933,13 +933,38 @@ export function DashboardView({
                           ? `Scheduled · ${workoutSlot.date.slice(5)} ${translateSlotWeekdayEn(workoutSlot.weekdayLabel)}`
                           : `已排课表 · ${workoutSlot.date.slice(5)} ${workoutSlot.weekdayLabel}`}
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-[#F4F4F0] text-[#52525B] text-[10.5px] truncate">
-                    {workoutSlot.status === 'completed'
-                      ? pick('✓ 已完成', '✓ Completed')
-                      : isEn
+                  {workoutSlot.status === 'completed' ? (
+                    workoutSlot.completedActivity && onSelectActivity ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectActivity(workoutSlot.completedActivity!)}
+                        className="px-2 py-0.5 rounded-md bg-[#EEFDF3] text-[#15803D] hover:bg-[#DCFCE7] text-[10.5px] font-medium num-tabular truncate transition-colors"
+                      >
+                        {pick('✓ 已完成', '✓ Completed')} ·{' '}
+                        {formatDuration(workoutSlot.completedActivity.movingSec || 0, locale)}
+                        {workoutSlot.completedActivity.tss > 0
+                          ? ` · ${Math.round(workoutSlot.completedActivity.tss)} TSS`
+                          : ''}
+                      </button>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-md bg-[#EEFDF3] text-[#15803D] text-[10.5px] font-medium num-tabular truncate">
+                        {pick('✓ 已完成', '✓ Completed')}
+                        {workoutSlot.completedActivity
+                          ? ` · ${formatDuration(workoutSlot.completedActivity.movingSec || 0, locale)}${
+                              workoutSlot.completedActivity.tss > 0
+                                ? ` · ${Math.round(workoutSlot.completedActivity.tss)} TSS`
+                                : ''
+                            }`
+                          : ''}
+                      </span>
+                    )
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded bg-[#F4F4F0] text-[#52525B] text-[10.5px] truncate">
+                      {isEn
                         ? translateSlotSourceEn(workoutSlot.sourceLabel)
                         : workoutSlot.sourceLabel}
-                  </span>
+                    </span>
+                  )}
                 </div>
                 <span className="text-[#71717A] num-tabular shrink-0">
                   {formatDuration(workoutSlot.workout.duration_seconds, locale)} ·{' '}

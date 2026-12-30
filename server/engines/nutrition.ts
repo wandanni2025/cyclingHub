@@ -684,20 +684,155 @@ function parseCustomFoodQuantity(clause: string, food: CustomFoodItem): { mult: 
 }
 
 /**
+ * Detect whether a meal / supplement chat message asks to save this intake as a reusable
+ * combo / preset in the user's Custom Food Library (e.g. "保存为套餐", "存成早间补剂套餐", "存入食物库").
+ */
+export function detectSaveComboIntent(rawText: string): {
+  wantsSave: boolean;
+  customName: string | null;
+} {
+  const msg = String(rawText || '').trim();
+  if (!msg) return { wantsSave: false, customName: null };
+
+  const saveRe =
+    /(?:(?:保存|存|记|加入|添加|设)(?:为|成|到|进)?(?:我的)?(?:食物库|食物表|[^\s，,。；;]{0,14}(?:套餐|组合)|常用餐|常用补剂)|存(?:进|入|到)?食物库|save\s+(?:this\s+)?(?:as\s+|to\s+)?(?:a\s+)?(?:combo|preset|stack|my foods|food library))/i;
+  if (!saveRe.test(msg)) return { wantsSave: false, customName: null };
+
+  const explicitPatterns = [
+    /(?:保存为|存为|存成|设为|命名为?|叫做?|叫)\s*[「『"“']?([^\s，。！？,.!?、；;」』"”']{2,20})[」』"”']?/i,
+    /save\s+(?:this\s+)?as\s+["']?([a-zA-Z0-9 _-]{2,24})["']?/i,
+  ];
+  const GENERIC_NAMES = new Set([
+    '套餐',
+    '组合',
+    '食物库',
+    '我的食物库',
+    '食物表',
+    '我的食物表',
+    '常用',
+    '常用餐',
+    '常用补剂',
+    '一个套餐',
+    'combo',
+    'preset',
+    'a combo',
+    'my foods',
+    'food library',
+  ]);
+  for (const re of explicitPatterns) {
+    const m = msg.match(re);
+    const candidate = (m?.[1] || '').trim();
+    if (candidate && !GENERIC_NAMES.has(candidate.toLowerCase())) {
+      return { wantsSave: true, customName: candidate.slice(0, 28) };
+    }
+  }
+  return { wantsSave: true, customName: null };
+}
+
+/**
+ * Strip trailing save-as-combo instructions so meal parsers don't treat "保存为套餐" as a food item.
+ */
+export function stripSaveComboCommand(rawText: string): string {
+  return String(rawText || '')
+    .replace(
+      /[\s，,。；;]*(?:并|并且|顺便|顺手|帮我|请)?(?:(?:保存|存|记|加入|添加|设)(?:为|成|到|进)?(?:我的)?(?:食物库|食物表|[^\s，,。；;]{0,12}(?:套餐|组合)|常用餐|常用补剂)|存(?:进|入|到)?食物库|save\s+(?:this\s+)?(?:as\s+|to\s+)?(?:a\s+)?(?:combo|preset|stack|my foods|food library)[\w\s-]{0,20})[\s，,。！!]*$/i,
+      ''
+    )
+    .trim();
+}
+
+const MICRO_SHORT_LABEL_ZH: Record<string, string> = {
+  sodium: '电解质',
+  iron: '铁',
+  magnesium: '镁',
+  vitamin_d: '维D',
+  creatine: '肌酸',
+  caffeine: '咖啡因',
+};
+
+const MICRO_SHORT_LABEL_EN: Record<string, string> = {
+  sodium: 'Sodium',
+  iron: 'Iron',
+  magnesium: 'Mg',
+  vitamin_d: 'VitD',
+  creatine: 'Creatine',
+  caffeine: 'Caffeine',
+};
+
+/**
+ * Build a concise, readable combo name using mid-dot `·` (never `+`, so meal chunk splitters never break it!).
+ * e.g. items=[鱼油], micros=[iron, vitamin_d] -> "鱼油·铁·维D套餐"
+ */
+export function composeComboFoodName(
+  items: FoodItemEstimate[],
+  micros: Array<{ key: string; label?: string }>,
+  locale: 'zh' | 'en' = 'zh'
+): string {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const addPart = (raw: string) => {
+    const clean = String(raw || '')
+      .replace(/[（(][^）)]*[）)]/g, '')
+      .replace(/\s+/g, '')
+      .trim();
+    if (!clean) return;
+    const norm = clean.toLowerCase();
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    parts.push(clean);
+  };
+
+  for (const it of items) {
+    const lower = String(it.name || '').toLowerCase();
+    const isRedundantMicro = micros.some((m) => {
+      if (m.key === 'iron') return /铁|iron/.test(lower);
+      if (m.key === 'vitamin_d') return /维\s*d|vd|d3|钙|vit.*d/.test(lower);
+      if (m.key === 'magnesium') return /镁|magnesium/.test(lower);
+      if (m.key === 'creatine') return /肌酸|creatine/.test(lower);
+      if (m.key === 'sodium') return /电解质|盐丸|补钠|sodium/.test(lower);
+      return false;
+    });
+    if (!isRedundantMicro) addPart(it.name);
+  }
+  for (const m of micros) {
+    const lbl =
+      locale === 'en'
+        ? MICRO_SHORT_LABEL_EN[m.key] || m.label || m.key
+        : MICRO_SHORT_LABEL_ZH[m.key] || m.label || m.key;
+    addPart(lbl);
+  }
+
+  if (parts.length === 0) {
+    return locale === 'en' ? 'Daily Stack' : '常用套餐';
+  }
+  const joined = parts.slice(0, 4).join('·');
+  const suffix = locale === 'en' ? ' Stack' : '套餐';
+  const full = joined.endsWith(suffix) ? joined : `${joined}${suffix}`;
+  return full.slice(0, 28);
+}
+
+/**
  * Priority-match user's custom food library BEFORE built-in dictionary or LLM estimation.
  * Longer custom food names match first (e.g. "迈胜能量胶" beats "能量胶").
+ * Also returns the matched CustomFoodItem records so callers can trigger `linkedMicronutrients`.
  */
 export function matchCustomFoodsFromMealText(
   rawText: string,
   customFoods: CustomFoodItem[]
-): { matchedItems: FoodItemEstimate[]; unmatchedClauses: string[] } {
+): {
+  matchedItems: FoodItemEstimate[];
+  unmatchedClauses: string[];
+  matchedCustomFoods: CustomFoodItem[];
+} {
+  const hasPlusInFoodName = (customFoods || []).some((f) => f.name && /[+＋]/.test(f.name));
+  const splitRe = hasPlusInFoodName ? /[,，、;；\n和与]+/ : /[,，、;；\n+＋和与]+/;
   const chunks = rawText
-    .split(/[,，、;；\n+＋和与]+/)
+    .split(splitRe)
     .map((s) => s.trim())
     .filter(Boolean);
 
   if (!customFoods || customFoods.length === 0) {
-    return { matchedItems: [], unmatchedClauses: chunks };
+    return { matchedItems: [], unmatchedClauses: chunks, matchedCustomFoods: [] };
   }
 
   const sortedFoods = [...customFoods]
@@ -706,12 +841,14 @@ export function matchCustomFoodsFromMealText(
 
   const matchedItems: FoodItemEstimate[] = [];
   const unmatchedClauses: string[] = [];
+  const matchedCustomFoods: CustomFoodItem[] = [];
 
   for (const clause of chunks) {
     const lowerClause = clause.toLowerCase();
     const hit = sortedFoods.find((f) => lowerClause.includes(f.name.trim().toLowerCase()));
     if (hit) {
       const { mult, portion } = parseCustomFoodQuantity(clause, hit);
+      matchedCustomFoods.push(hit);
       matchedItems.push({
         name: hit.name,
         portion,
@@ -726,7 +863,7 @@ export function matchCustomFoodsFromMealText(
     }
   }
 
-  return { matchedItems, unmatchedClauses };
+  return { matchedItems, unmatchedClauses, matchedCustomFoods };
 }
 
 export function fallbackParseChineseMeal(rawText: string): FoodItemEstimate[] {

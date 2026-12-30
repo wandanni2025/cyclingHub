@@ -47,6 +47,7 @@ import {
   enrichGpxRecsWithCoachNotes,
   enrichPlanWithCoachNotes,
 } from '../../src/utils/coachWorkoutNotes.ts';
+import { findBestActivityMatchForWorkout } from '../../src/utils/workoutCompletionMatch.ts';
 
 function toYmd(d: Date): string {
   const y = d.getFullYear();
@@ -4332,4 +4333,88 @@ export function applySingleDayQuickAction(params: {
     gender,
   });
   return { plan: res.plan, summary: res.appliedChanges[0] || `${date} 已更换同类型课表` };
+}
+
+function deepClone<T>(val: T): T {
+  if (val === undefined || val === null) return val;
+  return JSON.parse(JSON.stringify(val)) as T;
+}
+
+export function snapshotPlanDay(day: PlanDayItem): NonNullable<PlanDayItem['preReplacementSnapshot']> {
+  const coachNote = (day as PlanDayItem & { coachNote?: string }).coachNote;
+  return {
+    dayType: day.dayType,
+    title: day.title,
+    purpose: day.purpose,
+    stimulusTag: day.stimulusTag,
+    workoutId: day.workoutId,
+    workout: day.workout ? deepClone(day.workout) : undefined,
+    nutrition: deepClone(day.nutrition),
+    ...(coachNote !== undefined ? { coachNote } : {}),
+  };
+}
+
+export function restorePlanDayFromSnapshot(day: PlanDayItem): boolean {
+  const snap = day.preReplacementSnapshot;
+  if (!snap) return false;
+  day.dayType = snap.dayType;
+  day.title = snap.title;
+  day.purpose = snap.purpose;
+  day.stimulusTag = snap.stimulusTag;
+  day.workoutId = snap.workoutId;
+  day.workout = snap.workout ? deepClone(snap.workout) : undefined;
+  day.nutrition = deepClone(snap.nutrition);
+  if (snap.coachNote !== undefined) {
+    (day as PlanDayItem & { coachNote?: string }).coachNote = snap.coachNote;
+  } else {
+    delete (day as PlanDayItem & { coachNote?: string }).coachNote;
+  }
+  delete day.preReplacementSnapshot;
+  delete day.replacedByActivityId;
+  delete day.replacementReason;
+  return true;
+}
+
+export function findUndoableReplacementTarget(plan: TrainingPlan | null | undefined): PlanDayItem | null {
+  if (!plan || !Array.isArray(plan.days)) return null;
+  if (plan.lastAppliedReplacement?.targetDate) {
+    const byMeta = plan.days.find(
+      (d) => d.date === plan.lastAppliedReplacement!.targetDate && Boolean(d.preReplacementSnapshot)
+    );
+    if (byMeta) return byMeta;
+  }
+  return plan.days.find((d) => Boolean(d.preReplacementSnapshot)) || null;
+}
+
+/**
+ * Selects AI-plan days whose remote Intervals.icu planned workout should be removed when unapplying a plan:
+ * - Must have `icuSyncedWorkoutId`
+ * - Must be on or after `todayYmd` (never delete past historical dates)
+ * - Must have no matching completed ride on that date
+ */
+export function selectUnriddenIcuSyncedDaysForRemoval(
+  days: PlanDayItem[] | undefined,
+  activities: ActivityRecord[] | undefined,
+  ftp: number,
+  todayYmd: string
+): PlanDayItem[] {
+  if (!Array.isArray(days) || days.length === 0) return [];
+  const actsByDate = new Map<string, ActivityRecord[]>();
+  for (const act of activities || []) {
+    if (!act || typeof act.date !== 'string') continue;
+    const list = actsByDate.get(act.date) || [];
+    list.push(act);
+    actsByDate.set(act.date, list);
+  }
+  return days.filter((day) => {
+    if (!day || !day.icuSyncedWorkoutId) return false;
+    if (day.date < todayYmd) return false;
+    const matched = findBestActivityMatchForWorkout({
+      title: day.title,
+      workout: day.workout,
+      dayActivities: actsByDate.get(day.date) || [],
+      ftp,
+    });
+    return !matched;
+  });
 }

@@ -52,6 +52,7 @@ import {
   loadMultiUserDb,
   MEMBERSHIP_SKUS,
   readConnectionTokens,
+  reconcileUserScheduledWorkouts,
   recordRedeemFailure,
   resolveDomesticPayPolicy,
   resolveSessionUser,
@@ -81,9 +82,13 @@ import {
   applyPlanRevisionOps,
   applySingleDayQuickAction,
   evaluateDynamicAdjustmentAlert,
+  findUndoableReplacementTarget,
   generateRacePlan,
   healWorkoutObject,
   recommendGpxSpecialtyWorkouts,
+  restorePlanDayFromSnapshot,
+  selectUnriddenIcuSyncedDaysForRemoval,
+  snapshotPlanDay,
 } from './engines/racePlanEngine.ts';
 import {
   detectStimulusEmphasis,
@@ -147,6 +152,7 @@ import {
 import {
   connectAndSyncFromLocalDevEnv,
   connectIcuWithApiKey,
+  deleteIcuPlannedEvent,
   enrichActivityDetailOnDemand,
   exchangeIcuOAuthCode,
   exchangeStravaOAuthCode,
@@ -2871,6 +2877,14 @@ const server = http.createServer(async (req, res) => {
         );
       }
       const mergeStats = upsertRealActivities(uid, [activity]);
+      const fitReconcile = reconcileUserScheduledWorkouts(uid);
+      if (fitReconcile.reconciledCount > 0) {
+        trackServerEvent('server_scheduled_workout_reconciled', {
+          userId: uid,
+          path: pathname,
+          props: { count: fitReconcile.reconciledCount, trigger: 'fit_upload' },
+        });
+      }
       if (!skipBenchmark && activity.npWatts > 0) {
         refreshEmpiricalBenchmarkForUser(uid);
       }
@@ -3085,12 +3099,21 @@ const server = http.createServer(async (req, res) => {
         title: String(body.title || hydrated.name || '结构化训练').slice(0, 80),
         notes: body.notes ? String(body.notes).slice(0, 240) : undefined,
       });
+      const addReconcile = reconcileUserScheduledWorkouts(uid);
+      if (addReconcile.reconciledCount > 0) {
+        trackServerEvent('server_scheduled_workout_reconciled', {
+          userId: uid,
+          path: pathname,
+          props: { count: addReconcile.reconciledCount, trigger: 'schedule_add' },
+        });
+      }
+      const latestItem = getUserState(uid).scheduledWorkouts.find((x) => x.id === item.id) || item;
       trackServerEvent('server_calendar_item_add', {
         userId: uid,
         path: pathname,
         props: { date: dateYmd, source, workoutId: hydrated.id },
       });
-      return sendJson(res, 200, { ok: true, item, scheduledWorkouts: getUserState(uid).scheduledWorkouts }, allowOrigin);
+      return sendJson(res, 200, { ok: true, item: latestItem, scheduledWorkouts: getUserState(uid).scheduledWorkouts }, allowOrigin);
     }
 
     if (req.method === 'PATCH' && pathname.startsWith('/api/calendar/items/')) {
@@ -3121,12 +3144,23 @@ const server = http.createServer(async (req, res) => {
       if (!updated) {
         return sendJson(res, 404, { error: '未找到该排课记录' }, allowOrigin);
       }
+      if (body.date !== undefined || (body.status !== 'planned' && body.status !== 'skipped')) {
+        const patchReconcile = reconcileUserScheduledWorkouts(uid);
+        if (patchReconcile.reconciledCount > 0) {
+          trackServerEvent('server_scheduled_workout_reconciled', {
+            userId: uid,
+            path: '/api/calendar/items/:id',
+            props: { count: patchReconcile.reconciledCount, trigger: 'schedule_update' },
+          });
+        }
+      }
+      const latestUpdated = getUserState(uid).scheduledWorkouts.find((x) => x.id === updated.id) || updated;
       trackServerEvent('server_calendar_item_update', {
         userId: uid,
         path: '/api/calendar/items/:id',
-        props: { movedDate: Boolean(body.date), status: body.status || 'unchanged' },
+        props: { movedDate: Boolean(body.date), status: latestUpdated.status || body.status || 'unchanged' },
       });
-      return sendJson(res, 200, { ok: true, item: updated, scheduledWorkouts: getUserState(uid).scheduledWorkouts }, allowOrigin);
+      return sendJson(res, 200, { ok: true, item: latestUpdated, scheduledWorkouts: getUserState(uid).scheduledWorkouts }, allowOrigin);
     }
 
     if (req.method === 'DELETE' && pathname.startsWith('/api/calendar/items/')) {
@@ -3154,6 +3188,14 @@ const server = http.createServer(async (req, res) => {
       const queryTo = rawTo <= maxCapTo && rawTo >= queryFrom ? rawTo : maxCapTo;
 
       const sync = await importIcuCalendarEvents(uid, { from: queryFrom, to: queryTo });
+      const calImportReconcile = reconcileUserScheduledWorkouts(uid);
+      if (calImportReconcile.reconciledCount > 0) {
+        trackServerEvent('server_scheduled_workout_reconciled', {
+          userId: uid,
+          path: pathname,
+          props: { count: calImportReconcile.reconciledCount, trigger: 'icu_calendar_import' },
+        });
+      }
       trackServerEvent('server_calendar_import_icu', {
         userId: uid,
         path: pathname,
@@ -5763,11 +5805,51 @@ const server = http.createServer(async (req, res) => {
       if (!st.activePlan) {
         return sendJson(res, 400, { error: '当前没有备赛计划' }, allowOrigin);
       }
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      let icuRemovedCount = 0;
+      let icuWarning: string | undefined;
+
+      if (st.connections.icu.connected && Array.isArray(st.activePlan.days)) {
+        const toRemove = selectUnriddenIcuSyncedDaysForRemoval(
+          st.activePlan.days,
+          st.activities || [],
+          st.profile.ftp,
+          todayYmd
+        );
+        if (toRemove.length > 0) {
+          const results = await Promise.allSettled(
+            toRemove.map(async (day) => {
+              await deleteIcuPlannedEvent(uid, String(day.icuSyncedWorkoutId));
+              return day;
+            })
+          );
+          for (const resItem of results) {
+            if (resItem.status === 'fulfilled') {
+              resItem.value.icuSyncedWorkoutId = undefined;
+              icuRemovedCount++;
+            } else {
+              icuWarning =
+                (resItem.reason instanceof Error ? resItem.reason.message : String(resItem.reason || '')) ||
+                '部分 Intervals.icu 待练课表清理失败';
+            }
+          }
+        }
+      }
+
       st.activePlan.appliedToCalendar = false;
       st.activePlan.appliedAt = null;
       saveUserState(uid, st);
-      trackServerEvent('server_plan_unapply_calendar', { userId: uid, path: pathname });
-      return sendJson(res, 200, { ok: true, plan: st.activePlan }, allowOrigin);
+      trackServerEvent('server_plan_unapply_calendar', {
+        userId: uid,
+        path: pathname,
+        props: { icuRemovedCount },
+      });
+      return sendJson(
+        res,
+        200,
+        { ok: true, plan: st.activePlan, icuRemovedCount, ...(icuWarning ? { icuWarning } : {}) },
+        allowOrigin
+      );
     }
 
     if (req.method === 'POST' && pathname === '/api/plan/apply-replacement') {
@@ -5777,7 +5859,11 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: '当前没有待处理的动态调课建议' }, allowOrigin);
       }
       const target = st.activePlan.days.find((d) => d.date === alert.targetReplaceDate);
+      let icuSynced = false;
+      let icuWarning: string | undefined;
       if (target) {
+        const originalTitle = target.title;
+        target.preReplacementSnapshot = snapshotPlanDay(target);
         const catalog = loadServerWorkoutCatalog();
         const libRecovery = catalog.find(
           (w) =>
@@ -5825,10 +5911,34 @@ const server = http.createServer(async (req, res) => {
           isQuality: false,
           workSourceLabel: `动态调课恢复约 ${recAvgWatts}W × ${(target.workout.duration_seconds / 3600).toFixed(1)}h`,
         });
+
+        const replacedTitle = target.title;
         st.activePlan = enrichPlanWithCoachNotes(st.activePlan, {
           ftp: st.profile.ftp,
           coachMemory: st.coachMemory,
         });
+        st.activePlan.lastAppliedReplacement = {
+          targetDate: target.date,
+          activityId: alert.activityId,
+          originalTitle,
+          replacedTitle,
+          appliedAt: new Date().toISOString(),
+        };
+
+        const freshTarget = st.activePlan.days.find((d) => d.date === alert.targetReplaceDate);
+        if (freshTarget?.icuSyncedWorkoutId && st.connections.icu.connected && freshTarget.workout) {
+          try {
+            const pushed = await syncNativeWorkoutToIcu(uid, {
+              workout: freshTarget.workout,
+              dateYmd: freshTarget.date,
+              existingEventId: freshTarget.icuSyncedWorkoutId,
+            });
+            if (pushed.event?.id) freshTarget.icuSyncedWorkoutId = String(pushed.event.id);
+            icuSynced = true;
+          } catch (err: any) {
+            icuWarning = err?.message || '同步替换课表至 Intervals.icu 失败';
+          }
+        }
       }
       const appliedKey = `${alert.activityId}:${alert.targetReplaceDate}`;
       st.activePlan.dismissedDynamicAlertKeys = Array.from(
@@ -5836,8 +5946,70 @@ const server = http.createServer(async (req, res) => {
       ).slice(-30);
       st.activePlan.dynamicAdjustmentAlert = null;
       saveUserState(uid, st);
-      trackServerEvent('server_plan_apply_replacement', { userId: uid, path: pathname });
-      return sendJson(res, 200, { ok: true, plan: st.activePlan }, allowOrigin);
+      trackServerEvent('server_plan_apply_replacement', {
+        userId: uid,
+        path: pathname,
+        props: { targetDate: alert.targetReplaceDate, icuSynced },
+      });
+      return sendJson(
+        res,
+        200,
+        { ok: true, plan: st.activePlan, icuSynced, ...(icuWarning ? { icuWarning } : {}) },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/plan/undo-replacement') {
+      const st = getUserState(uid);
+      if (!st.activePlan) {
+        return sendJson(res, 400, { error: '当前没有备赛计划' }, allowOrigin);
+      }
+      const target = findUndoableReplacementTarget(st.activePlan);
+      if (!target || !target.preReplacementSnapshot) {
+        return sendJson(res, 400, { error: '当前没有可恢复的原课表快照' }, allowOrigin);
+      }
+      const restored = restorePlanDayFromSnapshot(target);
+      if (!restored) {
+        return sendJson(res, 400, { error: '原课表快照不完整，无法恢复' }, allowOrigin);
+      }
+      st.activePlan.lastAppliedReplacement = null;
+      // Preserve dismissedDynamicAlertKeys so the exact same alert doesn't immediately nag the rider again.
+
+      let icuSynced = false;
+      let icuWarning: string | undefined;
+      if (target.icuSyncedWorkoutId && st.connections.icu.connected && target.workout) {
+        try {
+          const pushed = await syncNativeWorkoutToIcu(uid, {
+            workout: target.workout,
+            dateYmd: target.date,
+            existingEventId: target.icuSyncedWorkoutId,
+          });
+          if (pushed.event?.id) target.icuSyncedWorkoutId = String(pushed.event.id);
+          icuSynced = true;
+        } catch (err: any) {
+          icuWarning = err?.message || '还原原课表至 Intervals.icu 失败';
+        }
+      }
+
+      saveUserState(uid, st);
+      trackServerEvent('server_plan_undo_replacement', {
+        userId: uid,
+        path: pathname,
+        props: { targetDate: target.date, restoredTitle: target.title, icuSynced },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          plan: st.activePlan,
+          restoredTitle: target.title,
+          targetDate: target.date,
+          icuSynced,
+          ...(icuWarning ? { icuWarning } : {}),
+        },
+        allowOrigin
+      );
     }
 
     if (req.method === 'POST' && pathname === '/api/plan/dismiss-replacement') {

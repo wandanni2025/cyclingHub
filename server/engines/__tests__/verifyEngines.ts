@@ -40,11 +40,19 @@ import {
   applySingleDayQuickAction,
   buildGpxRouteSimulationWorkout,
   evaluateDynamicAdjustmentAlert,
+  findUndoableReplacementTarget,
   generateRacePlan,
   healWorkoutObject,
   recommendGpxSpecialtyWorkouts,
+  restorePlanDayFromSnapshot,
   sanitizeAiCustomWorkout,
+  selectUnriddenIcuSyncedDaysForRemoval,
+  snapshotPlanDay,
 } from '../racePlanEngine.ts';
+import {
+  findBestActivityMatchForWorkout,
+  reconcileScheduledWorkoutsWithActivities,
+} from '../../../src/utils/workoutCompletionMatch.ts';
 import { expandBlocks, getBlockPower } from '../../../src/types.ts';
 import { buildCustomFoodPayloadFromItem } from '../../../src/utils/customFoodFromMealItem.ts';
 import { buildPendingSupplementReminders } from '../../../src/utils/supplementReminders.ts';
@@ -6361,5 +6369,285 @@ await (async () => {
   assert.equal(rxZero, null);
 }
 
+// 66. Scheduled Workout Auto-Reconciliation, Reversible Dynamic Adjustment & Unapply ICU Selection
+{
+  const aspenWorkout: Workout = {
+    id: 'w_aspen_45',
+    name: '轻松恢复 45m · Aspen',
+    description: 'Easy spin',
+    category: 'recovery',
+    source: 'CyclingHub',
+    sportType: 'bike',
+    tags: ['recovery'],
+    author: 'CyclingHub',
+    duration_seconds: 2700,
+    normalized_power_pct: 0.56,
+    blocks: [{ type: 'SteadyState', duration: 2700, power: 0.56 }],
+    raw_zwo_file: '',
+  };
+  const vo2Workout: Workout = {
+    id: 'w_vo2_5x4',
+    name: 'VO2max 5×4m',
+    description: 'Hard intervals',
+    category: 'vo2max',
+    source: 'CyclingHub',
+    sportType: 'bike',
+    tags: ['vo2max'],
+    author: 'CyclingHub',
+    duration_seconds: 3600,
+    normalized_power_pct: 0.9,
+    blocks: [{ type: 'SteadyState', duration: 3600, power: 0.9 }],
+    raw_zwo_file: '',
+  };
+  const baseAct = (over: Partial<ActivityRecord>): ActivityRecord => ({
+    id: 'act_base',
+    name: 'Morning Ride',
+    date: '2026-12-30',
+    sportType: 'VirtualRide',
+    originProvider: 'fit_upload',
+    isStravaDerived: false,
+    movingSec: 2700,
+    distanceKm: 24,
+    elevationM: 120,
+    avgWatts: 170,
+    npWatts: 187,
+    intensityFactor: 0.56,
+    tss: 24,
+    workKj: 460,
+    avgHr: 132,
+    decouplingPct: null,
+    cpWindows: {},
+    workBlocks: [],
+    stimulusClass: 'recovery',
+    countsAsQuality: false,
+    ...over,
+  });
+
+  // (a) Name match picks exact Aspen ride over an unrelated generic ride even if shorter >= 600s
+  const unrelatedLong = baseAct({ id: 'act_other', name: 'Commute Spin', movingSec: 2800, tss: 26 });
+  const aspenRide = baseAct({
+    id: 'act_aspen',
+    name: 'Zwift_Intervals_icu_轻松恢复_45m_Aspen',
+    movingSec: 2700,
+    npWatts: 187,
+    tss: 24,
+  });
+  const bestAspen = findBestActivityMatchForWorkout({
+    title: '轻松恢复 45m · Aspen',
+    workout: aspenWorkout,
+    dayActivities: [unrelatedLong, aspenRide],
+    ftp: 250,
+  });
+  assert.equal(bestAspen?.id, 'act_aspen');
+
+  // (b) Reconcile persists completedActivityId, ignores short name match (<600s), skips 'skipped', preserves manual completed without id
+  const shortAspen = baseAct({ id: 'act_short', name: 'Aspen warmup', movingSec: 400, tss: 5 });
+  const durOnlyMatch = baseAct({ id: 'act_dur', name: 'Unrelated spin', movingSec: 2200, tss: 10 });
+  const tssOnlyMatch = baseAct({ id: 'act_tss', name: 'Hard short effort', movingSec: 900, tss: 50 });
+  const stateObj = {
+    profile: { ftp: 250 },
+    activities: [aspenRide, shortAspen, durOnlyMatch, tssOnlyMatch],
+    scheduledWorkouts: [
+      {
+        id: 'sch_1',
+        date: '2026-12-30',
+        source: 'today_coach' as const,
+        workout: aspenWorkout,
+        title: '轻松恢复 45m · Aspen',
+        status: 'planned' as const,
+        createdAt: '2026-12-30T08:38:00Z',
+        updatedAt: '2026-12-30T08:38:00Z',
+      },
+      {
+        id: 'sch_skip',
+        date: '2026-12-30',
+        source: 'library' as const,
+        workout: aspenWorkout,
+        title: 'Skipped workout',
+        status: 'skipped' as const,
+        createdAt: '2026-12-30T08:38:00Z',
+        updatedAt: '2026-12-30T08:38:00Z',
+      },
+      {
+        id: 'sch_manual_done',
+        date: '2026-12-28',
+        source: 'library' as const,
+        workout: aspenWorkout,
+        title: 'Manual done no activityId',
+        status: 'completed' as const,
+        createdAt: '2026-12-28T08:00:00Z',
+        updatedAt: '2026-12-28T08:00:00Z',
+      },
+      {
+        id: 'sch_dur',
+        date: '2026-12-29',
+        source: 'library' as const,
+        workout: { ...vo2Workout, duration_seconds: 3600 },
+        title: 'Tempo 60m',
+        status: 'planned' as const,
+        createdAt: '2026-12-29T08:00:00Z',
+        updatedAt: '2026-12-29T08:00:00Z',
+      },
+    ],
+  };
+  stateObj.activities.push(
+    baseAct({ id: 'act_d29_tss', date: '2026-12-29', name: 'Hill effort', movingSec: 1200, tss: 50 })
+  );
+  const rec1 = reconcileScheduledWorkoutsWithActivities(stateObj);
+  assert.equal(rec1.reconciledCount, 2);
+  assert.equal(rec1.revertedCount, 0);
+  assert.equal(stateObj.scheduledWorkouts[0].status, 'completed');
+  assert.equal(stateObj.scheduledWorkouts[0].completedActivityId, 'act_aspen');
+  assert.equal(stateObj.scheduledWorkouts[1].status, 'skipped');
+  assert.equal(stateObj.scheduledWorkouts[2].status, 'completed');
+  assert.equal(stateObj.scheduledWorkouts[2].completedActivityId, undefined);
+  assert.equal(stateObj.scheduledWorkouts[3].status, 'completed');
+  assert.equal(stateObj.scheduledWorkouts[3].completedActivityId, 'act_d29_tss');
+
+  // Re-running is idempotent
+  const recIdem = reconcileScheduledWorkoutsWithActivities(stateObj);
+  assert.equal(recIdem.changed, false);
+
+  // Deleting linked activity on a day with no other matching ride reverts to 'planned' & clears completedActivityId
+  stateObj.activities = stateObj.activities.filter((a) => a.id !== 'act_d29_tss');
+  const recRev = reconcileScheduledWorkoutsWithActivities(stateObj);
+  assert.equal(recRev.revertedCount, 1);
+  assert.equal(stateObj.scheduledWorkouts[3].status, 'planned');
+  assert.equal(stateObj.scheduledWorkouts[3].completedActivityId, null);
+  // Manual completed without id stays completed!
+  assert.equal(stateObj.scheduledWorkouts[2].status, 'completed');
+
+  // Short-duration-only (<600s) name match does NOT trigger completion
+  const shortOnlyState = {
+    profile: { ftp: 250 },
+    activities: [baseAct({ id: 'act_tiny', date: '2026-12-27', name: 'Aspen test', movingSec: 300, tss: 3 })],
+    scheduledWorkouts: [
+      {
+        id: 'sch_tiny',
+        date: '2026-12-27',
+        source: 'today_coach' as const,
+        workout: aspenWorkout,
+        title: '轻松恢复 45m · Aspen',
+        status: 'planned' as const,
+        createdAt: '2026-12-27T08:00:00Z',
+        updatedAt: '2026-12-27T08:00:00Z',
+      },
+    ],
+  };
+  assert.equal(reconcileScheduledWorkoutsWithActivities(shortOnlyState).changed, false);
+  assert.equal(shortOnlyState.scheduledWorkouts[0].status, 'planned');
+
+  // (c) Store integration: getSafeClientState auto-heals and persists completed status
+  const prevDataDir = process.env.DATA_DIR;
+  const isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chub-reconcile-'));
+  try {
+    process.env.DATA_DIR = isoDir;
+    resetMultiUserDbCache();
+    const u = createUserAccount({
+      account: 'youyuzhou@test.local',
+      accountKind: 'email',
+      nickname: 'Youyuzhou',
+      ftp: 250,
+    });
+    upsertRealActivities(u.id, [aspenRide]);
+    addScheduledWorkout(u.id, {
+      date: '2026-12-30',
+      source: 'today_coach',
+      workoutId: aspenWorkout.id,
+      workout: aspenWorkout,
+      title: '轻松恢复 45m · Aspen',
+    });
+    const safe = getSafeClientState(u.id);
+    assert.equal(safe.scheduledWorkouts[0].status, 'completed');
+    assert.equal(safe.scheduledWorkouts[0].completedActivityId, 'act_aspen');
+    // Re-read from store confirms persisted
+    assert.equal(getUserState(u.id).scheduledWorkouts[0].status, 'completed');
+  } finally {
+    if (prevDataDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDataDir;
+    resetMultiUserDbCache();
+    fs.rmSync(isoDir, { recursive: true, force: true });
+  }
+
+  // (d) Dynamic adjustment snapshot + undo full round-trip
+  const origDay: any = {
+    date: '2026-12-31',
+    weekday: 4,
+    weekIndex: 1,
+    phase: 'Build',
+    dayType: 'quality',
+    title: 'VO2max 5×4m',
+    purpose: 'Push VO2 ceiling',
+    stimulusTag: 'vo2max',
+    workoutId: vo2Workout.id,
+    workout: vo2Workout,
+    nutrition: { date: '2026-12-31', trainingKj: 750, targetKcal: 2600 },
+    icuSyncedWorkoutId: 'icu_ev_101',
+  };
+  origDay.preReplacementSnapshot = snapshotPlanDay(origDay);
+  // Overwrite as replacement
+  origDay.dayType = 'easy';
+  origDay.title = '动态调课｜轻松有氧恢复 60m';
+  origDay.purpose = 'Replaced by heavy outdoor ride';
+  origDay.stimulusTag = 'revised_dynamic_recovery';
+  origDay.workoutId = aspenWorkout.id;
+  origDay.workout = aspenWorkout;
+  origDay.replacedByActivityId = 'act_heavy_1';
+  origDay.replacementReason = 'Fatigue guard';
+  origDay.nutrition = { date: '2026-12-31', trainingKj: 400, targetKcal: 2200 };
+
+  const fakePlan: any = {
+    id: 'p_undo',
+    createdAt: '2026-12-30T14:00:00Z',
+    totalWeeks: 4,
+    phases: [],
+    input: { raceName: 'VO2max Block', raceDate: '2027-01-24', goalMode: 'improvement' },
+    days: [origDay],
+    dismissedDynamicAlertKeys: ['act_heavy_1:2026-12-31'],
+    lastAppliedReplacement: {
+      targetDate: '2026-12-31',
+      activityId: 'act_heavy_1',
+      originalTitle: 'VO2max 5×4m',
+      replacedTitle: '动态调课｜轻松有氧恢复 60m',
+      appliedAt: '2026-12-30T14:10:25Z',
+    },
+  };
+  const foundUndo = findUndoableReplacementTarget(fakePlan);
+  assert.equal(foundUndo?.date, '2026-12-31');
+  assert.equal(restorePlanDayFromSnapshot(foundUndo!), true);
+  fakePlan.lastAppliedReplacement = null;
+  assert.equal(origDay.dayType, 'quality');
+  assert.equal(origDay.title, 'VO2max 5×4m');
+  assert.equal(origDay.purpose, 'Push VO2 ceiling');
+  assert.equal(origDay.stimulusTag, 'vo2max');
+  assert.equal(origDay.workoutId, vo2Workout.id);
+  assert.equal(origDay.workout.name, 'VO2max 5×4m');
+  assert.equal(origDay.nutrition.targetKcal, 2600);
+  assert.equal(origDay.icuSyncedWorkoutId, 'icu_ev_101');
+  assert.equal(origDay.preReplacementSnapshot, undefined);
+  assert.equal(origDay.replacedByActivityId, undefined);
+  assert.equal(origDay.replacementReason, undefined);
+  assert.deepEqual(fakePlan.dismissedDynamicAlertKeys, ['act_heavy_1:2026-12-31']);
+
+  // (e) selectUnriddenIcuSyncedDaysForRemoval only selects future/today unridden days with icuSyncedWorkoutId
+  const planDaysForUnapply: any[] = [
+    { date: '2026-12-29', title: 'Past Ride', workout: vo2Workout, icuSyncedWorkoutId: 'icu_past' },
+    { date: '2026-12-30', title: '轻松恢复 45m · Aspen', workout: aspenWorkout, icuSyncedWorkoutId: 'icu_today_done' },
+    { date: '2026-12-31', title: 'VO2max 5×4m', workout: vo2Workout, icuSyncedWorkoutId: 'icu_future_1' },
+    { date: '2027-01-01', title: 'Endurance', workout: aspenWorkout },
+    { date: '2027-01-02', title: 'Threshold', workout: vo2Workout, icuSyncedWorkoutId: 'icu_future_2' },
+  ];
+  const removable = selectUnriddenIcuSyncedDaysForRemoval(
+    planDaysForUnapply,
+    [aspenRide],
+    250,
+    '2026-12-30'
+  );
+  assert.deepEqual(
+    removable.map((d) => d.icuSyncedWorkoutId),
+    ['icu_future_1', 'icu_future_2']
+  );
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 65 TRAINING SCIENCE, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 66 TRAINING SCIENCE, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

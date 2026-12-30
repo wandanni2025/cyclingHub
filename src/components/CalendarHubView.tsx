@@ -167,7 +167,11 @@ function DraggablePlannedCard({
   ftp,
   weightKg,
   gelSpec,
+  matchedActivity,
+  undoingReplacement,
   onOpenDetail,
+  onOpenActivity,
+  onUndoReplacement,
   onCopyCheat,
   onMoveDate,
   onDelete,
@@ -177,7 +181,11 @@ function DraggablePlannedCard({
   ftp: number;
   weightKg: number;
   gelSpec: FuelingGelSpec;
+  matchedActivity?: ActivityRecord | null;
+  undoingReplacement?: boolean;
   onOpenDetail: (workout: Workout, date: string) => void;
+  onOpenActivity: (activity: ActivityRecord) => void;
+  onUndoReplacement?: () => void;
   onCopyCheat: (entry: CalendarPlannedEntry) => void;
   onMoveDate: (entry: CalendarPlannedEntry, nextDate: string) => void;
   onDelete: (entry: CalendarPlannedEntry) => void;
@@ -213,12 +221,27 @@ function DraggablePlannedCard({
   }
 
   if (entry.status === 'completed') {
+    const doneBadge = matchedActivity
+      ? `${pick('✓ 已完成', '✓ Completed')} · ${formatDuration(matchedActivity.movingSec || 0, locale)}${
+          matchedActivity.tss > 0 ? ` · ${Math.round(matchedActivity.tss)} TSS` : ''
+        }`
+      : `${pick('✓ 已完成', '✓ Completed')} · ${formatDuration(entry.durationSec, locale)} · ~${entry.estimatedTss} TSS`;
     return (
-      <div className="pt-3.5 mt-3.5 border-t border-[#F2F2EE] text-[11px] text-[#A1A1AA] space-y-0.5 leading-relaxed">
-        <div className="truncate">{pick('✓ 原计划已完成', '✓ Planned Session Completed')}</div>
-        <div className="truncate num-tabular">
-          {entry.title} · ~{entry.estimatedTss} TSS
-        </div>
+      <div className="pt-3.5 mt-3.5 border-t border-[#F2F2EE] space-y-1">
+        {matchedActivity ? (
+          <button
+            type="button"
+            onClick={() => onOpenActivity(matchedActivity)}
+            className="inline-flex max-w-full items-center rounded-md bg-[#EEFDF3] hover:bg-[#DCFCE7] px-2 py-0.5 text-[10.5px] font-medium text-[#15803D] num-tabular truncate transition-colors"
+          >
+            {doneBadge}
+          </button>
+        ) : (
+          <div className="inline-flex max-w-full items-center rounded-md bg-[#EEFDF3] px-2 py-0.5 text-[10.5px] font-medium text-[#15803D] num-tabular truncate">
+            {doneBadge}
+          </div>
+        )}
+        <div className="text-[11px] text-[#71717A] truncate">{entry.title}</div>
       </div>
     );
   }
@@ -290,6 +313,17 @@ function DraggablePlannedCard({
           <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
           <span className="truncate">{fueling.compactLabel}</span>
         </div>
+      )}
+
+      {entry.canUndoReplacement && onUndoReplacement && (
+        <button
+          type="button"
+          disabled={undoingReplacement}
+          onClick={onUndoReplacement}
+          className="text-[11px] font-medium text-[#D94E1F] hover:underline disabled:opacity-50"
+        >
+          {undoingReplacement ? pick('恢复中…', 'Restoring…') : pick('恢复原课表', 'Restore Original')}
+        </button>
       )}
 
       {entry.workout && (
@@ -528,6 +562,14 @@ export function CalendarHubView({
     }
   }, [weekDates, mobileDay, today]);
 
+  const actsById = useMemo(() => {
+    const map = new Map<string, ActivityRecord>();
+    for (const a of payload?.activities || []) {
+      if (a && a.id) map.set(a.id, a);
+    }
+    return map;
+  }, [payload]);
+
   const actsByDate = useMemo(() => {
     const map = new Map<string, ActivityRecord[]>();
     for (const a of payload?.activities || []) {
@@ -753,13 +795,13 @@ export function CalendarHubView({
     setApplyingDynamic(true);
     try {
       const res = await apiClient.applyPlanReplacement();
-      analytics.track('calendar_dynamic_adjustment', { action: 'apply' });
+      analytics.track('calendar_dynamic_adjustment', { action: 'apply', icuSynced: Boolean(res.icuSynced) });
       onPlanUpdated(res.plan);
       setToast({
         tone: 'ok',
         text: pick(
-          '已应用动态调课：目标质量课已替换为轻松有氧恢复',
-          'Adaptive adjustment applied: quality session swapped to easy aerobic recovery'
+          `已应用动态调课：目标质量课已替换为轻松有氧恢复${res.icuSynced ? '（已同步 Intervals.icu）' : ''}`,
+          `Adaptive adjustment applied: swapped to easy aerobic recovery${res.icuSynced ? ' (synced to Intervals.icu)' : ''}`
         ),
       });
       await loadCalendar();
@@ -769,6 +811,41 @@ export function CalendarHubView({
       setApplyingDynamic(false);
     }
   };
+
+  const handleUndoDynamicReplacement = async () => {
+    setApplyingDynamic(true);
+    try {
+      const res = await apiClient.undoPlanReplacement();
+      analytics.track('calendar_dynamic_adjustment', { action: 'undo', icuSynced: Boolean(res.icuSynced) });
+      onPlanUpdated(res.plan);
+      setToast({
+        tone: 'ok',
+        text: pick(
+          `已恢复原课表「${res.restoredTitle}」${res.icuSynced ? '（已同步 Intervals.icu）' : ''}`,
+          `Restored original workout "${res.restoredTitle}"${res.icuSynced ? ' (synced to Intervals.icu)' : ''}`
+        ),
+      });
+      await loadCalendar();
+    } catch (err: any) {
+      setToast({ tone: 'err', text: err?.message || pick('恢复原课表失败', 'Failed to restore original workout') });
+    } finally {
+      setApplyingDynamic(false);
+    }
+  };
+
+  const undoableReplacementTarget = useMemo(() => {
+    if (!activePlan?.days) return null;
+    if (activePlan.lastAppliedReplacement?.targetDate) {
+      return activePlan.lastAppliedReplacement;
+    }
+    const dayWithSnap = activePlan.days.find((d) => Boolean(d.preReplacementSnapshot));
+    if (!dayWithSnap?.preReplacementSnapshot) return null;
+    return {
+      targetDate: dayWithSnap.date,
+      originalTitle: dayWithSnap.preReplacementSnapshot.title,
+      replacedTitle: dayWithSnap.title,
+    };
+  }, [activePlan]);
 
   const handleDismissDynamicAdjustment = async () => {
     setApplyingDynamic(true);
@@ -844,14 +921,21 @@ export function CalendarHubView({
     setUnapplyingPlan(true);
     try {
       const res = await apiClient.unapplyPlanFromCalendar();
-      analytics.track('plan_unapply_calendar', { surface: 'calendar_banner' });
+      const icuRemovedCount = res.icuRemovedCount || 0;
+      analytics.track('plan_unapply_calendar', { surface: 'calendar_banner', icuRemovedCount });
       onPlanUpdated(res.plan);
       setToast({
         tone: 'ok',
-        text: pick(
-          `已从训练日历撤回「${res.plan.input.raceName}」（方案仍保留在训练私教）`,
-          `Removed "${res.plan.input.raceName}" from calendar (plan saved in Coach)`
-        ),
+        text:
+          icuRemovedCount > 0
+            ? pick(
+                `已从训练日历撤回「${res.plan.input.raceName}」（已同步清理 Intervals.icu 待练课表 ${icuRemovedCount} 节）`,
+                `Removed "${res.plan.input.raceName}" from calendar (removed ${icuRemovedCount} planned workout${icuRemovedCount === 1 ? '' : 's'} from Intervals.icu)`
+              )
+            : pick(
+                `已从训练日历撤回「${res.plan.input.raceName}」`,
+                `Removed "${res.plan.input.raceName}" from calendar`
+              ),
       });
       await loadCalendar();
       onStateRefresh();
@@ -1190,7 +1274,7 @@ export function CalendarHubView({
           ) : null}
 
           {/* Whisper-quiet borderless white alert strip (only when plan is actively applied to calendar) */}
-          {activePlan?.appliedToCalendar === true && activePlan?.dynamicAdjustmentAlert && (
+          {activePlan?.appliedToCalendar === true && activePlan?.dynamicAdjustmentAlert ? (
             <div className="bg-white rounded-[14px] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[13px]">
               <div className="flex items-start sm:items-center gap-2.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 sm:mt-0 shrink-0" />
@@ -1222,7 +1306,27 @@ export function CalendarHubView({
                 </button>
               </div>
             </div>
-          )}
+          ) : undoableReplacementTarget ? (
+            <div className="bg-white rounded-[14px] px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] shrink-0" />
+                <span className="text-[#52525B] truncate num-tabular">
+                  {pick(
+                    `已调课 ${undoableReplacementTarget.targetDate.slice(5)}：${undoableReplacementTarget.replacedTitle}`,
+                    `Adjusted ${undoableReplacementTarget.targetDate.slice(5)}: ${undoableReplacementTarget.replacedTitle}`
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={applyingDynamic}
+                onClick={handleUndoDynamicReplacement}
+                className="btn-surface h-8 px-3 rounded-[9px] text-xs font-medium text-[#18181B] hover:text-[#D94E1F] shrink-0 disabled:opacity-50"
+              >
+                {applyingDynamic ? pick('恢复中…', 'Restoring…') : pick('恢复原课表', 'Restore Original')}
+              </button>
+            </div>
+          ) : null}
 
           {loading && !payload ? (
             <div className="skeleton-surface bg-white rounded-[20px] p-5 sm:p-6 space-y-4" aria-busy="true" inert aria-hidden="true">
@@ -1321,7 +1425,38 @@ export function CalendarHubView({
                   </button>
                 ))}
 
-                {mobilePlans.map((entry) => (
+                {mobilePlans.map((entry) => {
+                  const matchedAct = entry.completedActivityId
+                    ? actsById.get(entry.completedActivityId) || null
+                    : null;
+                  if (entry.status === 'completed') {
+                    const doneText = matchedAct
+                      ? `${pick('✓ 已完成', '✓ Completed')} · ${formatDuration(matchedAct.movingSec || 0, locale)}${
+                          matchedAct.tss > 0 ? ` · ${Math.round(matchedAct.tss)} TSS` : ''
+                        }`
+                      : `${pick('✓ 已完成', '✓ Completed')} · ${formatDuration(entry.durationSec, locale)} · ~${entry.estimatedTss} TSS`;
+                    return (
+                      <div key={entry.id} className="bg-white rounded-2xl p-4 flex items-center justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          {matchedAct ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectActivity(matchedAct)}
+                              className="inline-flex items-center rounded-md bg-[#EEFDF3] hover:bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-medium text-[#15803D] num-tabular"
+                            >
+                              {doneText}
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center rounded-md bg-[#EEFDF3] px-2 py-0.5 text-[11px] font-medium text-[#15803D] num-tabular">
+                              {doneText}
+                            </span>
+                          )}
+                          <div className="text-sm font-medium text-[#18181B] truncate">{entry.title}</div>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
                   <div key={entry.id} className="bg-white rounded-2xl p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2 text-xs text-[#A1A1AA]">
                       <span>{formatCalendarSourceLabel(entry, isEn)}</span>
@@ -1419,10 +1554,21 @@ export function CalendarHubView({
                             </button>
                           </div>
                         )}
+                        {entry.canUndoReplacement && (
+                          <button
+                            type="button"
+                            disabled={applyingDynamic}
+                            onClick={handleUndoDynamicReplacement}
+                            className="text-xs font-medium text-[#D94E1F] hover:underline disabled:opacity-50"
+                          >
+                            {applyingDynamic ? pick('恢复中…', 'Restoring…') : pick('恢复原课表', 'Restore Original')}
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
-                ))}
+                  );
+                })}
 
                 {mobileStrengths.map((str) => (
                   <div
@@ -1647,7 +1793,15 @@ export function CalendarHubView({
                                     ftp={profile.ftp}
                                     weightKg={profile.weightKg}
                                     gelSpec={gelSpec}
+                                    matchedActivity={
+                                      entry.completedActivityId
+                                        ? actsById.get(entry.completedActivityId) || null
+                                        : null
+                                    }
+                                    undoingReplacement={applyingDynamic}
                                     onOpenDetail={(w, d) => onSelectWorkout(w, d)}
+                                    onOpenActivity={onSelectActivity}
+                                    onUndoReplacement={handleUndoDynamicReplacement}
                                     onCopyCheat={handleCopyCheat}
                                     onMoveDate={handleMoveEntry}
                                     onDelete={handleDeleteEntry}
