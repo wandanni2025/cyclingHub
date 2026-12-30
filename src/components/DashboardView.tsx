@@ -448,7 +448,7 @@ export function DashboardView({
       <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-0.5">
         <h1 className="font-editorial text-xl sm:text-2xl md:text-[28px] font-bold text-[#18181B] leading-snug">
           {isEn
-            ? `Welcome back, ${profile.nickname}`
+            ? 'Welcome back to CyclingHub'
             : `${profile.nickname}，欢迎来到骑行实验室`}
         </h1>
 
