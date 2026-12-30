@@ -108,16 +108,49 @@ const BLOCK_KIND_EN: Record<string, string> = {
   爬坡高强度段: 'Hard Climb',
   爬坡工作段: 'Climb Effort',
   '冲刺/拉扯': 'Sprint / Surge',
+  冲刺: 'Sprint',
+  拉扯: 'Surge',
   短高强度: 'Anaerobic Effort',
+  无氧: 'Anaerobic',
   'VO2/爬坡段': 'VO2max Climb',
   '阈值/节奏段': 'Threshold / Tempo',
   持续工作段: 'Sustained Effort',
   爬坡阈值: 'Climbing Threshold',
+  阈值: 'Threshold',
+  甜区: 'Sweet Spot',
+  节奏: 'Tempo',
+  耐力: 'Endurance',
+  恢复: 'Recovery',
+  陡坡发力: 'Steep Surge',
+  长坡稳定: 'Steady Climb',
+  间歇做功: 'Interval Effort',
+  平路巡航: 'Flat Tempo',
+  综合做功: 'Mixed Effort',
 };
 
 function localizeBlockKind(kind: string, locale: 'zh' | 'en'): string {
   if (locale !== 'en') return kind;
-  return BLOCK_KIND_EN[kind] || kind;
+  if (BLOCK_KIND_EN[kind]) return BLOCK_KIND_EN[kind];
+  if (!/[\u4e00-\u9fa5]/.test(kind)) return kind;
+  const translated = kind
+    .replace(/陡坡/g, 'Steep ')
+    .replace(/长坡/g, 'Long Climb ')
+    .replace(/爬坡/g, 'Climb ')
+    .replace(/冲刺/g, 'Sprint ')
+    .replace(/无氧/g, 'Anaerobic ')
+    .replace(/阈值/g, 'Threshold ')
+    .replace(/甜区/g, 'Sweet Spot ')
+    .replace(/节奏/g, 'Tempo ')
+    .replace(/耐力/g, 'Endurance ')
+    .replace(/恢复/g, 'Recovery ')
+    .replace(/高强度/g, 'Hard ')
+    .replace(/间歇/g, 'Interval ')
+    .replace(/工作段|做功段|做功/g, 'Effort ')
+    .replace(/发力/g, 'Effort ')
+    .replace(/段/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /[\u4e00-\u9fa5]/.test(translated) ? 'Key Effort' : translated || 'Key Effort';
 }
 
 function getStimulusLabel(
