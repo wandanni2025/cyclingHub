@@ -1,0 +1,187 @@
+import { useEffect, useRef } from 'react';
+import { useI18n } from '../../i18n';
+import {
+  InlineWorkoutCard,
+  MealReceiptCard,
+  MicronutrientReceiptCard,
+  StrengthReceiptCard,
+} from './CoachReceiptCards';
+import type {
+  CoachChatMessage,
+  CoachChatQuota,
+  DailyNutritionDashboard,
+  Workout,
+} from '../../types';
+
+interface CoachChatThreadProps {
+  messages: CoachChatMessage[];
+  sending: boolean;
+  isPro: boolean;
+  todayYmd: string;
+  ftp: number;
+  icuConnected: boolean;
+  nutritionToday: DailyNutritionDashboard | null;
+  onOpenPro?: (trigger?: string) => void;
+  onGoNutrition?: () => void;
+  onGoCalendar?: () => void;
+  onCalendarChanged?: () => void;
+  onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
+  onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
+  onSessionUpdated: (messages: CoachChatMessage[], quota: CoachChatQuota) => void;
+  onError: (msg: string | null) => void;
+}
+
+export function CoachChatThread({
+  messages,
+  sending,
+  isPro,
+  todayYmd,
+  ftp,
+  icuConnected,
+  nutritionToday,
+  onOpenPro,
+  onGoNutrition,
+  onGoCalendar,
+  onCalendarChanged,
+  onSelectWorkout,
+  onNutritionUpdated,
+  onSessionUpdated,
+  onError,
+}: CoachChatThreadProps) {
+  const { pick } = useI18n();
+  const threadRef = useRef<HTMLDivElement>(null);
+
+  // Keep only the chat container scrolled to the latest turn (never yank window scroll)
+  useEffect(() => {
+    const el = threadRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, sending]);
+
+  return (
+    <div
+      ref={threadRef}
+      role="log"
+      aria-live="polite"
+      aria-relevant="additions text"
+      className="max-h-[220px] sm:max-h-[240px] overflow-y-auto space-y-2.5 pt-0.5 pr-1"
+    >
+      {messages.map((msg) => {
+        if (msg.proGateCard) {
+          return (
+            <div
+              key={msg.id}
+              className="rounded-2xl bg-[#FFF6F2] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
+            >
+              <div className="space-y-1 min-w-0">
+                <div className="text-xs font-semibold text-[#D94E1F]">
+                  {pick('今日 2 次免费私教对话已用完', 'Today’s 2 free coach turns used')}
+                </div>
+                <p className="text-[13px] text-[#52525B] leading-relaxed">
+                  {pick(
+                    '升级 Pro 解锁每日深度私教问答、不限次一句话营养自动记录、长期训练记忆与六边形全维诊断',
+                    'Upgrade to Pro for unlimited daily coaching, 1-sentence meal auto-logging, long-term training memory & full 6-axis diagnostics.'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenPro?.('dashboard_coach_chat_lock')}
+                className="btn-primary h-9 px-4 rounded-[10px] text-xs font-medium shrink-0"
+              >
+                {pick('升级 Pro 解锁', 'Upgrade to Pro')}
+              </button>
+            </div>
+          );
+        }
+
+        if (msg.role === 'user') {
+          return (
+            <div key={msg.id} className="flex justify-end">
+              <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tr-md bg-[#EAEAE4] text-[#18181B] px-3.5 py-2.5 text-[13px] leading-relaxed">
+                {msg.content}
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div key={msg.id} className="flex justify-start">
+            <div className="max-w-[95%] sm:max-w-[88%] rounded-2xl rounded-tl-md bg-[#F7F7F5] text-[#18181B] px-4 py-3 space-y-2.5">
+              <p className="text-[13px] leading-relaxed text-[#27272A] whitespace-pre-line">
+                {msg.content}
+              </p>
+
+              {msg.loggedMeal && (
+                <MealReceiptCard
+                  messageId={msg.id}
+                  meal={msg.loggedMeal}
+                  isPro={isPro}
+                  nutritionToday={nutritionToday}
+                  onGoNutrition={onGoNutrition}
+                  onNutritionUpdated={onNutritionUpdated}
+                  onSessionUpdated={onSessionUpdated}
+                  onError={onError}
+                />
+              )}
+
+              {msg.loggedStrength && (
+                <StrengthReceiptCard
+                  messageId={msg.id}
+                  strength={msg.loggedStrength}
+                  todayYmd={todayYmd}
+                  onGoCalendar={onGoCalendar}
+                  onCalendarChanged={onCalendarChanged}
+                  onNutritionUpdated={onNutritionUpdated}
+                  onSessionUpdated={onSessionUpdated}
+                  onError={onError}
+                />
+              )}
+
+              {msg.loggedMicronutrients && msg.loggedMicronutrients.entries.length > 0 && (
+                <MicronutrientReceiptCard
+                  messageId={msg.id}
+                  micro={msg.loggedMicronutrients}
+                  onGoNutrition={onGoNutrition}
+                  onNutritionUpdated={onNutritionUpdated}
+                  onSessionUpdated={onSessionUpdated}
+                  onError={onError}
+                />
+              )}
+
+              {msg.recommendedWorkout && (
+                <InlineWorkoutCard
+                  workout={msg.recommendedWorkout}
+                  targetDate={msg.recommendedTargetDate}
+                  todayYmd={todayYmd}
+                  ftp={ftp}
+                  icuConnected={icuConnected}
+                  onGoCalendar={onGoCalendar}
+                  onCalendarChanged={onCalendarChanged}
+                  onSelectWorkout={onSelectWorkout}
+                  onError={onError}
+                />
+              )}
+
+              {msg.memoryUpdated && (
+                <div className="text-[11px] text-[#15803D] font-medium">
+                  {msg.memorySavedSummaries && msg.memorySavedSummaries.length > 0
+                    ? `${pick('✓ 已记住：', '✓ Remembered: ')}${msg.memorySavedSummaries.slice(0, 2).join(' · ')}`
+                    : pick('✓ 已更新长期训练记忆', '✓ Saved to your training memory')}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+
+      {sending && (
+        <div className="flex justify-start">
+          <div className="rounded-2xl rounded-tl-md bg-[#F7F7F5] px-4 py-2.5 text-xs text-[#71717A]">
+            {pick('私教正在思考…', 'Coach is thinking…')}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
