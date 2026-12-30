@@ -52,6 +52,7 @@ interface DashboardViewProps {
   onQuickSyncConnected?: () => Promise<void>;
   onQuickSyncLocalDev?: () => Promise<void>;
   onCalendarChanged?: () => void;
+  onNutritionChanged?: () => void;
   syncingReal?: boolean;
   syncFeedback?: { tone: 'ok' | 'warn' | 'err'; text: string; actionLabel?: string } | null;
   onDismissSyncFeedback?: () => void;
@@ -196,6 +197,7 @@ export function DashboardView({
   onQuickSyncConnected,
   onQuickSyncLocalDev,
   onCalendarChanged,
+  onNutritionChanged,
   syncingReal = false,
   syncFeedback = null,
   onDismissSyncFeedback,
@@ -612,16 +614,27 @@ export function DashboardView({
         </button>
       </section>
 
-      {/* Today On-Demand AI Coach (Pro Personalized Feature) */}
+      {/* Proactive Daily AI Coach Conversation + 1-Sentence Nutrition Auto-Logger */}
       <TodayCoachCard
         profile={profile}
+        activities={safeActivities}
+        scheduledWorkouts={scheduledWorkouts}
+        activePlan={activePlan}
+        nutritionToday={nutritionToday}
         coachMemory={coachMemory}
         icuConnected={icuConnected}
+        stravaConnected={stravaConnected}
+        todayYmd={getTodayYmdLocal()}
         onOpenPro={onOpenPro}
         onSelectWorkout={onSelectWorkout}
         onMemoryUpdated={onMemoryUpdated}
+        onNutritionUpdated={(dash) => {
+          setNutritionToday(dash);
+          onNutritionChanged?.();
+        }}
         onGoConnect={() => onNavigate('connections')}
         onGoCalendar={() => onNavigate('calendar')}
+        onGoNutrition={() => onNavigate('nutrition')}
         onCalendarChanged={onCalendarChanged}
       />
 

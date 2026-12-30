@@ -94,6 +94,8 @@ import { estimateCurrentFtp } from './engines/ftpEstimator.ts';
 import { buildProgressCompareReport } from './engines/progressCompare.ts';
 import {
   composeCustomWorkoutsForPlan,
+  fallbackParseEnglishMeal,
+  generateDailyCoachChatReply,
   generateHexagonCoachAdvice,
   generateNutritionAiAdvice,
   generateRaceCoachBrief,
@@ -104,6 +106,16 @@ import {
   parseMealWithAi,
   reviseTrainingPlanWithAi,
 } from './services/stepfunClient.ts';
+import {
+  buildDeterministicCoachChatReply,
+  buildDeterministicMealCoachReply,
+  detectMealLogIntent,
+  getActiveDayCoachMessages,
+  inferMealSlotFromText,
+  MAX_COACH_CHAT_MESSAGES,
+  resolveCoachChatQuota,
+  stripMealCommandWrapper,
+} from './engines/coachChat.ts';
 import {
   extractUserHandwrittenNote,
   mergeStravaDescription,
@@ -2540,6 +2552,408 @@ const server = http.createServer(async (req, res) => {
       });
 
       return sendJson(res, 200, { ok: true, recommendation }, allowOrigin);
+    }
+
+    // ── Daily AI Coach Conversation + 1-Sentence Meal Auto-Logger ──
+    const resolveSafeCoachDate = (raw?: string | null): string => {
+      const serverToday = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return serverToday;
+      const diffMs = Math.abs(Date.parse(`${raw}T00:00:00Z`) - Date.parse(`${serverToday}T00:00:00Z`));
+      return Number.isFinite(diffMs) && diffMs <= 86_400_000 * 1.5 ? raw : serverToday;
+    };
+
+    if (req.method === 'GET' && pathname === '/api/coach/chat') {
+      const st = getUserState(uid);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      const dateYmd = resolveSafeCoachDate(parsedUrl.searchParams.get('date'));
+      const messages = getActiveDayCoachMessages(st.coachChat, dateYmd);
+      const quota = resolveCoachChatQuota(st.coachChat, dateYmd, isPro);
+      return sendJson(res, 200, { ok: true, date: dateYmd, messages, quota }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat') {
+      const body = await readJsonBody<{
+        message?: string;
+        date?: string;
+        source?: 'chip' | 'input';
+        chipId?: string;
+        locale?: 'zh' | 'en';
+        localHour?: number;
+      }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      const userMessage = String(body.message || '').trim().slice(0, 500);
+      if (!userMessage) {
+        return sendJson(
+          res,
+          400,
+          { error: isEn ? 'Please enter a message' : '请输入你想说的话' },
+          allowOrigin
+        );
+      }
+
+      const st = getUserState(uid);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      const dateYmd = resolveSafeCoachDate(body.date);
+      const quotaBefore = resolveCoachChatQuota(st.coachChat, dateYmd, isPro);
+
+      if (quotaBefore.remaining <= 0) {
+        trackServerEvent('server_coach_chat_pro_lock', {
+          userId: uid,
+          path: pathname,
+          props: { used: quotaBefore.used, limit: quotaBefore.limit, isPro, source: body.source || 'input' },
+        });
+        if (!isPro) {
+          return sendJson(
+            res,
+            403,
+            {
+              ok: false,
+              code: 'pro_required',
+              error: isEn
+                ? 'You’ve used today’s 2 free AI coach turns. Upgrade to Pro for unlimited daily coaching, 1-sentence meal logging, and training memory.'
+                : '今日 2 次免费 AI 私教对话已用完 · 升级 Pro 解锁每日深度私教问答、不限次一句话营养自动记录与长期训练记忆',
+              quota: quotaBefore,
+            },
+            allowOrigin
+          );
+        }
+        return sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            code: 'daily_cap',
+            error: isEn
+              ? 'You’ve reached today’s Pro fair-use limit (30 turns). Come back tomorrow!'
+              : '今日 Pro 私教对话已达 30 次上限，明天自动刷新。',
+            quota: quotaBefore,
+          },
+          allowOrigin
+        );
+      }
+
+      const localHour =
+        typeof body.localHour === 'number' && Number.isFinite(body.localHour)
+          ? Math.max(0, Math.min(23, Math.floor(body.localHour)))
+          : new Date(Date.now() + 8 * 3600_000).getUTCHours();
+      const tomorrowYmd = addDaysYmd(dateYmd, 1);
+
+      const schedToday = (st.scheduledWorkouts || []).find(
+        (s) => s && s.date === dateYmd && s.status !== 'skipped'
+      );
+      const schedTomorrow = (st.scheduledWorkouts || []).find(
+        (s) => s && s.date === tomorrowYmd && s.status !== 'skipped'
+      );
+      const planToday =
+        st.activePlan?.appliedToCalendar === true
+          ? st.activePlan.days.find((d) => d.date === dateYmd && d.dayType !== 'rest') || null
+          : null;
+      const planTomorrow =
+        st.activePlan?.appliedToCalendar === true
+          ? st.activePlan.days.find((d) => d.date === tomorrowYmd && d.dayType !== 'rest') || null
+          : null;
+      const todayPlannedTitle = schedToday?.title || planToday?.title || null;
+      const tomorrowWorkoutTitle = schedTomorrow?.title || planTomorrow?.title || null;
+
+      const nutritionBefore = buildNutritionDashboardForDate(dateYmd, 0, 0, false);
+      const history = getActiveDayCoachMessages(st.coachChat, dateYmd);
+
+      // Compact varied candidate workouts pool for inline workout recommendations
+      const catalog = loadServerWorkoutCatalog();
+      const pickOne = (pred: (w: Workout) => boolean): Workout | null => {
+        const hit = catalog.find(pred);
+        return hit ? hydrateWorkoutServerSide(hit) : null;
+      };
+      const candidateWorkouts = [
+        pickOne((w) => w.duration_seconds >= 1800 && w.duration_seconds <= 3600 && w.normalized_power_pct <= 0.62),
+        pickOne((w) => w.duration_seconds >= 2700 && w.duration_seconds <= 4200 && w.normalized_power_pct > 0.62 && w.normalized_power_pct <= 0.74),
+        pickOne((w) => w.duration_seconds >= 3000 && w.duration_seconds <= 4500 && w.normalized_power_pct > 0.74 && w.normalized_power_pct <= 0.85),
+        pickOne((w) => w.duration_seconds >= 3000 && w.duration_seconds <= 4500 && w.normalized_power_pct > 0.85),
+      ].filter((w): w is Workout => Boolean(w));
+
+      const startedAt = Date.now();
+      const llmOut = await generateDailyCoachChatReply({
+        message: userMessage,
+        todayYmd: dateYmd,
+        localHour,
+        ftp: st.profile.ftp,
+        weightKg: st.profile.weightKg,
+        isPro,
+        recentActivities: st.activities || [],
+        dashboard: nutritionBefore,
+        todayPlannedTitle,
+        tomorrowWorkoutTitle,
+        coachMemory: isPro ? { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) } : null,
+        history,
+        candidateWorkouts,
+        locale,
+      });
+
+      const shouldAutoLogMeal =
+        (llmOut.intent === 'meal_log' && Boolean(llmOut.mealLog)) || detectMealLogIntent(userMessage);
+
+      let loggedMealPayload: {
+        mealId: string;
+        date: string;
+        slot: MealSlot;
+        rawText: string;
+        totalKcal: number;
+        carbG: number;
+        proteinG: number;
+        fatG: number;
+        aiNote?: string;
+        source: 'ai' | 'custom' | 'fallback';
+      } | null = null;
+      let updatedDashboard = nutritionBefore;
+      let replyText = llmOut.reply;
+      let resolvedIntent = llmOut.intent || (shouldAutoLogMeal ? 'meal_log' : 'general_coach');
+      let recommendedWorkout: Workout | null = null;
+      let recommendedTargetDate: string | null = null;
+      let memoryUpdated = false;
+      let updatedMemory = null as typeof st.coachMemory | null;
+
+      if (shouldAutoLogMeal) {
+        resolvedIntent = 'meal_log';
+        const rawFoodText = llmOut.mealLog?.rawText || stripMealCommandWrapper(userMessage);
+        const mealSlot: MealSlot = llmOut.mealLog?.slot || inferMealSlotFromText(userMessage, localHour);
+
+        // Priority 1: Always match user's custom food table first
+        const { matchedItems, unmatchedClauses } = matchCustomFoodsFromMealText(
+          rawFoodText,
+          st.customFoods || []
+        );
+
+        let restItems: typeof matchedItems = [];
+        let mealSource: 'ai' | 'custom' | 'fallback' = 'ai';
+        let aiNote = llmOut.mealLog?.note || '';
+
+        if (unmatchedClauses.length > 0) {
+          if (matchedItems.length === 0 && llmOut.mealLog && llmOut.mealLog.items.length > 0) {
+            restItems = llmOut.mealLog.items;
+            mealSource = 'ai';
+          } else {
+            const restText = unmatchedClauses.join(isEn ? ', ' : '、');
+            const parsed = await parseMealWithAi(restText, mealSlot, locale);
+            if (parsed.items.length > 0) {
+              restItems = parsed.items;
+              mealSource = parsed.items.some((x) => x.source === 'ai') ? 'ai' : 'fallback';
+              aiNote = parsed.aiNote || aiNote;
+            } else {
+              restItems = isEn ? fallbackParseEnglishMeal(restText) : fallbackParseChineseMeal(restText);
+              mealSource = 'fallback';
+            }
+          }
+        } else if (matchedItems.length > 0) {
+          mealSource = 'custom';
+          aiNote = isEn
+            ? `Matched ${matchedItems.length} item(s) from your saved foods`
+            : `已优先按你的自定义食物表匹配 ${matchedItems.length} 项`;
+        } else if (llmOut.mealLog && llmOut.mealLog.items.length > 0) {
+          restItems = llmOut.mealLog.items;
+          mealSource = 'ai';
+        }
+
+        const finalItems = [...matchedItems, ...restItems];
+        if (finalItems.length > 0) {
+          const entry = {
+            id: `meal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            date: dateYmd,
+            slot: mealSlot,
+            rawText: rawFoodText.slice(0, 140),
+            items: finalItems,
+            totalKcal: finalItems.reduce((s, i) => s + i.kcal, 0),
+            carbG: finalItems.reduce((s, i) => s + i.carbG, 0),
+            proteinG: finalItems.reduce((s, i) => s + i.proteinG, 0),
+            fatG: finalItems.reduce((s, i) => s + i.fatG, 0),
+            aiNote,
+            createdAt: new Date().toISOString(),
+          };
+
+          if (!st.nutritionLogs) st.nutritionLogs = {};
+          if (!st.nutritionLogs[dateYmd]) st.nutritionLogs[dateYmd] = [];
+          st.nutritionLogs[dateYmd].unshift(entry);
+          saveUserState(uid, st);
+          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, false);
+
+          loggedMealPayload = {
+            mealId: entry.id,
+            date: dateYmd,
+            slot: mealSlot,
+            rawText: entry.rawText,
+            totalKcal: entry.totalKcal,
+            carbG: entry.carbG,
+            proteinG: entry.proteinG,
+            fatG: entry.fatG,
+            aiNote: entry.aiNote,
+            source: mealSource,
+          };
+
+          trackServerEvent('server_coach_chat_nutrition_autolog', {
+            userId: uid,
+            path: pathname,
+            props: {
+              slot: mealSlot,
+              totalKcal: entry.totalKcal,
+              carbG: entry.carbG,
+              proteinG: entry.proteinG,
+              source: mealSource,
+              isPro,
+            },
+          });
+
+          if (!llmOut.live || !replyText) {
+            replyText = buildDeterministicMealCoachReply({
+              meal: entry,
+              dashboard: updatedDashboard,
+              tomorrowWorkoutTitle,
+              locale,
+            });
+          }
+        }
+      }
+
+      if (!replyText) {
+        const wantsRecovery = /轻松|恢复|排酸|recovery|easy/.test(userMessage.toLowerCase());
+        const detCandidate = wantsRecovery
+          ? candidateWorkouts[0] || candidateWorkouts[1] || null
+          : candidateWorkouts[1] || candidateWorkouts[2] || candidateWorkouts[0] || null;
+        const det = buildDeterministicCoachChatReply({
+          message: userMessage,
+          activities: st.activities || [],
+          ftp: st.profile.ftp,
+          weightKg: st.profile.weightKg,
+          todayYmd: dateYmd,
+          dashboard: updatedDashboard,
+          tomorrowWorkoutTitle,
+          candidateWorkout: detCandidate,
+          locale,
+        });
+        resolvedIntent = det.intent;
+        replyText = det.reply;
+        recommendedWorkout = det.recommendedWorkout;
+        recommendedTargetDate = det.recommendedTargetDate;
+      } else if (llmOut.recommendedWorkoutId) {
+        recommendedWorkout =
+          candidateWorkouts.find((w) => w.id === llmOut.recommendedWorkoutId) || null;
+        recommendedTargetDate =
+          llmOut.recommendedTargetDay === 'tomorrow' ? tomorrowYmd : dateYmd;
+      }
+
+      // Pro persistent coach memory update
+      if (isPro && llmOut.memoryNoteToAppend) {
+        const note = llmOut.memoryNoteToAppend.trim();
+        if (note.length >= 2) {
+          const prevMem = { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) };
+          if (!prevMem.customNotes.includes(note)) {
+            const combined = prevMem.customNotes ? `${prevMem.customNotes}；${note}` : note;
+            st.coachMemory = {
+              ...prevMem,
+              customNotes: combined.slice(0, 300),
+              updatedAt: new Date().toISOString(),
+            };
+            updatedMemory = st.coachMemory;
+            memoryUpdated = true;
+          }
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const userEntry = {
+        id: `cc_u_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        role: 'user' as const,
+        content: userMessage,
+        createdAt: nowIso,
+      };
+      const assistantEntry = {
+        id: `cc_a_${Date.now() + 1}_${Math.random().toString(36).slice(2, 5)}`,
+        role: 'assistant' as const,
+        content: replyText,
+        createdAt: nowIso,
+        intent: resolvedIntent,
+        loggedMeal: loggedMealPayload,
+        recommendedWorkout: recommendedWorkout || null,
+        recommendedTargetDate: recommendedTargetDate || null,
+        memoryUpdated,
+      };
+
+      const nextMessages = [...history, userEntry, assistantEntry].slice(-MAX_COACH_CHAT_MESSAGES);
+      st.coachChat = {
+        date: dateYmd,
+        turnsUsedToday: quotaBefore.used + 1,
+        messages: nextMessages,
+      };
+      saveUserState(uid, st);
+
+      const quotaAfter = resolveCoachChatQuota(st.coachChat, dateYmd, isPro);
+      trackServerEvent('server_coach_chat', {
+        userId: uid,
+        path: pathname,
+        durationMs: Date.now() - startedAt,
+        props: {
+          intent: resolvedIntent,
+          isPro,
+          live: llmOut.live,
+          autoLoggedMeal: Boolean(loggedMealPayload),
+          hasWorkoutRec: Boolean(recommendedWorkout),
+          memoryUpdated,
+          source: body.source || 'input',
+          chipId: body.chipId || null,
+        },
+      });
+
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          message: assistantEntry,
+          messages: nextMessages,
+          quota: quotaAfter,
+          loggedMeal: loggedMealPayload,
+          nutritionDashboard: updatedDashboard,
+          ...(updatedMemory ? { coachMemory: updatedMemory } : {}),
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat/undo-meal') {
+      const body = await readJsonBody<{
+        messageId?: string;
+        mealId?: string;
+        date?: string;
+      }>(req);
+      const st = getUserState(uid);
+      const dateYmd = resolveSafeCoachDate(body.date);
+      if (body.mealId && st.nutritionLogs?.[dateYmd]) {
+        st.nutritionLogs[dateYmd] = st.nutritionLogs[dateYmd].filter((m) => m.id !== body.mealId);
+      }
+      if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
+        st.coachChat.messages = st.coachChat.messages.map((m) => {
+          if (
+            m.loggedMeal &&
+            ((body.messageId && m.id === body.messageId) ||
+              (body.mealId && m.loggedMeal.mealId === body.mealId))
+          ) {
+            return { ...m, loggedMeal: { ...m.loggedMeal, undone: true } };
+          }
+          return m;
+        });
+      }
+      saveUserState(uid, st);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
+          quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
+        },
+        allowOrigin
+      );
     }
 
     if (req.method === 'GET' && pathname === '/api/progress/compare') {

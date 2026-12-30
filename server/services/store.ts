@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   ActivityRecord,
   AthleteProfile,
+  CoachChatMessage,
   CoachMemoryProfile,
   CustomFoodItem,
   MealLogEntry,
@@ -104,6 +105,11 @@ export interface UserTenantState {
   nutritionLogs: Record<string, MealLogEntry[]>;
   customFoods?: CustomFoodItem[];
   coachMemory?: CoachMemoryProfile;
+  coachChat?: {
+    date: string;
+    turnsUsedToday: number;
+    messages: CoachChatMessage[];
+  };
   orders: DomesticPaymentOrder[];
   usedRedeemCodes: string[];
 }

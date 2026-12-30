@@ -19,6 +19,7 @@ import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../engines/traini
 import type {
   ActivityRecord,
   AiCustomWorkoutSpec,
+  CoachChatMessage,
   CoachMemoryProfile,
   DailyNutritionDashboard,
   FoodItemEstimate,
@@ -36,6 +37,13 @@ import type {
   WeekdayTrainingRule,
   Workout,
 } from '../../src/types.ts';
+import { computeTrainingLoadMetrics } from '../../src/utils/coachOpeningHook.ts';
+import {
+  detectMealLogIntent,
+  inferMealSlotFromText,
+  sanitizeMealItems,
+  stripMealCommandWrapper,
+} from '../engines/coachChat.ts';
 
 interface ChatCompletionResponse {
   choices?: Array<{
@@ -260,7 +268,7 @@ function formatGpxProfileForPrompt(gpx?: RacePlanInput['gpxProfile'], locale: 'z
   ].join('\n');
 }
 
-function fallbackParseEnglishMeal(rawText: string): FoodItemEstimate[] {
+export function fallbackParseEnglishMeal(rawText: string): FoodItemEstimate[] {
   const dict: Array<{ re: RegExp; name: string; portion: string; kcal: number; carbG: number; proteinG: number; fatG: number }> = [
     { re: /\bgels?\b/i, name: 'Energy Gel', portion: '1 packet', kcal: 100, carbG: 25, proteinG: 0, fatG: 0 },
     { re: /sports?\s*drink|electrolyte|mix|gatorade|skrach|maurten/i, name: 'Sports Carb Drink', portion: '1 bottle', kcal: 140, carbG: 35, proteinG: 0, fatG: 0 },
@@ -3319,6 +3327,239 @@ export async function composeCustomWorkoutsForPlan(
   } catch {
     return [];
   }
+}
+
+export interface DailyCoachChatLlmOutput {
+  intent: CoachChatMessage['intent'];
+  reply: string;
+  mealLog: {
+    slot: MealSlot;
+    rawText: string;
+    items: FoodItemEstimate[];
+    note: string;
+  } | null;
+  recommendedWorkoutId: string | null;
+  recommendedTargetDay: 'today' | 'tomorrow' | null;
+  memoryNoteToAppend: string | null;
+  live: boolean;
+  model: string;
+}
+
+/**
+ * Single-call conversational Daily AI Coach engine with simultaneous 1-sentence meal auto-logging detection.
+ * Always passes real ride history, CTL/ATL/TSB, nutrition intake/burn, tomorrow's planned ride, and (for Pro) coachMemory.
+ */
+export async function generateDailyCoachChatReply(params: {
+  message: string;
+  todayYmd: string;
+  localHour: number;
+  ftp: number;
+  weightKg: number;
+  isPro: boolean;
+  recentActivities: ActivityRecord[];
+  dashboard: DailyNutritionDashboard | null;
+  todayPlannedTitle?: string | null;
+  tomorrowWorkoutTitle?: string | null;
+  coachMemory?: CoachMemoryProfile | null;
+  history: CoachChatMessage[];
+  candidateWorkouts: Workout[];
+  locale?: 'zh' | 'en';
+}): Promise<DailyCoachChatLlmOutput> {
+  const {
+    message,
+    todayYmd,
+    localHour,
+    ftp,
+    weightKg,
+    isPro,
+    recentActivities,
+    dashboard,
+    todayPlannedTitle,
+    tomorrowWorkoutTitle,
+    coachMemory,
+    history,
+    candidateWorkouts,
+    locale = 'zh',
+  } = params;
+  const isEn = locale === 'en';
+  const load = computeTrainingLoadMetrics(recentActivities, todayYmd, ftp);
+  const mealHint = detectMealLogIntent(message);
+  const defaultSlot = inferMealSlotFromText(message, localHour);
+
+  const recentRidesSummary = [...recentActivities]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 5)
+    .map((a) => {
+      const durMin = Math.round((a.movingSec || 0) / 60);
+      const dec =
+        typeof a.decouplingPct === 'number' && Number.isFinite(a.decouplingPct)
+          ? `, decoupling ${Math.round(a.decouplingPct * 10) / 10}%`
+          : '';
+      const blocks =
+        Array.isArray(a.workBlocks) && a.workBlocks.length > 0
+          ? `, blocks: ${a.workBlocks
+              .slice(0, 3)
+              .map((b) => `${Math.round(b.durationSec / 60)}m@${Math.round(b.avgWatts)}W`)
+              .join(' + ')}`
+          : '';
+      return `- ${a.date} "${a.name}" (${durMin}m, ${a.distanceKm}km, elev +${a.elevationM}m, NP ${Math.round(a.npWatts || a.avgWatts)}W, IF ${a.intensityFactor.toFixed(2)}, ${Math.round(a.tss || 0)} TSS, ${Math.round(a.workKj || 0)} kJ${dec}${blocks})`;
+    })
+    .join('\n');
+
+  const historyLines = history
+    .slice(-6)
+    .map((m) => {
+      const undoneTag = m.loggedMeal?.undone ? ' [Note: this meal entry was undone/deleted by the user]' : '';
+      return `${m.role === 'user' ? 'Rider' : 'Coach'}: ${m.content.slice(0, 220)}${undoneTag}`;
+    })
+    .join('\n');
+
+  const candidateLines = candidateWorkouts
+    .slice(0, 6)
+    .map(
+      (w) =>
+        `- id="${w.id}" | "${w.name}" | ${w.category} | ${Math.round(w.duration_seconds / 60)}m | IF ${Math.round(w.normalized_power_pct * 100)}%`
+    )
+    .join('\n');
+
+  const nutritionContext = dashboard
+    ? isEn
+      ? `Goal: ${dashboard.budget.goal}, target ${dashboard.budget.targetKcal} kcal (ride burn ~${dashboard.budget.trainingKj} kJ), consumed so far ${dashboard.consumed.kcal} kcal (C ${dashboard.consumed.carbG}g, P ${dashboard.consumed.proteinG}g, F ${dashboard.consumed.fatG}g), remaining ${dashboard.remaining.kcal} kcal.`
+      : `目标：${dashboard.budget.goal}，今日目标 ${dashboard.budget.targetKcal} kcal（骑行做功约 ${dashboard.budget.trainingKj} kJ），已摄入 ${dashboard.consumed.kcal} kcal（碳${dashboard.consumed.carbG}g 蛋${dashboard.consumed.proteinG}g 脂${dashboard.consumed.fatG}g），剩余 ${dashboard.remaining.kcal} kcal。`
+    : '';
+
+  const memoryBlock = isPro
+    ? isEn
+      ? formatEnCoachMemory(coachMemory)
+      : formatCoachMemoryForPrompt(coachMemory)
+    : '';
+
+  const systemPrompt = isEn
+    ? [
+        'You are CyclingHub’s warm, concise Daily AI Cycling Coach embedded on the rider’s Dashboard.',
+        'You handle TWO core jobs cleanly in one JSON response:',
+        '1. Natural coaching (ride review, workout pick, weekly pacing, recovery guidance) anchored strictly to the real metrics provided — never fabricate watts/HR/numbers.',
+        '2. 1-sentence automatic meal logging: ONLY when the rider states food/drinks they ALREADY ate/drank (e.g. "Post-ride: latte, 2 eggs on toast, banana", NOT questions like "what should I eat?"), set intent="meal_log" and populate `mealLog` with realistic cycling-nutrition estimates (items array with name, portion, kcal, carbG, proteinG, fatG). In your `reply`, explicitly factor the new meal into today’s intake vs ride burn + tomorrow’s planned training intensity!',
+        '3. If the rider explicitly asks for a workout recommendation, pick one matching `recommendedWorkoutId` from the candidate list and set `recommendedTargetDay` ("today" or "tomorrow").',
+        isPro
+          ? '4. If the rider shares a durable personal habit/preference (e.g. "I lift on Wednesdays", "I prefer indoor intervals"), put one short note (<12 words) in `memoryNoteToAppend`; otherwise null.'
+          : '4. Always set `memoryNoteToAppend` to null.',
+        'Output ONLY strictly valid JSON (no markdown fences):',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"55-125 words, warm & direct","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"original food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=14 words"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"short habit note"}',
+        EN_ONLY_GUARD,
+      ].join('\n')
+    : [
+        '你是 CyclingHub 首页的内嵌每日 AI 骑行私教，语气温暖、专业、利落，像懂数据又懂日常饮食的真人教练。',
+        '你需要在一次严格的 JSON 回复中完成以下判断：',
+        '1. 基于车手真实骑行/负荷/营养数据给出可执行建议（严禁编造未提供的功率/心率/漂移数字；若未同步数据则坦诚说明并鼓励连接或先记餐）。',
+        '2. 【一句话自动记餐】仅当车手描述了**已经吃下/喝下的具体食物或饮品**（例如“中午吃了一碗牛肉面加卤蛋和冰美式”、“练后喝了拿铁和一根香蕉”；注意“晚上吃什么？”“怎么补碳？”这类提问**不算**记餐！），设 `intent="meal_log"` 并填好 `mealLog`（按中国常见份量合理估算 kcal、carbG、proteinG、fatG，例如 1碗牛肉面约 520kcal/65g碳/24g蛋/16g脂，1个卤蛋约 80kcal/6g蛋，1杯冰美式约 15kcal）。你的 `reply` 必须结合【这餐计入后的今日总摄入 vs 今日骑行消耗 + 明天训练强度】给出针对性补碳/恢复点评！',
+        '3. 如果车手要求推荐今日或明日课程，从参考候选里选 1 个最合适的 id 填入 `recommendedWorkoutId` 并填 `recommendedTargetDay`（"today" 或 "tomorrow"）。',
+        isPro
+          ? '4. 如果车手表达了长期有效的训练习惯或约束（如“我周三练腿”“我只晚上骑台子”），可在 `memoryNoteToAppend` 填一句极简中文偏好（≤22字），否则填 null。'
+          : '4. `memoryNoteToAppend` 固定填 null。',
+        '只输出严格合法 JSON（不要 markdown 代码块）：',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"70-160字自然中文私教回复","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过18字评价"},"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
+      ].join('\n');
+
+  const userPrompt = [
+    `Date: ${todayYmd} | Local hour: ${localHour}:00 | Default meal slot if logging: ${defaultSlot}`,
+    `Athlete: FTP ${ftp}W, weight ${weightKg}kg (${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg) | Tier: ${isPro ? 'Pro' : 'Free'}`,
+    `Load: CTL ${load.ctl}, ATL ${load.atl}, TSB ${load.tsb}, yesterday ${load.yesterdayTss} TSS, 3d ${load.tss3d} TSS, 7d ${load.tss7d} TSS${load.hasEnoughLoadHistory ? '' : ' (limited history)'}`,
+    recentRidesSummary ? `Recent rides:\n${recentRidesSummary}` : 'Recent rides: none synced yet',
+    todayPlannedTitle ? `Today planned workout: ${todayPlannedTitle}` : 'Today planned workout: none',
+    tomorrowWorkoutTitle ? `Tomorrow planned workout: ${tomorrowWorkoutTitle}` : 'Tomorrow planned workout: none',
+    nutritionContext ? `Nutrition today: ${nutritionContext}` : '',
+    memoryBlock,
+    historyLines ? `Recent chat:\n${historyLines}` : '',
+    candidateLines ? `Candidate workouts:\n${candidateLines}` : '',
+    mealHint ? '[Hint: This message likely describes a meal the rider already ate — verify carefully.]' : '',
+    `Rider message: ${message.trim()}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const res = await callStepFunChat({
+    system: systemPrompt,
+    user: userPrompt,
+    maxTokens: 2000,
+    timeoutMs: 22000,
+    reasoningEffort: 'low',
+  });
+
+  if (res.live && res.text) {
+    try {
+      const cleaned = res.text.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
+      const first = cleaned.indexOf('{');
+      const last = cleaned.lastIndexOf('}');
+      if (first >= 0 && last > first) {
+        const parsed = JSON.parse(cleaned.slice(first, last + 1));
+        const validIntents: Array<CoachChatMessage['intent']> = [
+          'meal_log',
+          'ride_review',
+          'workout_recommend',
+          'plan_adjust',
+          'general_coach',
+        ];
+        const intent: CoachChatMessage['intent'] = validIntents.includes(parsed.intent)
+          ? parsed.intent
+          : mealHint
+            ? 'meal_log'
+            : 'general_coach';
+        const validSlots: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'ride_fuel', 'snack'];
+        let mealLog: DailyCoachChatLlmOutput['mealLog'] = null;
+        if (parsed.mealLog && typeof parsed.mealLog === 'object') {
+          const items = sanitizeMealItems(parsed.mealLog.items, locale, 'ai');
+          if (items.length > 0) {
+            mealLog = {
+              slot: validSlots.includes(parsed.mealLog.slot) ? parsed.mealLog.slot : defaultSlot,
+              rawText: String(parsed.mealLog.rawText || stripMealCommandWrapper(message)).trim().slice(0, 140),
+              items,
+              note: typeof parsed.mealLog.note === 'string' ? parsed.mealLog.note.trim().slice(0, 96) : '',
+            };
+          }
+        }
+        const reply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
+        if (reply) {
+          const validIds = new Set(candidateWorkouts.map((w) => w.id));
+          const recommendedWorkoutId =
+            typeof parsed.recommendedWorkoutId === 'string' && validIds.has(parsed.recommendedWorkoutId)
+              ? parsed.recommendedWorkoutId
+              : null;
+          const recommendedTargetDay =
+            parsed.recommendedTargetDay === 'today' || parsed.recommendedTargetDay === 'tomorrow'
+              ? parsed.recommendedTargetDay
+              : null;
+          const rawMemNote =
+            isPro && typeof parsed.memoryNoteToAppend === 'string'
+              ? parsed.memoryNoteToAppend.trim().slice(0, 80)
+              : '';
+          return {
+            intent,
+            reply,
+            mealLog,
+            recommendedWorkoutId,
+            recommendedTargetDay,
+            memoryNoteToAppend: rawMemNote || null,
+            live: true,
+            model: res.model,
+          };
+        }
+      }
+    } catch {
+      // fall through to deterministic engine in server/index.ts
+    }
+  }
+
+  return {
+    intent: mealHint ? 'meal_log' : 'general_coach',
+    reply: '',
+    mealLog: null,
+    recommendedWorkoutId: null,
+    recommendedTargetDay: null,
+    memoryNoteToAppend: null,
+    live: false,
+    model: 'fallback-rule',
+  };
 }
 
 export type { PlanChatMessage };

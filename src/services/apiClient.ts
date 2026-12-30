@@ -2,6 +2,9 @@ import type {
   ActivityRecord,
   AthleteProfile,
   CalendarRangePayload,
+  CoachChatLoggedMeal,
+  CoachChatMessage,
+  CoachChatQuota,
   CoachMemoryProfile,
   CustomFoodItem,
   DailyNutritionDashboard,
@@ -233,6 +236,42 @@ export const apiClient = {
     apiFetch<{ ok: boolean; recommendation: TodayCoachRecommendation }>('/api/coach/today', {
       method: 'POST',
       body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
+    }),
+
+  getCoachChatStatus: (date?: string) =>
+    apiFetch<{ ok: boolean; date: string; messages: CoachChatMessage[]; quota: CoachChatQuota }>(
+      `/api/coach/chat${date ? `?date=${encodeURIComponent(date)}` : ''}`
+    ),
+
+  sendCoachChat: (payload: {
+    message: string;
+    date: string;
+    source?: 'chip' | 'input';
+    chipId?: string;
+    localHour?: number;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      message: CoachChatMessage;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+      loggedMeal?: CoachChatLoggedMeal | null;
+      nutritionDashboard?: DailyNutritionDashboard | null;
+      coachMemory?: CoachMemoryProfile;
+    }>('/api/coach/chat', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
+    }),
+
+  undoCoachChatMeal: (payload: { messageId: string; mealId: string; date: string }) =>
+    apiFetch<{
+      ok: boolean;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+      nutritionDashboard?: DailyNutritionDashboard | null;
+    }>('/api/coach/chat/undo-meal', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   getProgressCompare: (preset: '1m_vs_prev1m' | '3m_vs_prev3m' | '3m_vs_6m_ago' = '1m_vs_prev1m') =>

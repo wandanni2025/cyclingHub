@@ -1,12 +1,21 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { syncToIntervals } from '../services/intervalsSync';
 import { useI18n, WEEKDAY_SHORT_I18N, localizeWorkoutName } from '../i18n';
+import {
+  buildCoachOpeningHook,
+  type CoachOpeningChip,
+} from '../utils/coachOpeningHook';
 import type {
+  ActivityRecord,
   AthleteProfile,
+  CoachChatMessage,
+  CoachChatQuota,
   CoachMemoryProfile,
-  TodayCoachRecommendation,
+  DailyNutritionDashboard,
+  ScheduledWorkoutItem,
+  TrainingPlan,
   Workout,
 } from '../types';
 import { formatDuration } from '../types';
@@ -14,36 +23,37 @@ import { WorkoutBarChart } from './WorkoutBarChart';
 
 interface TodayCoachCardProps {
   profile: AthleteProfile;
+  activities: ActivityRecord[];
+  scheduledWorkouts?: ScheduledWorkoutItem[];
+  activePlan?: TrainingPlan | null;
+  nutritionToday?: DailyNutritionDashboard | null;
   coachMemory?: CoachMemoryProfile;
   icuConnected: boolean;
+  stravaConnected?: boolean;
+  todayYmd: string;
   onOpenPro?: (trigger?: string) => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
+  onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onGoConnect?: () => void;
   onGoCalendar?: () => void;
+  onGoNutrition?: () => void;
   onCalendarChanged?: () => void;
 }
 
-const QUICK_STATUS_CHIPS: ReadonlyArray<{ id: string; zh: string; en: string }> = [
-  { id: '睡不好 / HRV 低', zh: '睡不好 / HRV 低', en: 'Poor sleep / Low HRV' },
-  { id: '腿酸未恢复', zh: '腿酸未恢复', en: 'Heavy / sore legs' },
-  { id: '生理期 / 状态差', zh: '生理期 / 状态差', en: 'Low energy / Cycle' },
-  { id: '今天只有 60 分钟', zh: '今天只有 60 分钟', en: 'Only 60m today' },
-  { id: '想去户外爬坡 / 团练', zh: '想去户外爬坡 / 团练', en: 'Outdoor climb / Group ride' },
-  { id: '状态在线想加点刺激', zh: '状态在线想加点刺激', en: 'Feeling sharp — push harder' },
-  { id: '可拆一天两骑', zh: '可拆一天两骑', en: 'Can split into two-a-day' },
-];
-
 const WEEKDAY_NUMS = [1, 2, 3, 4, 5, 6, 7] as const;
 
-const READINESS_FALLBACK_EN: Record<TodayCoachRecommendation['readinessLevel'], string> = {
-  go: 'Ready to Push',
-  adjust: 'Adjust Load',
-  recover: 'Recover Today',
-  outdoor_flex: 'Outdoor Flex',
-};
+const MEAL_SAMPLES_ZH = [
+  '练后喝了拿铁、2个鸡蛋吐司、1根香蕉',
+  '中午吃了一碗牛肉面加卤蛋和冰美式',
+  '150g鸡胸肉、1碗米饭、西兰花',
+];
 
-const CJK_RE = /[\u4e00-\u9fa5]/;
+const MEAL_SAMPLES_EN = [
+  'Post-ride: latte, 2 eggs on toast, banana',
+  'Lunch: chicken rice bowl and an iced Americano',
+  'Dinner: salmon, sweet potato, broccoli',
+];
 
 const DEFAULT_MEM: CoachMemoryProfile = {
   workSchedule: 'standard',
@@ -56,30 +66,55 @@ const DEFAULT_MEM: CoachMemoryProfile = {
   customNotes: '',
 };
 
+const QUICK_MEAL_HINT_RE =
+  /(?:刚刚?|刚才|今天|早上|中午|晚上|早餐|午饭|晚餐|练后|骑完|加餐|breakfast|lunch|dinner|post[- ]?ride|snack)?\s*(?:吃了|喝了|ate|had|drank|:\s*)/i;
+
 export function TodayCoachCard({
   profile,
+  activities,
+  scheduledWorkouts = [],
+  activePlan = null,
+  nutritionToday = null,
   coachMemory,
   icuConnected,
+  stravaConnected = false,
+  todayYmd,
   onOpenPro,
   onSelectWorkout,
   onMemoryUpdated,
+  onNutritionUpdated,
+  onGoConnect,
   onGoCalendar,
+  onGoNutrition,
   onCalendarChanged,
 }: TodayCoachCardProps) {
   const { locale, isEn, pick } = useI18n();
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [note, setNote] = useState('');
-  const [availableMin, setAvailableMin] = useState<string>('');
-  const [asking, setAsking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [rec, setRec] = useState<TodayCoachRecommendation | null>(null);
 
-  // Schedule to native calendar state
+  const inputRef = useRef<HTMLInputElement>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const localMsgSeqRef = useRef(0);
+
+  const [messages, setMessages] = useState<CoachChatMessage[]>([]);
+  const [quota, setQuota] = useState<CoachChatQuota>({
+    used: 0,
+    limit: isPro ? 30 : 2,
+    remaining: isPro ? 30 : 2,
+    isPro,
+    date: todayYmd,
+  });
+  const [inputText, setInputText] = useState('');
+  const [mealInputMode, setMealInputMode] = useState(false);
+  const [mealPlaceholder, setMealPlaceholder] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [undoingMealId, setUndoingMealId] = useState<string | null>(null);
+
+  // Schedule workout from inline coach recommendation
   const [schedulingId, setSchedulingId] = useState<string | null>(null);
   const [scheduledNotice, setScheduledNotice] = useState<Record<string, string>>({});
 
-  // Persistent Coach Memory drawer
+  // Collapsible Coach Memory drawer
   const [showMemory, setShowMemory] = useState(false);
   const [memDraft, setMemDraft] = useState<CoachMemoryProfile>({
     ...DEFAULT_MEM,
@@ -88,60 +123,278 @@ export function TodayCoachCard({
   const [savingMem, setSavingMem] = useState(false);
   const [memToast, setMemToast] = useState<string | null>(null);
 
-  const toggleTag = (tag: string) => {
-    setSelectedTags((prev) => (prev.includes(tag) ? prev.filter((x) => x !== tag) : [...prev, tag]));
+  // 1. Zero-Cost Deterministic Proactive Opening Hook ($0 LLM cost, instant render)
+  const openingHook = useMemo(
+    () =>
+      buildCoachOpeningHook({
+        activities,
+        scheduledWorkouts,
+        activePlan,
+        nutritionToday,
+        profile,
+        icuConnected,
+        stravaConnected,
+        todayYmd,
+        locale,
+      }),
+    [
+      activities,
+      scheduledWorkouts,
+      activePlan,
+      nutritionToday,
+      profile,
+      icuConnected,
+      stravaConnected,
+      todayYmd,
+      locale,
+    ]
+  );
+
+  // Hydrate today's persisted chat messages & daily quota
+  useEffect(() => {
+    let cancelled = false;
+    apiClient
+      .getCoachChatStatus(todayYmd)
+      .then((res) => {
+        if (cancelled) return;
+        setMessages((prev) => {
+          const next = Array.isArray(res.messages) ? res.messages : [];
+          // If the user upgraded to Pro mid-session, strip any local proGateCard notice
+          return isPro ? next.filter((m) => !m.proGateCard) : next.length > 0 ? next : prev.filter((m) => m.proGateCard);
+        });
+        setQuota(res.quota);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setQuota({
+            used: 0,
+            limit: isPro ? 30 : 2,
+            remaining: isPro ? 30 : 2,
+            isPro,
+            date: todayYmd,
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [profile.id, todayYmd, isPro]);
+
+  // Keep only the chat container scrolled to the latest turn (never yank window scroll)
+  useEffect(() => {
+    const el = threadRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, sending]);
+
+  const appendProLockCard = (trigger: 'input' | 'chip' | 'server_gate', used = quota.used, limit = quota.limit) => {
+    analytics.track('coach_chat_pro_lock', {
+      used,
+      limit,
+      hookCase: openingHook.hookCase,
+      trigger,
+    });
+    setMessages((prev) => {
+      const alreadyHasLock = prev.length > 0 && prev[prev.length - 1].proGateCard;
+      if (alreadyHasLock) return prev;
+      localMsgSeqRef.current += 1;
+      return [
+        ...prev,
+        {
+          id: `cc_lock_${localMsgSeqRef.current}`,
+          role: 'assistant',
+          content: '',
+          createdAt: new Date().toISOString(),
+          proGateCard: true,
+        },
+      ];
+    });
   };
 
-  const handleAsk = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!isPro) {
-      analytics.track('today_coach_pro_gate');
-      onOpenPro?.('today_coach');
+  const sendMessage = async (
+    rawText: string,
+    opts?: { source?: 'chip' | 'input'; chipId?: string }
+  ) => {
+    const clean = rawText.trim();
+    if (!clean || sending) return;
+    const source = opts?.source || 'input';
+
+    if (!isPro && quota.remaining <= 0) {
+      appendProLockCard(source, quota.used, quota.limit);
       return;
     }
-    setAsking(true);
+
+    setSending(true);
     setError(null);
+    setMealInputMode(false);
+    setMealPlaceholder(null);
+
+    const detectedMealHint = QUICK_MEAL_HINT_RE.test(clean);
+    localMsgSeqRef.current += 1;
+    const optimisticUserMsg: CoachChatMessage = {
+      id: `cc_tmp_${localMsgSeqRef.current}`,
+      role: 'user',
+      content: clean,
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev.filter((m) => !m.proGateCard), optimisticUserMsg]);
+    if (source === 'input') setInputText('');
+
     try {
-      const parsedMin = parseInt(availableMin, 10);
-      const cleanNote = note.trim();
-      analytics.track('today_coach_ask', {
-        tagCount: selectedTags.length,
-        tags: selectedTags,
-        hasNote: Boolean(cleanNote),
-        hasAvailableMin: Number.isFinite(parsedMin) && parsedMin >= 25,
+      const res = await apiClient.sendCoachChat({
+        message: clean,
+        date: todayYmd,
+        source,
+        chipId: opts?.chipId,
+        localHour: new Date().getHours(),
       });
-      const res = await apiClient.askTodayCoach({
-        quickTags: selectedTags,
-        note: cleanNote,
-        availableMin: Number.isFinite(parsedMin) && parsedMin >= 25 ? parsedMin : null,
+
+      analytics.track('coach_chat_send', {
+        hookCase: openingHook.hookCase,
+        isPro,
+        charLen: clean.length,
+        source,
+        detectedMealHint,
+        ok: true,
       });
-      setRec(res.recommendation);
-    } catch (err: any) {
-      setError(
-        err?.message || pick('今日私教分析失败，请稍后重试', 'Failed to generate today’s adjustment. Please try again.')
-      );
+
+      setMessages(res.messages);
+      setQuota(res.quota);
+
+      if (res.loggedMeal) {
+        analytics.track('coach_chat_nutrition_autolog', {
+          slot: res.loggedMeal.slot,
+          totalKcal: res.loggedMeal.totalKcal,
+          carbG: res.loggedMeal.carbG,
+          proteinG: res.loggedMeal.proteinG,
+          isPro,
+          source: res.loggedMeal.source || 'ai',
+          action: 'log',
+        });
+      }
+      if (res.nutritionDashboard) {
+        onNutritionUpdated?.(res.nutritionDashboard);
+      }
+      if (res.coachMemory) {
+        setMemDraft({ ...DEFAULT_MEM, ...res.coachMemory });
+        onMemoryUpdated?.(res.coachMemory);
+      }
+    } catch (err: unknown) {
+      const e = err as { code?: string; status?: number; message?: string };
+      if (e?.code === 'pro_required' || e?.status === 403) {
+        setQuota((q) => ({ ...q, used: q.limit, remaining: 0 }));
+        // Remove the optimistic user turn that wasn't billed and show the value-first Pro card
+        setMessages((prev) => prev.filter((m) => m.id !== optimisticUserMsg.id));
+        if (source === 'input') setInputText(clean);
+        appendProLockCard('server_gate', quota.limit, quota.limit);
+      } else {
+        analytics.track('coach_chat_send', {
+          hookCase: openingHook.hookCase,
+          isPro,
+          charLen: clean.length,
+          source,
+          detectedMealHint,
+          ok: false,
+        });
+        setMessages((prev) => prev.filter((m) => m.id !== optimisticUserMsg.id));
+        if (source === 'input') setInputText(clean);
+        setError(
+          e?.message ||
+            pick('私教回复暂时开小差了，请稍后再试', 'Coach couldn’t respond right now. Please try again.')
+        );
+      }
     } finally {
-      setAsking(false);
+      setSending(false);
     }
   };
 
-  const handleScheduleToday = async (w: Workout) => {
+  const handleChipClick = (chip: CoachOpeningChip) => {
+    analytics.track('coach_chat_chip_click', {
+      chipId: chip.id,
+      hookCase: openingHook.hookCase,
+      action: chip.action,
+      isPro,
+    });
+    if (chip.action === 'navigate_connections') {
+      onGoConnect?.();
+      return;
+    }
+    if (chip.action === 'focus_meal') {
+      if (!isPro && quota.remaining <= 0) {
+        appendProLockCard('chip', quota.used, quota.limit);
+        return;
+      }
+      setMealInputMode(true);
+      setMealPlaceholder(chip.mealHint || null);
+      setError(null);
+      window.setTimeout(() => {
+        inputRef.current?.focus();
+      }, 20);
+      return;
+    }
+    if (chip.prompt) {
+      void sendMessage(chip.prompt, { source: 'chip', chipId: chip.id });
+    }
+  };
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isPro && quota.remaining <= 0) {
+      appendProLockCard('input', quota.used, quota.limit);
+      return;
+    }
+    void sendMessage(inputText, { source: 'input' });
+  };
+
+  const handleUndoMeal = async (messageId: string, mealId: string, mealDate: string, slot: string, totalKcal: number) => {
+    setUndoingMealId(mealId);
+    setError(null);
+    try {
+      const res = await apiClient.undoCoachChatMeal({
+        messageId,
+        mealId,
+        date: mealDate,
+      });
+      analytics.track('coach_chat_nutrition_autolog', {
+        slot,
+        totalKcal,
+        isPro,
+        action: 'undo',
+      });
+      setMessages(res.messages);
+      setQuota(res.quota);
+      if (res.nutritionDashboard) {
+        onNutritionUpdated?.(res.nutritionDashboard);
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      setError(message || pick('撤销失败，请前往营养页删除', 'Could not undo — please delete in Nutrition.'));
+    } finally {
+      setUndoingMealId(null);
+    }
+  };
+
+  const handleScheduleInline = async (w: Workout, targetDate?: string | null) => {
+    const dateYmd = targetDate || todayYmd;
     setSchedulingId(w.id);
     setError(null);
     try {
-      const todayYmd = rec?.date || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       await apiClient.scheduleCalendarItem({
-        date: todayYmd,
+        date: dateYmd,
         source: 'today_coach',
         workout: w,
         workoutId: w.id,
         title: w.name,
-        notes: rec?.verdictTitle,
+        notes: pick('来自首页 AI 私教对话推荐', 'Suggested by Dashboard AI Coach'),
       });
-      analytics.track('calendar_schedule_workout', { workoutId: w.id, date: todayYmd, surface: 'today_coach' });
+      analytics.track('calendar_schedule_workout', {
+        workoutId: w.id,
+        date: dateYmd,
+        surface: 'dashboard_coach_chat',
+      });
       if (icuConnected) {
         try {
-          await syncToIntervals(w, profile.ftp, todayYmd, true);
+          await syncToIntervals(w, profile.ftp, dateYmd, true);
           setScheduledNotice((prev) => ({
             ...prev,
             [w.id]: pick('已排入并同步 ICU ✓', 'Added & synced to ICU ✓'),
@@ -155,12 +408,13 @@ export function TodayCoachCard({
       } else {
         setScheduledNotice((prev) => ({
           ...prev,
-          [w.id]: isEn ? `Added to ${todayYmd.slice(5)} ✓` : `已排入 ${todayYmd.slice(5)} 日历 ✓`,
+          [w.id]: isEn ? `Added to ${dateYmd.slice(5)} ✓` : `已排入 ${dateYmd.slice(5)} 日历 ✓`,
         }));
       }
       onCalendarChanged?.();
-    } catch (err: any) {
-      setError(err?.message || pick('排入今日日历失败', 'Failed to schedule workout for today.'));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      setError(message || pick('排入日历失败', 'Failed to schedule workout.'));
     } finally {
       setSchedulingId(null);
     }
@@ -184,13 +438,14 @@ export function TodayCoachCard({
       onMemoryUpdated?.(res.coachMemory);
       setMemToast(
         pick(
-          '已记住你的训练习惯，后续今日调课与 AI 备赛都会自动遵循',
-          'Preferences saved. Daily adjustments and AI Coach plans will follow them automatically.'
+          '已记住你的训练习惯，后续私教对话与 AI 备赛都会自动遵循',
+          'Saved. Daily AI Coach replies and plans will follow these preferences automatically.'
         )
       );
       setTimeout(() => setMemToast(null), 3500);
-    } catch (err: any) {
-      setError(err?.message || pick('保存偏好失败', 'Failed to save preferences.'));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      setError(message || pick('保存偏好失败', 'Failed to save preferences.'));
     } finally {
       setSavingMem(false);
     }
@@ -205,16 +460,32 @@ export function TodayCoachCard({
     }));
   };
 
+  const mealSamples = isEn ? MEAL_SAMPLES_EN : MEAL_SAMPLES_ZH;
+  const freeQuotaExhausted = !isPro && quota.remaining <= 0;
+
   return (
     <section className="bg-white rounded-[20px] p-6 sm:p-7 space-y-4">
+      {/* Header Row */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <h2 className="text-base font-semibold text-[#18181B] tracking-tight">
-            {pick('今日私教调课', 'Today’s Coach Check-In')}
+            {pick('今日 AI 私教', 'Daily AI Coach')}
           </h2>
-          {!isPro && (
-            <span className="px-1.5 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] text-[10px] font-semibold">
+          {isPro ? (
+            <span className="px-1.5 py-0.5 rounded-md bg-[#F4F4F0] text-[#52525B] text-[10px] font-semibold">
               PRO
+            </span>
+          ) : (
+            <span
+              className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium num-tabular ${
+                freeQuotaExhausted
+                  ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                  : 'bg-[#F4F4F0] text-[#71717A]'
+              }`}
+            >
+              {isEn
+                ? `${quota.remaining}/${quota.limit} free today`
+                : `今日免费 ${quota.remaining}/${quota.limit}`}
             </span>
           )}
         </div>
@@ -389,164 +660,281 @@ export function TodayCoachCard({
         </div>
       )}
 
-      {/* Quick Status Chips */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-        {QUICK_STATUS_CHIPS.map((chip) => {
-          const active = selectedTags.includes(chip.id);
+      {/* Zero-Cost Deterministic Proactive Opening Message */}
+      <div className="rounded-2xl bg-[#F7F7F5] px-4 py-3.5 sm:px-5 sm:py-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2 text-[11px] text-[#8A8A93]">
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#71717A]">
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                openingHook.hookCase === 'recent_ride'
+                  ? 'bg-[#22C55E]'
+                  : openingHook.hookCase === 'rest_day'
+                    ? 'bg-[#D94E1F]'
+                    : 'bg-[#A1A1AA]'
+              }`}
+            />
+            <span className="num-tabular">{openingHook.eyebrow}</span>
+          </span>
+          {openingHook.hookCase === 'not_synced' && onGoConnect && (
+            <button
+              type="button"
+              onClick={onGoConnect}
+              className="text-[11px] font-medium text-[#D94E1F] hover:underline shrink-0"
+            >
+              {pick('去连接 →', 'Connect →')}
+            </button>
+          )}
+        </div>
+        <p className="text-[13.5px] sm:text-sm text-[#18181B] leading-relaxed">
+          {openingHook.message}
+        </p>
+      </div>
+
+      {/* 3 Context-Aware 1-Tap Quick Reply Chips */}
+      <div className="flex flex-wrap items-center gap-2">
+        {openingHook.chips.map((chip) => {
+          const isMealActive = chip.action === 'focus_meal' && mealInputMode;
           return (
             <button
               key={chip.id}
               type="button"
-              onClick={() => toggleTag(chip.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs shrink-0 ${
-                active ? 'chip-selected' : 'chip-selectable'
+              disabled={sending}
+              onClick={() => handleChipClick(chip)}
+              className={`px-3 py-1.5 rounded-[10px] text-xs leading-snug transition-colors disabled:opacity-50 ${
+                isMealActive ? 'chip-selected' : 'chip-selectable'
               }`}
             >
-              {isEn ? chip.en : chip.zh}
+              {chip.label}
             </button>
           );
         })}
       </div>
 
-      {/* Single-Row Flat Input Bar */}
-      <form onSubmit={handleAsk} className="flex items-center gap-2 text-xs">
-        <input
-          type="text"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder={pick('今日体感或时间安排（选填）…', 'How are your legs or schedule today? (optional)…')}
-          className="field min-w-0 flex-1 h-9 px-3.5 rounded-[10px]"
-        />
-        <div className="relative shrink-0">
-          <input
-            type="number"
-            min={25}
-            max={240}
-            value={availableMin}
-            onChange={(e) => setAvailableMin(e.target.value)}
-            placeholder="60"
-            aria-label={pick('可骑时长（分钟）', 'Available ride time (minutes)')}
-            className="field w-16 h-9 px-2.5 pr-6 rounded-[10px] num-tabular"
-          />
-          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#A1A1AA]">
-            {pick('分', 'm')}
-          </span>
+      {/* Lightweight Inline Chat Thread (only expands once a turn starts) */}
+      {(messages.length > 0 || sending) && (
+        <div
+          ref={threadRef}
+          role="log"
+          aria-live="polite"
+          aria-relevant="additions text"
+          className="max-h-[380px] overflow-y-auto space-y-3 pt-1 pr-0.5"
+        >
+          {messages.map((msg) => {
+            if (msg.proGateCard) {
+              return (
+                <div
+                  key={msg.id}
+                  className="rounded-2xl bg-[#FFF6F2] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-xs font-semibold text-[#D94E1F]">
+                      {pick('今日 2 次免费 AI 私教对话已用完', 'Today’s 2 free AI coach turns used')}
+                    </div>
+                    <p className="text-[13px] text-[#52525B] leading-relaxed">
+                      {pick(
+                        '升级 Pro 解锁每日深度私教问答、不限次一句话营养自动记录、长期训练记忆与六边形全维诊断',
+                        'Upgrade to Pro for unlimited daily coaching, 1-sentence meal auto-logging, long-term training memory & full 6-axis diagnostics.'
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPro?.('dashboard_coach_chat_lock')}
+                    className="btn-primary h-9 px-4 rounded-[10px] text-xs font-medium shrink-0"
+                  >
+                    {pick('升级 Pro 解锁', 'Upgrade to Pro')}
+                  </button>
+                </div>
+              );
+            }
+
+            if (msg.role === 'user') {
+              return (
+                <div key={msg.id} className="flex justify-end">
+                  <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tr-md bg-[#EAEAE4] text-[#18181B] px-3.5 py-2.5 text-[13px] leading-relaxed">
+                    {msg.content}
+                  </div>
+                </div>
+              );
+            }
+
+            const meal = msg.loggedMeal;
+            const recWorkout = msg.recommendedWorkout;
+            return (
+              <div key={msg.id} className="flex justify-start">
+                <div className="max-w-[95%] sm:max-w-[88%] rounded-2xl rounded-tl-md bg-[#F7F7F5] text-[#18181B] px-4 py-3 space-y-2.5">
+                  <p className="text-[13px] leading-relaxed text-[#27272A] whitespace-pre-line">
+                    {msg.content}
+                  </p>
+
+                  {/* 1-Sentence Auto-Logged Meal Confirmation Badge */}
+                  {meal && (
+                    <div className="rounded-xl bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      {meal.undone ? (
+                        <span className="text-[#A1A1AA]">
+                          {pick('已撤销该餐记录', 'Meal entry undone')}
+                        </span>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
+                            <span className="font-medium text-[#18181B]">
+                              {isEn
+                                ? `Logged · ~${meal.totalKcal} kcal · C ${meal.carbG}g · P ${meal.proteinG}g`
+                                : `已自动记入今日营养 · ~${meal.totalKcal} kcal · 碳水 ${meal.carbG}g · 蛋白 ${meal.proteinG}g`}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            {onGoNutrition && (
+                              <button
+                                type="button"
+                                onClick={onGoNutrition}
+                                className="text-[#18181B] hover:text-[#D94E1F] font-medium transition-colors"
+                              >
+                                {pick('营养 →', 'Nutrition →')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={undoingMealId === meal.mealId}
+                              onClick={() =>
+                                handleUndoMeal(msg.id, meal.mealId, meal.date, meal.slot, meal.totalKcal)
+                              }
+                              className="text-[#71717A] hover:text-[#B42318] transition-colors disabled:opacity-50"
+                            >
+                              {undoingMealId === meal.mealId
+                                ? pick('撤销中…', 'Undoing…')
+                                : pick('撤销', 'Undo')}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Optional Inline Recommended Workout Card */}
+                  {recWorkout && (
+                    <div className="rounded-xl bg-white p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-[13px] font-semibold text-[#18181B] leading-snug">
+                          {localizeWorkoutName(recWorkout.name, locale)}
+                        </div>
+                        <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
+                          {formatDuration(recWorkout.duration_seconds, locale)} ·{' '}
+                          {Math.round(recWorkout.normalized_power_pct * 100)}%
+                        </span>
+                      </div>
+                      <WorkoutBarChart workout={recWorkout} compact height={52} ftp={profile.ftp} />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={schedulingId === recWorkout.id}
+                          onClick={() => handleScheduleInline(recWorkout, msg.recommendedTargetDate)}
+                          className="btn-surface flex-1 py-1.5 px-3 rounded-[9px] text-xs font-medium disabled:opacity-50"
+                        >
+                          {schedulingId === recWorkout.id
+                            ? pick('排入中…', 'Scheduling…')
+                            : scheduledNotice[recWorkout.id] ||
+                              (msg.recommendedTargetDate && msg.recommendedTargetDate > todayYmd
+                                ? pick('排入明日日历', 'Add to Tomorrow')
+                                : pick('排入今日日历', 'Add to Today'))}
+                        </button>
+                        {scheduledNotice[recWorkout.id] && onGoCalendar ? (
+                          <button
+                            type="button"
+                            onClick={onGoCalendar}
+                            className="px-2.5 py-1.5 text-xs text-[#71717A] hover:text-[#18181B] shrink-0"
+                          >
+                            {pick('看日历 →', 'Calendar →')}
+                          </button>
+                        ) : onSelectWorkout ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectWorkout(recWorkout, msg.recommendedTargetDate || todayYmd)}
+                            className="px-2.5 py-1.5 text-xs text-[#71717A] hover:text-[#18181B] shrink-0"
+                          >
+                            {pick('查看', 'View')}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  )}
+
+                  {msg.memoryUpdated && (
+                    <div className="text-[11px] text-[#15803D] font-medium">
+                      {pick('✓ 已更新长期训练记忆', '✓ Saved to your training memory')}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {sending && (
+            <div className="flex justify-start">
+              <div className="rounded-2xl rounded-tl-md bg-[#F7F7F5] px-4 py-2.5 text-xs text-[#71717A]">
+                {pick('私教正在思考…', 'Coach is thinking…')}
+              </div>
+            </div>
+          )}
         </div>
+      )}
+
+      {/* Optional 1-Tap Meal Examples (shown only when user clicks the meal logging chip) */}
+      {mealInputMode && !freeQuotaExhausted && (
+        <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-[#71717A]">
+          <span>{pick('直接说吃的啥：', 'Quick examples:')}</span>
+          {mealSamples.map((sample) => (
+            <button
+              key={sample}
+              type="button"
+              onClick={() => {
+                setInputText(sample);
+                inputRef.current?.focus();
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#F5F5F2] hover:bg-[#EAEAE4] text-[#52525B] transition-colors"
+            >
+              {sample}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Clean Compact Inline Chat Input */}
+      <form onSubmit={handleFormSubmit} className="flex items-center gap-2 text-xs">
+        <input
+          ref={inputRef}
+          type="text"
+          value={inputText}
+          onChange={(e) => setInputText(e.target.value)}
+          placeholder={
+            freeQuotaExhausted
+              ? pick('今日免费对话已用完，点击解锁无限次私教与记餐', 'Daily free turns used — unlock unlimited coaching & meal logging')
+              : mealPlaceholder ||
+                pick(
+                  '聊聊今天状态，或直接说一句吃了啥自动记营养…',
+                  'Ask your coach, or type a meal in one sentence to log it…'
+                )
+          }
+          aria-label={pick('向今日 AI 私教提问或一句话记餐', 'Message Daily AI Coach or log a meal')}
+          className="field min-w-0 flex-1 h-10 px-3.5 rounded-xl text-[13px]"
+        />
         <button
           type="submit"
-          disabled={asking}
-          className="btn-primary h-9 px-4 rounded-[10px] font-medium disabled:opacity-50 shrink-0"
+          disabled={sending || (!freeQuotaExhausted && !inputText.trim())}
+          className="btn-primary h-10 px-4 rounded-xl text-xs font-medium disabled:opacity-45 shrink-0"
         >
-          {asking ? pick('生成中…', 'Thinking…') : isPro ? pick('调课', 'Adjust') : pick('Pro 调课', 'Pro Adjust')}
+          {sending
+            ? pick('发送中…', 'Sending…')
+            : freeQuotaExhausted
+              ? pick('升级 Pro', 'Go Pro')
+              : pick('发送', 'Send')}
         </button>
       </form>
 
       {error && (
         <div className="p-3 rounded-xl bg-[#FEF2F0] text-xs text-[#B42318]">
           {error}
-        </div>
-      )}
-
-      {/* AI Today Recommendation Output */}
-      {rec && (
-        <div className="p-5 rounded-2xl bg-[#F7F7F5] space-y-4">
-          <div className="flex items-start justify-between gap-3 flex-wrap">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 flex-wrap text-xs text-[#71717A]">
-                <span className="font-semibold text-[#18181B]">
-                  {isEn && CJK_RE.test(rec.readinessLabel)
-                    ? READINESS_FALLBACK_EN[rec.readinessLevel] || rec.readinessLabel
-                    : rec.readinessLabel}
-                </span>
-                <span>·</span>
-                <span className="num-tabular">
-                  {rec.date}
-                  {rec.plannedTitle
-                    ? isEn
-                      ? ` · Planned: ${rec.plannedTitle}`
-                      : ` · 原计划 ${rec.plannedTitle}`
-                    : ''}
-                </span>
-              </div>
-              <h3 className="text-base font-semibold text-[#18181B]">
-                {rec.verdictTitle}
-              </h3>
-            </div>
-
-            <div className="text-xs text-[#71717A] num-tabular shrink-0">
-              {pick('难度 ', 'Difficulty ')}
-              <strong className="text-[#18181B]">{rec.difficultyScore} / 10</strong>
-            </div>
-          </div>
-
-          <div className="space-y-2 text-[13px] text-[#52525B] leading-relaxed">
-            <p>{rec.coachRationale}</p>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-[#71717A]">
-              <span>
-                {pick('预期腿感：', 'Expected leg feel: ')}
-                {rec.expectedLegFeel}
-              </span>
-              {rec.outdoorTip && (
-                <span>
-                  {pick('户外提示：', 'Outdoor tip: ')}
-                  {rec.outdoorTip}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {rec.recommendedWorkouts.length > 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-              {rec.recommendedWorkouts.map((w) => (
-                <div
-                  key={w.id}
-                  className="bg-white rounded-2xl p-4 flex flex-col justify-between gap-3"
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="font-semibold text-[13px] text-[#18181B] leading-snug">
-                        {localizeWorkoutName(w.name, locale)}
-                      </div>
-                      <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
-                        {formatDuration(w.duration_seconds, locale)} · {Math.round(w.normalized_power_pct * 100)}%
-                      </span>
-                    </div>
-                    <WorkoutBarChart workout={w} compact height={64} ftp={profile.ftp} />
-                  </div>
-
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={schedulingId === w.id}
-                      onClick={() => handleScheduleToday(w)}
-                      className="btn-primary flex-1 py-2 px-3 rounded-[9px] text-xs font-medium disabled:opacity-50"
-                    >
-                      {schedulingId === w.id
-                        ? pick('排入中…', 'Scheduling…')
-                        : scheduledNotice[w.id] || pick('排入今日日历', 'Add to Today')}
-                    </button>
-                    {scheduledNotice[w.id] && onGoCalendar ? (
-                      <button
-                        type="button"
-                        onClick={onGoCalendar}
-                        className="btn-surface px-3 py-2 rounded-[9px] text-xs font-medium"
-                      >
-                        {pick('看日历 →', 'Calendar →')}
-                      </button>
-                    ) : onSelectWorkout ? (
-                      <button
-                        type="button"
-                        onClick={() => onSelectWorkout(w)}
-                        className="btn-surface px-3 py-2 rounded-[9px] text-xs font-medium"
-                      >
-                        {pick('查看 / 导出', 'View / Export')}
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       )}
     </section>

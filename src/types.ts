@@ -1029,6 +1029,41 @@ export interface TodayCoachRecommendation {
   recommendedWorkouts: Workout[];
 }
 
+export interface CoachChatLoggedMeal {
+  mealId: string;
+  date: string;
+  slot: MealSlot;
+  rawText: string;
+  totalKcal: number;
+  carbG: number;
+  proteinG: number;
+  fatG: number;
+  aiNote?: string;
+  source?: 'ai' | 'custom' | 'fallback';
+  undone?: boolean;
+}
+
+export interface CoachChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+  intent?: 'meal_log' | 'ride_review' | 'workout_recommend' | 'plan_adjust' | 'general_coach';
+  loggedMeal?: CoachChatLoggedMeal | null;
+  recommendedWorkout?: Workout | null;
+  recommendedTargetDate?: string | null;
+  memoryUpdated?: boolean;
+  proGateCard?: boolean;
+}
+
+export interface CoachChatQuota {
+  used: number;
+  limit: number;
+  remaining: number;
+  isPro: boolean;
+  date: string;
+}
+
 export interface ProgressCpComparisonRow {
   key: string;
   label: string;

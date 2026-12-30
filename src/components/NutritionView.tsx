@@ -21,6 +21,7 @@ interface NutritionViewProps {
   profile: AthleteProfile;
   activities: ActivityRecord[];
   initialDate?: string;
+  refreshKey?: number;
   onOpenPro: (trigger?: string) => void;
 }
 
@@ -276,7 +277,7 @@ function formatGelScheduleLine(line: string, isEn: boolean): string {
   return line;
 }
 
-export function NutritionView({ profile, activities, initialDate, onOpenPro }: NutritionViewProps) {
+export function NutritionView({ profile, activities, initialDate, refreshKey = 0, onOpenPro }: NutritionViewProps) {
   const { locale, isEn, pick } = useI18n();
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
   const slotShort = SLOT_SHORT_LABELS[locale];
@@ -414,6 +415,12 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
     loadDay(selectedDate, extraKj, extraMin, defaultIncludePlanned);
     setAiAdvice('');
   }, [selectedDate, profile.weightKg, profile.ftp, profile.gender]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (refreshKey > 0) {
+      loadDay(selectedDate, extraKj, extraMin, includePlanned);
+    }
+  }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleToggleIncludePlanned = () => {
     const next = !includePlanned;

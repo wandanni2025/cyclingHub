@@ -79,6 +79,19 @@ const proDefaultSkus = new Map();
 const errorCounts = new Map();
 const pageDurations = new Map();
 const stravaStubEvents = [];
+const coachChipClicks = new Map();
+const coachChatStats = {
+  chipClicks: 0,
+  chipActors: new Set(),
+  sends: 0,
+  sendActors: new Set(),
+  mealAutoLogs: 0,
+  mealAutoLogActors: new Set(),
+  mealUndos: 0,
+  proLocks: 0,
+  proLockActors: new Set(),
+  proDialogFromLock: 0,
+};
 
 for (const e of events) {
   const isClient = e.source === 'client';
@@ -116,10 +129,38 @@ for (const e of events) {
   if (e.event === 'pro_dialog_open') {
     const trig = String(e.props?.trigger || 'unknown');
     proTriggers.set(trig, (proTriggers.get(trig) || 0) + 1);
+    if (trig === 'dashboard_coach_chat_lock') coachChatStats.proDialogFromLock++;
     if (e.props?.defaultSku) {
       const ds = String(e.props.defaultSku);
       proDefaultSkus.set(ds, (proDefaultSkus.get(ds) || 0) + 1);
     }
+  }
+
+  if (e.event === 'coach_chat_chip_click') {
+    coachChatStats.chipClicks++;
+    const ak = actorKey(e);
+    if (ak) coachChatStats.chipActors.add(ak);
+    const cid = String(e.props?.chipId || 'unknown');
+    coachChipClicks.set(cid, (coachChipClicks.get(cid) || 0) + 1);
+  }
+  if (e.event === 'coach_chat_send') {
+    coachChatStats.sends++;
+    const ak = actorKey(e);
+    if (ak) coachChatStats.sendActors.add(ak);
+  }
+  if (e.event === 'coach_chat_nutrition_autolog') {
+    if (e.props?.action === 'undo') {
+      coachChatStats.mealUndos++;
+    } else {
+      coachChatStats.mealAutoLogs++;
+      const ak = actorKey(e);
+      if (ak) coachChatStats.mealAutoLogActors.add(ak);
+    }
+  }
+  if (e.event === 'coach_chat_pro_lock' || e.event === 'server_coach_chat_pro_lock') {
+    coachChatStats.proLocks++;
+    const ak = actorKey(e);
+    if (ak) coachChatStats.proLockActors.add(ak);
   }
 
   if (
@@ -262,6 +303,19 @@ const summary = {
   proTriggers: Array.from(proTriggers.entries()).sort((a, b) => b[1] - a[1]),
   proDefaultSkus: Array.from(proDefaultSkus.entries()).sort((a, b) => b[1] - a[1]),
   errors: Array.from(errorCounts.entries()).sort((a, b) => b[1] - a[1]),
+  coachChat: {
+    chipClicks: coachChatStats.chipClicks,
+    chipActors: coachChatStats.chipActors.size,
+    chipBreakdown: Array.from(coachChipClicks.entries()).sort((a, b) => b[1] - a[1]),
+    sends: coachChatStats.sends,
+    sendActors: coachChatStats.sendActors.size,
+    mealAutoLogs: coachChatStats.mealAutoLogs,
+    mealAutoLogActors: coachChatStats.mealAutoLogActors.size,
+    mealUndos: coachChatStats.mealUndos,
+    proLocks: coachChatStats.proLocks,
+    proLockActors: coachChatStats.proLockActors.size,
+    proDialogFromLock: coachChatStats.proDialogFromLock,
+  },
   pageStaySec: Array.from(pageDurations.entries()).map(([route, arr]) => {
     const sorted = [...arr].sort((a, b) => a - b);
     const avgSec = Math.round((arr.reduce((s, n) => s + n, 0) / arr.length) / 100) / 10;
@@ -393,4 +447,21 @@ if (summary.errors.length > 0) {
     console.log(`  ${String(v).padStart(5)}  ${k}`);
   }
   console.log('');
+}
+
+if (
+  summary.coachChat.chipClicks > 0 ||
+  summary.coachChat.sends > 0 ||
+  summary.coachChat.mealAutoLogs > 0 ||
+  summary.coachChat.proLocks > 0
+) {
+  const c = summary.coachChat;
+  console.log('【9. 首页 AI 私教对话 & 一句话记餐】');
+  console.log(`  快捷建议点击 (coach_chat_chip_click): ${c.chipClicks} 次 (${c.chipActors} 人)`);
+  for (const [k, v] of c.chipBreakdown) {
+    console.log(`    ${String(v).padStart(4)}  ${k}`);
+  }
+  console.log(`  发送私教对话 (coach_chat_send): ${c.sends} 次 (${c.sendActors} 人)`);
+  console.log(`  一句话记餐成功 (coach_chat_nutrition_autolog): ${c.mealAutoLogs} 次 (${c.mealAutoLogActors} 人) | 撤销 ${c.mealUndos} 次`);
+  console.log(`  触达每日免费上限 (coach_chat_pro_lock): ${c.proLocks} 次 (${c.proLockActors} 人) -> 打开 Pro 弹窗 ${c.proDialogFromLock} 次\n`);
 }

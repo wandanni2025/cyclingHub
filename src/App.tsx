@@ -273,6 +273,7 @@ function App() {
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showFtpEstimator, setShowFtpEstimator] = useState(false);
   const [nutritionDate, setNutritionDate] = useState<string | undefined>(undefined);
+  const [nutritionRefreshKey, setNutritionRefreshKey] = useState(0);
   const [coachPreset, setCoachPreset] = useState<{
     limiter: HexagonDimensionKey;
     durationWeeks?: number;
@@ -1317,6 +1318,7 @@ function App() {
                 onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}
                 onQuickSyncLocalDev={handleQuickSyncLocalDev}
                 onCalendarChanged={refreshBackendState}
+                onNutritionChanged={() => setNutritionRefreshKey((k) => k + 1)}
                 syncingReal={syncingReal || isBackgroundSyncing}
                 syncFeedback={quickSyncFeedback?.surface === 'dashboard' ? quickSyncFeedback : null}
                 onDismissSyncFeedback={() => setQuickSyncFeedback(null)}
@@ -1478,6 +1480,7 @@ function App() {
                     profile={profile}
                     activities={appState?.activities || []}
                     initialDate={nutritionDate}
+                    refreshKey={nutritionRefreshKey}
                     onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
                   />
                 ) : (

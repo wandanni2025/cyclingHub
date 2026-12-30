@@ -108,6 +108,18 @@ import {
 } from '../../services/store.ts';
 import { sanitizeClientActivities, sanitizeClientAppState } from '../../../src/services/offlineCache.ts';
 import { extractIcuProfileFtp, extractIcuUpstreamSyncFlags } from '../../services/overseasRelay.ts';
+import {
+  buildDeterministicCoachChatReply,
+  buildDeterministicMealCoachReply,
+  detectMealLogIntent,
+  FREE_DAILY_COACH_TURNS,
+  inferMealSlotFromText,
+  PRO_DAILY_COACH_TURNS,
+  resolveCoachChatQuota,
+  sanitizeMealItems,
+  stripMealCommandWrapper,
+} from '../coachChat.ts';
+import { buildCoachOpeningHook, computeTrainingLoadMetrics } from '../../../src/utils/coachOpeningHook.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -3803,5 +3815,259 @@ await (async () => {
   assert.equal(flagsEmpty.garminDirectSync, null);
 }
 
+// 47. Daily AI Coach Proactive Opening Hook, Meal Auto-Log Intent & Free/Pro Quota
+{
+  const today = '2026-12-30';
+  const coachProfile: AthleteProfile = {
+    id: 'u_coach_test',
+    nickname: 'Alex',
+    gender: 'M',
+    ageGroup: '30-39',
+    weightKg: 68,
+    province: '浙江',
+    ftp: 240,
+    membership: 'free',
+  };
+
+  // Case C: Not yet synced (zh & en)
+  const hookEmptyZh = buildCoachOpeningHook({
+    activities: [],
+    profile: coachProfile,
+    icuConnected: false,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+  });
+  assert.equal(hookEmptyZh.hookCase, 'not_synced');
+  assert.equal(hookEmptyZh.chips.length, 3);
+  assert.equal(hookEmptyZh.chips[0].action, 'navigate_connections');
+  assert.equal(hookEmptyZh.chips[1].action, 'focus_meal');
+
+  const hookEmptyEn = buildCoachOpeningHook({
+    activities: [],
+    profile: coachProfile,
+    icuConnected: false,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'en',
+  });
+  assert.equal(hookEmptyEn.hookCase, 'not_synced');
+  assert.ok(!/[\u4e00-\u9fa5]/.test(hookEmptyEn.message), 'English opening hook must contain zero Chinese chars');
+  assert.ok(hookEmptyEn.chips.every((c) => !/[\u4e00-\u9fa5]/.test(c.label)));
+
+  // Case A: Recent ride within 48h (zh & en)
+  const recentRide: ActivityRecord = {
+    ...sampleActivity,
+    id: 'act_today',
+    name: 'Morning Tempo Loop',
+    date: '2026-12-30',
+    movingSec: 3900,
+    distanceKm: 42,
+    npWatts: 218,
+    workKj: 760,
+    tss: 72,
+    decouplingPct: 2.3,
+    countsAsQuality: false,
+    workBlocks: [],
+  };
+  const hookRecentZh = buildCoachOpeningHook({
+    activities: [recentRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+  });
+  assert.equal(hookRecentZh.hookCase, 'recent_ride');
+  assert.ok(hookRecentZh.message.includes('Morning Tempo Loop'));
+  assert.ok(hookRecentZh.message.includes('NP 218W'));
+  assert.ok(hookRecentZh.message.includes('2.3%'));
+  assert.equal(hookRecentZh.chips.length, 3);
+
+  const hookRecentEn = buildCoachOpeningHook({
+    activities: [recentRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'en',
+  });
+  assert.equal(hookRecentEn.hookCase, 'recent_ride');
+  assert.ok(hookRecentEn.message.includes('NP 218W'));
+  assert.ok(!/[\u4e00-\u9fa5]/.test(hookRecentEn.message));
+
+  // Case B: Rest day with enough history for CTL/ATL/TSB + calorie target
+  const sixRides: ActivityRecord[] = [2, 3, 5, 7, 10, 14].map((daysAgo, i) => ({
+    ...recentRide,
+    id: `act_hist_${i}`,
+    date: new Date(Date.parse('2026-12-30T00:00:00Z') - daysAgo * 86_400_000).toISOString().slice(0, 10),
+    tss: 85,
+  }));
+  const load = computeTrainingLoadMetrics(sixRides, today, 240);
+  assert.equal(load.hasEnoughLoadHistory, true);
+  assert.ok(load.ctl > 0 && load.atl > 0);
+  const hookRestZh = buildCoachOpeningHook({
+    activities: sixRides,
+    nutritionToday: {
+      date: today,
+      budget: {
+        date: today,
+        goal: 'maintain',
+        goalLabel: '维持平衡',
+        dayType: 'rest',
+        dayTypeLabel: '休息日',
+        nonTrainingMidKcal: 2150,
+        nonTrainingLowKcal: 2100,
+        nonTrainingHighKcal: 2200,
+        trainingKj: 0,
+        movingSec: 0,
+        workSource: '休息日',
+        maintenanceLowKcal: 2100,
+        maintenanceHighKcal: 2200,
+        deltaKcal: 0,
+        deficitExplanation: '',
+        targetKcal: 2150,
+        targetLowKcal: 2100,
+        targetHighKcal: 2200,
+        proteinTargetG: 120,
+        proteinLowG: 110,
+        proteinHighG: 130,
+        fatTargetG: 65,
+        fatLowG: 60,
+        fatHighG: 70,
+        carbTargetG: 260,
+        carbLowG: 240,
+        carbHighG: 280,
+        carbGPerKg: 3.8,
+        rideFuelCarbLowG: 0,
+        rideFuelCarbHighG: 0,
+        rideFuelTip: '',
+        longRideRuleApplied: false,
+      },
+      meals: [],
+      customFoods: [],
+      consumed: { kcal: 0, carbG: 0, proteinG: 0, fatG: 0 },
+      remaining: { kcal: 2150, carbG: 260, proteinG: 120, fatG: 65 },
+      dayActivities: [],
+    },
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+  });
+  assert.equal(hookRestZh.hookCase, 'rest_day');
+  assert.ok(hookRestZh.message.includes('TSB'));
+  assert.ok(hookRestZh.message.includes('2150'));
+
+  // Meal intent detector (zh + en positives & strict question negatives)
+  assert.equal(detectMealLogIntent('中午吃了一碗牛肉面加卤蛋和冰美式'), true);
+  assert.equal(detectMealLogIntent('Post-ride: latte, 2 eggs on toast, banana'), true);
+  assert.equal(detectMealLogIntent('早餐喝了牛奶吃了两个水煮蛋'), true);
+  assert.equal(detectMealLogIntent('2 eggs, toast, banana'), true);
+  assert.equal(detectMealLogIntent('晚上吃什么？'), false);
+  assert.equal(detectMealLogIntent('练后怎么补碳？'), false);
+  assert.equal(detectMealLogIntent('What should I eat for dinner?'), false);
+  assert.equal(detectMealLogIntent('复盘我最近这场表现，哪段掉功了'), false);
+  assert.equal(detectMealLogIntent('推荐一节轻松恢复课'), false);
+
+  assert.equal(inferMealSlotFromText('中午吃了一碗牛肉面', 19), 'lunch');
+  assert.equal(inferMealSlotFromText('Post-ride: banana and latte', 14), 'snack');
+  assert.equal(inferMealSlotFromText('吃了个苹果', 8), 'breakfast');
+  assert.equal(stripMealCommandWrapper('中午吃了一碗牛肉面加卤蛋'), '一碗牛肉面加卤蛋');
+
+  // Quota enforcement & midnight reset
+  const qFree0 = resolveCoachChatQuota(undefined, today, false);
+  assert.equal(qFree0.limit, FREE_DAILY_COACH_TURNS);
+  assert.equal(qFree0.remaining, 2);
+  const qFree2 = resolveCoachChatQuota({ date: today, turnsUsedToday: 2, messages: [] }, today, false);
+  assert.equal(qFree2.remaining, 0);
+  const qFreeNextDay = resolveCoachChatQuota({ date: '2026-12-29', turnsUsedToday: 2, messages: [] }, today, false);
+  assert.equal(qFreeNextDay.remaining, 2, 'Daily free quota must reset on a new date');
+  const qPro = resolveCoachChatQuota({ date: today, turnsUsedToday: 5, messages: [] }, today, true);
+  assert.equal(qPro.limit, PRO_DAILY_COACH_TURNS);
+  assert.equal(qPro.remaining, 25);
+
+  // Sanitization & deterministic meal/coach replies
+  const safeItems = sanitizeMealItems(
+    [{ name: 'Beef Noodles', portion: '1 bowl', kcal: 540, carbG: 68, proteinG: 26, fatG: 16 }],
+    'en'
+  );
+  assert.equal(safeItems.length, 1);
+  assert.equal(safeItems[0].kcal, 540);
+
+  const detMealReply = buildDeterministicMealCoachReply({
+    meal: {
+      id: 'm1',
+      date: today,
+      slot: 'lunch',
+      rawText: '牛肉面加卤蛋',
+      items: safeItems,
+      totalKcal: 620,
+      carbG: 70,
+      proteinG: 32,
+      fatG: 18,
+      createdAt: new Date().toISOString(),
+    },
+    dashboard: {
+      date: today,
+      budget: {
+        date: today,
+        goal: 'maintain',
+        goalLabel: '维持平衡',
+        dayType: 'easy',
+        dayTypeLabel: '轻松骑',
+        nonTrainingMidKcal: 2100,
+        nonTrainingLowKcal: 2050,
+        nonTrainingHighKcal: 2150,
+        trainingKj: 760,
+        movingSec: 3900,
+        workSource: '骑行',
+        maintenanceLowKcal: 2800,
+        maintenanceHighKcal: 2900,
+        deltaKcal: 0,
+        deficitExplanation: '',
+        targetKcal: 2860,
+        targetLowKcal: 2800,
+        targetHighKcal: 2900,
+        proteinTargetG: 120,
+        proteinLowG: 110,
+        proteinHighG: 130,
+        fatTargetG: 65,
+        fatLowG: 60,
+        fatHighG: 70,
+        carbTargetG: 400,
+        carbLowG: 380,
+        carbHighG: 420,
+        carbGPerKg: 5.8,
+        rideFuelCarbLowG: 0,
+        rideFuelCarbHighG: 0,
+        rideFuelTip: '',
+        longRideRuleApplied: false,
+      },
+      meals: [],
+      customFoods: [],
+      consumed: { kcal: 620, carbG: 70, proteinG: 32, fatG: 18 },
+      remaining: { kcal: 2240, carbG: 330, proteinG: 88, fatG: 47 },
+      dayActivities: [],
+    },
+    tomorrowWorkoutTitle: 'Threshold 3×12m',
+    locale: 'zh',
+  });
+  assert.ok(detMealReply.includes('760') && detMealReply.includes('Threshold 3×12m'));
+
+  const detReview = buildDeterministicCoachChatReply({
+    message: '复盘这场表现',
+    activities: [recentRide],
+    ftp: 240,
+    weightKg: 68,
+    todayYmd: today,
+    dashboard: null,
+    locale: 'zh',
+  });
+  assert.equal(detReview.intent, 'ride_review');
+  assert.ok(detReview.reply.includes('Morning Tempo Loop'));
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 46 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 47 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
