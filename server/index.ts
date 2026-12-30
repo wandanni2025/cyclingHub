@@ -750,7 +750,6 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/auth/register') {
       const startedAt = Date.now();
-      const isEn = locale === 'en';
       const body = await readJsonBody<{
         account?: string;
         password?: string;
@@ -758,7 +757,10 @@ const server = http.createServer(async (req, res) => {
         gender?: 'M' | 'F';
         weightKg?: number;
         ftp?: number;
+        locale?: 'zh' | 'en';
       }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
       const parsed = normalizeAccount(String(body.account || ''));
       if (!parsed) {
         trackServerEvent('server_auth_register_error', {
@@ -890,8 +892,9 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/auth/login') {
       const startedAt = Date.now();
+      const body = await readJsonBody<{ account?: string; password?: string; locale?: 'zh' | 'en' }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
       const isEn = locale === 'en';
-      const body = await readJsonBody<{ account?: string; password?: string }>(req);
       const parsed = normalizeAccount(String(body.account || ''));
       if (!parsed) {
         trackServerEvent('server_auth_login_error', {
