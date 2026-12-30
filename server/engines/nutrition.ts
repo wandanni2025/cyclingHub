@@ -208,6 +208,7 @@ export function calculateGoalAwareDailyBudget(params: {
   plannedDay?: PlanDayItem | null;
   extraRideKj?: number;
   extraRideMin?: number;
+  extraIsQuality?: boolean;
   extraWorkLabel?: string;
 }): DailyNutritionBudget {
   const weightKg = Math.max(40, Math.min(120, params.weightKg || 60));
@@ -239,6 +240,7 @@ export function calculateGoalAwareDailyBudget(params: {
   if (params.extraRideKj && params.extraRideKj > 0) {
     totalKj += Math.round(params.extraRideKj);
     movingSec += Math.round((params.extraRideMin || 60) * 60);
+    if (params.extraIsQuality) isQuality = true;
     const label = params.extraWorkLabel || '手动补充骑行消耗';
     workSource = workSource === '当日休息恢复日' ? label : `${workSource} + ${label}`;
   }

@@ -238,18 +238,44 @@ export function buildCalendarRangePayload(params: {
     plannedByDate.set(p.date, list);
   }
 
-  // 3) Daily lightweight nutrition summaries
+  // 3) Daily lightweight nutrition summaries (day-by-day calendar semantics):
+  // - Past days (ymd < today): strictly based on actual completed rides; missed planned workouts count as NOT ridden (rest).
+  // - Today & future days (ymd >= today): if already ridden, use actual rides; otherwise project as-if planned ride(s) will be ridden.
   const dates = enumerateDates(from, to, 62);
   const nutritionByDate: Record<string, CalendarDayNutritionMini> = {};
   for (const ymd of dates) {
+    const isPastDay = ymd < today;
     const dayActs = actsByDate.get(ymd) || [];
     const dayPlans = (plannedByDate.get(ymd) || []).filter((p) => p.status !== 'skipped');
     const primaryPlan = dayPlans[0];
-    const planDayFromRace = appliedPlan?.days?.find((d) => d.date === ymd) || null;
+    const rawPlanDayFromRace = appliedPlan?.days?.find((d) => d.date === ymd) || null;
+    const activePlanDayFromRace =
+      !isPastDay &&
+      rawPlanDayFromRace &&
+      rawPlanDayFromRace.dayType !== 'rest' &&
+      !overriddenPlanDates.has(ymd)
+        ? rawPlanDayFromRace
+        : null;
 
-    // If no actual rides yet, use planned workout kJ/duration as projected training load
-    const extraKj = dayActs.length === 0 ? dayPlans.reduce((s, p) => s + p.estimatedKj, 0) : 0;
-    const extraMin = dayActs.length === 0 ? Math.round(dayPlans.reduce((s, p) => s + p.durationSec, 0) / 60) : 0;
+    // On today & future days with no actual rides yet, include scheduled/planned workouts ("按照骑了算").
+    // Avoid double-counting when activePlanDayFromRace is already passed as `plannedDay`.
+    const scheduledOnlyPlans = activePlanDayFromRace
+      ? dayPlans.filter((p) => p.origin === 'scheduled')
+      : dayPlans;
+    const shouldProjectPlanned = !isPastDay && dayActs.length === 0;
+    const extraKj = shouldProjectPlanned
+      ? scheduledOnlyPlans.reduce((s, p) => s + (p.estimatedKj || 0), 0)
+      : 0;
+    const extraMin = shouldProjectPlanned
+      ? Math.round(scheduledOnlyPlans.reduce((s, p) => s + (p.durationSec || 0), 0) / 60)
+      : 0;
+    const extraIsQuality =
+      shouldProjectPlanned &&
+      scheduledOnlyPlans.some((p) => estimateWorkoutTssAndKj(p.workout, profile.ftp).isQuality);
+    const extraWorkLabel =
+      shouldProjectPlanned && scheduledOnlyPlans.length > 0
+        ? `计划课表「${scheduledOnlyPlans[0].title}」`
+        : undefined;
 
     const budget = calculateGoalAwareDailyBudget({
       date: ymd,
@@ -258,16 +284,20 @@ export function buildCalendarRangePayload(params: {
       goal: nutritionGoal || 'maintain',
       customDeficitKcal: customDeficitKcal ?? null,
       dayActivities: dayActs,
-      plannedDay: planDayFromRace,
-      extraPlannedKj: planDayFromRace ? 0 : extraKj,
-      extraPlannedMovingMin: planDayFromRace ? 0 : extraMin,
+      plannedDay: shouldProjectPlanned ? activePlanDayFromRace : null,
+      extraRideKj: extraKj,
+      extraRideMin: extraMin,
+      extraIsQuality,
+      extraWorkLabel,
     });
 
     nutritionByDate[ymd] = {
       kcal: budget.targetKcal,
       carbLowG: budget.carbLowG,
       carbHighG: budget.carbHighG,
-      longRideRuleApplied: Boolean(budget.longRideRuleApplied || primaryPlan?.longRideRuleApplied),
+      longRideRuleApplied: Boolean(
+        budget.longRideRuleApplied || (shouldProjectPlanned && primaryPlan?.longRideRuleApplied)
+      ),
       workSource: budget.workSource,
       fuellingTip: budget.rideFuelTip || null,
     };

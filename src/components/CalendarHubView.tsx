@@ -1075,6 +1075,7 @@ export function CalendarHubView({
                 {mobileNut && (
                   <button
                     type="button"
+                    title={mobileNut.workSource}
                     onClick={() => onOpenNutritionDate(mobileDay)}
                     className="w-full text-left bg-white rounded-2xl p-4 flex items-center justify-between gap-2 text-xs"
                   >
@@ -1266,6 +1267,7 @@ export function CalendarHubView({
                             {nut && (
                               <button
                                 type="button"
+                                title={nut.workSource}
                                 onClick={() => onOpenNutritionDate(ymd)}
                                 className="mt-6 pt-3 border-t border-[#F5F5F2] text-left hover:opacity-75 transition-opacity space-y-0.5 text-[11px] text-[#A1A1AA] num-tabular"
                               >

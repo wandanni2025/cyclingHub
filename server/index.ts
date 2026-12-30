@@ -1157,10 +1157,12 @@ const server = http.createServer(async (req, res) => {
         (s) => s && s.date === dateYmd && s.status !== 'skipped'
       );
 
-      // Compute pending uncompleted ride estimate for display & opt-in preview ONLY.
-      // Never pre-credit uncompleted planned/scheduled rides into today's live calorie budget by default!
+      // Compute pending uncompleted ride estimate for today & future dates ONLY.
+      // Past missed rides count strictly as NOT ridden (rest); today never pre-credits unless user opts into preview.
+      const todayYmdCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const isPastDate = dateYmd < todayYmdCn;
       let plannedRideEstimate: DailyNutritionDashboard['plannedRideEstimate'] = undefined;
-      if (dayActivities.length === 0) {
+      if (dayActivities.length === 0 && !isPastDate) {
         if (plannedDay && plannedDay.dayType !== 'rest' && (plannedDay.nutrition?.trainingKj || 0) > 0) {
           const durSec = plannedDay.workout?.duration_seconds || (plannedDay.dayType === 'long' ? 10800 : 3600);
           plannedRideEstimate = {
@@ -1191,9 +1193,11 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      const usePlannedPlanDay = Boolean(includePlanned && dayActivities.length === 0 && plannedDay && plannedDay.dayType !== 'rest');
+      const usePlannedPlanDay = Boolean(
+        includePlanned && !isPastDate && dayActivities.length === 0 && plannedDay && plannedDay.dayType !== 'rest'
+      );
       const useScheduledEstimate = Boolean(
-        includePlanned && dayActivities.length === 0 && !usePlannedPlanDay && scheduledToday.length > 0
+        includePlanned && !isPastDate && dayActivities.length === 0 && !usePlannedPlanDay && scheduledToday.length > 0
       );
       const effectiveExtraKj =
         useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.kj + extraKj : extraKj;

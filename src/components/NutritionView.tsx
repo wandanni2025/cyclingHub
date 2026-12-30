@@ -210,8 +210,9 @@ export function NutritionView({ profile, activities, initialDate, onOpenPro }: N
   );
 
   useEffect(() => {
-    setIncludePlanned(false);
-    loadDay(selectedDate, extraKj, extraMin, false);
+    const defaultIncludePlanned = selectedDate > getTodayYmd();
+    setIncludePlanned(defaultIncludePlanned);
+    loadDay(selectedDate, extraKj, extraMin, defaultIncludePlanned);
     setAiAdvice('');
   }, [selectedDate, profile.weightKg, profile.ftp, profile.gender]); // eslint-disable-line react-hooks/exhaustive-deps
 

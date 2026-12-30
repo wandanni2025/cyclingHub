@@ -1429,6 +1429,82 @@ await (async () => {
       assert.equal(week2RacePlan.lockedForFree, true, 'AI race plan week 2+ stays Pro-gated for free users');
     }
 
+    // Calendar day-by-day nutrition rule:
+    // - Past day (< today) with missed planned workout & 0 actual rides MUST count as rest (NOT ridden)
+    // - Today & future days (>= today) with scheduled/planned workout & 0 actual rides MUST count as planned ride ("按照骑了算")
+    const twoHourWorkout: Workout = {
+      ...repeatFixtureWorkout,
+      id: 'w_cal_2h_thr',
+      name: '持续阈值 3×15分｜2小时',
+      duration_seconds: 7200,
+      normalized_power_pct: 0.81,
+    };
+    const calDayRulePayload = buildCalendarRangePayload({
+      profile: { ...freeProfile, weightKg: 50, gender: 'F', ftp: 210 },
+      activities: [],
+      activePlan: null,
+      scheduledWorkouts: [
+        {
+          id: 'sched_past_missed',
+          date: '2026-12-29', // yesterday (< today), missed!
+          source: 'icu_import',
+          workoutId: twoHourWorkout.id,
+          workout: twoHourWorkout,
+          title: twoHourWorkout.name,
+          status: 'planned',
+          createdAt: '2026-12-28T00:00:00Z',
+          updatedAt: '2026-12-28T00:00:00Z',
+        },
+        {
+          id: 'sched_today_planned',
+          date: '2026-12-30', // today (>= today), projected as ridden in calendar!
+          source: 'icu_import',
+          workoutId: twoHourWorkout.id,
+          workout: twoHourWorkout,
+          title: twoHourWorkout.name,
+          status: 'planned',
+          createdAt: '2026-12-28T00:00:00Z',
+          updatedAt: '2026-12-28T00:00:00Z',
+        },
+        {
+          id: 'sched_future_planned',
+          date: '2026-12-31', // tomorrow (> today), projected as ridden in calendar!
+          source: 'icu_import',
+          workoutId: twoHourWorkout.id,
+          workout: twoHourWorkout,
+          title: twoHourWorkout.name,
+          status: 'planned',
+          createdAt: '2026-12-28T00:00:00Z',
+          updatedAt: '2026-12-28T00:00:00Z',
+        },
+      ],
+      nutritionGoal: 'maintain',
+      from: '2026-12-28',
+      to: '2027-01-03',
+      today: '2026-12-30',
+    });
+    const nutYesterdayMissed = calDayRulePayload.nutritionByDate['2026-12-29'];
+    const nutTodayPlanned = calDayRulePayload.nutritionByDate['2026-12-30'];
+    const nutTomorrowPlanned = calDayRulePayload.nutritionByDate['2026-12-31'];
+    assert.equal(
+      nutYesterdayMissed?.workSource,
+      '当日休息恢复日',
+      `Past missed workout on 2026-12-29 must count as rest, got ${nutYesterdayMissed?.workSource}`
+    );
+    assert.equal(
+      nutYesterdayMissed?.kcal,
+      2000,
+      `Past missed workout on 2026-12-29 must equal 50kg rest-day baseline (2000 kcal), got ${nutYesterdayMissed?.kcal}`
+    );
+    assert.ok(
+      nutTodayPlanned && nutTodayPlanned.kcal >= 2700 && nutTodayPlanned.workSource.includes('持续阈值'),
+      `Today scheduled 2h threshold on 2026-12-30 must calculate as ridden in calendar (>=2700 kcal), got ${nutTodayPlanned?.kcal} (${nutTodayPlanned?.workSource})`
+    );
+    assert.ok(
+      nutTomorrowPlanned && nutTomorrowPlanned.kcal >= 2700 && nutTomorrowPlanned.workSource.includes('持续阈值'),
+      `Future scheduled 2h threshold on 2026-12-31 must calculate as ridden in calendar (>=2700 kcal), got ${nutTomorrowPlanned?.kcal} (${nutTomorrowPlanned?.workSource})`
+    );
+
     assert.equal(calPayload.weekSummaries.length, 2);
     const w1 = calPayload.weekSummaries[0];
     assert.ok(w1.actualTss >= 120 && w1.plannedTss > 0);
