@@ -14,9 +14,26 @@ import type {
   WellnessSnapshot,
 } from '../types.ts';
 import { formatDuration } from '../types.ts';
+import { formatShortDateLabel } from '../i18n/cyclingTerms.ts';
 import { detectRideExecutionWins } from './rideWinsEngine.ts';
+import { shouldShowPostRideHook } from './postRideImpression.ts';
 
 export type CoachHookCase = 'recent_ride' | 'rest_day' | 'not_synced';
+export type CoachHookSource =
+  | 'follow_up'
+  | 'icebreaker'
+  | 'post_ride'
+  | 'daily_checkin'
+  | 'not_synced';
+export type PostRideTimeBucket = 'just_now' | 'earlier_today' | 'yesterday' | 'older_date';
+
+export interface PostRideHookMeta {
+  rideId: string;
+  rideDate: string;
+  daysSinceRide: number;
+  ageHours: number | null;
+  timeBucket: PostRideTimeBucket;
+}
 
 export interface CoachOpeningChip {
   id: string;
@@ -75,6 +92,8 @@ export interface RecoveryCapacityProfile {
 
 export interface CoachOpeningHook {
   hookCase: CoachHookCase;
+  hookSource?: CoachHookSource;
+  postRideMeta?: PostRideHookMeta | null;
   eyebrow: string;
   message: string;
   chips: [CoachOpeningChip, CoachOpeningChip, CoachOpeningChip];
@@ -428,43 +447,97 @@ export function computeRecoveryCapacityProfile(
   };
 }
 
+/**
+ * Detects empty placeholder / Strava stub entries with zero duration, power, distance, and work.
+ */
+export function isEmptyStubActivity(act: ActivityRecord | null | undefined): boolean {
+  if (!act || typeof act.date !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(act.date)) {
+    return true;
+  }
+  const movingSec = Number(act.movingSec || 0);
+  const avgWatts = Number(act.avgWatts || 0);
+  const npWatts = Number(act.npWatts || 0);
+  const distanceKm = Number(act.distanceKm || 0);
+  const workKj = Number(act.workKj || 0);
+  return movingSec <= 0 && avgWatts <= 0 && npWatts <= 0 && distanceKm <= 0 && workKj <= 0;
+}
+
 function getLatestActivity(activities: ActivityRecord[]): ActivityRecord | null {
   if (!Array.isArray(activities) || activities.length === 0) return null;
-  const sorted = [...activities].filter((a) => a && typeof a.date === 'string').sort((a, b) => {
-    const dCmp = b.date.localeCompare(a.date);
-    if (dCmp !== 0) return dCmp;
-    return (b.startEpochSec || 0) - (a.startEpochSec || 0);
-  });
+  const sorted = [...activities]
+    .filter((a) => !isEmptyStubActivity(a) && a.originProvider !== 'demo_seed')
+    .sort((a, b) => {
+      const dCmp = b.date.slice(0, 10).localeCompare(a.date.slice(0, 10));
+      if (dCmp !== 0) return dCmp;
+      const epochCmp = (b.startEpochSec || 0) - (a.startEpochSec || 0);
+      if (epochCmp !== 0) return epochCmp;
+      return b.date.localeCompare(a.date);
+    });
   return sorted[0] || null;
 }
 
-function isWithin48Hours(act: ActivityRecord, todayYmd: string, nowMs: number): boolean {
-  if (typeof act.startEpochSec === 'number' && Number.isFinite(act.startEpochSec) && act.startEpochSec > 0) {
-    const ageHours = (nowMs / 1000 - act.startEpochSec) / 3600;
-    if (ageHours >= -2 && ageHours <= 48) return true;
-    if (ageHours > 48) return false;
+function resolvePostRideTimeBucket(
+  act: ActivityRecord,
+  todayYmd: string,
+  nowMs: number
+): PostRideHookMeta {
+  const rideDate = act.date.slice(0, 10);
+  const daysSinceRide = Math.max(0, diffDaysYmd(todayYmd, rideDate));
+  const hasStartEpoch =
+    typeof act.startEpochSec === 'number' &&
+    Number.isFinite(act.startEpochSec) &&
+    act.startEpochSec > 0;
+  const ageHours = hasStartEpoch
+    ? Math.round(((nowMs / 1000 - act.startEpochSec!) / 3600) * 10) / 10
+    : null;
+
+  let timeBucket: PostRideTimeBucket;
+  if (daysSinceRide <= 0) {
+    // Never claim "just wrapped up" / "刚完成" unless a real timestamp confirms <6h ago
+    timeBucket = ageHours !== null && ageHours >= -2 && ageHours < 6 ? 'just_now' : 'earlier_today';
+  } else if (daysSinceRide === 1) {
+    timeBucket = 'yesterday';
+  } else {
+    timeBucket = 'older_date';
   }
-  const daysAgo = diffDaysYmd(todayYmd, act.date.slice(0, 10));
-  return daysAgo >= 0 && daysAgo <= 1;
+
+  return {
+    rideId: act.id,
+    rideDate,
+    daysSinceRide,
+    ageHours,
+    timeBucket,
+  };
 }
 
 function buildRideHighlight(
   act: ActivityRecord,
   locale: 'zh' | 'en',
   allActivities: ActivityRecord[] = [],
-  ftp = 200
+  ftp = 200,
+  weightKg = 0,
+  recentRides14d = 0
 ): string {
   const isEn = locale === 'en';
   const winReport = detectRideExecutionWins(act, allActivities, ftp);
   if (isEn && winReport.openingClauseEn) return winReport.openingClauseEn;
   if (!isEn && winReport.openingClauseZh) return winReport.openingClauseZh;
 
+  const safeFtp = Math.max(80, ftp || 200);
   const dec =
     typeof act.decouplingPct === 'number' && Number.isFinite(act.decouplingPct)
       ? Math.round(act.decouplingPct * 10) / 10
       : null;
   const blockCount = Array.isArray(act.workBlocks) ? act.workBlocks.length : 0;
   const kj = Math.round(act.workKj || 0);
+  const elev = Math.round(act.elevationM || 0);
+  const wKg =
+    act.npWatts > 0 && weightKg >= 35
+      ? Math.round((act.npWatts / weightKg) * 100) / 100
+      : 0;
+  const peak5m = Math.round(Number(act.cpWindows?.['300']?.watts || 0));
+  const peak1m = Math.round(Number(act.cpWindows?.['60']?.watts || 0));
+  const peak5s = Math.round(Number(act.cpWindows?.['5']?.watts || 0));
 
   if (dec !== null && dec >= 0 && dec <= 3.5 && act.movingSec >= 2400) {
     return isEn
@@ -475,6 +548,31 @@ function buildRideHighlight(
     return isEn
       ? `nailed ${blockCount} quality work blocks cleanly`
       : `${blockCount} 组高强度做功稳稳拿下，完成度很漂亮`;
+  }
+  if (elev >= 600) {
+    return isEn
+      ? `climbed a solid ${elev.toLocaleString()} m of vertical`
+      : `实打实爬升 ${elev.toLocaleString()} 米，爬坡输出很扎实`;
+  }
+  if (wKg >= 3.2 && act.movingSec >= 1800) {
+    return isEn
+      ? `held ${wKg.toFixed(2)} W/kg normalized power`
+      : `标准化功重比达 ${wKg.toFixed(2)} W/kg，输出很在线`;
+  }
+  if (peak5m >= Math.round(safeFtp * 0.98)) {
+    return isEn
+      ? `hit a strong 5-min peak of ${peak5m}W`
+      : `5 分钟峰值踩到 ${peak5m}W，高强度刺激很到位`;
+  }
+  if (peak1m >= Math.round(safeFtp * 1.25)) {
+    return isEn
+      ? `punched a ${peak1m}W 1-min peak`
+      : `1 分钟峰值飙到 ${peak1m}W，爆发力很在线`;
+  }
+  if (peak5s >= Math.round(safeFtp * 2.1)) {
+    return isEn
+      ? `snapped a ${peak5s}W 5-sec sprint peak`
+      : `5 秒冲刺峰值踩出 ${peak5s}W`;
   }
   if (dec !== null && dec >= 8 && act.movingSec >= 2400) {
     return isEn
@@ -488,13 +586,18 @@ function buildRideHighlight(
   }
   if (kj >= 500) {
     return isEn
-      ? `put ${kj} kJ of solid work in the bank — refuel carbs promptly`
-      : `实打实攒下 ${kj} kJ 做功，记得及时补碳促恢复`;
+      ? `burned ~${kj.toLocaleString()} kcal of solid work`
+      : `实打实消耗约 ${kj.toLocaleString()} kcal，做功很扎实`;
   }
-  if (kj > 0) {
+  if (kj >= 150) {
     return isEn
-      ? `banked ${kj} kJ of clean aerobic work`
-      : `稳稳攒下 ${kj} kJ 有氧底盘`;
+      ? `banked ~${kj.toLocaleString()} kcal of clean aerobic work`
+      : `稳稳攒下约 ${kj.toLocaleString()} kcal 有氧做功`;
+  }
+  if (recentRides14d >= 3) {
+    return isEn
+      ? `consistent momentum — ${recentRides14d} rides in the last 14 days`
+      : `近 14 天已稳稳完成 ${recentRides14d} 场，节奏保持得很棒`;
   }
   if (act.distanceKm > 0) {
     return isEn
@@ -572,6 +675,10 @@ export function buildCoachOpeningHook(params: {
   todayYmd: string;
   locale: 'zh' | 'en';
   nowMs?: number;
+  /** Latest ride ID already impressed on a prior page visit (show-once-per-ride lifecycle) */
+  lastImpressedRideId?: string | null;
+  /** Explicitly skip emitting the proactive post-ride greeting card */
+  suppressPostRideGreeting?: boolean;
 }): CoachOpeningHook {
   const {
     activities,
@@ -587,9 +694,13 @@ export function buildCoachOpeningHook(params: {
     todayYmd,
     locale,
     nowMs = Date.now(),
+    lastImpressedRideId = null,
+    suppressPostRideGreeting = false,
   } = params;
   const isEn = locale === 'en';
-  const safeActs = Array.isArray(activities) ? activities.filter((a) => a && typeof a.date === 'string') : [];
+  const safeActs = Array.isArray(activities)
+    ? activities.filter((a) => !isEmptyStubActivity(a) && a.originProvider !== 'demo_seed')
+    : [];
   const recovery = computeRecoveryCapacityProfile(safeActs, todayYmd, profile.ftp);
   // Prefer official ICU wellness CTL/ATL when available so displayed Fitness/Form matches ICU exactly
   const latestWellness = Array.isArray(wellnessRecent)
@@ -645,6 +756,8 @@ export function buildCoachOpeningHook(params: {
       : activeFollowUp.questionZh;
     return {
       hookCase: 'rest_day',
+      hookSource: 'follow_up',
+      postRideMeta: null,
       eyebrow,
       message,
       chips: [
@@ -674,6 +787,8 @@ export function buildCoachOpeningHook(params: {
         : `我翻完你近 90 天骑行：周均 ${avgH} 小时有氧底子很厚，但阈值以上高强度训练只占 ${snap.qualityTimePct}%，大多在舒适区巡航${cantRestClauseZh}。想破瓶颈，先告诉我你近期的目标？`;
       return {
         hookCase: 'rest_day',
+        hookSource: 'icebreaker',
+        postRideMeta: null,
         eyebrow: isEn
           ? `90d First Read · CTL ${load.ctl} · TSB ${tsbStr}`
           : `90天初诊画像 · CTL ${load.ctl} · TSB ${tsbStr}`,
@@ -718,6 +833,8 @@ export function buildCoachOpeningHook(params: {
       : '例：中午吃了一碗牛肉面加卤蛋和冰美式';
     return {
       hookCase: 'not_synced',
+      hookSource: 'not_synced',
+      postRideMeta: null,
       eyebrow:
         icuConnected || stravaConnected
           ? isEn
@@ -756,16 +873,43 @@ export function buildCoachOpeningHook(params: {
     };
   }
 
-  // ── Case A: Recent ride within 48h ──────────────────────
-  if (latestRide && isWithin48Hours(latestRide, todayYmd, nowMs)) {
-    const daysAgo = diffDaysYmd(todayYmd, latestRide.date.slice(0, 10));
+  // ── Case A: Latest synced ride (any age; shown once per ride until impressed) ──
+  const postRideAllowed =
+    !suppressPostRideGreeting &&
+    Boolean(latestRide) &&
+    shouldShowPostRideHook(latestRide!.id, lastImpressedRideId);
+
+  if (latestRide && postRideAllowed) {
+    const postRideMeta = resolvePostRideTimeBucket(latestRide, todayYmd, nowMs);
+    const { daysSinceRide, timeBucket, rideDate } = postRideMeta;
+    const shortDate = formatShortDateLabel(rideDate, locale, todayYmd);
     const title = (latestRide.name || (isEn ? 'Recent Ride' : '最近骑行')).slice(0, 28);
     const dur = formatDuration(latestRide.movingSec || 0, locale);
-    const powerOrDist =
-      latestRide.npWatts > 0
-        ? `NP ${Math.round(latestRide.npWatts)}W`
-        : `${latestRide.distanceKm || 0}km`;
-    const highlight = buildRideHighlight(latestRide, locale, safeActs, profile.ftp);
+    const metricParts: string[] = [];
+    if (latestRide.npWatts > 0) {
+      metricParts.push(`NP ${Math.round(latestRide.npWatts)}W`);
+    } else if (latestRide.distanceKm > 0) {
+      metricParts.push(`${latestRide.distanceKm} km`);
+    } else if (latestRide.avgWatts > 0) {
+      metricParts.push(`${Math.round(latestRide.avgWatts)}W`);
+    }
+    if (latestRide.elevationM >= 500) {
+      metricParts.push(`+${Math.round(latestRide.elevationM)}m`);
+    }
+    const summaryMetrics = metricParts.length > 0 ? `${dur} · ${metricParts.join(' · ')}` : dur;
+
+    const recentRides14d = safeActs.filter((a) => {
+      const age = diffDaysYmd(todayYmd, a.date.slice(0, 10));
+      return age >= 0 && age < 14;
+    }).length;
+    const highlight = buildRideHighlight(
+      latestRide,
+      locale,
+      safeActs,
+      profile.ftp,
+      profile.weightKg,
+      recentRides14d
+    );
     const mealHint = isEn
       ? 'e.g. Post-ride: latte, 2 eggs on toast, banana'
       : '例：练后喝了拿铁、2个水煮蛋、1根香蕉和一碗牛肉面';
@@ -780,28 +924,70 @@ export function buildCoachOpeningHook(params: {
             : 'normal'
         : null);
 
-    const zhTimePrefix = daysAgo <= 0 ? '刚骑完' : '昨天骑完';
-    const enTimePrefix = daysAgo <= 0 ? 'Finished' : 'Yesterday’s';
+    const leadZh =
+      timeBucket === 'just_now'
+        ? `看到你刚完成了【${title}】`
+        : timeBucket === 'earlier_today'
+          ? `今天你完成了【${title}】`
+          : timeBucket === 'yesterday'
+            ? `昨天你完成了【${title}】`
+            : `最近一场（${shortDate}）你完成了【${title}】`;
+    const leadEn =
+      timeBucket === 'just_now'
+        ? `Saw you just wrapped up "${title}"`
+        : timeBucket === 'earlier_today'
+          ? `Earlier today you finished "${title}"`
+          : timeBucket === 'yesterday'
+            ? `Yesterday you completed "${title}"`
+            : `On your last ride (${shortDate}), you completed "${title}"`;
+
     const tailZh =
       loggedFeel === 'heavy'
-        ? '已记下今天骑完偏累，记得优先补足碳水早点休息～'
+        ? daysSinceRide <= 1
+          ? '已记下这场偏累，优先补足碳水早点休息～'
+          : '这场偏累的体感已记下，想聊聊恢复还是下一课？'
         : loggedFeel === 'fresh'
-          ? '已记下今天状态轻松，想复盘哪段或记一餐直接跟我说～'
+          ? '已记下这场状态轻松，想复盘细节还是聊聊下一课？'
           : loggedFeel === 'normal'
             ? '体感已记下，想复盘哪段或记一餐直接跟我说～'
-            : '今天骑完感觉怎么样？';
+            : daysSinceRide <= 0
+              ? '这场骑完体感怎么样？'
+              : daysSinceRide === 1
+                ? '昨天这场骑完感觉怎么样？'
+                : '那场骑完感觉怎么样？想复盘还是聊聊下一课？';
     const tailEn =
       loggedFeel === 'heavy'
-        ? 'Heavy feel noted — refuel carbs and rest up.'
+        ? daysSinceRide <= 1
+          ? 'Heavy feel noted — refuel carbs and rest up.'
+          : 'Heavy feel noted — want to check recovery or line up your next ride?'
         : loggedFeel
-          ? 'Ride feel logged — ask about splits or drop a meal anytime.'
-          : 'How did the ride feel?';
+          ? 'Ride feel logged — want to debrief splits or plan your next session?'
+          : daysSinceRide <= 0
+            ? 'How did the legs feel?'
+            : daysSinceRide === 1
+              ? 'How did your legs feel after that one?'
+              : 'How did that one feel — want to debrief or plan your next ride?';
+
     const message = isEn
-      ? `${enTimePrefix} ${title} (${dur} · ${powerOrDist}) — ${highlight}. ${tailEn}`
-      : `${zhTimePrefix}「${title}」（${dur} · ${powerOrDist}），${highlight}。${tailZh}`;
+      ? `${leadEn} (${summaryMetrics}) — ${highlight}. ${tailEn}`
+      : `${leadZh}（${summaryMetrics}），${highlight}。${tailZh}`;
 
     const eyebrowParts = [
-      daysAgo <= 0 ? (isEn ? 'Today’s ride' : '刚完成') : isEn ? 'Yesterday’s ride' : '昨日骑行',
+      timeBucket === 'just_now'
+        ? isEn
+          ? 'Just finished'
+          : '刚完成'
+        : timeBucket === 'earlier_today'
+          ? isEn
+            ? 'Today’s ride'
+            : '今日骑行'
+          : timeBucket === 'yesterday'
+            ? isEn
+              ? 'Yesterday’s ride'
+              : '昨日骑行'
+            : isEn
+              ? `Last ride · ${shortDate}`
+              : `最近一场 · ${shortDate}`,
     ];
     if (latestRide.tss > 0) eyebrowParts.push(`${Math.round(latestRide.tss)} TSS`);
     if (load.hasEnoughLoadHistory) {
@@ -815,14 +1001,17 @@ export function buildCoachOpeningHook(params: {
       );
     }
 
+    const isTodayRide = daysSinceRide <= 0;
     return {
       hookCase: 'recent_ride',
+      hookSource: 'post_ride',
+      postRideMeta,
       eyebrow: eyebrowParts.join(' · '),
       message,
       chips: [
         {
           id: 'review_ride',
-          label: isEn ? 'Review this ride' : '复盘这场表现',
+          label: isEn ? 'Debrief this ride' : '复盘这场表现',
           action: 'send',
           prompt: isEn
             ? `Review my latest ride "${title}" — did my power or HR fade, and what should I note for recovery?`
@@ -830,17 +1019,27 @@ export function buildCoachOpeningHook(params: {
         },
         {
           id: 'log_post_ride_meal',
-          label: isEn ? 'Log meal in 1 line' : '一句话记餐',
+          label: isEn ? 'Log fueling in 1 line' : '一句话记餐',
           action: 'focus_meal',
           mealHint,
         },
         {
           id: 'recommend_tomorrow',
-          label: isEn ? "Tomorrow's ride" : '明天怎么练',
+          label: isTodayRide
+            ? isEn
+              ? "Tomorrow's ride"
+              : '明天怎么练'
+            : isEn
+              ? 'Next workout'
+              : '下一课怎么练',
           action: 'send',
-          prompt: isEn
-            ? 'Based on this recent ride and my current fatigue, what workout should I do tomorrow?'
-            : '按我最近这场骑行和当前疲劳状态，推荐明天最合适的一节训练课',
+          prompt: isTodayRide
+            ? isEn
+              ? 'Based on this recent ride and my current fatigue, what workout should I do tomorrow?'
+              : '按我最近这场骑行和当前疲劳状态，推荐明天最合适的一节训练课'
+            : isEn
+              ? 'Based on my last ride and current fatigue, what workout should I do next?'
+              : '结合我最近这场骑行和当前疲劳状态，推荐下一节最合适的训练课',
         },
       ],
       load,
@@ -910,6 +1109,8 @@ export function buildCoachOpeningHook(params: {
 
   return {
     hookCase: 'rest_day',
+    hookSource: 'daily_checkin',
+    postRideMeta: null,
     eyebrow: eyebrowParts.join(' · '),
     message,
     chips: [

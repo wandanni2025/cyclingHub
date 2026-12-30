@@ -404,3 +404,41 @@ export function localizeWorkoutDescription(desc: string | undefined, locale: Loc
   }
   return desc;
 }
+
+const SHORT_MONTHS_EN = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+/**
+ * Formats a YYYY-MM-DD date as a short localized label (e.g. "12月28日" / "Dec 28"),
+ * adding the year only when it differs from `referenceYmd`.
+ */
+export function formatShortDateLabel(
+  ymd: string,
+  locale: Locale,
+  referenceYmd?: string
+): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || '').trim());
+  if (!m) return String(ymd || '').slice(0, 10);
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const refYearMatch = /^(\d{4})-/.exec(String(referenceYmd || '').trim());
+  const includeYear = Boolean(refYearMatch && Number(refYearMatch[1]) !== year);
+  if (locale === 'en') {
+    const mon = SHORT_MONTHS_EN[month - 1] || `${month}`;
+    return includeYear ? `${mon} ${day}, ${year}` : `${mon} ${day}`;
+  }
+  return includeYear ? `${year}年${month}月${day}日` : `${month}月${day}日`;
+}

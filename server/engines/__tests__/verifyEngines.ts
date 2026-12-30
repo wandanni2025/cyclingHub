@@ -180,7 +180,14 @@ import {
   buildCoachOpeningHook,
   computeRecoveryCapacityProfile,
   computeTrainingLoadMetrics,
+  isEmptyStubActivity,
 } from '../../../src/utils/coachOpeningHook.ts';
+import {
+  getPostRideSeenKey,
+  readLastImpressedRideId,
+  shouldShowPostRideHook,
+  writeLastImpressedRideId,
+} from '../../../src/utils/postRideImpression.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -3978,7 +3985,8 @@ await (async () => {
   assert.ok(hookRecentEn.message.includes('NP 218W'));
   assert.ok(!/[\u4e00-\u9fa5]/.test(hookRecentEn.message));
 
-  // Case B: Rest day with enough history for CTL/ATL/TSB + calorie target
+  // Case B: Once the latest ride greeting has already been impressed on a prior visit,
+  // re-entering falls through cleanly to the quiet daily check-in with CTL/ATL/TSB + calorie target.
   const sixRides: ActivityRecord[] = [2, 3, 5, 7, 10, 14].map((daysAgo, i) => ({
     ...recentRide,
     id: `act_hist_${i}`,
@@ -4037,10 +4045,262 @@ await (async () => {
     stravaConnected: false,
     todayYmd: today,
     locale: 'zh',
+    lastImpressedRideId: 'act_hist_0',
   });
   assert.equal(hookRestZh.hookCase, 'rest_day');
+  assert.equal(hookRestZh.hookSource, 'daily_checkin');
   assert.ok(hookRestZh.message.includes('TSB'));
   assert.ok(hookRestZh.message.includes('2150'));
+
+  // 47b. Latest-ride post-ride greeting (no 48h cap), empty Strava stub filtering,
+  // natural time wording (zh & en), and show-once-per-ride impression lifecycle.
+  const nowFixedMs = Date.parse('2026-12-30T12:00:00Z');
+  const stubRide: ActivityRecord = {
+    ...recentRide,
+    id: 'strava_stub_zero',
+    name: 'Empty Strava Stub',
+    date: '2026-12-30',
+    originProvider: 'strava',
+    isStravaDerived: true,
+    startEpochSec: Math.round(nowFixedMs / 1000) - 600,
+    movingSec: 0,
+    distanceKm: 0,
+    elevationM: 0,
+    avgWatts: 0,
+    npWatts: 0,
+    workKj: 0,
+    tss: 0,
+  };
+  assert.equal(isEmptyStubActivity(stubRide), true);
+  assert.equal(isEmptyStubActivity(recentRide), false);
+
+  // Stub-only array must fall back cleanly to not_synced (never show a 0m/0W greeting)
+  const hookStubOnly = buildCoachOpeningHook({
+    activities: [stubRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: true,
+    todayYmd: today,
+    locale: 'zh',
+    nowMs: nowFixedMs,
+  });
+  assert.equal(hookStubOnly.hookCase, 'not_synced');
+
+  // Today <6h ago (with timestamp) -> natural "刚完成" / "just wrapped up"
+  const justNowRide: ActivityRecord = {
+    ...recentRide,
+    id: 'ride_just_now',
+    name: 'Lunch Spin',
+    date: '2026-12-30',
+    startEpochSec: Math.round(nowFixedMs / 1000) - 2 * 3600,
+  };
+  const hJustZh = buildCoachOpeningHook({
+    activities: [stubRide, justNowRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: true,
+    todayYmd: today,
+    locale: 'zh',
+    nowMs: nowFixedMs,
+  });
+  assert.equal(hJustZh.hookCase, 'recent_ride');
+  assert.equal(hJustZh.hookSource, 'post_ride');
+  assert.equal(hJustZh.latestRide?.id, 'ride_just_now');
+  assert.equal(hJustZh.postRideMeta?.timeBucket, 'just_now');
+  assert.ok(hJustZh.message.startsWith('看到你刚完成了【Lunch Spin】'), `got: ${hJustZh.message}`);
+
+  const hJustEn = buildCoachOpeningHook({
+    activities: [stubRide, justNowRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: true,
+    todayYmd: today,
+    locale: 'en',
+    nowMs: nowFixedMs,
+  });
+  assert.equal(hJustEn.postRideMeta?.timeBucket, 'just_now');
+  assert.ok(hJustEn.message.startsWith('Saw you just wrapped up "Lunch Spin"'), `got: ${hJustEn.message}`);
+  assert.ok(!/[\u4e00-\u9fa5]/.test(hJustEn.message));
+  assert.ok(!/[\u4e00-\u9fa5]/.test(hJustEn.eyebrow));
+  assert.ok(hJustEn.chips.every((c) => !/[\u4e00-\u9fa5]/.test(c.label)));
+
+  // Today >6h ago -> MUST NOT falsely say "刚" / "just"
+  const earlierTodayRide: ActivityRecord = {
+    ...recentRide,
+    id: 'ride_early',
+    name: 'Dawn Base',
+    date: '2026-12-30',
+    startEpochSec: Math.round(nowFixedMs / 1000) - 8 * 3600,
+  };
+  const hEarlyZh = buildCoachOpeningHook({
+    activities: [earlierTodayRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+    nowMs: nowFixedMs,
+  });
+  assert.equal(hEarlyZh.postRideMeta?.timeBucket, 'earlier_today');
+  assert.ok(hEarlyZh.message.startsWith('今天你完成了【Dawn Base】'), `got: ${hEarlyZh.message}`);
+  assert.ok(!hEarlyZh.message.includes('刚'), `>6h ride must not say 刚: ${hEarlyZh.message}`);
+
+  const hEarlyEn = buildCoachOpeningHook({
+    activities: [earlierTodayRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'en',
+    nowMs: nowFixedMs,
+  });
+  assert.ok(hEarlyEn.message.startsWith('Earlier today you finished "Dawn Base"'), `got: ${hEarlyEn.message}`);
+  assert.ok(!/\bjust\b/i.test(hEarlyEn.message));
+
+  // Today WITHOUT startEpochSec -> honest earlier_today (never fake "刚")
+  assert.equal(hookRecentZh.postRideMeta?.timeBucket, 'earlier_today');
+  assert.ok(!hookRecentZh.message.includes('刚'));
+
+  // Yesterday -> natural "昨天你完成了" / "Yesterday you completed"
+  const yesterdayRide: ActivityRecord = {
+    ...recentRide,
+    id: 'ride_yday',
+    name: 'Evening Sweet Spot',
+    date: '2026-12-29',
+    elevationM: 760,
+    decouplingPct: null,
+  };
+  const hYdayZh = buildCoachOpeningHook({
+    activities: [yesterdayRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+    nowMs: nowFixedMs,
+  });
+  assert.equal(hYdayZh.postRideMeta?.timeBucket, 'yesterday');
+  assert.equal(hYdayZh.postRideMeta?.daysSinceRide, 1);
+  assert.ok(hYdayZh.message.startsWith('昨天你完成了【Evening Sweet Spot】'), `got: ${hYdayZh.message}`);
+  assert.ok(hYdayZh.message.includes('760'), 'Elevation highlight should appear');
+  assert.ok(!hYdayZh.message.includes('刚'));
+  assert.ok(!hYdayZh.message.includes('今天'));
+
+  const hYdayEn = buildCoachOpeningHook({
+    activities: [yesterdayRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'en',
+    nowMs: nowFixedMs,
+  });
+  assert.ok(hYdayEn.message.startsWith('Yesterday you completed "Evening Sweet Spot"'), `got: ${hYdayEn.message}`);
+  assert.ok(!/[\u4e00-\u9fa5]/.test(hYdayEn.message));
+
+  // 2+ days ago (and 20+ days ago!) -> still triggers post-ride greeting with short date, zero fake "刚/昨天"
+  const oldRide: ActivityRecord = {
+    ...recentRide,
+    id: 'ride_dec28',
+    name: 'Sunday Coastal Ride',
+    date: '2026-12-28',
+    originProvider: 'fit_upload',
+  };
+  const hOldZh = buildCoachOpeningHook({
+    activities: [oldRide],
+    profile: coachProfile,
+    icuConnected: false,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+    nowMs: nowFixedMs,
+  });
+  assert.equal(hOldZh.hookCase, 'recent_ride');
+  assert.equal(hOldZh.postRideMeta?.timeBucket, 'older_date');
+  assert.equal(hOldZh.postRideMeta?.daysSinceRide, 2);
+  assert.ok(hOldZh.message.startsWith('最近一场（12月28日）你完成了【Sunday Coastal Ride】'), `got: ${hOldZh.message}`);
+  assert.ok(!hOldZh.message.includes('刚'));
+  assert.ok(!hOldZh.message.includes('昨天'));
+  assert.ok(!hOldZh.message.includes('今天'));
+  assert.equal(hOldZh.chips[2].label, '下一课怎么练');
+
+  const hOldEn = buildCoachOpeningHook({
+    activities: [oldRide],
+    profile: coachProfile,
+    icuConnected: false,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'en',
+    nowMs: nowFixedMs,
+  });
+  assert.ok(hOldEn.message.startsWith('On your last ride (Dec 28), you completed "Sunday Coastal Ride"'), `got: ${hOldEn.message}`);
+  assert.ok(!/\b(just|yesterday|today)\b/i.test(hOldEn.message));
+  assert.ok(!/[\u4e00-\u9fa5]/.test(hOldEn.message));
+
+  // Cross-year short date includes year
+  const prevYearRide: ActivityRecord = { ...oldRide, id: 'ride_2025', date: '2025-12-28' };
+  const hPrevYrZh = buildCoachOpeningHook({
+    activities: [prevYearRide],
+    profile: coachProfile,
+    icuConnected: false,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+    nowMs: nowFixedMs,
+  });
+  assert.ok(hPrevYrZh.message.includes('2025年12月28日'), `got: ${hPrevYrZh.message}`);
+  const hPrevYrEn = buildCoachOpeningHook({
+    activities: [prevYearRide],
+    profile: coachProfile,
+    icuConnected: false,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'en',
+    nowMs: nowFixedMs,
+  });
+  assert.ok(hPrevYrEn.message.includes('Dec 28, 2025'), `got: ${hPrevYrEn.message}`);
+
+  // Impression lifecycle: first visit -> impressed -> reload disappears -> new ride reappears
+  const memMap = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memMap.set(k, v);
+    },
+  };
+  assert.equal(getPostRideSeenKey('u_123'), 'cyclinghub:post_ride_seen:u_123');
+  assert.equal(readLastImpressedRideId('u_123', mockStorage), null);
+  assert.equal(shouldShowPostRideHook('ride_dec28', readLastImpressedRideId('u_123', mockStorage)), true);
+  assert.equal(writeLastImpressedRideId('u_123', 'ride_dec28', mockStorage), true);
+  assert.equal(memMap.get('cyclinghub:post_ride_seen:u_123'), 'ride_dec28');
+  assert.equal(shouldShowPostRideHook('ride_dec28', readLastImpressedRideId('u_123', mockStorage)), false);
+  // Multi-user isolation: another user still sees it
+  assert.equal(shouldShowPostRideHook('ride_dec28', readLastImpressedRideId('u_other', mockStorage)), true);
+  // Reload after impression hides post-ride greeting
+  const hReloaded = buildCoachOpeningHook({
+    activities: [oldRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+    lastImpressedRideId: readLastImpressedRideId('u_123', mockStorage),
+  });
+  assert.equal(hReloaded.hookCase, 'rest_day');
+  assert.equal(hReloaded.hookSource, 'daily_checkin');
+  // New ride arrives -> automatically reappears!
+  const hNewRide = buildCoachOpeningHook({
+    activities: [oldRide, justNowRide],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+    nowMs: nowFixedMs,
+    lastImpressedRideId: readLastImpressedRideId('u_123', mockStorage),
+  });
+  assert.equal(hNewRide.hookCase, 'recent_ride');
+  assert.equal(hNewRide.latestRide?.id, 'ride_just_now');
 
   // Meal intent detector (zh + en positives & strict question negatives)
   assert.equal(detectMealLogIntent('中午吃了一碗牛肉面加卤蛋和冰美式'), true);

@@ -1,7 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analytics } from '../services/analytics';
 import { useI18n } from '../i18n';
-import { buildCoachOpeningHook } from '../utils/coachOpeningHook';
+import {
+  buildCoachOpeningHook,
+  type CoachOpeningChip,
+  type PostRideHookMeta,
+} from '../utils/coachOpeningHook';
+import {
+  readLastImpressedRideId,
+  writeLastImpressedRideId,
+} from '../utils/postRideImpression';
 import { buildFirstSyncTakeoverDiagnosis } from '../utils/coachOnboardingPayoff';
 import { useCoachChatSession } from './coach/useCoachChatSession';
 import {
@@ -102,6 +110,43 @@ export function TodayCoachCard({
   const [showImpressions, setShowImpressions] = useState(false);
   const [takeoverConfirm, setTakeoverConfirm] = useState<TakeoverConfirmState | null>(null);
 
+  // Snapshot the persisted lastImpressedRideId once per userId on mount so the post-ride
+  // greeting stays visible for the entire current page visit and only disappears on re-entry/reload.
+  const [seenSnapshot, setSeenSnapshot] = useState<{ userId: string; rideId: string | null }>(
+    () => ({
+      userId: profile.id,
+      rideId: readLastImpressedRideId(profile.id),
+    })
+  );
+  useEffect(() => {
+    setSeenSnapshot((prev) =>
+      prev.userId === profile.id
+        ? prev
+        : { userId: profile.id, rideId: readLastImpressedRideId(profile.id) }
+    );
+  }, [profile.id]);
+  const lastImpressedOnMount =
+    seenSnapshot.userId === profile.id
+      ? seenSnapshot.rideId
+      : readLastImpressedRideId(profile.id);
+  const impressedKeysRef = useRef<Set<string>>(new Set());
+
+  const handlePostRideImpression = useCallback(
+    (meta: PostRideHookMeta) => {
+      const dedupeKey = `${profile.id}:${meta.rideId}`;
+      if (impressedKeysRef.current.has(dedupeKey)) return;
+      impressedKeysRef.current.add(dedupeKey);
+      writeLastImpressedRideId(profile.id, meta.rideId);
+      analytics.track('post_ride_hook_impression', {
+        rideId: meta.rideId,
+        daysSinceRide: meta.daysSinceRide,
+        timeBucket: meta.timeBucket,
+        ...(meta.ageHours !== null ? { ageHours: meta.ageHours } : {}),
+      });
+    },
+    [profile.id]
+  );
+
   const firstSyncDiagnosis = useMemo(
     () =>
       buildFirstSyncTakeoverDiagnosis({
@@ -127,6 +172,7 @@ export function TodayCoachCard({
         stravaConnected,
         todayYmd,
         locale,
+        lastImpressedRideId: lastImpressedOnMount,
       }),
     [
       activities,
@@ -140,6 +186,7 @@ export function TodayCoachCard({
       stravaConnected,
       todayYmd,
       locale,
+      lastImpressedOnMount,
     ]
   );
 
@@ -174,6 +221,21 @@ export function TodayCoachCard({
         ? 'active_chat'
         : 'pre_chat';
 
+  const postRideSuppressedOnReentry =
+    slotMode === 'pre_chat' &&
+    openingHook.hookSource === 'daily_checkin' &&
+    Boolean(openingHook.latestRide && lastImpressedOnMount === openingHook.latestRide.id);
+
+  const handleChipClick = useCallback(
+    (chip: CoachOpeningChip) => {
+      if (openingHook.hookSource === 'post_ride' && openingHook.postRideMeta) {
+        handlePostRideImpression(openingHook.postRideMeta);
+      }
+      session.handleChipClick(chip);
+    },
+    [openingHook.hookSource, openingHook.postRideMeta, handlePostRideImpression, session]
+  );
+
   const mealSamples = isEn ? MEAL_SAMPLES_EN : MEAL_SAMPLES_ZH;
 
   return (
@@ -199,6 +261,12 @@ export function TodayCoachCard({
               {isEn
                 ? `${session.quota.remaining}/${session.quota.limit} free today`
                 : `今日免费 ${session.quota.remaining}/${session.quota.limit}`}
+            </span>
+          )}
+          {postRideSuppressedOnReentry && openingHook.load.hasEnoughLoadHistory && (
+            <span className="text-[11px] text-[#8A8A93] num-tabular">
+              CTL {openingHook.load.ctl} · TSB{' '}
+              {openingHook.load.tsb >= 0 ? `+${openingHook.load.tsb}` : openingHook.load.tsb}
             </span>
           )}
           {slotMode === 'active_chat' &&
@@ -274,13 +342,14 @@ export function TodayCoachCard({
           onGoPlan={onGoPlan}
           onError={session.setError}
         />
-      ) : (
+      ) : postRideSuppressedOnReentry ? null : (
         <CoachOpeningSlot
           openingHook={openingHook}
           compact={slotMode === 'active_chat'}
           onGoConnect={onGoConnect}
           onActivityUpdated={onActivityUpdated}
           onBrainUpdated={onBrainUpdated}
+          onPostRideImpression={handlePostRideImpression}
           onError={session.setError}
         />
       )}
@@ -291,7 +360,7 @@ export function TodayCoachCard({
           chips={openingHook.chips}
           mealInputMode={session.mealInputMode}
           sending={session.sending}
-          onChipClick={session.handleChipClick}
+          onChipClick={handleChipClick}
           coachBrain={coachBrain}
           nutritionToday={nutritionToday}
           activities={activities}

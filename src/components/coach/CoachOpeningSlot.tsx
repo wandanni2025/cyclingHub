@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
 import { useI18n } from '../../i18n';
-import type { CoachOpeningHook } from '../../utils/coachOpeningHook';
+import type { CoachOpeningHook, PostRideHookMeta } from '../../utils/coachOpeningHook';
 import type { ActivityRecord, CoachBrainState } from '../../types';
 
 type LegFeel = 'fresh' | 'normal' | 'heavy';
@@ -27,6 +27,7 @@ interface CoachOpeningSlotProps {
   onGoConnect?: () => void;
   onActivityUpdated?: (updated: ActivityRecord) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
+  onPostRideImpression?: (meta: PostRideHookMeta) => void;
   onError: (msg: string | null) => void;
 }
 
@@ -36,15 +37,77 @@ export function CoachOpeningSlot({
   onGoConnect,
   onActivityUpdated,
   onBrainUpdated,
+  onPostRideImpression,
   onError,
 }: CoachOpeningSlotProps) {
   const { isEn, pick } = useI18n();
+  const cardRef = useRef<HTMLDivElement>(null);
   const [savingFeel, setSavingFeel] = useState<LegFeel | null>(null);
   const [optimisticRatedId, setOptimisticRatedId] = useState<string | null>(null);
   const [feelEcho, setFeelEcho] = useState<{ activityId: string; text: string } | null>(null);
 
+  const postRideMeta =
+    !compact && openingHook.hookCase === 'recent_ride' ? openingHook.postRideMeta ?? null : null;
+
+  useEffect(() => {
+    if (!postRideMeta || !onPostRideImpression) return;
+    const node = cardRef.current;
+    if (!node) return;
+
+    let timer: number | null = null;
+    let isIntersecting = typeof IntersectionObserver === 'undefined';
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const syncVisibilityTimer = () => {
+      const tabVisible =
+        typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (isIntersecting && tabVisible) {
+        if (timer === null) {
+          timer = window.setTimeout(() => {
+            timer = null;
+            onPostRideImpression(postRideMeta);
+          }, 1000);
+        }
+      } else {
+        clearTimer();
+      }
+    };
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          isIntersecting = Boolean(entry && entry.isIntersecting && entry.intersectionRatio >= 0.25);
+          syncVisibilityTimer();
+        },
+        { threshold: [0, 0.25, 0.5] }
+      );
+      observer.observe(node);
+    } else {
+      syncVisibilityTimer();
+    }
+
+    document.addEventListener('visibilitychange', syncVisibilityTimer);
+
+    return () => {
+      clearTimer();
+      observer?.disconnect();
+      document.removeEventListener('visibilitychange', syncVisibilityTimer);
+    };
+  }, [postRideMeta, onPostRideImpression]);
+
   const handleQuickFeelCheckin = async (activity: ActivityRecord, feel: LegFeel) => {
     if (savingFeel) return;
+    if (openingHook.postRideMeta) {
+      onPostRideImpression?.(openingHook.postRideMeta);
+    }
     setSavingFeel(feel);
     setOptimisticRatedId(activity.id);
     onError(null);
@@ -122,7 +185,7 @@ export function CoachOpeningSlot({
   }
 
   return (
-    <div className="rounded-2xl bg-[#F7F7F5] px-4 py-3.5 space-y-2">
+    <div ref={cardRef} className="rounded-2xl bg-[#F7F7F5] px-4 py-3.5 space-y-2">
       <div className="flex items-center justify-between gap-2 text-[11px] text-[#8A8A93]">
         <span className="inline-flex items-center gap-1.5 font-medium text-[#71717A]">
           <span
@@ -160,7 +223,11 @@ export function CoachOpeningSlot({
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-[#71717A]">
-                {pick('顺手记一下这场骑完的感觉：', 'How did this ride feel?')}
+                {openingHook.postRideMeta && openingHook.postRideMeta.daysSinceRide >= 2
+                  ? pick('那场骑完感觉：', 'How did that ride feel?')
+                  : openingHook.postRideMeta && openingHook.postRideMeta.daysSinceRide === 1
+                    ? pick('昨天这场感觉：', 'How did yesterday feel?')
+                    : pick('这场骑完感觉：', 'How did this ride feel?')}
               </span>
               <div className="flex items-center gap-1.5">
                 {FEEL_OPTIONS.map((opt) => (

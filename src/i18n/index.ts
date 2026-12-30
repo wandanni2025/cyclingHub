@@ -31,6 +31,7 @@ export {
   translateWorkoutCategory,
   translateBlockKind,
   formatCohortLabelEn,
+  formatShortDateLabel,
   localizeWorkoutName,
   localizeWorkoutDescription,
 } from './cyclingTerms';

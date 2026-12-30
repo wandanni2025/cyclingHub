@@ -120,6 +120,9 @@ const retentionFeatureStats = {
   pwaActors: new Set(),
   onboardingTakeovers: 0,
   onboardingByFocus: { boost_ftp: 0, watts_safe_fat_loss: 0, race_prep: 0, dismiss: 0 },
+  postRideHookImpressions: 0,
+  postRideHookActors: new Set(),
+  postRideHookBuckets: { today: 0, yesterday: 0, older_2d_plus: 0 },
 };
 const userActiveDates = new Map(); // userId -> Set<YYYY-MM-DD>
 
@@ -262,6 +265,17 @@ for (const e of events) {
     const fc = String(e.props?.focus || '');
     if (fc in retentionFeatureStats.onboardingByFocus) {
       retentionFeatureStats.onboardingByFocus[fc]++;
+    }
+  }
+  if (e.event === 'post_ride_hook_impression') {
+    retentionFeatureStats.postRideHookImpressions++;
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.postRideHookActors.add(ak);
+    const dSince = Number(e.props?.daysSinceRide);
+    if (Number.isFinite(dSince)) {
+      if (dSince <= 0) retentionFeatureStats.postRideHookBuckets.today++;
+      else if (dSince === 1) retentionFeatureStats.postRideHookBuckets.yesterday++;
+      else retentionFeatureStats.postRideHookBuckets.older_2d_plus++;
     }
   }
   if (e.event === 'strava_writeback_execute' || e.event === 'server_strava_writeback_execute') {
@@ -536,6 +550,9 @@ const summary = {
     pwaActors: retentionFeatureStats.pwaActors.size,
     onboardingTakeovers: retentionFeatureStats.onboardingTakeovers,
     onboardingByFocus: retentionFeatureStats.onboardingByFocus,
+    postRideHookImpressions: retentionFeatureStats.postRideHookImpressions,
+    postRideHookActors: retentionFeatureStats.postRideHookActors.size,
+    postRideHookBuckets: retentionFeatureStats.postRideHookBuckets,
   },
   pageStaySec: Array.from(pageDurations.entries()).map(([route, arr]) => {
     const sorted = [...arr].sort((a, b) => a - b);
@@ -702,6 +719,9 @@ if (
   console.log(`  PWA 桌面直开 (?source=pwa): ${f.pwaLaunches} 次 (${f.pwaActors} 人)`);
   console.log(
     `  首连30秒私教接管: ${f.onboardingTakeovers} 次 [涨FTP ${f.onboardingByFocus.boost_ftp} / 保功率减重 ${f.onboardingByFocus.watts_safe_fat_loss} / 备战比赛 ${f.onboardingByFocus.race_prep} / 稍后 ${f.onboardingByFocus.dismiss}]`
+  );
+  console.log(
+    `  骑后30秒开场曝光 (post_ride_hook_impression): ${f.postRideHookImpressions} 次 (${f.postRideHookActors} 人) [当天 ${f.postRideHookBuckets.today} / 昨天 ${f.postRideHookBuckets.yesterday} / 2天+ ${f.postRideHookBuckets.older_2d_plus}]`
   );
   console.log(
     `  1秒主观体感打卡: ${f.feelCheckins} 次 (${f.feelActors} 人) [轻松 ${f.feelBreakdown.fresh} / 刚好 ${f.feelBreakdown.normal} / 偏沉 ${f.feelBreakdown.heavy}]`
