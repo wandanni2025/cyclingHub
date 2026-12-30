@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback } from 'react';
 import { Workout, IntensityLevel as IntLevel, getIntensityLevel } from '../types';
+import { useI18n, TAG_LABELS_I18N } from '../i18n';
 
 export type DurationFilter = 'short' | 'medium' | 'long' | 'extralong';
 export type SortMode = 'default' | 'intensity' | 'duration' | 'favorite';
@@ -90,6 +91,8 @@ export const TAG_DISPLAY_LABELS: Record<string, string> = {
 };
 
 export function useFilters(workouts: Workout[]) {
+  const { locale: activeLocale } = useI18n();
+  const localizedTagLabels = TAG_LABELS_I18N[activeLocale];
   const [selectedDurations, setSelectedDurations] = useState<Set<DurationFilter>>(new Set());
   const [selectedIntensities, setSelectedIntensities] = useState<Set<IntensityLevel>>(new Set());
   const [selectedTags, setSelectedTags] = useState<Set<TagFilter>>(new Set());
@@ -217,7 +220,7 @@ export function useFilters(workouts: Workout[]) {
     setShowFavoritesOnly,
     DURATION_LABELS,
     INTENSITY_LABELS,
-    TAG_DISPLAY_LABELS,
+    TAG_DISPLAY_LABELS: localizedTagLabels,
   };
 }
 

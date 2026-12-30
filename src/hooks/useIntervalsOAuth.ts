@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { getCurrentLocale } from '../i18n';
 import { apiClient } from '../services/apiClient';
 
 const OAUTH_STATE_KEY = 'intervals_icu_oauth_state';
@@ -36,7 +37,7 @@ export function useIntervalsOAuth(options?: { passive?: boolean }) {
         if (icu.connected && icu.athleteId) {
           setAthleteState({
             id: icu.athleteId,
-            name: icu.athleteName || 'Intervals 骑友',
+            name: icu.athleteName || (getCurrentLocale() === 'en' ? 'Intervals Athlete' : 'Intervals 骑友'),
             ftp: env.state.profile.ftp,
           });
         } else {
@@ -75,7 +76,11 @@ export function useIntervalsOAuth(options?: { passive?: boolean }) {
       (typeof fallbackClientId === 'string' ? fallbackClientId : undefined);
     const redirectUri = `${window.location.origin}/oauth/callback`;
     if (!clientId) {
-      setError('请先在 .env 中配置 VITE_INTERVALS_ICU_CLIENT_ID 与服务端 SECRET（或使用 API Key 连接）');
+      setError(
+        getCurrentLocale() === 'en'
+          ? 'Please configure VITE_INTERVALS_ICU_CLIENT_ID and server SECRET (or connect with an API Key).'
+          : '请先在 .env 中配置 VITE_INTERVALS_ICU_CLIENT_ID 与服务端 SECRET（或使用 API Key 连接）'
+      );
       return;
     }
     const state = crypto.randomUUID();
@@ -106,14 +111,18 @@ export function useIntervalsOAuth(options?: { passive?: boolean }) {
           const icu = existingEnv.state.connections.icu;
           setAthleteState({
             id: String(icu.athleteId || '0'),
-            name: icu.athleteName || 'Intervals 骑友',
+            name: icu.athleteName || (getCurrentLocale() === 'en' ? 'Intervals Athlete' : 'Intervals 骑友'),
             ftp: existingEnv.state.profile.ftp,
           });
           setConnected(true);
           return true;
         }
       }
-      setError('OAuth 状态已过期或页面被重复刷新，请返回重新连接');
+      setError(
+        getCurrentLocale() === 'en'
+          ? 'OAuth state expired or the page was refreshed twice. Please reconnect.'
+          : 'OAuth 状态已过期或页面被重复刷新，请返回重新连接'
+      );
       return false;
     }
 
@@ -142,14 +151,18 @@ export function useIntervalsOAuth(options?: { passive?: boolean }) {
         throw new Error(
           data.error ||
             (resp.status === 502 || resp.status === 504
-              ? '服务端连接 Intervals.icu 暂时超时，请返回重新点击登录'
-              : `Token 交换失败 (${resp.status})`)
+              ? getCurrentLocale() === 'en'
+                ? 'Intervals.icu timed out while connecting. Please go back and try again.'
+                : '服务端连接 Intervals.icu 暂时超时，请返回重新点击登录'
+              : getCurrentLocale() === 'en'
+                ? `Token exchange failed (${resp.status})`
+                : `Token 交换失败 (${resp.status})`)
         );
       }
 
       setAthleteState({
         id: String(data.athleteId || '0'),
-        name: data.athleteName || 'Intervals 骑友',
+        name: data.athleteName || (getCurrentLocale() === 'en' ? 'Intervals Athlete' : 'Intervals 骑友'),
         ftp: data.ftp,
       });
       setConnected(true);
@@ -158,8 +171,10 @@ export function useIntervalsOAuth(options?: { passive?: boolean }) {
     } catch (err: any) {
       setError(
         err?.name === 'AbortError'
-          ? '连接 Intervals.icu 超时（跨境网络偶发波动），请返回重试'
-          : err?.message || 'Intervals.icu 连接失败'
+          ? getCurrentLocale() === 'en'
+            ? 'Connection to Intervals.icu timed out. Please retry.'
+            : '连接 Intervals.icu 超时（跨境网络偶发波动），请返回重试'
+          : err?.message || (getCurrentLocale() === 'en' ? 'Intervals.icu connection failed' : 'Intervals.icu 连接失败')
       );
       setConnecting(false);
       return false;

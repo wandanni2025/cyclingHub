@@ -12,6 +12,8 @@ import type { ActivityRecord, StravaWritebackSettings } from '../../src/types.ts
 
 export const MARKER_START = '─── CyclingHub 骑行报告 ───';
 export const MARKER_END = '───────────────────────────';
+export const MARKER_START_EN = '─── CyclingHub Ride Report ───';
+export const MARKER_END_EN = '──────────────────────────────';
 
 export const DEFAULT_CUSTOM_WRITEBACK_TEMPLATE = [
   '🚴 {distance} · {duration} · 爬升 {elevation}',
@@ -21,9 +23,44 @@ export const DEFAULT_CUSTOM_WRITEBACK_TEMPLATE = [
   '🍚 消耗 {kj}（约 {rice}）· 心率 {avg_hr}',
 ].join('\n');
 
+export const DEFAULT_CUSTOM_WRITEBACK_TEMPLATE_EN = [
+  '🚴 {distance} · {duration} · Elev {elevation}',
+  '⚡ NP {np} (Avg {avg_watts}) · IF {if} · TSS {tss}',
+  '🔥 Peak Power: {peaks}',
+  '⛰ Key Efforts: {blocks}',
+  '🍚 Energy {kj} (~{rice}) · Avg HR {avg_hr}',
+].join('\n');
+
+const MARKER_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  [MARKER_START, MARKER_END],
+  [MARKER_START_EN, MARKER_END_EN],
+];
+
+/**
+ * Locates any CyclingHub report marker block (Chinese or English) inside raw description.
+ * Returns the earliest complete start..end span so switching languages never duplicates blocks.
+ */
+function findCyclingHubBlock(raw: string): {
+  startIdx: number;
+  endIdx: number;
+  endMarkerLen: number;
+} | null {
+  let best: { startIdx: number; endIdx: number; endMarkerLen: number } | null = null;
+  for (const [startMarker, endMarker] of MARKER_PAIRS) {
+    const sIdx = raw.indexOf(startMarker);
+    if (sIdx < 0) continue;
+    const eIdx = raw.indexOf(endMarker, sIdx + startMarker.length);
+    if (eIdx <= sIdx) continue;
+    if (!best || sIdx < best.startIdx) {
+      best = { startIdx: sIdx, endIdx: eIdx, endMarkerLen: endMarker.length };
+    }
+  }
+  return best;
+}
+
 /**
  * Extracts the rider's own handwritten Strava description by stripping out any existing
- * CyclingHub report block (MARKER_START..MARKER_END), preserving text before and after.
+ * CyclingHub report block (Chinese or English marker pair), preserving text before and after.
  */
 export function extractUserHandwrittenNote(rawDescription: string | null | undefined): {
   userNote: string;
@@ -31,13 +68,12 @@ export function extractUserHandwrittenNote(rawDescription: string | null | undef
 } {
   const raw = (rawDescription || '').trim();
   if (!raw) return { userNote: '', hasCyclingHubBlock: false };
-  const startIdx = raw.indexOf(MARKER_START);
-  const endIdx = startIdx >= 0 ? raw.indexOf(MARKER_END, startIdx) : -1;
-  if (startIdx < 0 || endIdx <= startIdx) {
+  const found = findCyclingHubBlock(raw);
+  if (!found) {
     return { userNote: raw, hasCyclingHubBlock: false };
   }
-  const before = raw.slice(0, startIdx).trimEnd();
-  const after = raw.slice(endIdx + MARKER_END.length).trimStart();
+  const before = raw.slice(0, found.startIdx).trimEnd();
+  const after = raw.slice(found.endIdx + found.endMarkerLen).trimStart();
   const userNote = [before, after].filter(Boolean).join('\n\n').trim();
   return { userNote, hasCyclingHubBlock: true };
 }
@@ -59,14 +95,51 @@ const STIMULUS_LABELS: Record<ActivityRecord['stimulusClass'], string> = {
   mixed_quality: '长距离混合质量刺激',
 };
 
+const STIMULUS_LABELS_EN: Record<ActivityRecord['stimulusClass'], string> = {
+  recovery: 'Active Recovery',
+  endurance: 'Aerobic Endurance',
+  tempo_threshold: 'Tempo & Threshold',
+  vo2_climb: 'VO2max Climb',
+  race_stochastic: 'Race Surge',
+  mixed_quality: 'Long Mixed Quality',
+};
+
+const BLOCK_KIND_EN: Record<string, string> = {
+  爬坡高强度段: 'Hard Climb',
+  爬坡工作段: 'Climb Effort',
+  '冲刺/拉扯': 'Sprint / Surge',
+  短高强度: 'Anaerobic Effort',
+  'VO2/爬坡段': 'VO2max Climb',
+  '阈值/节奏段': 'Threshold / Tempo',
+  持续工作段: 'Sustained Effort',
+  爬坡阈值: 'Climbing Threshold',
+};
+
+function localizeBlockKind(kind: string, locale: 'zh' | 'en'): string {
+  if (locale !== 'en') return kind;
+  return BLOCK_KIND_EN[kind] || kind;
+}
+
+function getStimulusLabel(
+  stimulusClass: ActivityRecord['stimulusClass'],
+  locale: 'zh' | 'en'
+): string {
+  if (locale === 'en') {
+    return STIMULUS_LABELS_EN[stimulusClass] || STIMULUS_LABELS_EN.endurance;
+  }
+  return STIMULUS_LABELS[stimulusClass] || STIMULUS_LABELS.endurance;
+}
+
 function renderCustomTemplateLines(
   rawTemplate: string | undefined,
   activity: ActivityRecord,
   peakParts: string[],
-  options?: { aiOneLiner?: string }
+  options?: { aiOneLiner?: string; locale?: 'zh' | 'en' }
 ): string[] {
-  const tpl = (rawTemplate && rawTemplate.trim() ? rawTemplate : DEFAULT_CUSTOM_WRITEBACK_TEMPLATE)
-    .slice(0, 800);
+  const locale: 'zh' | 'en' = options?.locale === 'en' ? 'en' : 'zh';
+  const isEn = locale === 'en';
+  const defaultTpl = isEn ? DEFAULT_CUSTOM_WRITEBACK_TEMPLATE_EN : DEFAULT_CUSTOM_WRITEBACK_TEMPLATE;
+  const tpl = (rawTemplate && rawTemplate.trim() ? rawTemplate : defaultTpl).slice(0, 800);
   const hasPower = activity.npWatts > 0;
   const cpVal = (sec: string) => {
     const h = activity.cpWindows?.[sec];
@@ -80,7 +153,7 @@ function renderCustomTemplateLines(
             (b) =>
               `${fmtDur(b.durationSec)}@${
                 b.pctFtp ? `${Math.round(b.pctFtp)}%` : `${Math.round(b.avgWatts)}W`
-              }(${b.kind})`
+              }(${localizeBlockKind(b.kind, locale)})`
           )
           .join(' · ')
       : '';
@@ -90,12 +163,32 @@ function renderCustomTemplateLines(
           .slice(0, 4)
           .map((b) => {
             const elev = b.elevationGainM && b.elevationGainM >= 15 ? ` +${Math.round(b.elevationGainM)}m` : '';
-            const late = b.placement === 'late' ? ' · 后程保持' : '';
-            return `  • ${b.kind} ${fmtDur(b.durationSec)} @ ${
+            const late = b.placement === 'late' ? (isEn ? ' · Late hold' : ' · 后程保持') : '';
+            return `  • ${localizeBlockKind(b.kind, locale)} ${fmtDur(b.durationSec)} @ ${
               b.pctFtp ? `${Math.round(b.pctFtp)}% FTP` : `${Math.round(b.avgWatts)}W`
             }${elev}${late}`;
           })
           .join('\n')
+      : '';
+
+  const riceVal =
+    activity.workKj > 0
+      ? (() => {
+          const bowls = Math.max(1, Math.round(activity.workKj / 240));
+          return isEn ? `${bowls} ${bowls === 1 ? 'bowl' : 'bowls'} of rice` : `${bowls} 碗米饭`;
+        })()
+      : '';
+  const stimText = getStimulusLabel(activity.stimulusClass, locale);
+  const avgWattsVal =
+    activity.avgWatts > 0
+      ? `${Math.round(activity.avgWatts)}W`
+      : hasPower
+        ? `${Math.round(activity.npWatts)}W`
+        : '';
+  const hrVal = activity.avgHr && activity.avgHr > 0 ? `${Math.round(activity.avgHr)} bpm` : '';
+  const decoupVal =
+    activity.decouplingPct !== null && activity.decouplingPct !== undefined
+      ? `${activity.decouplingPct}%`
       : '';
 
   const tokenMap: Record<string, string> = {
@@ -110,40 +203,18 @@ function renderCustomTemplateLines(
     name: activity.name,
     标题: activity.name,
     np: hasPower ? `${Math.round(activity.npWatts)}W` : '',
-    avg_watts:
-      activity.avgWatts > 0
-        ? `${Math.round(activity.avgWatts)}W`
-        : hasPower
-          ? `${Math.round(activity.npWatts)}W`
-          : '',
-    均功:
-      activity.avgWatts > 0
-        ? `${Math.round(activity.avgWatts)}W`
-        : hasPower
-          ? `${Math.round(activity.npWatts)}W`
-          : '',
+    avg_watts: avgWattsVal,
+    均功: avgWattsVal,
     if: hasPower ? activity.intensityFactor.toFixed(2) : '',
     tss: hasPower || activity.tss > 0 ? String(Math.round(activity.tss)) : '',
     kj: activity.workKj > 0 ? `${activity.workKj.toLocaleString()} kJ` : '',
     做功: activity.workKj > 0 ? `${activity.workKj.toLocaleString()} kJ` : '',
-    rice:
-      activity.workKj > 0
-        ? `${Math.max(1, Math.round(activity.workKj / 240))} 碗米饭`
-        : '',
-    米饭:
-      activity.workKj > 0
-        ? `${Math.max(1, Math.round(activity.workKj / 240))} 碗米饭`
-        : '',
-    avg_hr: activity.avgHr && activity.avgHr > 0 ? `${Math.round(activity.avgHr)} bpm` : '',
-    心率: activity.avgHr && activity.avgHr > 0 ? `${Math.round(activity.avgHr)} bpm` : '',
-    decoupling:
-      activity.decouplingPct !== null && activity.decouplingPct !== undefined
-        ? `${activity.decouplingPct}%`
-        : '',
-    解耦:
-      activity.decouplingPct !== null && activity.decouplingPct !== undefined
-        ? `${activity.decouplingPct}%`
-        : '',
+    rice: riceVal,
+    米饭: riceVal,
+    avg_hr: hrVal,
+    心率: hrVal,
+    decoupling: decoupVal,
+    解耦: decoupVal,
     peaks: peakParts.join(' | '),
     连续峰值: peakParts.join(' | '),
     cp5s: cpVal('5'),
@@ -155,8 +226,8 @@ function renderCustomTemplateLines(
     分段: blocksInline,
     blocks_list: blocksList,
     分段列表: blocksList,
-    stimulus: STIMULUS_LABELS[activity.stimulusClass] || '有氧耐力打底（Z2）',
-    刺激: STIMULUS_LABELS[activity.stimulusClass] || '有氧耐力打底（Z2）',
+    stimulus: stimText,
+    刺激: stimText,
     ai_comment: options?.aiOneLiner?.trim() || '',
     ai点评: options?.aiOneLiner?.trim() || '',
   };
@@ -167,7 +238,14 @@ function renderCustomTemplateLines(
   for (const rawLine of tpl.split(/\r?\n/).slice(0, 16)) {
     if (!rawLine.trim()) continue;
     // Do not duplicate boundary markers if user pasted them into custom template
-    if (rawLine.includes(MARKER_START) || rawLine.includes(MARKER_END)) continue;
+    if (
+      rawLine.includes(MARKER_START) ||
+      rawLine.includes(MARKER_END) ||
+      rawLine.includes(MARKER_START_EN) ||
+      rawLine.includes(MARKER_END_EN)
+    ) {
+      continue;
+    }
 
     // Split line by `·` clauses (with or without surrounding spaces, e.g. `）· 心率 {avg_hr}`)
     // so a missing optional metric drops cleanly without leaving dangling labels.
@@ -191,9 +269,9 @@ function renderCustomTemplateLines(
         }
         return val;
       });
-      // Strip parenthetical sub-notes whose inner token resolved empty, e.g. `（均功 ）` or `(约 )`
+      // Strip parenthetical sub-notes whose inner token resolved empty, e.g. `（均功 ）`, `(Avg )`, `(~)` or `(约 )`
       rendered = rendered
-        .replace(/[（(][^）()]*?(?:均功|约|IF|HR|心率|解耦)\s*[）)]/gi, (m) =>
+        .replace(/[（(][^）()]*?(?:均功|Avg|约|~|IF|HR|心率|解耦|Decoupling)\s*[）)]/gi, (m) =>
           /\d/.test(m) ? m : ''
         )
         .replace(/\(\s*\)|（\s*）/g, '')
@@ -217,9 +295,15 @@ function renderCustomTemplateLines(
 export function renderRiduckBlock(
   activity: ActivityRecord,
   settings: StravaWritebackSettings,
-  options?: { shareSlug?: string; aiOneLiner?: string }
+  options?: { shareSlug?: string; aiOneLiner?: string; locale?: 'zh' | 'en' }
 ): { blockText: string; payloadHash: string } {
-  const lines: string[] = [MARKER_START];
+  const locale: 'zh' | 'en' = options?.locale === 'en' ? 'en' : 'zh';
+  const isEn = locale === 'en';
+  const startMarker = isEn ? MARKER_START_EN : MARKER_START;
+  const endMarker = isEn ? MARKER_END_EN : MARKER_END;
+  const stimLabel = getStimulusLabel(activity.stimulusClass, locale);
+
+  const lines: string[] = [startMarker];
   const hasPower = activity.npWatts > 0;
   const peakParts: string[] = [];
   for (const [sec, label] of [
@@ -233,20 +317,24 @@ export function renderRiduckBlock(
   }
 
   if (settings.template === 'custom') {
-    const customLines = renderCustomTemplateLines(
-      settings.customTemplate,
-      activity,
-      peakParts,
-      options
-    );
+    const customLines = renderCustomTemplateLines(settings.customTemplate, activity, peakParts, {
+      aiOneLiner: options?.aiOneLiner,
+      locale,
+    });
     if (customLines.length > 0) {
       lines.push(...customLines);
     } else {
-      lines.push(`🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · 爬升 +${activity.elevationM}m`);
+      lines.push(
+        isEn
+          ? `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · Elev +${activity.elevationM}m`
+          : `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · 爬升 +${activity.elevationM}m`
+      );
     }
   } else if (settings.template === 'climb_blocks') {
     lines.push(
-      `⛰ ${activity.distanceKm} km · 爬升 +${activity.elevationM}m · ${fmtDur(activity.movingSec)}${hasPower ? ` · NP ${Math.round(activity.npWatts)}W (IF ${activity.intensityFactor.toFixed(2)})` : ''}`
+      isEn
+        ? `⛰ ${activity.distanceKm} km · Elev +${activity.elevationM}m · ${fmtDur(activity.movingSec)}${hasPower ? ` · NP ${Math.round(activity.npWatts)}W (IF ${activity.intensityFactor.toFixed(2)})` : ''}`
+        : `⛰ ${activity.distanceKm} km · 爬升 +${activity.elevationM}m · ${fmtDur(activity.movingSec)}${hasPower ? ` · NP ${Math.round(activity.npWatts)}W (IF ${activity.intensityFactor.toFixed(2)})` : ''}`
     );
     const climbPeaks = ['300', '1200']
       .map((sec) => {
@@ -255,82 +343,121 @@ export function renderRiduckBlock(
       })
       .filter(Boolean);
     if (climbPeaks.length > 0) {
-      lines.push(`🔥 持续输出峰值: ${climbPeaks.join(' | ')} · 累计做功 ${activity.workKj.toLocaleString()} kJ`);
+      lines.push(
+        isEn
+          ? `🔥 Peak Power: ${climbPeaks.join(' | ')} · ${activity.workKj.toLocaleString()} kJ`
+          : `🔥 持续输出峰值: ${climbPeaks.join(' | ')} · 累计做功 ${activity.workKj.toLocaleString()} kJ`
+      );
     }
     if (activity.workBlocks && activity.workBlocks.length > 0) {
-      lines.push(`📍 核心做功分段（共 ${activity.workBlocks.length} 段）:`);
+      lines.push(
+        isEn
+          ? `📍 Key Efforts (${activity.workBlocks.length} ${activity.workBlocks.length === 1 ? 'block' : 'blocks'}):`
+          : `📍 核心做功分段（共 ${activity.workBlocks.length} 段）:`
+      );
       for (const b of activity.workBlocks.slice(0, 4)) {
         const elev = b.elevationGainM && b.elevationGainM >= 15 ? ` +${Math.round(b.elevationGainM)}m` : '';
-        const late = b.placement === 'late' ? ' · 后程保持' : '';
+        const late = b.placement === 'late' ? (isEn ? ' · Late hold' : ' · 后程保持') : '';
         lines.push(
-          `  • ${b.kind} ${fmtDur(b.durationSec)} @ ${b.pctFtp ? `${Math.round(b.pctFtp)}% FTP` : `${Math.round(b.avgWatts)}W`}${elev}${late}`
+          `  • ${localizeBlockKind(b.kind, locale)} ${fmtDur(b.durationSec)} @ ${b.pctFtp ? `${Math.round(b.pctFtp)}% FTP` : `${Math.round(b.avgWatts)}W`}${elev}${late}`
         );
       }
     } else {
-      lines.push(`🧭 ${STIMULUS_LABELS[activity.stimulusClass]}`);
+      lines.push(`🧭 ${stimLabel}`);
     }
   } else if (settings.template === 'social_minimal') {
     const bowls = Math.max(1, Math.round(activity.workKj / 240));
     lines.push(
-      `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · 爬升 +${activity.elevationM}m`
+      isEn
+        ? `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · Elev +${activity.elevationM}m`
+        : `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · 爬升 +${activity.elevationM}m`
     );
     if (hasPower) {
       lines.push(
-        `⚡ 均功/NP ${Math.round(activity.avgWatts)}W / ${Math.round(activity.npWatts)}W · TSS ${Math.round(activity.tss)}`
+        isEn
+          ? `⚡ Avg/NP ${Math.round(activity.avgWatts)}W / ${Math.round(activity.npWatts)}W · TSS ${Math.round(activity.tss)}`
+          : `⚡ 均功/NP ${Math.round(activity.avgWatts)}W / ${Math.round(activity.npWatts)}W · TSS ${Math.round(activity.tss)}`
       );
-      lines.push(`🍚 真实消耗 ${activity.workKj.toLocaleString()} kJ（约 ${bowls} 碗米饭，记得补碳）`);
+      lines.push(
+        isEn
+          ? `🍚 Energy ${activity.workKj.toLocaleString()} kJ (~${bowls} ${bowls === 1 ? 'bowl' : 'bowls'} of rice — refuel carbs!)`
+          : `🍚 真实消耗 ${activity.workKj.toLocaleString()} kJ（约 ${bowls} 碗米饭，记得补碳）`
+      );
     } else if (activity.avgHr) {
-      lines.push(`❤️ 平均心率 ${activity.avgHr} bpm · ${STIMULUS_LABELS[activity.stimulusClass]}`);
+      lines.push(
+        isEn
+          ? `❤️ Avg HR ${activity.avgHr} bpm · ${stimLabel}`
+          : `❤️ 平均心率 ${activity.avgHr} bpm · ${stimLabel}`
+      );
     }
-    lines.push(`🏷 今日标签: ${STIMULUS_LABELS[activity.stimulusClass]}`);
+    lines.push(isEn ? `🏷 Focus: ${stimLabel}` : `🏷 今日标签: ${stimLabel}`);
   } else {
     // 'compact' & 'detailed'
     if (hasPower) {
       lines.push(
-        `⚡ NP ${Math.round(activity.npWatts)}W · IF ${activity.intensityFactor.toFixed(2)} · TSS ${Math.round(activity.tss)} · 做功 ${activity.workKj.toLocaleString()} kJ`
+        isEn
+          ? `⚡ NP ${Math.round(activity.npWatts)}W · Avg ${Math.round(activity.avgWatts)}W · IF ${activity.intensityFactor.toFixed(2)} · TSS ${Math.round(activity.tss)} · ${activity.workKj.toLocaleString()} kJ`
+          : `⚡ NP ${Math.round(activity.npWatts)}W · IF ${activity.intensityFactor.toFixed(2)} · TSS ${Math.round(activity.tss)} · 做功 ${activity.workKj.toLocaleString()} kJ`
       );
     } else {
       lines.push(
-        `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · 爬升 +${activity.elevationM}m${activity.avgHr ? ` · 均心率 ${activity.avgHr} bpm` : ''}`
+        isEn
+          ? `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · Elev +${activity.elevationM}m${activity.avgHr ? ` · Avg HR ${activity.avgHr} bpm` : ''}`
+          : `🚴 ${activity.distanceKm} km · ${fmtDur(activity.movingSec)} · 爬升 +${activity.elevationM}m${activity.avgHr ? ` · 均心率 ${activity.avgHr} bpm` : ''}`
       );
     }
 
     if (peakParts.length > 0) {
-      lines.push(`🔥 连续峰值: ${peakParts.join(' | ')}`);
+      lines.push(
+        isEn ? `🔥 Peak Power: ${peakParts.join(' | ')}` : `🔥 连续峰值: ${peakParts.join(' | ')}`
+      );
     }
 
     if (activity.workBlocks && activity.workBlocks.length > 0) {
       const top = activity.workBlocks.slice(0, settings.template === 'detailed' ? 4 : 2);
       const blockStr = top
-        .map((b) => `${fmtDur(b.durationSec)}@${b.pctFtp ? `${Math.round(b.pctFtp)}%` : `${Math.round(b.avgWatts)}W`}(${b.kind})`)
+        .map(
+          (b) =>
+            `${fmtDur(b.durationSec)}@${b.pctFtp ? `${Math.round(b.pctFtp)}%` : `${Math.round(b.avgWatts)}W`}(${localizeBlockKind(b.kind, locale)})`
+        )
         .join(' · ');
-      lines.push(`⛰ 真实做功块: ${blockStr}`);
+      lines.push(isEn ? `⛰ Key Efforts: ${blockStr}` : `⛰ 真实做功块: ${blockStr}`);
     }
 
     if (settings.template === 'detailed') {
       const decoup =
         activity.decouplingPct !== null && activity.decouplingPct !== undefined
-          ? ` · 功率心率解耦 ${activity.decouplingPct}%`
+          ? isEn
+            ? ` · Pw:Hr Decoupling ${activity.decouplingPct}%`
+            : ` · 功率心率解耦 ${activity.decouplingPct}%`
           : '';
       lines.push(
-        `🧭 刺激判定: ${STIMULUS_LABELS[activity.stimulusClass]}${decoup}${activity.countsAsQuality ? '（计入本周质量刺激，注意恢复）' : ''}`
+        isEn
+          ? `🧭 Stimulus: ${stimLabel}${decoup}${activity.countsAsQuality ? ' (counts as weekly quality session — prioritize recovery)' : ''}`
+          : `🧭 刺激判定: ${stimLabel}${decoup}${activity.countsAsQuality ? '（计入本周质量刺激，注意恢复）' : ''}`
       );
       if (options?.aiOneLiner) {
-        lines.push(`🤖 AI 教练点评: ${options.aiOneLiner.trim()}`);
+        lines.push(
+          isEn
+            ? `🤖 Coach Note: ${options.aiOneLiner.trim()}`
+            : `🤖 AI 教练点评: ${options.aiOneLiner.trim()}`
+        );
       }
     } else {
-      lines.push(`🧭 ${STIMULUS_LABELS[activity.stimulusClass]}`);
+      lines.push(`🧭 ${stimLabel}`);
     }
   }
 
   if (settings.includeSignature) {
-    const linkPart = settings.includeShareLink
-      ? ` → hub.cycline.top`
-      : '';
-    lines.push(`📊 六边形能力图 & 功率课表 by CyclingHub${linkPart}`);
+    const linkPart = settings.includeShareLink ? ` → hub.cycline.top` : '';
+    lines.push(
+      isEn
+        ? `📊 6-Axis Power Profile & Workouts by CyclingHub${linkPart}`
+        : `📊 六边形能力图 & 功率课表 by CyclingHub${linkPart}`
+    );
   }
 
-  lines.push(MARKER_END);
+  lines.push(endMarker);
 
   const blockText = lines.join('\n');
   const payloadHash = crypto.createHash('sha256').update(blockText).digest('hex').slice(0, 16);
@@ -346,7 +473,8 @@ export interface MergeWritebackResult {
 
 /**
  * Safely merge rendered CyclingHub block into the latest live Strava description.
- * NEVER overwrites or modifies user's custom notes outside MARKER_START..MARKER_END.
+ * Recognizes BOTH Chinese and English marker pairs so switching languages never duplicates
+ * or overwrites the user's own custom notes.
  */
 export function mergeStravaDescription(params: {
   existingDescription: string | null | undefined;
@@ -357,9 +485,8 @@ export function mergeStravaDescription(params: {
   forceRewrite?: boolean;
 }): MergeWritebackResult {
   const existing = (params.existingDescription || '').trim();
-  const startIdx = existing.indexOf(MARKER_START);
-  const endIdx = startIdx >= 0 ? existing.indexOf(MARKER_END, startIdx) : -1;
-  const hasMarker = startIdx >= 0 && endIdx > startIdx;
+  const found = findCyclingHubBlock(existing);
+  const hasMarker = found !== null;
 
   // Idempotent guard: already wrote this exact version and marker is still present
   if (hasMarker && params.previouslyWrittenHash === params.payloadHash && !params.forceRewrite) {
@@ -382,9 +509,9 @@ export function mergeStravaDescription(params: {
   }
 
   let merged: string;
-  if (hasMarker) {
-    const before = existing.slice(0, startIdx).trimEnd();
-    const after = existing.slice(endIdx + MARKER_END.length).trimStart();
+  if (found) {
+    const before = existing.slice(0, found.startIdx).trimEnd();
+    const after = existing.slice(found.endIdx + found.endMarkerLen).trimStart();
     merged = [before, params.blockText, after].filter(Boolean).join('\n\n');
   } else if (!existing) {
     merged = params.blockText;

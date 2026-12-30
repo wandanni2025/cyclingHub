@@ -49,9 +49,11 @@ import {
   issueSmsOtp,
   loadMultiUserDb,
   MEMBERSHIP_SKUS,
+  readConnectionTokens,
   recordRedeemFailure,
   resolveDomesticPayPolicy,
   resolveSessionUser,
+  saveConnectionTokens,
   saveUserState,
   updateScheduledWorkout,
   upsertRealActivities,
@@ -95,12 +97,18 @@ import {
   generateHexagonCoachAdvice,
   generateNutritionAiAdvice,
   generateRaceCoachBrief,
+  generateRiduckOneLiner,
   generateSingleRideAiReview,
   generateTodayCoachDecision,
   chatForRacePlanIntake,
   parseMealWithAi,
   reviseTrainingPlanWithAi,
 } from './services/stepfunClient.ts';
+import {
+  extractUserHandwrittenNote,
+  mergeStravaDescription,
+  renderRiduckBlock,
+} from './engines/stravaWriteback.ts';
 import {
   buildRaceCarbLoadPlan,
   calculateDailyNutrition,
@@ -131,14 +139,18 @@ import {
   triggerBackgroundSync,
 } from './services/overseasRelay.ts';
 import type {
+  ActivityRecord,
   DailyNutritionDashboard,
   GpxRouteProfile,
+  HexagonDimensionKey,
+  HexagonReport,
   MealLogEntry,
   MealSlot,
   NutritionGoal,
   PlanDayQuickAction,
   RacePlanInput,
   ScheduledWorkoutSource,
+  StravaWritebackSettings,
   Workout,
 } from '../src/types.ts';
 
@@ -203,10 +215,321 @@ function sendJson(
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name, X-Timezone-Offset-East',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name, X-Timezone-Offset-East, X-Locale',
     ...(extraHeaders || {}),
   });
   res.end(JSON.stringify(payload));
+}
+
+function resolveRequestLocale(
+  req: http.IncomingMessage,
+  parsedUrl: URL,
+  body?: any
+): 'zh' | 'en' {
+  const fromBody = typeof body?.locale === 'string' ? body.locale : '';
+  const fromQuery = parsedUrl.searchParams.get('lang') || '';
+  const rawHeader = req.headers['x-locale'];
+  const fromHeader = Array.isArray(rawHeader) ? rawHeader[0] || '' : rawHeader || '';
+  const candidate = (fromBody || fromQuery || fromHeader).trim().toLowerCase();
+  return candidate.startsWith('en') ? 'en' : 'zh';
+}
+
+const HEX_DIM_EN: Record<HexagonDimensionKey, { label: string; shortLabel: string }> = {
+  sprint: { label: 'Sprint (≤15s)', shortLabel: 'Sprint' },
+  anaerobic: { label: 'Anaerobic (30s–1m)', shortLabel: 'Anaerobic' },
+  vo2max: { label: 'VO2max (5m)', shortLabel: 'VO2max' },
+  threshold: { label: 'Threshold (FTP)', shortLabel: 'Threshold' },
+  durability: { label: 'Durability (60m)', shortLabel: 'Durability' },
+  climbing: { label: 'Climbing (20m W/kg)', shortLabel: 'Climbing' },
+};
+
+const RIDER_SUMMARY_EN: Record<string, string> = {
+  'All-Rounder':
+    'Highly balanced across all six energy systems with no major limiter — ready for flat surges, rolling hills, and sustained climbs.',
+  Sprinter:
+    'Standout neuromuscular and short-duration punch makes you dangerous in bunch sprints and crits; lifting threshold helps you arrive fresh for the final 500m.',
+  Puncheur:
+    'Built for 1–5 minute steep efforts, repeated attacks, and variable pacing — ideal for classics-style rollers and breakaways.',
+  'GC Contender':
+    'High threshold cruising, strong climbing W/kg, and solid late-ride durability — classic stage-race and mountainous Gran Fondo engine.',
+  'Pure Climber':
+    'Exceptional climbing power-to-weight and sustained uphill output — steeper gradients play directly to your strengths.',
+  'Endurance Randonneur':
+    'Low cardiac drift and minimal late-ride fade shine past hour three; raising threshold and VO2max ceilings lifts your cruising speed.',
+  'TT Specialist':
+    'Deep lactate-threshold sustainability engineered for steady solo pacing, time trials, and high-speed aero pulls.',
+  'Rouleur / Diesel':
+    'Durable threshold paired with relentless fatigue resistance — built for headwinds, pacelines, and fast centuries.',
+  'All-Terrain Attack':
+    'Strong 5-minute VO2max and aerobic bridge capacity let you follow accelerations and launch decisive moves over rolling terrain.',
+};
+
+function localizeHexagonDimNoteEn(key: HexagonDimensionKey, note?: string): string | undefined {
+  if (!note) return undefined;
+  if (!/[\u4e00-\u9fa5]/.test(note)) return note;
+  if (/1Hz/.test(note)) {
+    return 'Some high-power rides are still awaiting 1Hz stream sync; conservative estimate used until re-synced.';
+  }
+  if (key === 'sprint') return 'Few all-out 5–15s sprint efforts in the past year; estimated from FTP baseline.';
+  if (key === 'anaerobic') return 'Few all-out 30s–1m anaerobic efforts in the past year; estimated from FTP baseline.';
+  if (key === 'vo2max') return 'No continuous 5-min peak window yet; estimated from shorter windows / FTP.';
+  if (key === 'durability') return 'Limited 90m+ long rides with power streams; durability confidence is moderate/low.';
+  if (key === 'climbing') {
+    const m = note.match(/(\d+)\s*m/);
+    return m
+      ? `Mostly flat riding over the past year (~${m[1]}m gain per 100km); climbing bonus kept conservative.`
+      : 'Mostly flat riding over the past year; climbing bonus kept conservative.';
+  }
+  return undefined;
+}
+
+function localizeHexagonReportEn(report: HexagonReport, cohort: CohortFilter): HexagonReport {
+  const dimensions = report.dimensions.map((d) => ({
+    ...d,
+    label: HEX_DIM_EN[d.key]?.label || d.label,
+    shortLabel: HEX_DIM_EN[d.key]?.shortLabel || d.shortLabel,
+    note: localizeHexagonDimNoteEn(d.key, d.note),
+  }));
+  const strength = dimensions.find((d) => d.key === report.strength.key) || dimensions[0];
+  const limiter = dimensions.find((d) => d.key === report.limiter.key) || dimensions[0];
+  const cohortParts = [
+    cohort.province === '全国' ? 'All Regions' : cohort.province,
+    cohort.gender === 'ALL' ? 'All Genders' : cohort.gender === 'M' ? 'Men' : 'Women',
+    cohort.weightBand === 'ALL' ? 'All Weights' : `${cohort.weightBand}kg`,
+    cohort.ageGroup === 'ALL' ? 'All Ages' : `${cohort.ageGroup} yrs`,
+  ];
+  const n = report.benchmarkMeta.empiricalSampleN;
+  const priorPct = report.benchmarkMeta.priorWeightPct;
+  const empPct = Math.max(0, 100 - priorPct);
+  const rides = report.benchmarkMeta.eligibleActivityCount;
+  const streamMatch = report.benchmarkMeta.transparencyNote.match(/含\s*(\d+)\s*场\s*1Hz/);
+  const streamedCount = streamMatch ? Number(streamMatch[1]) : 0;
+  const transparencyNote =
+    n === 0
+      ? `Based on ${rides} rides over the past year (${streamedCount} with 1Hz peak power streams), benchmarked against GoldenCheetah OpenData (n=216) and Cycling Analytics published percentiles; non-Strava peer samples blend in automatically via Bayesian weighting.`
+      : `Based on ${rides} rides over the past year (${streamedCount} with 1Hz peak power streams), blended with ${n} anonymized non-Strava peer samples (${empPct}% peer weight + ${priorPct}% published reference prior).`;
+
+  return {
+    ...report,
+    riderType: report.riderTypeEn || report.riderType,
+    riderSummary: RIDER_SUMMARY_EN[report.riderTypeEn] || RIDER_SUMMARY_EN['All-Rounder'],
+    dimensions,
+    strength,
+    limiter,
+    cohortLabel: cohortParts.join(' · '),
+    benchmarkMeta: {
+      ...report.benchmarkMeta,
+      transparencyNote,
+    },
+  };
+}
+
+function hasChineseChars(text?: string | null): boolean {
+  return Boolean(text && /[\u4e00-\u9fa5]/.test(text));
+}
+
+async function executeWritebackEn(
+  userId: string,
+  params: {
+    activity: ActivityRecord;
+    existingDescription?: string;
+    dryRun?: boolean;
+    forceRewrite?: boolean;
+    settingsOverride?: Partial<StravaWritebackSettings>;
+  }
+) {
+  const st = getUserState(userId);
+  const activity = params.activity;
+  const settings: StravaWritebackSettings = {
+    ...st.stravaWritebackSettings,
+    ...(params.settingsOverride || {}),
+  };
+
+  let aiOneLiner: string | undefined;
+  const needsAiOneLiner =
+    settings.template === 'detailed' ||
+    (settings.template === 'custom' && /\{(ai_comment|ai点评)\}/i.test(settings.customTemplate || ''));
+  if (needsAiOneLiner) {
+    const blockSummary = (activity.workBlocks || [])
+      .slice(0, 2)
+      .map((b) => `${Math.round(b.durationSec / 60)}m@${Math.round(b.pctFtp ?? 90)}%`)
+      .join(' + ');
+    const aiRes = await generateRiduckOneLiner(
+      {
+        name: activity.name,
+        npWatts: activity.npWatts,
+        intensityFactor: activity.intensityFactor,
+        tss: activity.tss,
+        workKj: activity.workKj,
+        stimulusClass: activity.stimulusClass,
+        blockSummary,
+      },
+      'en'
+    );
+    aiOneLiner = aiRes.text;
+  }
+
+  const { blockText, payloadHash } = renderRiduckBlock(activity, settings, {
+    aiOneLiner,
+    locale: 'en',
+  });
+
+  if (params.dryRun || !st.connections.strava.connected || !activity.stravaActivityId) {
+    let resolvedNote = '';
+    let fetchedFromStrava = false;
+    let hasExistingReportOnStrava = false;
+    if (typeof params.existingDescription === 'string') {
+      resolvedNote = extractUserHandwrittenNote(params.existingDescription).userNote;
+    } else {
+      const previewProbe = await executeRiduckWriteback(userId, {
+        activity,
+        dryRun: true,
+      });
+      resolvedNote = previewProbe.sourceUserNote || '';
+      fetchedFromStrava = Boolean(previewProbe.fetchedFromStrava);
+      hasExistingReportOnStrava = Boolean(previewProbe.hasExistingReportOnStrava);
+    }
+    const merge = mergeStravaDescription({
+      existingDescription: resolvedNote,
+      blockText,
+      payloadHash,
+      position: settings.position,
+      forceRewrite: true,
+    });
+    return {
+      mode: 'preview' as const,
+      blockText,
+      mergedDescription: merge.mergedDescription,
+      changed: merge.changed,
+      skippedReason: merge.skippedReason,
+      payloadHash,
+      aiOneLiner,
+      sourceUserNote: resolvedNote,
+      fetchedFromStrava,
+      hasExistingReportOnStrava,
+    };
+  }
+
+  // Live Strava write in English (mirrors overseasRelay idempotency & opt-out guards)
+  const stored = readConnectionTokens(userId, 'strava');
+  if (!stored) throw new Error('Strava is not connected — please authorize first.');
+  const doRelayFetch = async (url: string, init: RequestInit) => {
+    if (cfg.overseasRelayUrl) {
+      return fetch(`${cfg.overseasRelayUrl}/proxy`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Relay-Secret': cfg.overseasRelaySecret,
+        },
+        body: JSON.stringify({
+          url,
+          method: init.method || 'GET',
+          headers: init.headers,
+          body: init.body,
+        }),
+      });
+    }
+    return fetch(url, init);
+  };
+
+  let token = stored.accessToken;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if ((!token || stored.expiresAt <= nowSec + 90) && stored.refreshToken) {
+    const rResp = await doRelayFetch('https://www.strava.com/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cfg.stravaClientId,
+        client_secret: cfg.stravaClientSecret,
+        grant_type: 'refresh_token',
+        refresh_token: stored.refreshToken,
+      }).toString(),
+    });
+    if (!rResp.ok) throw new Error(`Strava token refresh failed (${rResp.status})`);
+    const rData: any = await rResp.json();
+    token = String(rData.access_token);
+    saveConnectionTokens(userId, 'strava', {
+      accessToken: token,
+      refreshToken: rData.refresh_token || stored.refreshToken,
+      expiresAt: Number(rData.expires_at) || nowSec + 21600,
+      athleteId: stored.athleteId,
+    });
+  }
+
+  const stravaId = activity.stravaActivityId;
+  const getResp = await doRelayFetch(`https://www.strava.com/api/v3/activities/${stravaId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!getResp.ok) throw new Error(`Failed to fetch Strava activity (${getResp.status})`);
+  const liveAct: any = await getResp.json();
+  const extractedLive = extractUserHandwrittenNote(liveAct?.description || '');
+
+  const merge = mergeStravaDescription({
+    existingDescription: liveAct.description || '',
+    blockText,
+    payloadHash,
+    position: settings.position,
+    previouslyWrittenHash: activity.writebackHash,
+    forceRewrite: params.forceRewrite,
+  });
+
+  const latestSt = getUserState(userId);
+  if (!merge.changed) {
+    latestSt.writebackLogs.unshift({
+      id: `wb_${Date.now()}`,
+      activityId: activity.id,
+      activityName: activity.name,
+      stravaActivityId: stravaId,
+      template: settings.template,
+      payloadHash,
+      status: 'skipped',
+      detail:
+        merge.skippedReason === 'user_removed_block'
+          ? 'Detected user removed report block; skipped to respect preference'
+          : 'No changes detected; idempotent skip',
+      timestamp: new Date().toISOString(),
+    });
+    latestSt.writebackLogs = latestSt.writebackLogs.slice(0, 30);
+    saveUserState(userId, latestSt);
+    return {
+      mode: 'live' as const,
+      ...merge,
+      blockText,
+      aiOneLiner,
+      sourceUserNote: extractedLive.userNote,
+    };
+  }
+
+  const putResp = await doRelayFetch(`https://www.strava.com/api/v3/activities/${stravaId}`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ description: merge.mergedDescription }),
+  });
+  if (!putResp.ok) throw new Error(`Failed to update Strava description (${putResp.status})`);
+
+  const actIdx = latestSt.activities.findIndex((a) => a.id === activity.id);
+  if (actIdx >= 0) {
+    latestSt.activities[actIdx].writebackStatus = 'written';
+    latestSt.activities[actIdx].writebackHash = payloadHash;
+  }
+  latestSt.writebackLogs.unshift({
+    id: `wb_${Date.now()}`,
+    activityId: activity.id,
+    activityName: activity.name,
+    stravaActivityId: stravaId,
+    template: settings.template,
+    payloadHash,
+    status: 'written',
+    detail: 'Safely merged English report into Strava description (original notes preserved)',
+    timestamp: new Date().toISOString(),
+  });
+  latestSt.writebackLogs = latestSt.writebackLogs.slice(0, 30);
+  saveUserState(userId, latestSt);
+
+  return { mode: 'live' as const, ...merge, blockText, aiOneLiner };
 }
 
 async function readBodyBuffer(req: http.IncomingMessage, maxBytes = 25 * 1024 * 1024): Promise<Buffer> {
@@ -280,7 +603,7 @@ const server = http.createServer(async (req, res) => {
       'Access-Control-Allow-Origin': allowOrigin,
       'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name, X-Timezone-Offset-East',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name, X-Timezone-Offset-East, X-Locale',
     });
     res.end();
     return;
@@ -1432,9 +1755,12 @@ const server = http.createServer(async (req, res) => {
         extraKj?: number;
         extraMin?: number;
         includePlanned?: boolean;
+        locale?: 'zh' | 'en';
       }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
       const rawText = String(body.rawText || '').trim();
-      if (!rawText) return sendJson(res, 400, { error: '请输入你吃了什么' }, allowOrigin);
+      if (!rawText) return sendJson(res, 400, { error: isEn ? 'Please enter what you ate' : '请输入你吃了什么' }, allowOrigin);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const dateYmd = body.date || todayYmd;
       const slot: MealSlot = body.slot || 'lunch';
@@ -1451,23 +1777,33 @@ const server = http.createServer(async (req, res) => {
       let restItems: typeof matchedItems = [];
       let aiNote = '';
       if (unmatchedClauses.length > 0) {
-        const restText = unmatchedClauses.join('、');
+        const restText = unmatchedClauses.join(isEn ? ', ' : '、');
         if (isPro) {
-          const parsed = await parseMealWithAi(restText, slot);
+          const parsed = await parseMealWithAi(restText, slot, locale);
           restItems = parsed.items;
           aiNote =
             matchedItems.length > 0
-              ? `已优先按你的自定义食物表匹配 ${matchedItems.length} 项${parsed.aiNote ? `；${parsed.aiNote}` : ''}`
+              ? isEn
+                ? `Matched ${matchedItems.length} item(s) from your saved foods${parsed.aiNote ? `; ${parsed.aiNote}` : ''}`
+                : `已优先按你的自定义食物表匹配 ${matchedItems.length} 项${parsed.aiNote ? `；${parsed.aiNote}` : ''}`
               : parsed.aiNote;
         } else {
-          restItems = fallbackParseChineseMeal(restText);
+          restItems = isEn
+            ? (await parseMealWithAi(restText, slot, 'en')).items
+            : fallbackParseChineseMeal(restText);
           aiNote =
             matchedItems.length > 0
-              ? `已优先按你的自定义食物表匹配 ${matchedItems.length} 项，其余按标准估算`
-              : '已按常见食物标准估算（可在上方「我的食物表」自定义精准热量）';
+              ? isEn
+                ? `Matched ${matchedItems.length} item(s) from your saved foods; rest estimated`
+                : `已优先按你的自定义食物表匹配 ${matchedItems.length} 项，其余按标准估算`
+              : isEn
+                ? 'Estimated using standard references (customize values in My Foods)'
+                : '已按常见食物标准估算（可在上方「我的食物表」自定义精准热量）';
         }
       } else {
-        aiNote = `已全部从你的自定义食物表精准匹配（${matchedItems.length} 项）`;
+        aiNote = isEn
+          ? `All ${matchedItems.length} item(s) matched from your saved foods`
+          : `已全部从你的自定义食物表精准匹配（${matchedItems.length} 项）`;
       }
 
       const items = [...matchedItems, ...restItems];
@@ -1557,7 +1893,9 @@ const server = http.createServer(async (req, res) => {
         extraKj?: number;
         extraMin?: number;
         includePlanned?: boolean;
+        locale?: 'zh' | 'en';
       }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const dateYmd = body.date || todayYmd;
       const st = getUserState(uid);
@@ -1605,6 +1943,7 @@ const server = http.createServer(async (req, res) => {
         ftp: st.profile.ftp,
         question: body.question,
         tomorrowWorkoutSummary,
+        locale,
       });
       trackServerEvent('server_ai_nutrition_advice', {
         userId: uid,
@@ -1935,19 +2274,25 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/activities/ai-review') {
-      const body = await readJsonBody<{ activityId?: string; force?: boolean }>(req);
-      if (!body.activityId) return sendJson(res, 400, { error: '缺少活动 ID' }, allowOrigin);
+      const body = await readJsonBody<{ activityId?: string; force?: boolean; locale?: 'zh' | 'en' }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      if (!body.activityId) return sendJson(res, 400, { error: locale === 'en' ? 'Missing activity ID' : '缺少活动 ID' }, allowOrigin);
       // Ensure streams/blocks are enriched first if possible
       const { activity: enriched } = await enrichActivityDetailOnDemand(uid, body.activityId, false);
       const st = getUserState(uid);
       const idx = st.activities.findIndex((a) => a.id === enriched.id);
-      if (idx < 0) return sendJson(res, 404, { error: '未找到该骑行活动' }, allowOrigin);
+      if (idx < 0) return sendJson(res, 404, { error: locale === 'en' ? 'Activity not found' : '未找到该骑行活动' }, allowOrigin);
 
-      if (!body.force && st.activities[idx].aiReview) {
+      const cachedReview = st.activities[idx].aiReview;
+      const cacheMatchesLocale =
+        Boolean(cachedReview) &&
+        (locale === 'en' ? !hasChineseChars(cachedReview) : hasChineseChars(cachedReview));
+
+      if (!body.force && cachedReview && cacheMatchesLocale) {
         return sendJson(
           res,
           200,
-          { ok: true, activity: st.activities[idx], review: st.activities[idx].aiReview, cached: true },
+          { ok: true, activity: st.activities[idx], review: cachedReview, cached: true },
           allowOrigin
         );
       }
@@ -1965,6 +2310,7 @@ const server = http.createServer(async (req, res) => {
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
         recent7dTss,
+        locale,
       });
 
       st.activities[idx] = {
@@ -1989,7 +2335,8 @@ const server = http.createServer(async (req, res) => {
 
     // ── 6-Dimension Hexagon Report & National Comparison ──
     if (req.method === 'POST' && pathname === '/api/hexagon/report') {
-      const body = await readJsonBody<{ cohort?: Partial<CohortFilter>; withAiAdvice?: boolean }>(req);
+      const body = await readJsonBody<{ cohort?: Partial<CohortFilter>; withAiAdvice?: boolean; locale?: 'zh' | 'en' }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
       const st = getUserState(uid);
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
       const cohort: CohortFilter = {
@@ -1999,16 +2346,17 @@ const server = http.createServer(async (req, res) => {
         province: body.cohort?.province || '全国',
       };
       const empiricalPool = getEmpiricalPool();
-      const cacheKey = `${uid}|${buildUserActivitySignature(st)}|emp=${empiricalPool.length}|${cohort.gender}|${cohort.weightBand}|${cohort.ageGroup}|${cohort.province}`;
+      const cacheKey = `${uid}|${buildUserActivitySignature(st)}|emp=${empiricalPool.length}|${cohort.gender}|${cohort.weightBand}|${cohort.ageGroup}|${cohort.province}|loc=${locale}`;
       let report = radarReportCache.get(cacheKey);
       if (!report) {
-        report = buildHexagonReport({
+        const baseReport = buildHexagonReport({
           profile: st.profile,
           activities: st.activities,
           cohort,
           empiricalPool,
           isPro,
         });
+        report = locale === 'en' ? localizeHexagonReportEn(baseReport, cohort) : baseReport;
         setBoundedCache(radarReportCache, cacheKey, report);
       }
 
@@ -2016,7 +2364,7 @@ const server = http.createServer(async (req, res) => {
       let aiModel: string | undefined;
       if (body.withAiAdvice && isPro) {
         const startedAt = Date.now();
-        const ai = await generateHexagonCoachAdvice(report);
+        const ai = await generateHexagonCoachAdvice(report, locale);
         aiAdvice = ai.text;
         aiModel = ai.model;
         trackServerEvent('server_ai_radar_diagnosis', {
@@ -2089,7 +2437,9 @@ const server = http.createServer(async (req, res) => {
         quickTags?: string[];
         note?: string;
         availableMin?: number | null;
+        locale?: 'zh' | 'en';
       }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const schedToday = (st.scheduledWorkouts || []).find(
         (s) => s && s.date === todayYmd && s.status !== 'skipped'
@@ -2148,6 +2498,7 @@ const server = http.createServer(async (req, res) => {
         userNote: note,
         availableMin: body.availableMin || null,
         candidates: uniqueCandidates,
+        locale,
       });
       const todayChina = new Date(Date.now() + 8 * 3600_000);
       const todayIsoWeekday = todayChina.getUTCDay() === 0 ? 7 : todayChina.getUTCDay();
@@ -2162,6 +2513,7 @@ const server = http.createServer(async (req, res) => {
           ftp: st.profile.ftp,
           weekday: todayIsoWeekday,
           coachMemory: st.coachMemory,
+          locale,
         }
       );
 
@@ -2254,9 +2606,11 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody<{
         messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
         currentInput?: Partial<RacePlanInput>;
+        locale?: 'zh' | 'en';
       }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
       const msgs = Array.isArray(body.messages) ? body.messages.filter((m) => m?.content?.trim()) : [];
-      if (msgs.length === 0) return sendJson(res, 400, { error: '请输入你想和教练沟通的内容' }, allowOrigin);
+      if (msgs.length === 0) return sendJson(res, 400, { error: locale === 'en' ? 'Please enter a message for your coach' : '请输入你想和教练沟通的内容' }, allowOrigin);
       const st = getUserState(uid);
       const audit = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
         profile: st.profile,
@@ -2280,6 +2634,7 @@ const server = http.createServer(async (req, res) => {
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         audit,
         gpxRecommendations,
+        locale,
       });
       trackServerEvent('server_ai_plan_chat', {
         userId: uid,
@@ -2295,12 +2650,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/plan/revise') {
-      const body = await readJsonBody<{ feedback?: string; selectedWeek?: number }>(req);
+      const body = await readJsonBody<{ feedback?: string; selectedWeek?: number; locale?: 'zh' | 'en' }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
       const feedback = String(body.feedback || '').trim();
-      if (!feedback) return sendJson(res, 400, { error: '请输入你的修改意见' }, allowOrigin);
+      if (!feedback) return sendJson(res, 400, { error: locale === 'en' ? 'Please enter your revision feedback' : '请输入你的修改意见' }, allowOrigin);
       const st = getUserState(uid);
       if (!st.activePlan) {
-        return sendJson(res, 400, { error: '请先生成一份训练计划，再对课表提出修改意见' }, allowOrigin);
+        return sendJson(res, 400, { error: locale === 'en' ? 'Generate a training plan before revising it' : '请先生成一份训练计划，再对课表提出修改意见' }, allowOrigin);
       }
 
       const startedAt = Date.now();
@@ -2312,6 +2668,7 @@ const server = http.createServer(async (req, res) => {
         ftp: st.profile.ftp,
         weightKg: st.profile.weightKg,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
+        locale,
       });
 
       let updatedPlan = st.activePlan;
@@ -2368,6 +2725,7 @@ const server = http.createServer(async (req, res) => {
           ftp: st.profile.ftp,
           audit: audit90d,
           coachMemory: st.coachMemory,
+          locale,
         });
         regenerated.aiCoachBrief = st.activePlan.aiCoachBrief;
         regenerated.appliedToCalendar = st.activePlan.appliedToCalendar;
@@ -2474,6 +2832,7 @@ const server = http.createServer(async (req, res) => {
           ftp: st.profile.ftp,
           audit: audit90d,
           coachMemory: st.coachMemory,
+          locale,
         });
         changesSummary = applied.appliedChanges;
       }
@@ -2557,7 +2916,8 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/plan/generate') {
       const startedAt = Date.now();
-      const body = await readJsonBody<{ input: RacePlanInput; withAiBrief?: boolean }>(req);
+      const body = await readJsonBody<{ input: RacePlanInput; withAiBrief?: boolean; locale?: 'zh' | 'en' }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
       const st = getUserState(uid);
       const catalog = loadServerWorkoutCatalog();
       const audit90d = buildLast30DaysAudit(st.activities, st.profile.ftp, st.profile.weightKg, Date.now(), {
@@ -2580,8 +2940,8 @@ const server = http.createServer(async (req, res) => {
 
       if (body.withAiBrief !== false) {
         const [brief, bespokeOps] = await Promise.all([
-          generateRaceCoachBrief(plan, audit90d),
-          composeCustomWorkoutsForPlan(plan, audit90d),
+          generateRaceCoachBrief(plan, audit90d, locale),
+          composeCustomWorkoutsForPlan(plan, audit90d, locale),
         ]);
         if (bespokeOps.length > 0) {
           plan = applyPlanRevisionOps({
@@ -2606,6 +2966,7 @@ const server = http.createServer(async (req, res) => {
         ftp: st.profile.ftp,
         audit: audit90d,
         coachMemory: st.coachMemory,
+        locale,
       });
 
       // Newly generated plans start in Studio Preview mode; user explicitly applies onto Training Calendar
@@ -2630,27 +2991,32 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/plan/brief') {
       const startedAt = Date.now();
-      const body = await readJsonBody<{ planId?: string; force?: boolean }>(req);
+      const body = await readJsonBody<{ planId?: string; force?: boolean; locale?: 'zh' | 'en' }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
       const st = getUserState(uid);
       if (!st.activePlan) {
-        return sendJson(res, 404, { error: '当前暂无训练计划' }, allowOrigin);
+        return sendJson(res, 404, { error: locale === 'en' ? 'No active training plan' : '当前暂无训练计划' }, allowOrigin);
       }
       if (body.planId && st.activePlan.id !== body.planId) {
         return sendJson(
           res,
           409,
-          { ok: false, stale: true, error: '当前计划已更新，请重新打开最新计划' },
+          { ok: false, stale: true, error: locale === 'en' ? 'Plan has been updated; please reopen the latest plan' : '当前计划已更新，请重新打开最新计划' },
           allowOrigin
         );
       }
-      if (st.activePlan.aiCoachBrief && !body.force) {
+      const existingBrief = st.activePlan.aiCoachBrief;
+      const briefMatchesLocale =
+        Boolean(existingBrief) &&
+        (locale === 'en' ? !hasChineseChars(existingBrief) : hasChineseChars(existingBrief));
+      if (existingBrief && briefMatchesLocale && !body.force) {
         return sendJson(
           res,
           200,
           {
             ok: true,
             plan: st.activePlan,
-            aiCoachBrief: st.activePlan.aiCoachBrief,
+            aiCoachBrief: existingBrief,
             aiModelUsed: st.activePlan.aiModelUsed,
             cached: true,
           },
@@ -2663,7 +3029,7 @@ const server = http.createServer(async (req, res) => {
         profile: st.profile,
         empiricalPool: getEmpiricalPool(),
       });
-      const brief = await generateRaceCoachBrief(planSnapshot, audit90d);
+      const brief = await generateRaceCoachBrief(planSnapshot, audit90d, locale);
 
       // Re-read state after async LLM call so concurrent edits/regenerations are never clobbered
       const latestSt = getUserState(uid);
@@ -2953,24 +3319,50 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && (pathname === '/api/strava/writeback/preview' || pathname === '/api/strava/writeback/execute')) {
-      const { activityId, existingDescription, forceRewrite, settingsOverride } = await readJsonBody<{
+      const body = await readJsonBody<{
         activityId: string;
         existingDescription?: string;
         forceRewrite?: boolean;
         settingsOverride?: Record<string, unknown>;
+        locale?: 'zh' | 'en';
       }>(req);
+      const { activityId, existingDescription, forceRewrite, settingsOverride } = body;
+      const locale = resolveRequestLocale(req, parsedUrl, body);
       const st = getUserState(uid);
       const act = st.activities.find((a) => a.id === activityId) || st.activities[0];
-      if (!act) return sendJson(res, 404, { error: '还没有已同步的骑行活动，请先连接数据源或上传 .FIT' }, allowOrigin);
-      const result = await executeRiduckWriteback(uid, {
-        activity: act,
-        existingDescription,
-        dryRun: pathname.endsWith('/preview'),
-        forceRewrite,
-        settingsOverride: pathname.endsWith('/preview') && settingsOverride && typeof settingsOverride === 'object'
-          ? (settingsOverride as any)
-          : undefined,
-      });
+      if (!act) {
+        return sendJson(
+          res,
+          404,
+          {
+            error:
+              locale === 'en'
+                ? 'No synced rides yet — connect a data source or upload a .FIT file first'
+                : '还没有已同步的骑行活动，请先连接数据源或上传 .FIT',
+          },
+          allowOrigin
+        );
+      }
+      const override =
+        pathname.endsWith('/preview') && settingsOverride && typeof settingsOverride === 'object'
+          ? (settingsOverride as Partial<StravaWritebackSettings>)
+          : undefined;
+      const result =
+        locale === 'en'
+          ? await executeWritebackEn(uid, {
+              activity: act,
+              existingDescription,
+              dryRun: pathname.endsWith('/preview'),
+              forceRewrite,
+              settingsOverride: override,
+            })
+          : await executeRiduckWriteback(uid, {
+              activity: act,
+              existingDescription,
+              dryRun: pathname.endsWith('/preview'),
+              forceRewrite,
+              settingsOverride: override,
+            });
       if (pathname.endsWith('/execute')) {
         trackServerEvent('server_strava_writeback_execute', {
           userId: uid,

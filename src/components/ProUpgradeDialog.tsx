@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient, type MembershipRuntimeConfig } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import { useI18n } from '../i18n';
 import type { AthleteProfile } from '../types';
 
 interface ProUpgradeDialogProps {
@@ -30,12 +31,17 @@ interface PlanSpec {
   sku: PlanSku;
   codePrefix: PlanCodePrefix;
   name: string;
+  nameEn: string;
   shortName: string;
+  shortNameEn: string;
   price: number;
   promoPrice: number;
   unit: string;
+  unitEn: string;
   badge: string;
+  badgeEn: string;
   desc: string;
+  descEn: string;
 }
 
 const PLANS: PlanSpec[] = [
@@ -43,47 +49,78 @@ const PLANS: PlanSpec[] = [
     sku: 'pro_race',
     codePrefix: 'CHR',
     name: 'Pro 7天体验卡',
+    nameEn: 'Pro 7-Day Pass',
     shortName: '7天体验卡',
+    shortNameEn: '7-Day Pass',
     price: 9.9,
     promoPrice: 8.9,
     unit: '/7天',
+    unitEn: '/7 days',
     badge: '限时 9 折',
+    badgeEn: '10% Off',
     desc: '7 天完整 Pro 全部权益',
+    descEn: '7 days full Pro access',
   },
   {
     sku: 'pro_month',
     codePrefix: 'CHM',
     name: 'Pro 月卡',
+    nameEn: 'Pro Monthly',
     shortName: 'Pro 月卡',
+    shortNameEn: 'Monthly',
     price: 19.9,
     promoPrice: 17.9,
     unit: '/月',
+    unitEn: '/mo',
     badge: '随用随开',
+    badgeEn: 'Flexible',
     desc: '30 天完整 Pro · 不自动续费',
+    descEn: '30 days full Pro · No auto-renew',
   },
   {
     sku: 'pro_quarter',
     codePrefix: 'CHQ',
     name: 'Pro 季卡',
+    nameEn: 'Pro Quarterly',
     shortName: 'Pro 季卡',
+    shortNameEn: 'Quarterly',
     price: 49.9,
     promoPrice: 44.9,
     unit: '/季',
+    unitEn: '/qtr',
     badge: '备赛推荐',
+    badgeEn: 'Build Block',
     desc: '折 ¥15.0/月 · 覆盖备赛周期',
+    descEn: '≈ ¥15.0/mo · Full race build block',
   },
   {
     sku: 'pro_year',
     codePrefix: 'CHY',
     name: 'Pro 年卡',
+    nameEn: 'Pro Annual',
     shortName: 'Pro 年卡',
+    shortNameEn: 'Annual',
     price: 99,
     promoPrice: 89,
     unit: '/年',
+    unitEn: '/yr',
     badge: '最划算',
+    badgeEn: 'Best Value',
     desc: '折 ¥7.4/月 · 全年 AI 私教',
+    descEn: '≈ ¥7.4/mo · Year-round AI Coach',
   },
 ];
+
+function translatePlanLabelEn(label: string): string {
+  const matched = PLANS.find((p) => p.name === label || p.shortName === label);
+  if (matched) return matched.nameEn;
+  const map: Record<string, string> = {
+    'Pro 体验卡': 'Pro Trial Pass',
+    '单次备赛卡': 'Single Race Pass',
+    'Pro 会员': 'Pro Member',
+  };
+  return map[label] || label;
+}
 
 export function getPlanCodePrefix(sku: PlanSku): PlanCodePrefix {
   return PLANS.find((p) => p.sku === sku)?.codePrefix || 'CHR';
@@ -172,6 +209,7 @@ export function ProUpgradeDialog({
   onClose,
   onProfileUpdated,
 }: ProUpgradeDialogProps) {
+  const { isEn, pick } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   const paySectionRef = useRef<HTMLDivElement>(null);
   const redeemFormRef = useRef<HTMLFormElement>(null);
@@ -293,12 +331,17 @@ export function ProUpgradeDialog({
       setCopiedWechat(true);
       window.setTimeout(() => setCopiedWechat(false), 3500);
     } catch {
-      setMsg({ type: 'ok', text: '微信号：18573242037（请长按手动复制）' });
+      setMsg({
+        type: 'ok',
+        text: pick('微信号：18573242037（请长按手动复制）', 'WeChat ID: 18573242037 (long-press to copy)'),
+      });
     }
   };
 
   const handleCopyApplyNote = async () => {
-    const note = `你好，想按半个月 9 折开通 CyclingHub「${activePlan.name}」(折后 ¥${activePlan.promoPrice})`;
+    const note = isEn
+      ? `Hi! I'd like to purchase CyclingHub "${activePlan.nameEn}" with the 10% launch discount (¥${activePlan.promoPrice}).`
+      : `你好，想按半个月 9 折开通 CyclingHub「${activePlan.name}」(折后 ¥${activePlan.promoPrice})`;
     analytics.track('pro_earlybird_contact_copy', {
       channel: 'wechat_note',
       sku: selectedSku,
@@ -323,7 +366,7 @@ export function ProUpgradeDialog({
     markPendingCheckout();
     const a = document.createElement('a');
     a.href = '/wechat-qr.jpg';
-    a.download = 'CyclingHub_微信购卡二维码.jpg';
+    a.download = isEn ? 'CyclingHub_WeChat_QR.jpg' : 'CyclingHub_微信购卡二维码.jpg';
     a.click();
   };
 
@@ -369,16 +412,24 @@ export function ProUpgradeDialog({
       });
       onProfileUpdated(res.profile);
       const expText = res.proExpiresAt ? res.proExpiresAt.slice(0, 10) : res.profile.proExpiresAt?.slice(0, 10);
+      const displayLabel = isEn ? translatePlanLabelEn(res.label) : res.label;
       setMsg({
         type: 'ok',
         text: res.extended
-          ? `续费成功：已叠加「${res.label}」${expText ? `，有效期顺延至 ${expText}` : ''}`
-          : `兑换成功：已开通「${res.label}」${expText ? `，有效期至 ${expText}` : ''}`,
+          ? isEn
+            ? `Renewed: stacked "${displayLabel}"${expText ? ` — extended through ${expText}` : ''}`
+            : `续费成功：已叠加「${res.label}」${expText ? `，有效期顺延至 ${expText}` : ''}`
+          : isEn
+            ? `Activated: "${displayLabel}"${expText ? ` — valid through ${expText}` : ''}`
+            : `兑换成功：已开通「${res.label}」${expText ? `，有效期至 ${expText}` : ''}`,
       });
       setRedeemInput('');
     } catch (err: any) {
       analytics.track('pro_redeem_fail', { reason: analytics.classifyError(err) });
-      setMsg({ type: 'err', text: err?.message || '兑换失败，请检查兑换码后重试' });
+      setMsg({
+        type: 'err',
+        text: err?.message || pick('兑换失败，请检查兑换码后重试', 'Redemption failed. Please check the code and try again.'),
+      });
     } finally {
       setBusy(false);
     }
@@ -406,17 +457,20 @@ export function ProUpgradeDialog({
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-[11px] font-semibold text-[#D94E1F] tracking-wide">PRO</span>
             <h1 id={titleId} className="text-base sm:text-lg font-semibold font-editorial text-[#18181B] tracking-tight">
-              CyclingHub 会员
+              {pick('CyclingHub 会员', 'CyclingHub Membership')}
             </h1>
             <span className="hidden sm:inline text-xs text-[#71717A]">
-              · 课表库、同步与手动排课永久免费
+              {pick(
+                '· 课表库、同步与手动排课永久免费',
+                '· Workout library, sync & manual scheduling are free forever'
+              )}
             </span>
           </div>
         </div>
         <button
           type="button"
           onClick={onClose}
-          aria-label="关闭"
+          aria-label={pick('关闭', 'Close')}
           className="w-8 h-8 rounded-lg flex items-center justify-center text-[#71717A] hover:text-[#18181B] hover:bg-[#F5F5F2] shrink-0"
         >
           ✕
@@ -427,14 +481,21 @@ export function ProUpgradeDialog({
         {isPro && (
           <div className="px-3.5 py-2.5 rounded-xl bg-white flex items-center justify-between gap-3 flex-wrap text-xs">
             <div className="text-[#18181B]">
-              当前身份：<strong>{profile.membership === 'pro' ? 'Pro 会员' : 'Pro 7天体验卡'}</strong>
+              {pick('当前身份：', 'Current plan: ')}
+              <strong>
+                {profile.membership === 'pro'
+                  ? pick('Pro 会员', 'Pro Member')
+                  : pick('Pro 7天体验卡', 'Pro 7-Day Pass')}
+              </strong>
               {profile.proExpiresAt ? (
                 <>
-                  {' · 有效期至 '}
+                  {pick(' · 有效期至 ', ' · Valid through ')}
                   <span className="num-tabular font-semibold">{profile.proExpiresAt.slice(0, 10)}</span>
                 </>
               ) : null}
-              <span className="text-[#71717A]">（继续兑换自动顺延）</span>
+              <span className="text-[#71717A]">
+                {pick('（继续兑换自动顺延）', ' (redeeming another code extends your access)')}
+              </span>
             </div>
             {showDevReset && (
               <button
@@ -443,14 +504,20 @@ export function ProUpgradeDialog({
                   try {
                     const res = await apiClient.resetToFree();
                     onProfileUpdated(res.profile);
-                    setMsg({ type: 'ok', text: '已切回免费体验态（仅本地开发环境可用）' });
+                    setMsg({
+                      type: 'ok',
+                      text: pick(
+                        '已切回免费体验态（仅本地开发环境可用）',
+                        'Switched back to Free preview (local dev only)'
+                      ),
+                    });
                   } catch (err: any) {
-                    setMsg({ type: 'err', text: err?.message || '操作失败' });
+                    setMsg({ type: 'err', text: err?.message || pick('操作失败', 'Action failed') });
                   }
                 }}
                 className="text-[#71717A] hover:text-[#18181B] underline shrink-0"
               >
-                切回免费态预览
+                {pick('切回免费态预览', 'Switch to Free preview')}
               </button>
             )}
           </div>
@@ -459,13 +526,13 @@ export function ProUpgradeDialog({
         {/* Mobile 1-Line Feature Summary Pills */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar md:hidden text-[11px]">
           <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
-            ✓ 六维细分分位 & 无水印卡
+            {pick('✓ 六维细分分位 & 无水印卡', '✓ 6-Dim Percentiles & Clean Card')}
           </span>
           <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
-            ✓ 每日推课 & AI 全周期私教
+            {pick('✓ 每日推课 & AI 全周期私教', '✓ Daily Pick & AI Coach Plans')}
           </span>
           <span className="px-2.5 py-1 rounded-full bg-white text-[#18181B] font-medium shrink-0">
-            ✓ AI 灵活营养师
+            {pick('✓ AI 灵活营养师', '✓ AI Fueling & Nutrition')}
           </span>
         </div>
 
@@ -473,14 +540,22 @@ export function ProUpgradeDialog({
         <div className="px-3.5 py-2 rounded-xl bg-[#FFF4F0] flex items-center justify-between gap-2 flex-wrap text-xs">
           <div className="flex items-center gap-2 text-[#18181B]">
             <span className="px-1.5 py-0.5 rounded bg-[#D94E1F] text-white text-[10px] font-semibold shrink-0">
-              限时 9 折
+              {pick('限时 9 折', '10% Off')}
             </span>
             <span className="font-medium">
-              这半个月内加微信购卡享 <strong className="text-[#D94E1F]">全场 9 折</strong>
+              {isEn ? (
+                <>
+                  Launch promo: add us on WeChat for <strong className="text-[#D94E1F]">10% off all passes</strong>
+                </>
+              ) : (
+                <>
+                  这半个月内加微信购卡享 <strong className="text-[#D94E1F]">全场 9 折</strong>
+                </>
+              )}
             </span>
           </div>
           <span className="text-[11px] text-[#71717A]">
-            原价直减 · 单次买断不自动续费
+            {pick('原价直减 · 单次买断不自动续费', 'Paid in CNY via WeChat · One-time, no auto-renew')}
           </span>
         </div>
 
@@ -508,19 +583,23 @@ export function ProUpgradeDialog({
                           active ? 'bg-[#D94E1F] text-white' : 'bg-[#EFEFED] text-[#52525B]'
                         }`}
                       >
-                        {p.badge}
+                        {isEn ? p.badgeEn : p.badge}
                       </span>
                     )}
-                    <div className="text-xs font-semibold text-[#18181B]">{p.name}</div>
+                    <div className="text-xs font-semibold text-[#18181B]">
+                      {isEn ? p.nameEn : p.name}
+                    </div>
                     <div className="mt-1 sm:mt-1.5 flex items-baseline gap-1 num-tabular flex-wrap">
                       <span className="text-lg sm:text-xl font-bold text-[#D94E1F]">
                         ¥{p.promoPrice}
                       </span>
                       <span className="text-[11px] text-[#A1A1AA] line-through">¥{p.price}</span>
-                      <span className="text-[11px] text-[#A1A1AA]">{p.unit}</span>
+                      <span className="text-[11px] text-[#A1A1AA]">
+                        {isEn ? p.unitEn : p.unit}
+                      </span>
                     </div>
                     <div className="mt-0.5 sm:mt-1 text-[11px] text-[#71717A] leading-snug truncate">
-                      {p.desc}
+                      {isEn ? p.descEn : p.desc}
                     </div>
                   </button>
                 );
@@ -532,19 +611,43 @@ export function ProUpgradeDialog({
               <div className="flex items-start gap-2.5">
                 <span className="text-[#D94E1F] font-semibold num-tabular shrink-0">01</span>
                 <p className="text-[#52525B] leading-relaxed">
-                  <strong className="text-[#18181B] font-semibold">六边形全国分位与纯净战力卡</strong> · 解锁全部 6 维细分分位（Top X%）、短板 AI 诊断与无水印成就卡导出。
+                  {isEn ? (
+                    <>
+                      <strong className="text-[#18181B] font-semibold">Full 6-Dimension Percentiles & Clean Rider Card</strong> · Unlock every Top X% cohort rank, AI limiter diagnosis, and watermark-free card exports.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-[#18181B] font-semibold">六边形全国分位与纯净战力卡</strong> · 解锁全部 6 维细分分位（Top X%）、短板 AI 诊断与无水印成就卡导出。
+                    </>
+                  )}
                 </p>
               </div>
               <div className="flex items-start gap-2.5">
                 <span className="text-[#D94E1F] font-semibold num-tabular shrink-0">02</span>
                 <p className="text-[#52525B] leading-relaxed">
-                  <strong className="text-[#18181B] font-semibold">个性化每日推课与 AI 全周期私教</strong> · 按近期疲劳与 90 天短板动态排课、GPX 路书地形分析与赛前减量计划。
+                  {isEn ? (
+                    <>
+                      <strong className="text-[#18181B] font-semibold">Daily Adaptive Pick & Full-Cycle AI Coach</strong> · Dynamic workouts based on acute fatigue & 90-day limiters, GPX climb profiling, and race-week taper plans.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-[#18181B] font-semibold">个性化每日推课与 AI 全周期私教</strong> · 按近期疲劳与 90 天短板动态排课、GPX 路书地形分析与赛前减量计划。
+                    </>
+                  )}
                 </p>
               </div>
               <div className="flex items-start gap-2.5">
                 <span className="text-[#D94E1F] font-semibold num-tabular shrink-0">03</span>
                 <p className="text-[#52525B] leading-relaxed">
-                  <strong className="text-[#18181B] font-semibold">AI 灵活营养师 & 随时顺延</strong> · 结合当日骑行千焦动态分析下一顿吃什么；所有套餐单次买断不自动续费，叠加自动顺延天数。
+                  {isEn ? (
+                    <>
+                      <strong className="text-[#18181B] font-semibold">Flexible AI Nutrition & Stackable Passes</strong> · Next-meal ideas tailored to daily ride kJ. Every pass is one-time with no auto-renew — redeem again anytime to extend.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-[#18181B] font-semibold">AI 灵活营养师 & 随时顺延</strong> · 结合当日骑行千焦动态分析下一顿吃什么；所有套餐单次买断不自动续费，叠加自动顺延天数。
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -565,7 +668,9 @@ export function ProUpgradeDialog({
                     1
                   </span>
                   <span className="text-xs font-semibold text-[#18181B] truncate">
-                    加微信购卡 · {activePlan.shortName}
+                    {isEn
+                      ? `Get Pass via WeChat · ${activePlan.shortNameEn}`
+                      : `加微信购卡 · ${activePlan.shortName}`}
                   </span>
                 </div>
                 <div className="flex items-baseline gap-1 num-tabular shrink-0">
@@ -579,7 +684,7 @@ export function ProUpgradeDialog({
                   <div className="w-[104px] sm:w-[116px] shrink-0 rounded-xl bg-white p-1.5 shadow-2xs">
                     <img
                       src="/wechat-qr.jpg"
-                      alt="加微信购买 CyclingHub Pro 二维码"
+                      alt={pick('加微信购买 CyclingHub Pro 二维码', 'WeChat QR code to purchase CyclingHub Pro')}
                       onContextMenu={() => {
                         analytics.track('pro_earlybird_contact_copy', {
                           channel: 'wechat_qr_longpress',
@@ -593,17 +698,29 @@ export function ProUpgradeDialog({
                   </div>
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="text-xs font-semibold text-[#18181B]">
-                      微信扫码 / 长按识别添加
+                      {pick('微信扫码 / 长按识别添加', 'Scan or save QR in WeChat')}
                     </div>
                     <div className="text-[11px] text-[#52525B] leading-snug">
-                      半个月内享 <strong className="text-[#D94E1F]">9 折</strong>，付后秒发{' '}
-                      <span className="font-display font-semibold text-[#18181B]">
-                        {activePlan.codePrefix}-...
-                      </span>{' '}
-                      兑换码
+                      {isEn ? (
+                        <>
+                          <strong className="text-[#D94E1F]">10% off</strong> launch promo · receive your{' '}
+                          <span className="font-display font-semibold text-[#18181B]">
+                            {activePlan.codePrefix}-...
+                          </span>{' '}
+                          code instantly
+                        </>
+                      ) : (
+                        <>
+                          半个月内享 <strong className="text-[#D94E1F]">9 折</strong>，付后秒发{' '}
+                          <span className="font-display font-semibold text-[#18181B]">
+                            {activePlan.codePrefix}-...
+                          </span>{' '}
+                          兑换码
+                        </>
+                      )}
                     </div>
                     <div className="text-[11px] text-[#71717A] num-tabular">
-                      微信号：
+                      {pick('微信号：', 'WeChat ID: ')}
                       <span className="font-display font-semibold text-[#18181B] select-all">
                         18573242037
                       </span>
@@ -614,7 +731,7 @@ export function ProUpgradeDialog({
                         onClick={handleSaveWechatQr}
                         className="text-[11px] font-medium text-[#D94E1F] hover:underline"
                       >
-                        保存二维码
+                        {pick('保存二维码', 'Save QR')}
                       </button>
                       <span className="text-[#D4D4D8]">·</span>
                       <button
@@ -622,7 +739,9 @@ export function ProUpgradeDialog({
                         onClick={handleCopyApplyNote}
                         className="text-[11px] font-medium text-[#52525B] hover:text-[#18181B] hover:underline"
                       >
-                        {copiedNote ? '备注已复制 ✓' : '复制购卡备注'}
+                        {copiedNote
+                          ? pick('备注已复制 ✓', 'Note copied ✓')
+                          : pick('复制购卡备注', 'Copy order note')}
                       </button>
                     </div>
                   </div>
@@ -635,8 +754,13 @@ export function ProUpgradeDialog({
                 >
                   <span>
                     {copiedWechat
-                      ? '✓ 微信号已复制，打开微信添加好友'
-                      : `复制微信号 · 9 折买「${activePlan.shortName} ¥${activePlan.promoPrice}」`}
+                      ? pick(
+                          '✓ 微信号已复制，打开微信添加好友',
+                          '✓ WeChat ID copied — add us in WeChat'
+                        )
+                      : isEn
+                        ? `Copy WeChat ID · ${activePlan.shortNameEn} ¥${activePlan.promoPrice}`
+                        : `复制微信号 · 9 折买「${activePlan.shortName} ¥${activePlan.promoPrice}」`}
                   </span>
                 </button>
               </div>
@@ -662,22 +786,32 @@ export function ProUpgradeDialog({
                   >
                     2
                   </span>
-                  <span>粘贴兑换码，秒开 Pro</span>
+                  <span>{pick('粘贴兑换码，秒开 Pro', 'Redeem code to activate Pro')}</span>
                 </label>
                 <button
                   type="button"
                   onClick={handlePasteFromClipboard}
                   className="text-[11px] text-[#D94E1F] hover:underline font-medium"
                 >
-                  一键粘贴
+                  {pick('一键粘贴', 'Paste')}
                 </button>
               </div>
 
               {awaitingRedeemHint && (
                 <p className="text-[11px] text-[#D94E1F] leading-snug bg-[#FFF4F0] px-2.5 py-1.5 rounded-lg">
-                  微信收到{' '}
-                  <span className="font-display font-semibold">{activePlan.codePrefix}-XXXX-XXXX</span>{' '}
-                  兑换码后，直接点右上角「一键粘贴」或粘贴至此秒开 Pro：
+                  {isEn ? (
+                    <>
+                      Once you receive your{' '}
+                      <span className="font-display font-semibold">{activePlan.codePrefix}-XXXX-XXXX</span>{' '}
+                      code on WeChat, tap Paste or drop it here to activate immediately:
+                    </>
+                  ) : (
+                    <>
+                      微信收到{' '}
+                      <span className="font-display font-semibold">{activePlan.codePrefix}-XXXX-XXXX</span>{' '}
+                      兑换码后，直接点右上角「一键粘贴」或粘贴至此秒开 Pro：
+                    </>
+                  )}
                 </p>
               )}
 
@@ -691,7 +825,10 @@ export function ProUpgradeDialog({
                   autoComplete="off"
                   autoCapitalize="characters"
                   spellCheck={false}
-                  placeholder={`例如 ${activePlan.codePrefix}-XXXX-XXXX`}
+                  placeholder={pick(
+                    `例如 ${activePlan.codePrefix}-XXXX-XXXX`,
+                    `e.g. ${activePlan.codePrefix}-XXXX-XXXX`
+                  )}
                   className="field flex-1 min-w-0 px-3 py-2 rounded-xl text-sm font-display tracking-wider"
                 />
                 <button
@@ -699,7 +836,7 @@ export function ProUpgradeDialog({
                   disabled={busy || !redeemInput.trim()}
                   className="btn-primary px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold disabled:opacity-40 shrink-0"
                 >
-                  {busy ? '核销中…' : '立即激活'}
+                  {busy ? pick('核销中…', 'Activating…') : pick('立即激活', 'Activate')}
                 </button>
               </div>
 

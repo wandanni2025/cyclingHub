@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
 import { Workout, formatDuration, getIntensityLevel, expandBlocks } from '../types';
+import { useI18n } from '../i18n';
 import { WorkoutBarChart, ZoneDistribution } from './WorkoutBarChart';
 import { BlockList } from './BlockList';
 import { syncToIntervals } from '../services/intervalsSync';
@@ -49,6 +50,7 @@ export function WorkoutModal({
   onRequireAuth,
   onScheduled,
 }: WorkoutModalProps) {
+  const { locale, isEn, pick } = useI18n();
   const [hydrated, setHydrated] = useState<Workout>(workout);
   const [loadingDetail, setLoadingDetail] = useState(workout.blocks.length === 0);
   const [scheduling, setScheduling] = useState(false);
@@ -117,7 +119,10 @@ export function WorkoutModal({
             surface: 'workout_modal_auto',
           });
           setToast({
-            message: `已排入日历并自动同步至 Intervals.icu（${syncDate}）`,
+            message: pick(
+              `已排入日历并自动同步至 Intervals.icu（${syncDate}）`,
+              `Scheduled & synced to Intervals.icu (${syncDate})`
+            ),
             type: 'success',
             showCalendarCta: true,
           });
@@ -129,20 +134,29 @@ export function WorkoutModal({
             surface: 'workout_modal_auto',
           });
           setToast({
-            message: `已排入日历（${syncDate}），Intervals.icu 同步失败：${icuErr?.message || '请稍后重试'}`,
+            message: pick(
+              `已排入日历（${syncDate}），Intervals.icu 同步失败：${icuErr?.message || '请稍后重试'}`,
+              `Scheduled (${syncDate}), but Intervals.icu sync failed: ${icuErr?.message || 'Please try again'}`
+            ),
             type: 'error',
             showCalendarCta: true,
           });
         }
       } else {
         setToast({
-          message: `已排入训练日历（${syncDate}）`,
+          message: pick(`已排入训练日历（${syncDate}）`, `Scheduled on calendar (${syncDate})`),
           type: 'success',
           showCalendarCta: true,
         });
       }
     } catch (err: any) {
-      setToast({ message: `排课失败：${err?.message || '请稍后重试'}`, type: 'error' });
+      setToast({
+        message: pick(
+          `排课失败：${err?.message || '请稍后重试'}`,
+          `Failed to schedule: ${err?.message || 'Please try again'}`
+        ),
+        type: 'error',
+      });
     } finally {
       setScheduling(false);
     }
@@ -156,24 +170,30 @@ export function WorkoutModal({
         splitRamps: true,
       });
       analytics.track('workout_export_fit', { workoutId: hydrated.id, surface: 'workout_modal' });
-      setToast({ message: '已导出 .FIT 课表文件', type: 'success' });
+      setToast({ message: pick('已导出 .FIT 课表文件', 'Exported .FIT workout'), type: 'success' });
     } catch (err: any) {
-      setToast({ message: `导出 .FIT 失败：${err?.message || '请重试'}`, type: 'error' });
+      setToast({
+        message: pick(
+          `导出 .FIT 失败：${err?.message || '请重试'}`,
+          `.FIT export failed: ${err?.message || 'Please try again'}`
+        ),
+        type: 'error',
+      });
     }
   };
 
   const handleExportZwo = () => {
     downloadWorkoutZwo(hydrated);
     analytics.track('workout_export_zwo', { workoutId: hydrated.id, surface: 'workout_modal' });
-    setToast({ message: '已导出 .ZWO 课表文件', type: 'success' });
+    setToast({ message: pick('已导出 .ZWO 课表文件', 'Exported .ZWO workout'), type: 'success' });
   };
 
   const handleCopyCheat = async () => {
-    const summary = buildCheatCardSummary(hydrated, ftp);
+    const summary = buildCheatCardSummary(hydrated, ftp, locale);
     try {
       await navigator.clipboard.writeText(summary.plainText);
       analytics.track('workout_cheat_copy', { workoutId: hydrated.id, surface: 'workout_modal' });
-      setToast({ message: '已复制课表速记', type: 'success' });
+      setToast({ message: pick('已复制课表速记', 'Cheat card copied'), type: 'success' });
     } catch {
       setToast({ message: summary.oneLiner, type: 'success' });
     }
@@ -193,15 +213,28 @@ export function WorkoutModal({
             <div className="min-w-0">
               <h2 className="text-lg sm:text-xl font-semibold text-[#18181B] truncate tracking-tight">{hydrated.name}</h2>
               <div className="flex items-center gap-2.5 mt-1.5 text-xs text-[#71717A] flex-wrap num-tabular">
-                <span>{formatDuration(hydrated.duration_seconds)}</span>
+                <span>{formatDuration(hydrated.duration_seconds, locale)}</span>
                 <span>·</span>
-                <span className="capitalize">{intensity}</span>
+                <span className="capitalize">
+                  {isEn
+                    ? intensity === 'easy'
+                      ? 'Easy'
+                      : intensity === 'medium'
+                        ? 'Moderate'
+                        : 'Hard'
+                    : intensity}
+                </span>
                 <span>·</span>
                 <span>
                   NP <strong className="text-[#18181B]">{Math.round(hydrated.normalized_power_pct * 100)}%</strong> ({npWatts}W)
                 </span>
                 <span>·</span>
-                <span>{expandedBlocks.length} 段</span>
+                <span>
+                  {pick(
+                    `${expandedBlocks.length} 段`,
+                    `${expandedBlocks.length} ${expandedBlocks.length === 1 ? 'block' : 'blocks'}`
+                  )}
+                </span>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -212,14 +245,14 @@ export function WorkoutModal({
                     ? 'text-[#D94E1F] bg-[#F7F7F5]'
                     : 'text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2]'
                 }`}
-                title={isFavorite ? '取消收藏' : '收藏'}
+                title={isFavorite ? pick('取消收藏', 'Remove from favorites') : pick('收藏', 'Favorite')}
               >
                 ★
               </button>
               <button
                 onClick={onClose}
                 className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[#F5F5F2] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
-                aria-label="关闭"
+                aria-label={pick('关闭', 'Close')}
               >
                 ✕
               </button>
@@ -236,7 +269,9 @@ export function WorkoutModal({
           <WorkoutBarChart workout={hydrated} ftp={ftp} showDuration />
 
           {loadingDetail ? (
-            <div className="py-6 text-center text-xs text-[#A1A1AA]">正在加载完整功率段详情…</div>
+            <div className="py-6 text-center text-xs text-[#A1A1AA]">
+              {pick('正在加载完整功率段详情…', 'Loading workout blocks…')}
+            </div>
           ) : (
             <>
               <ZoneDistribution workout={hydrated} ftp={ftp} />
@@ -262,7 +297,7 @@ export function WorkoutModal({
                   }}
                   className="text-xs font-medium text-[#D94E1F] hover:underline shrink-0"
                 >
-                  看日历 →
+                  {pick('看日历 →', 'View Calendar →')}
                 </button>
               )}
             </div>
@@ -278,7 +313,7 @@ export function WorkoutModal({
               onClick={handleExportFit}
               className="btn-surface h-8.5 px-3 text-xs font-medium rounded-[9px] disabled:opacity-50"
             >
-              导出 .FIT
+              {pick('导出 .FIT', 'Export .FIT')}
             </button>
             <button
               type="button"
@@ -286,7 +321,7 @@ export function WorkoutModal({
               onClick={handleExportZwo}
               className="btn-surface h-8.5 px-3 text-xs font-medium rounded-[9px] disabled:opacity-50"
             >
-              导出 .ZWO
+              {pick('导出 .ZWO', 'Export .ZWO')}
             </button>
             <button
               type="button"
@@ -294,7 +329,7 @@ export function WorkoutModal({
               onClick={handleCopyCheat}
               className="h-8.5 px-2.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors disabled:opacity-50"
             >
-              复制速记
+              {pick('复制速记', 'Cheat Card')}
             </button>
             {onCopyAndEdit && (
               <button
@@ -303,7 +338,9 @@ export function WorkoutModal({
                 onClick={() => onCopyAndEdit(hydrated)}
                 className="h-8.5 px-2.5 text-xs text-[#71717A] hover:text-[#18181B] transition-colors disabled:opacity-50"
               >
-                {hydrated.source === 'custom' ? '编辑' : '创建副本编辑'}
+                {hydrated.source === 'custom'
+                  ? pick('编辑', 'Edit')
+                  : pick('创建副本编辑', 'Duplicate & Edit')}
               </button>
             )}
           </div>
@@ -321,7 +358,7 @@ export function WorkoutModal({
               onClick={handleScheduleToCalendar}
               className="btn-primary flex-1 sm:flex-none h-8.5 px-4 text-xs font-medium rounded-[9px] disabled:opacity-50"
             >
-              {scheduling ? '同步中…' : '排入日历'}
+              {scheduling ? pick('同步中…', 'Syncing…') : pick('排入日历', 'Schedule')}
             </button>
           </div>
         </div>

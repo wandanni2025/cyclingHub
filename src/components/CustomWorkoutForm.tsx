@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Workout, WorkoutBlock, formatDuration, getZone, ZONE_COLORS, expandBlocks, previewBarsToBlocks } from '../types';
+import { useI18n, type Locale } from '../i18n';
 import { hydrateWorkoutDetail } from '../services/workoutCatalog';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import {
@@ -45,14 +46,15 @@ interface CustomWorkoutFormProps {
   initialWorkout?: Workout | null;
 }
 
-function formatCopyWorkoutName(rawName: string): string {
+function formatCopyWorkoutName(rawName: string, locale: Locale = 'zh'): string {
   const trimmed = rawName.trim();
-  if (!trimmed) return '自定义课程（副本）';
-  if (/(?:（副本）|\(副本\))$/.test(trimmed)) return trimmed;
-  return `${trimmed}（副本）`;
+  if (!trimmed) return locale === 'en' ? 'Custom Workout (Copy)' : '自定义课程（副本）';
+  if (/(?:（副本）|\(副本\)|\(Copy\))$/i.test(trimmed)) return trimmed;
+  return locale === 'en' ? `${trimmed} (Copy)` : `${trimmed}（副本）`;
 }
 
 export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWorkoutFormProps) {
+  const { locale, pick } = useI18n();
   const isEditingExistingCustom = Boolean(initialWorkout && initialWorkout.source === 'custom');
   const isCopyingTemplate = Boolean(initialWorkout && initialWorkout.source !== 'custom');
 
@@ -92,7 +94,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
       };
     });
     return {
-      name: asCopy ? formatCopyWorkoutName(workout.name) : workout.name,
+      name: asCopy ? formatCopyWorkoutName(workout.name, locale) : workout.name,
       description: workout.description || '',
       blocks: inputs.length > 0 ? inputs : [{ ...EMPTY_BLOCK }],
     };
@@ -181,7 +183,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
   const previewWorkout: Workout = useMemo(() => {
     return {
       id: '__preview__',
-      name: name || '自定义课程预览',
+      name: name || pick('自定义课程预览', 'Custom Workout Preview'),
       description,
       category: 'custom',
       source: 'custom',
@@ -193,7 +195,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
       blocks: expandBlocks(workoutBlocks),
       raw_zwo_file: '',
     };
-  }, [name, description, totalDuration, normalizedPowerPct, workoutBlocks]);
+  }, [name, description, totalDuration, normalizedPowerPct, workoutBlocks, pick]);
 
   const insertBlock = (afterIndex: number) => {
     setBlocks(prev => {
@@ -297,7 +299,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
       : `custom_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const resolvedName =
       saveAsCopy && isEditingExistingCustom && name.trim() === initialWorkout?.name.trim()
-        ? formatCopyWorkoutName(name)
+        ? formatCopyWorkoutName(name, locale)
         : name.trim();
     const inheritedCategory =
       initialWorkout?.category && initialWorkout.category !== 'custom'
@@ -346,19 +348,23 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
           <div className="min-w-0">
             <h2 className="text-lg font-bold text-[#18181B] tracking-tight">
               {isCopyingTemplate
-                ? '创建副本并编辑'
+                ? pick('创建副本并编辑', 'Duplicate & Edit')
                 : isEditingExistingCustom
-                  ? '编辑自定义课程'
-                  : '新建自定义课程'}
+                  ? pick('编辑自定义课程', 'Edit Custom Workout')
+                  : pick('新建自定义课程', 'New Custom Workout')}
             </h2>
             {isCopyingTemplate && initialWorkout && (
               <p className="text-xs text-[#71717A] mt-0.5 truncate">
-                基于「{initialWorkout.name}」创建你的个人副本，原课程库课表不会被修改
+                {pick(
+                  `基于「${initialWorkout.name}」创建你的个人副本，原课程库课表不会被修改`,
+                  `Creating a personal copy of "${initialWorkout.name}" — the original library workout won't be modified.`
+                )}
               </p>
             )}
           </div>
           <button
             onClick={onCancel}
+            aria-label={pick('关闭', 'Close')}
             className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[#F5F5F2] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
           >
             ✕
@@ -370,21 +376,25 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
           {/* Name & Description */}
           <div className="space-y-3">
             <div>
-              <label className="block text-xs font-medium text-[#71717A] mb-1">课程名称 *</label>
+              <label className="block text-xs font-medium text-[#71717A] mb-1">
+                {pick('课程名称 *', 'Workout Name *')}
+              </label>
               <input
                 type="text"
                 value={name}
                 onChange={e => setName(e.target.value)}
-                placeholder="例如：5组 VO2max 间歇"
+                placeholder={pick('例如：5组 VO2max 间歇', 'e.g. 5×4m VO2max Intervals')}
                 className="field w-full px-3.5 py-2 rounded-xl text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#71717A] mb-1">描述 / 目标</label>
+              <label className="block text-xs font-medium text-[#71717A] mb-1">
+                {pick('描述 / 目标', 'Description / Goal')}
+              </label>
               <textarea
                 value={description}
                 onChange={e => setDescription(e.target.value)}
-                placeholder="训练目标、注意事项..."
+                placeholder={pick('训练目标、注意事项...', 'Session goal, pacing cues, cadence notes...')}
                 rows={2}
                 className="field w-full px-3.5 py-2 rounded-xl text-sm resize-none"
               />
@@ -394,20 +404,22 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
           {/* Blocks Input */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <h4 className="text-xs font-semibold text-[#71717A]">训练段 (Blocks)</h4>
+              <h4 className="text-xs font-semibold text-[#71717A]">
+                {pick('训练段 (Blocks)', 'Workout Blocks')}
+              </h4>
               <div className="flex items-center gap-2">
                 <button
                   onClick={addBlock}
                   className="btn-surface px-3 py-1.5 text-xs font-medium rounded-lg flex items-center gap-1"
                 >
-                  + 添加段
+                  {pick('+ 添加段', '+ Add Block')}
                 </button>
                 {blocks.length >= 2 && !groupingState.active && (
                   <button
                     onClick={() => setGroupingState({ active: true, selectedIndices: [] })}
                     className="btn-surface px-3 py-1.5 text-xs font-medium rounded-lg"
                   >
-                    组合重复
+                    {pick('组合重复', 'Group Repeat')}
                   </button>
                 )}
                 {groupingState.active && (
@@ -423,13 +435,16 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
                       disabled={groupingState.selectedIndices.length < 2}
                       className="btn-primary px-3 py-1.5 text-xs font-medium rounded-lg disabled:opacity-40"
                     >
-                      确认组合 ({groupingState.selectedIndices.length})
+                      {pick(
+                        `确认组合 (${groupingState.selectedIndices.length})`,
+                        `Confirm Group (${groupingState.selectedIndices.length})`
+                      )}
                     </button>
                     <button
                       onClick={() => setGroupingState({ active: false, selectedIndices: [] })}
                       className="btn-surface px-3 py-1.5 text-xs rounded-lg text-[#71717A]"
                     >
-                      取消
+                      {pick('取消', 'Cancel')}
                     </button>
                   </>
                 )}
@@ -460,7 +475,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
 
             {blocks.length === 0 && (
               <div className="text-center py-6 text-gray-500 text-sm">
-                点击"添加段"开始构建课程
+                {pick('点击"添加段"开始构建课程', 'Click "+ Add Block" to build your workout')}
               </div>
             )}
           </div>
@@ -468,12 +483,19 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
           {/* Preview */}
           {blocks.length > 0 && totalDuration > 0 && (
             <div>
-              <h4 className="text-xs font-semibold text-[#71717A] mb-2">彩色功率图预览</h4>
+              <h4 className="text-xs font-semibold text-[#71717A] mb-2">
+                {pick('彩色功率图预览', 'Power Profile Preview')}
+              </h4>
               <div className="bg-[#F7F7F5] rounded-2xl p-4 space-y-3">
                 <div className="flex items-center gap-4 text-xs text-[#71717A] num-tabular">
-                  <span className="font-semibold text-[#18181B]">{formatDuration(totalDuration)}</span>
+                  <span className="font-semibold text-[#18181B]">{formatDuration(totalDuration, locale)}</span>
                   <span>{Math.round(normalizedPowerPct * 100)}% FTP</span>
-                  <span>{expandBlocks(workoutBlocks).length} 段 (展开后)</span>
+                  <span>
+                    {pick(
+                      `${expandBlocks(workoutBlocks).length} 段 (展开后)`,
+                      `${expandBlocks(workoutBlocks).length} blocks (expanded)`
+                    )}
+                  </span>
                 </div>
                 <WorkoutBarChart workout={previewWorkout} compact={false} showDuration />
               </div>
@@ -485,8 +507,14 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
         <div className="px-6 py-4 border-t border-[#F2F2EE] bg-[#F7F7F5] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="text-xs text-[#A1A1AA]">
             {isCopyingTemplate
-              ? '将以新副本保存到你的课程库并自动收藏，不影响原课表'
-              : '保存后自动收藏，并保留重复组结构'}
+              ? pick(
+                  '将以新副本保存到你的课程库并自动收藏，不影响原课表',
+                  'Saves as a new favorite copy in your library without modifying the original.'
+                )
+              : pick(
+                  '保存后自动收藏，并保留重复组结构',
+                  'Auto-saved to Favorites with Repeat Group structure preserved.'
+                )}
           </div>
           <div className="flex items-center justify-end gap-2">
             <button
@@ -494,7 +522,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
               onClick={onCancel}
               className="px-3.5 py-2 text-xs sm:text-sm text-[#71717A] hover:text-[#18181B] transition-colors"
             >
-              取消
+              {pick('取消', 'Cancel')}
             </button>
             {isEditingExistingCustom && (
               <button
@@ -503,7 +531,7 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
                 disabled={!isValid}
                 className="btn-surface px-3.5 py-2 text-xs sm:text-sm font-medium rounded-[10px] disabled:opacity-40"
               >
-                另存为副本
+                {pick('另存为副本', 'Save as Copy')}
               </button>
             )}
             <button
@@ -512,7 +540,11 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
               disabled={!isValid}
               className="btn-primary px-4 py-2 text-xs sm:text-sm font-medium rounded-[10px] disabled:opacity-40"
             >
-              {isCopyingTemplate ? '保存副本' : isEditingExistingCustom ? '保存修改' : '保存课程'}
+              {isCopyingTemplate
+                ? pick('保存副本', 'Save Copy')
+                : isEditingExistingCustom
+                  ? pick('保存修改', 'Save Changes')
+                  : pick('保存课程', 'Save Workout')}
             </button>
           </div>
         </div>
@@ -549,6 +581,7 @@ function BlockGroupRenderer({
   groupingState: { active: boolean; selectedIndices: number[] };
   onToggleSelect: (index: number) => void;
 }) {
+  const { locale, pick } = useI18n();
   // Group consecutive blocks by groupId for rendering
   type Segment = { type: 'single'; idx: number } | { type: 'group'; groupId: string; indices: number[] };
   const segments: Segment[] = [];
@@ -623,7 +656,7 @@ function BlockGroupRenderer({
               {!groupingState.active && (
                 <button
                   className="shrink-0 cursor-grab active:cursor-grabbing text-gray-600 hover:text-gray-400 p-0.5"
-                  title="拖拽排序"
+                  title={pick('拖拽排序', 'Drag to reorder')}
                   {...dragHandleProps}
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
@@ -639,7 +672,7 @@ function BlockGroupRenderer({
                       ? 'bg-[#D94E1F] border-[#D94E1F] text-white'
                       : 'bg-white border-[#D0CEC7] hover:border-[#111214]'
                   }`}
-                  title={isSelected ? '取消选择' : '选择此段'}
+                  title={isSelected ? pick('取消选择', 'Deselect') : pick('选择此段', 'Select block')}
                 >
                   {isSelected && (
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3">
@@ -663,7 +696,7 @@ function BlockGroupRenderer({
                 <button
                   onClick={() => onGroup(idx, idx + 1)}
                   className="shrink-0 w-6 h-6 flex items-center justify-center rounded text-[#8C9099] hover:text-[#111214] hover:bg-[#F1F0EB] transition-colors"
-                  title="与下一段组合"
+                  title={pick('与下一段组合', 'Group with next block')}
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
                     <path fillRule="evenodd" d="M2 4.75A.75.75 0 012.75 4h14.5a.75.75 0 010 1.5H2.75A.75.75 0 012 4.75zm0 10.5a.75.75 0 01.75-.75h7.5a.75.75 0 010 1.5h-7.5a.75.75 0 01-.75-.75zM2 10a.75.75 0 01.75-.75h14.5a.75.75 0 010 1.5H2.75A.75.75 0 012 10z" clipRule="evenodd" />
@@ -677,7 +710,7 @@ function BlockGroupRenderer({
                 <button
                   onClick={() => onInsert(idx)}
                   className="w-5 h-5 flex items-center justify-center rounded-full text-[#8C9099] hover:text-[#111214] hover:bg-[#F1F0EB] transition-colors"
-                  title="在此段后插入新段"
+                  title={pick('在此段后插入新段', 'Insert block below')}
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
                     <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
@@ -707,7 +740,7 @@ function BlockGroupRenderer({
                 {!groupingState.active && (
                   <button
                     className="shrink-0 cursor-grab active:cursor-grabbing text-[#A1A1AA] hover:text-[#18181B] p-0.5"
-                    title="拖拽排序"
+                    title={pick('拖拽排序', 'Drag to reorder')}
                     {...dragHandleProps}
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
@@ -715,13 +748,18 @@ function BlockGroupRenderer({
                     </svg>
                   </button>
                 )}
-                <span className="text-[#18181B] font-semibold">重复组</span>
-                <span className="text-[#71717A]">{indices.length} 段 ×</span>
+                <span className="text-[#18181B] font-semibold">{pick('重复组', 'Repeat Group')}</span>
+                <span className="text-[#71717A]">
+                  {pick(
+                    `${indices.length} 段 ×`,
+                    `${indices.length} ${indices.length === 1 ? 'block' : 'blocks'} ×`
+                  )}
+                </span>
                 <button
                   onClick={() => onSetGroupRepeat(groupId, repeatCount - 1)}
                   disabled={repeatCount <= 1}
                   className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-xs font-bold text-[#18181B] bg-white hover:bg-[#ECECE7] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                  title="减少重复"
+                  title={pick('减少重复', 'Decrease repeats')}
                 >
                   −
                 </button>
@@ -729,23 +767,23 @@ function BlockGroupRenderer({
                 <button
                   onClick={() => onSetGroupRepeat(groupId, repeatCount + 1)}
                   className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-xs font-bold text-[#18181B] bg-white hover:bg-[#ECECE7] transition-colors"
-                  title="增加重复"
+                  title={pick('增加重复', 'Increase repeats')}
                 >
                   +
                 </button>
-                <span className="text-[#71717A]">次</span>
+                <span className="text-[#71717A]">{pick('次', 'reps')}</span>
                 <button
                   onClick={() => onDuplicateGroup(groupId)}
                   className="shrink-0 h-5 px-1.5 flex items-center justify-center rounded text-[10px] font-semibold text-[#18181B] bg-white hover:bg-[#ECECE7] transition-colors"
-                  title="复制整组"
+                  title={pick('复制整组', 'Duplicate group')}
                 >
                   +1
                 </button>
-                <span className="text-[#A1A1AA] ml-auto num-tabular">{formatDuration(groupDuration)}</span>
+                <span className="text-[#A1A1AA] ml-auto num-tabular">{formatDuration(groupDuration, locale)}</span>
                 <button
                   onClick={() => onUngroup(groupId)}
                   className="text-[#A1A1AA] hover:text-[#D94E1F] transition-colors p-0.5"
-                  title="取消组合"
+                  title={pick('取消组合', 'Ungroup')}
                 >
                   ✕
                 </button>
@@ -764,7 +802,7 @@ function BlockGroupRenderer({
                               ? 'bg-[#D94E1F] border-[#D94E1F] text-white'
                               : 'bg-white border-[#D0CEC7] hover:border-[#111214]'
                           }`}
-                          title={isSelected ? '取消选择' : '选择此段'}
+                          title={isSelected ? pick('取消选择', 'Deselect') : pick('选择此段', 'Select block')}
                         >
                           {isSelected && (
                             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3">
@@ -794,7 +832,7 @@ function BlockGroupRenderer({
                 <button
                   onClick={() => onInsert(indices[indices.length - 1])}
                   className="w-5 h-5 flex items-center justify-center rounded-full text-[#8C9099] hover:text-[#111214] hover:bg-[#F1F0EB] transition-colors"
-                  title="在此组后插入新段"
+                  title={pick('在此组后插入新段', 'Insert block after group')}
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
                     <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
@@ -861,6 +899,7 @@ function BlockEditor({
   onDuplicate?: () => void;
   compact?: boolean;
 }) {
+  const { locale, pick } = useI18n();
   const pLow = block.powerLow === '' ? 0 : block.powerLow;
   const pHigh = block.powerHigh === '' ? pLow : block.powerHigh;
   const avgPower = (pLow + pHigh) / 2;
@@ -905,18 +944,20 @@ function BlockEditor({
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <div className="w-1.5 h-5 rounded-full" style={{ backgroundColor: zoneColor }} />
-          <span className="text-xs font-semibold text-[#18181B]">段 {index + 1}</span>
-          <span className="text-xs text-[#71717A] num-tabular">
-            {avgPower > 0 ? `${Math.round(avgPower)}% FTP` : '未设功率'} · {formatDuration((block.duration === '' ? 0 : block.duration) * (block.repeat === '' ? 1 : block.repeat))}
+          <span className="text-xs font-semibold text-[#18181B]">
+            {pick(`段 ${index + 1}`, `Block ${index + 1}`)}
           </span>
-          {isRamp && <span className="text-[11px] text-[#D94E1F]">渐变</span>}
+          <span className="text-xs text-[#71717A] num-tabular">
+            {avgPower > 0 ? `${Math.round(avgPower)}% FTP` : pick('未设功率', 'No power set')} · {formatDuration((block.duration === '' ? 0 : block.duration) * (block.repeat === '' ? 1 : block.repeat), locale)}
+          </span>
+          {isRamp && <span className="text-[11px] text-[#D94E1F]">{pick('渐变', 'Ramp')}</span>}
           {typeof block.repeat === 'number' && block.repeat > 1 && !block.groupId && <span className="text-[11px] text-[#18181B] font-semibold">×{block.repeat}</span>}
         </div>
         {total > 1 && (
           <button
             onClick={onRemove}
             className="text-[#A1A1AA] hover:text-[#D94E1F] transition-colors p-1 text-xs"
-            title="删除此段"
+            title={pick('删除此段', 'Remove block')}
           >
             ✕
           </button>
@@ -926,7 +967,7 @@ function BlockEditor({
       <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
         {/* Duration - Minutes */}
         <div>
-          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">分钟</label>
+          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">{pick('分钟', 'Min')}</label>
           <input
             type="number"
             min={0}
@@ -940,7 +981,7 @@ function BlockEditor({
 
         {/* Duration - Seconds */}
         <div>
-          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">秒</label>
+          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">{pick('秒', 'Sec')}</label>
           <input
             type="number"
             min={0}
@@ -954,7 +995,7 @@ function BlockEditor({
 
         {/* Power Low */}
         <div>
-          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">起始 %FTP</label>
+          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">{pick('起始 %FTP', 'Start %FTP')}</label>
           <input
             type="number"
             min={0}
@@ -965,14 +1006,14 @@ function BlockEditor({
               const val = e.target.value;
               onChange('powerLow', val === '' ? '' : (parseInt(val) || 0));
             }}
-            placeholder="如 70"
+            placeholder={pick('如 70', 'e.g. 70')}
             className={numInputCls}
           />
         </div>
 
         {/* Power High */}
         <div>
-          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">结束 %FTP</label>
+          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">{pick('结束 %FTP', 'End %FTP')}</label>
           <input
             type="number"
             min={0}
@@ -983,14 +1024,14 @@ function BlockEditor({
               const val = e.target.value;
               onChange('powerHigh', val === '' ? '' : (parseInt(val) || 0));
             }}
-            placeholder="如 70"
+            placeholder={pick('如 70', 'e.g. 70')}
             className={numInputCls}
           />
         </div>
 
         {/* Cadence */}
         <div>
-          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">踏频 (rpm)</label>
+          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">{pick('踏频 (rpm)', 'Cadence (rpm)')}</label>
           <input
             type="number"
             min={0}
@@ -1001,14 +1042,14 @@ function BlockEditor({
               const val = e.target.value;
               onChange('cadence', val === '' ? '' : (parseInt(val) || 0));
             }}
-            placeholder="不限"
+            placeholder={pick('不限', 'Any')}
             className={numInputCls}
           />
         </div>
 
         {/* Repeat */}
         <div>
-          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">重复次数</label>
+          <label className="block text-[10px] text-[#A1A1AA] mb-0.5">{pick('重复次数', 'Repeats')}</label>
           <div className="flex items-center gap-1">
             <input
               type="number"
@@ -1026,7 +1067,7 @@ function BlockEditor({
               <button
                 onClick={onDuplicate}
                 className="shrink-0 h-[26px] px-1.5 flex items-center justify-center rounded-md text-[10px] font-semibold text-[#18181B] bg-white hover:bg-[#ECECE7] transition-colors"
-                title="复制此段"
+                title={pick('复制此段', 'Duplicate block')}
               >
                 +1
               </button>

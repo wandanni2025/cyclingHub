@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../i18n';
 import { analytics } from '../services/analytics';
 
 export function shouldShowPartialStravaStubNotice(params: {
@@ -47,6 +48,7 @@ export function IcuZwiftDirectGuideCard({
   syncingIcu = false,
   onSyncIcu,
 }: IcuZwiftDirectGuideCardProps) {
+  const { isEn, pick } = useI18n();
   const [dismissed, setDismissed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(getZwiftGuideDismissKey(userId)) === '1';
@@ -92,22 +94,28 @@ export function IcuZwiftDirectGuideCard({
           <div className="flex items-center gap-2 flex-wrap">
             <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
             <h3 className="text-sm font-semibold text-[#18181B]">
-              只丢 Zwift 骑行？1 分钟在 Intervals.icu 开启官方直连
+              {pick(
+                '只丢 Zwift 骑行？1 分钟在 Intervals.icu 开启官方直连',
+                'Missing Zwift rides? Enable direct Intervals.icu sync in 1 minute'
+              )}
             </h3>
             {zwiftDirectSync === false && (
               <span className="text-[11px] font-medium text-[#D94E1F] bg-[#FAF6F2] px-2 py-0.5 rounded-full">
-                检测到 ICU 尚未开启 Zwift 直连
+                {pick('检测到 ICU 尚未开启 Zwift 直连', 'Zwift direct sync not enabled on ICU')}
               </span>
             )}
           </div>
           <p className="text-xs text-[#71717A] leading-relaxed">
-            Garmin 不转发第三方 Zwift 活动、Strava 通道又受协议限制；直接绑定 Intervals.icu 官方 Zwift 双向直连即可彻底绕开，骑完 0 手工操作自动回传。
+            {pick(
+              'Garmin 不转发第三方 Zwift 活动、Strava 通道又受协议限制；直接绑定 Intervals.icu 官方 Zwift 双向直连即可彻底绕开，骑完 0 手工操作自动回传。',
+              'Because Strava-relayed stubs exclude power streams via Intervals.icu, connecting Zwift directly to Intervals.icu (or via Zwift → Garmin Connect → Intervals.icu) ensures zero-manual-work auto sync for every indoor ride.'
+            )}
           </p>
         </div>
         <button
           type="button"
           onClick={handleDismiss}
-          aria-label="关闭 Zwift 直连指引"
+          aria-label={pick('关闭 Zwift 直连指引', 'Dismiss Zwift sync guide')}
           className="text-[#A1A1AA] hover:text-[#18181B] text-base leading-none px-1 shrink-0"
         >
           ×
@@ -117,15 +125,39 @@ export function IcuZwiftDirectGuideCard({
       <ol className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs text-[#52525B]">
         <li className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 leading-relaxed">
           <span className="font-semibold text-[#18181B] mr-1">1.</span>
-          打开 <strong className="text-[#18181B]">Intervals.icu → Settings → Zwift</strong> 点 Connect 授权
+          {isEn ? (
+            <>
+              Open <strong className="text-[#18181B]">Intervals.icu → Settings → Zwift</strong> and click Connect
+            </>
+          ) : (
+            <>
+              打开 <strong className="text-[#18181B]">Intervals.icu → Settings → Zwift</strong> 点 Connect 授权
+            </>
+          )}
         </li>
         <li className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 leading-relaxed">
           <span className="font-semibold text-[#18181B] mr-1">2.</span>
-          勾选 <strong className="text-[#18181B]">Download activities</strong>，点一次 <strong className="text-[#18181B]">Download Old Data</strong> 补回近 1 年历史
+          {isEn ? (
+            <>
+              Enable <strong className="text-[#18181B]">Download activities</strong>, then click <strong className="text-[#18181B]">Download Old Data</strong> to backfill the past year
+            </>
+          ) : (
+            <>
+              勾选 <strong className="text-[#18181B]">Download activities</strong>，点一次 <strong className="text-[#18181B]">Download Old Data</strong> 补回近 1 年历史
+            </>
+          )}
         </li>
         <li className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 leading-relaxed">
           <span className="font-semibold text-[#18181B] mr-1">3.</span>
-          顺手勾选 <strong className="text-[#18181B]">Upload planned workouts</strong>，CyclingHub 课表自动同步进 Zwift
+          {isEn ? (
+            <>
+              Check <strong className="text-[#18181B]">Upload planned workouts</strong> so CyclingHub sessions sync straight into Zwift
+            </>
+          ) : (
+            <>
+              顺手勾选 <strong className="text-[#18181B]">Upload planned workouts</strong>，CyclingHub 课表自动同步进 Zwift
+            </>
+          )}
         </li>
       </ol>
 
@@ -137,7 +169,7 @@ export function IcuZwiftDirectGuideCard({
           onClick={() => analytics.track('icu_zwift_guide_click', { action: 'open_icu_settings' })}
           className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium inline-flex items-center gap-1"
         >
-          前往 Intervals.icu 开启 Zwift 直连 ↗
+          {pick('前往 Intervals.icu 开启 Zwift 直连 ↗', 'Open Intervals.icu Settings ↗')}
         </a>
         {onSyncIcu && (
           <button
@@ -149,7 +181,7 @@ export function IcuZwiftDirectGuideCard({
             }}
             className="btn-surface px-3.5 py-2 rounded-[10px] text-xs font-medium disabled:opacity-50"
           >
-            {syncingIcu ? '同步中…' : '已开启，立即同步'}
+            {syncingIcu ? pick('同步中…', 'Syncing…') : pick('已开启，立即同步', 'Done, Sync Now')}
           </button>
         )}
       </div>
@@ -176,6 +208,7 @@ export function StravaStubPartialNoticeBar({
   surface,
   onUploadFit,
 }: StravaStubPartialNoticeBarProps) {
+  const { isEn, pick } = useI18n();
   const [dismissed, setDismissed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(getPartialDismissKey(userId)) === '1';
@@ -227,10 +260,17 @@ export function StravaStubPartialNoticeBar({
     <div className="bg-white rounded-[14px] px-5 py-3 flex items-center justify-between gap-3 text-left flex-wrap text-xs">
       <span className="text-[#71717A] inline-flex items-center gap-2">
         <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
-        <span>
-          已同步 <strong className="text-[#18181B] num-tabular">{validRides}</strong> 场 · 跳过{' '}
-          <strong className="text-[#18181B] num-tabular">{skippedStravaStubs}</strong> 条无功率占位
-        </span>
+        {isEn ? (
+          <span>
+            Synced <strong className="text-[#18181B] num-tabular">{validRides}</strong> rides · Skipped{' '}
+            <strong className="text-[#18181B] num-tabular">{skippedStravaStubs}</strong> Strava stubs without power
+          </span>
+        ) : (
+          <span>
+            已同步 <strong className="text-[#18181B] num-tabular">{validRides}</strong> 场 · 跳过{' '}
+            <strong className="text-[#18181B] num-tabular">{skippedStravaStubs}</strong> 条无功率占位
+          </span>
+        )}
       </span>
       <div className="flex items-center gap-3 shrink-0">
         <button
@@ -246,7 +286,7 @@ export function StravaStubPartialNoticeBar({
           }}
           className="text-xs font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
         >
-          导入 .FIT
+          {pick('导入 .FIT', 'Import .FIT')}
         </button>
         <a
           href="https://intervals.icu/settings"
@@ -262,12 +302,12 @@ export function StravaStubPartialNoticeBar({
           }
           className="text-xs text-[#71717A] hover:text-[#18181B]"
         >
-          ICU 绑码表 / Zwift ↗
+          {pick('ICU 绑码表 / Zwift ↗', 'Link Head Unit / Zwift ↗')}
         </a>
         <button
           type="button"
           onClick={handleDismiss}
-          aria-label="关闭提示"
+          aria-label={pick('关闭提示', 'Dismiss notice')}
           className="text-[#A1A1AA] hover:text-[#18181B] text-sm leading-none px-1"
         >
           ×
@@ -292,6 +332,7 @@ export function StravaStubNoticeCard({
   onTriggerUpload,
   onConnectStrava,
 }: StravaStubNoticeCardProps) {
+  const { isEn, pick } = useI18n();
   const trackedRef = useRef(false);
 
   useEffect(() => {
@@ -307,11 +348,35 @@ export function StravaStubNoticeCard({
     <div className="bg-white rounded-[20px] p-6 space-y-4 text-left">
       <div className="space-y-1.5">
         <h3 className="text-sm font-semibold text-[#18181B]">
-          检测到 {skippedStravaStubs} 条无功率占位记录
+          {pick(
+            `检测到 ${skippedStravaStubs} 条无功率占位记录`,
+            `Skipped ${skippedStravaStubs} Strava placeholder stubs without power`
+          )}
         </h3>
         <p className="text-xs text-[#71717A] leading-relaxed">
-          因 Strava 协议限制，Intervals.icu 内的 Strava 记录不含功率与时长。请上传码表原始 `.fit`，或在 Intervals.icu 直接绑定 Garmin / 高驰 / Wahoo / Zwift 直连（支持一键回补 1 年历史并自动覆盖占位）。
+          {pick(
+            '因 Strava 协议限制，Intervals.icu 内的 Strava 记录不含功率与时长。请上传码表原始 .fit，或在 Intervals.icu 直接绑定 Garmin / 高驰 / Wahoo / Zwift 直连（支持一键回补 1 年历史并自动覆盖占位）。',
+            'Due to Strava API restrictions, Strava-relayed entries inside Intervals.icu contain no power or duration streams. Upload raw .fit files from your head unit, or connect Garmin / COROS / Wahoo / Zwift directly in Intervals.icu (with 1-year history backfill).'
+          )}
         </p>
+        <div className="mt-2 rounded-xl bg-[#FAF9F6] border border-[#ECECE7] px-3.5 py-2.5 text-[11.5px] text-[#52525B] leading-relaxed">
+          <span className="font-semibold text-[#18181B]">
+            {pick('Zwift 零手工同步小贴士：', 'Zwift Auto-Sync Tip: ')}
+          </span>
+          {isEn ? (
+            <>
+              While our Strava athlete-capacity expansion is pending, set up{' '}
+              <strong className="text-[#18181B]">Zwift → Garmin Connect → Intervals.icu</strong> (or connect Zwift directly in{' '}
+              <em>Intervals.icu → Settings</em>) for zero-manual-work automatic syncing with full 1Hz power streams.
+            </>
+          ) : (
+            <>
+              在 Strava 官方容量扩容审批期间，Zwift 用户可配置{' '}
+              <strong className="text-[#18181B]">Zwift → Garmin Connect → Intervals.icu</strong>（或在{' '}
+              <em>Intervals.icu → Settings</em> 开启 Zwift 直连），骑完零手工操作即可自动回传完整 1Hz 功率流。
+            </>
+          )}
+        </div>
       </div>
 
       <div className="flex items-center gap-2.5 flex-wrap">
@@ -321,7 +386,7 @@ export function StravaStubNoticeCard({
             onClick={onGoConnections}
             className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium"
           >
-            导入 .FIT 原文件
+            {pick('导入 .FIT 原文件', 'Import .FIT Files')}
           </button>
         )}
         {surface === 'connections' && onTriggerUpload && (
@@ -330,7 +395,7 @@ export function StravaStubNoticeCard({
             onClick={onTriggerUpload}
             className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium"
           >
-            选择 .FIT 文件上传
+            {pick('选择 .FIT 文件上传', 'Upload .FIT Files')}
           </button>
         )}
         <a
@@ -339,7 +404,7 @@ export function StravaStubNoticeCard({
           rel="noreferrer"
           className="btn-surface px-4 py-2 rounded-[10px] text-xs font-medium"
         >
-          Intervals.icu 绑码表 / Zwift ↗
+          {pick('Intervals.icu 绑码表 / Zwift ↗', 'Intervals.icu Settings ↗')}
         </a>
         {onConnectStrava && (
           <button
@@ -347,7 +412,7 @@ export function StravaStubNoticeCard({
             onClick={onConnectStrava}
             className="px-3 py-2 text-xs text-[#71717A] hover:text-[#18181B]"
           >
-            直连 Strava
+            {pick('直连 Strava', 'Connect Strava')}
           </button>
         )}
       </div>

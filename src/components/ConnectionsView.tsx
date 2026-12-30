@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useI18n } from '../i18n';
 import { apiClient, type ClientAppState } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import type { StravaWritebackSettings } from '../types';
@@ -37,6 +38,14 @@ const DEFAULT_CUSTOM_TEMPLATE = [
   '🔥 连续峰值: {peaks}',
   '⛰ 核心分段: {blocks}',
   '🍚 消耗 {kj}（约 {rice}）· 心率 {avg_hr}',
+].join('\n');
+
+const DEFAULT_CUSTOM_TEMPLATE_EN = [
+  '🚴 {distance} · {duration} · {elevation} elev',
+  '⚡ NP {np} (Avg {avg_watts}) · IF {if} · TSS {tss}',
+  '🔥 Peaks: {peaks}',
+  '⛰ Key blocks: {blocks}',
+  '🍚 Work {kj} (~{rice}) · Avg HR {avg_hr}',
 ].join('\n');
 
 const CUSTOM_TEMPLATE_STARTERS: Array<{ id: string; label: string; content: string }> = [
@@ -84,31 +93,82 @@ const CUSTOM_TEMPLATE_STARTERS: Array<{ id: string; label: string; content: stri
   },
 ];
 
-const CUSTOM_TEMPLATE_TOKENS: Array<{ label: string; token: string }> = [
-  { label: '距离', token: '{distance}' },
-  { label: '时长', token: '{duration}' },
-  { label: '爬升', token: '{elevation}' },
-  { label: 'NP', token: '{np}' },
-  { label: '均功', token: '{avg_watts}' },
-  { label: 'IF', token: '{if}' },
-  { label: 'TSS', token: '{tss}' },
-  { label: '做功kJ', token: '{kj}' },
-  { label: '米饭碗数', token: '{rice}' },
-  { label: '心率', token: '{avg_hr}' },
-  { label: '解耦%', token: '{decoupling}' },
-  { label: '连续峰值', token: '{peaks}' },
-  { label: '5m峰值', token: '{cp5m}' },
-  { label: '20m峰值', token: '{cp20m}' },
-  { label: '单行分段', token: '{blocks}' },
-  { label: '多行分段', token: '{blocks_list}' },
-  { label: '训练刺激', token: '{stimulus}' },
-  { label: 'AI短评', token: '{ai_comment}' },
+const CUSTOM_TEMPLATE_STARTERS_EN: Array<{ id: string; label: string; content: string }> = [
+  { id: 'default', label: 'All-in-One', content: DEFAULT_CUSTOM_TEMPLATE_EN },
+  {
+    id: 'compact',
+    label: 'Compact',
+    content: [
+      '⚡ NP {np} · IF {if} · TSS {tss} · Work {kj}',
+      '🔥 Peaks: {peaks}',
+      '⛰ Work blocks: {blocks}',
+      '🧭 {stimulus}',
+    ].join('\n'),
+  },
+  {
+    id: 'detailed',
+    label: 'AI Note',
+    content: [
+      '⚡ NP {np} · IF {if} · TSS {tss} · Work {kj}',
+      '🔥 Peaks: {peaks}',
+      '⛰ Work blocks: {blocks}',
+      '🧭 {stimulus} · Decoupling {decoupling}',
+      '🤖 AI Coach: {ai_comment}',
+    ].join('\n'),
+  },
+  {
+    id: 'climb',
+    label: 'Climb',
+    content: [
+      '⛰ {distance} · {elevation} elev · {duration} · NP {np}',
+      '🔥 Sustained peaks: 5m {cp5m} · 20m {cp20m} · Work {kj}',
+      '📍 Key splits:',
+      '{blocks_list}',
+    ].join('\n'),
+  },
+  {
+    id: 'social',
+    label: 'Social',
+    content: [
+      '🚴 {distance} · {duration} · {elevation} elev',
+      '⚡ Avg {avg_watts} · NP {np} · TSS {tss}',
+      '🍚 Burned {kj} (~{rice} — refuel carbs)',
+      '🏷 {stimulus}',
+    ].join('\n'),
+  },
+];
+
+const CUSTOM_TEMPLATE_TOKENS: Array<{ label: string; labelEn: string; token: string }> = [
+  { label: '距离', labelEn: 'Distance', token: '{distance}' },
+  { label: '时长', labelEn: 'Duration', token: '{duration}' },
+  { label: '爬升', labelEn: 'Elev Gain', token: '{elevation}' },
+  { label: 'NP', labelEn: 'NP', token: '{np}' },
+  { label: '均功', labelEn: 'Avg Power', token: '{avg_watts}' },
+  { label: 'IF', labelEn: 'IF', token: '{if}' },
+  { label: 'TSS', labelEn: 'TSS', token: '{tss}' },
+  { label: '做功kJ', labelEn: 'Work kJ', token: '{kj}' },
+  { label: '米饭碗数', labelEn: 'Rice Bowls', token: '{rice}' },
+  { label: '心率', labelEn: 'Avg HR', token: '{avg_hr}' },
+  { label: '解耦%', labelEn: 'Decoupling %', token: '{decoupling}' },
+  { label: '连续峰值', labelEn: 'Peak Powers', token: '{peaks}' },
+  { label: '5m峰值', labelEn: '5m Peak', token: '{cp5m}' },
+  { label: '20m峰值', labelEn: '20m Peak', token: '{cp20m}' },
+  { label: '单行分段', labelEn: 'Inline Blocks', token: '{blocks}' },
+  { label: '多行分段', labelEn: 'Block List', token: '{blocks_list}' },
+  { label: '训练刺激', labelEn: 'Stimulus', token: '{stimulus}' },
+  { label: 'AI短评', labelEn: 'AI Note', token: '{ai_comment}' },
 ];
 
 export function ConnectionsView({ appState, localDevAvailable = false, stravaClientId, stravaAtCapacity = false, icuOauth, onStateRefresh, onOpenPro, onGoLibrary }: ConnectionsViewProps) {
+  const { isEn, pick } = useI18n();
+  const defaultTemplate = isEn ? DEFAULT_CUSTOM_TEMPLATE_EN : DEFAULT_CUSTOM_TEMPLATE;
+  const templateStarters = useMemo(
+    () => (isEn ? CUSTOM_TEMPLATE_STARTERS_EN : CUSTOM_TEMPLATE_STARTERS),
+    [isEn]
+  );
   const [settings, setSettings] = useState<StravaWritebackSettings>(appState.stravaWritebackSettings);
   const [customTemplateDraft, setCustomTemplateDraft] = useState<string>(
-    appState.stravaWritebackSettings.customTemplate || DEFAULT_CUSTOM_TEMPLATE
+    appState.stravaWritebackSettings.customTemplate || defaultTemplate
   );
   const [customSaveStatus, setCustomSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [selectedActivityId, setSelectedActivityId] = useState(
@@ -161,6 +221,14 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const icuZwiftDirectSync = appState.connections.icu.zwiftDirectSync ?? null;
   const hasZwiftDirectRides = appState.activities.some((a) => a.originProvider === 'icu_zwift');
   const hasVirtualRides = appState.activities.some((a) => a.sportType === 'VirtualRide');
+
+  useEffect(() => {
+    if (!customDirtyRef.current && !appState.stravaWritebackSettings.customTemplate) {
+      setCustomTemplateDraft((prev) =>
+        prev === DEFAULT_CUSTOM_TEMPLATE || prev === DEFAULT_CUSTOM_TEMPLATE_EN ? defaultTemplate : prev
+      );
+    }
+  }, [defaultTemplate, appState.stravaWritebackSettings.customTemplate]);
 
   useEffect(() => {
     setSettings((prev) => ({
@@ -377,8 +445,14 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       setWritebackToast({
         type: 'ok',
         text: res.changed
-          ? `已成功写入 Strava 活动「${selectedActivity.name}」的简介（原手写文案完整保留）`
-          : `该 Strava 活动简介已是当前模板最新版本，无需重复写入`,
+          ? pick(
+              `已成功写入 Strava 活动「${selectedActivity.name}」的简介（原手写文案完整保留）`,
+              `Updated Strava description for "${selectedActivity.name}" (your original notes were preserved).`
+            )
+          : pick(
+              `该 Strava 活动简介已是当前模板最新版本，无需重复写入`,
+              `This Strava activity description is already up to date with the current template.`
+            ),
       });
     } catch (e: any) {
       analytics.track('strava_writeback_execute', {
@@ -410,7 +484,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
     if (!clientId) {
       setStatusMsg({
         type: 'err',
-        text: '请先在 .env 配置 STRAVA_CLIENT_ID 与服务端 STRAVA_CLIENT_SECRET。',
+        text: pick(
+          '请先在 .env 配置 STRAVA_CLIENT_ID 与服务端 STRAVA_CLIENT_SECRET。',
+          'Please configure STRAVA_CLIENT_ID and server-side STRAVA_CLIENT_SECRET in .env first.'
+        ),
       });
       return;
     }
@@ -455,22 +532,33 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               preErrors.push({ name: f.name, detail: errMsg });
             }
             if (extracted.files.length === 0) {
-              preErrors.push({ name: f.name, detail: '压缩包内未找到 .fit / .fit.gz 文件' });
+              preErrors.push({
+                name: f.name,
+                detail: pick('压缩包内未找到 .fit / .fit.gz 文件', 'No .fit / .fit.gz files found inside ZIP'),
+              });
             }
           } catch (err: any) {
-            preErrors.push({ name: f.name, detail: err?.message || 'ZIP 解压失败' });
+            preErrors.push({ name: f.name, detail: err?.message || pick('ZIP 解压失败', 'ZIP extraction failed') });
           }
         } else if (/\.fit(?:\.gz)?$/i.test(f.name)) {
           queue.push(f);
         } else {
-          preErrors.push({ name: f.name, detail: '仅支持 .fit / .fit.gz 或 .zip 格式' });
+          preErrors.push({
+            name: f.name,
+            detail: pick('仅支持 .fit / .fit.gz 或 .zip 格式', 'Only .fit, .fit.gz, or .zip files are supported'),
+          });
         }
       }
 
       if (queue.length === 0) {
         setStatusMsg({
           type: 'err',
-          text: preErrors[0]?.detail || '未检测到可解析的 .fit 文件，请重新选择 .fit / .fit.gz 或 .zip 压缩包',
+          text:
+            preErrors[0]?.detail ||
+            pick(
+              '未检测到可解析的 .fit 文件，请重新选择 .fit / .fit.gz 或 .zip 压缩包',
+              'No parseable .fit files found. Please select .fit, .fit.gz, or .zip files.'
+            ),
         });
         return;
       }
@@ -492,7 +580,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         noPowerCount: 0,
         errors: preErrors.length,
         zipExtractedInfo:
-          zipCount > 0 ? `已从 ${zipCount} 个 .zip 压缩包提取 ${zipFitCount} 个 .fit 历史记录（本地解压，并发解析）` : undefined,
+          zipCount > 0
+            ? pick(
+                `已从 ${zipCount} 个 .zip 压缩包提取 ${zipFitCount} 个 .fit 历史记录（本地解压，并发解析）`,
+                `Extracted ${zipFitCount} .fit ride${zipFitCount === 1 ? '' : 's'} from ${zipCount} .zip archive${zipCount === 1 ? '' : 's'} (local unzip, parallel parse)`
+              )
+            : undefined,
         items: preErrors.map((e) => ({ name: e.name, status: 'error' as const, detail: e.detail })),
       };
       setBatchProgress({ ...progress, items: [...progress.items] });
@@ -511,14 +604,18 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 progress.skipped++;
                 const skipLabel =
                   res.skipReason === 'fit_non_cycling'
-                    ? '已跳过 · 非骑行运动'
+                    ? pick('已跳过 · 非骑行运动', 'Skipped · Non-cycling')
                     : res.skipReason === 'fit_too_short'
-                      ? '已跳过 · <10s 碎片'
-                      : '已跳过 · 配置/课表';
+                      ? pick('已跳过 · <10s 碎片', 'Skipped · <10s fragment')
+                      : pick('已跳过 · 配置/课表', 'Skipped · Config / workout');
                 progress.items.push({ name: cur.name, status: 'skipped', detail: skipLabel });
               } else if (res.duplicate) {
                 progress.duplicates++;
-                progress.items.push({ name: cur.name, status: 'duplicate', detail: '已存在 · SHA 去重' });
+                progress.items.push({
+                  name: cur.name,
+                  status: 'duplicate',
+                  detail: pick('已存在 · SHA 去重', 'Exists · Deduplicated'),
+                });
               } else if (res.activity) {
                 const np = Math.round(res.activity.npWatts || 0);
                 if (np <= 0) progress.noPowerCount++;
@@ -526,21 +623,21 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   np > 0
                     ? `${np}W NP`
                     : res.activity.avgHr
-                      ? `心率 ${res.activity.avgHr}bpm`
-                      : `${res.activity.distanceKm || 0}km 里程`;
+                      ? pick(`心率 ${res.activity.avgHr}bpm`, `HR ${res.activity.avgHr} bpm`)
+                      : pick(`${res.activity.distanceKm || 0}km 里程`, `${res.activity.distanceKm || 0} km ride`);
                 if ((res.added || 0) > 0) {
                   progress.added++;
                   progress.items.push({
                     name: cur.name,
                     status: 'added',
-                    detail: `新增 · ${metricTag}`,
+                    detail: pick(`新增 · ${metricTag}`, `Added · ${metricTag}`),
                   });
                 } else {
                   progress.updated++;
                   progress.items.push({
                     name: cur.name,
                     status: 'updated',
-                    detail: `更新 · ${metricTag}`,
+                    detail: pick(`更新 · ${metricTag}`, `Updated · ${metricTag}`),
                   });
                 }
               }
@@ -550,14 +647,16 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 progress.skipped++;
                 const skipLabel =
                   errCat === 'fit_non_cycling'
-                    ? '已跳过 · 非骑行运动'
+                    ? pick('已跳过 · 非骑行运动', 'Skipped · Non-cycling')
                     : errCat === 'fit_too_short'
-                      ? '已跳过 · <10s 碎片'
-                      : '已跳过 · 配置/课表';
+                      ? pick('已跳过 · <10s 碎片', 'Skipped · <10s fragment')
+                      : pick('已跳过 · 配置/课表', 'Skipped · Config / workout');
                 progress.items.push({ name: cur.name, status: 'skipped', detail: skipLabel });
               } else {
                 progress.errors++;
-                const shortErr = String(err?.message || '解析失败').replace(/^FIT 解析失败:\s*/, '').slice(0, 26);
+                const shortErr = String(err?.message || pick('解析失败', 'Parse failed'))
+                  .replace(/^FIT 解析失败:\s*/, '')
+                  .slice(0, 26);
                 progress.items.push({ name: cur.name, status: 'error', detail: shortErr });
               }
             } finally {
@@ -592,26 +691,42 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       if (progress.added + progress.updated > 0) {
         const noPowerHint =
           progress.noPowerCount > 0
-            ? `；含 ${progress.noPowerCount} 场无功率心率/里程记录（已计入训练量与热量消耗）`
+            ? pick(
+                `；含 ${progress.noPowerCount} 场无功率心率/里程记录（已计入训练量与热量消耗）`,
+                `; includes ${progress.noPowerCount} HR/GPS ride${progress.noPowerCount === 1 ? '' : 's'} without power (counted toward volume & kcal)`
+              )
             : '';
         setStatusMsg({
           type: 'ok',
-          text: `导入完成：新增 ${progress.added} 场${progress.updated ? `、更新 ${progress.updated} 场` : ''}${progress.duplicates ? `、去重跳过 ${progress.duplicates} 场` : ''}${progress.skipped ? `、自动过滤碎片/非骑行 ${progress.skipped} 个` : ''}${progress.errors ? `、损坏 ${progress.errors} 个` : ''}（已校准 UTC+8 日期${noPowerHint}）`,
+          text: isEn
+            ? `Import complete: ${progress.added} added${progress.updated ? `, ${progress.updated} updated` : ''}${progress.duplicates ? `, ${progress.duplicates} duplicates skipped` : ''}${progress.skipped ? `, ${progress.skipped} non-cycling/short skipped` : ''}${progress.errors ? `, ${progress.errors} failed` : ''} (dates normalized${noPowerHint}).`
+            : `导入完成：新增 ${progress.added} 场${progress.updated ? `、更新 ${progress.updated} 场` : ''}${progress.duplicates ? `、去重跳过 ${progress.duplicates} 场` : ''}${progress.skipped ? `、自动过滤碎片/非骑行 ${progress.skipped} 个` : ''}${progress.errors ? `、损坏 ${progress.errors} 个` : ''}（已校准 UTC+8 日期${noPowerHint}）`,
         });
       } else if (progress.duplicates > 0) {
         setStatusMsg({
           type: 'ok',
-          text: `全部 ${progress.duplicates} 个骑行文件已在你的历史记录中（已自动按文件指纹去重，无需重复导入）。`,
+          text: pick(
+            `全部 ${progress.duplicates} 个骑行文件已在你的历史记录中（已自动按文件指纹去重，无需重复导入）。`,
+            `All ${progress.duplicates} ride file${progress.duplicates === 1 ? '' : 's'} are already in your history (automatically deduplicated by SHA hash).`
+          ),
         });
       } else if (progress.skipped > 0 && progress.errors === 0) {
         setStatusMsg({
           type: 'ok',
-          text: `已扫描 ${progress.skipped} 个文件，均为非骑行运动或 <10 秒误触碎片，已自动过滤。`,
+          text: pick(
+            `已扫描 ${progress.skipped} 个文件，均为非骑行运动或 <10 秒误触碎片，已自动过滤。`,
+            `Scanned ${progress.skipped} file${progress.skipped === 1 ? '' : 's'} — all were non-cycling activities or <10s fragments and were skipped.`
+          ),
         });
       } else {
         setStatusMsg({
           type: 'err',
-          text: progress.items.find((x) => x.status === 'error')?.detail || '文件解析失败，请确认上传的是有效的码表 .fit / .zip 文件。',
+          text:
+            progress.items.find((x) => x.status === 'error')?.detail ||
+            pick(
+              '文件解析失败，请确认上传的是有效的码表 .fit / .zip 文件。',
+              'Failed to parse file(s). Please verify these are valid bike-computer .fit / .zip exports.'
+            ),
         });
       }
     } finally {
@@ -632,8 +747,14 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       setStatusMsg({
         type: 'ok',
         text: res.sync?.background
-          ? `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），正在后台加速同步近 1 年骑行与 1Hz 功率流…`
-          : `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），已同步 ${res.sync.fetched} 场近 1 年骑行（解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流）`,
+          ? pick(
+              `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），正在后台加速同步近 1 年骑行与 1Hz 功率流…`,
+              `Intervals.icu connected (${res.athleteName} · FTP ${res.ftp}W · ${res.weightKg} kg). Syncing the past 365 days & 1Hz power streams in the background…`
+            )
+          : pick(
+              `Intervals.icu 已连接（${res.athleteName} · FTP ${res.ftp}W · 体重 ${res.weightKg}kg），已同步 ${res.sync.fetched} 场近 1 年骑行（解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流）`,
+              `Intervals.icu connected (${res.athleteName} · FTP ${res.ftp}W · ${res.weightKg} kg). Synced ${res.sync.fetched} rides from the last 365 days (${res.sync.streamFetched} 1Hz power streams parsed).`
+            ),
       });
     } catch (e: any) {
       setStatusMsg({ type: 'err', text: e.message });
@@ -668,16 +789,25 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       if (res.sync.added === 0 && res.sync.streamFetched === 0 && res.sync.fetched > 0 && latestDate && staleDays >= 14) {
         setStatusMsg({
           type: 'ok',
-          text: `Intervals.icu 已同步全部 ${res.sync.fetched} 场近 1 年骑行（最新日期 ${latestDate}，距今 ${staleDays} 天暂无更新）。若之后仍有骑行，请检查 Intervals.icu 账户内 Garmin / 高驰 / Wahoo / Zwift 自动同步是否已断开，或在下方直接批量上传 .FIT 补全。`,
+          text: pick(
+            `Intervals.icu 已同步全部 ${res.sync.fetched} 场近 1 年骑行（最新日期 ${latestDate}，距今 ${staleDays} 天暂无更新）。若之后仍有骑行，请检查 Intervals.icu 账户内 Garmin / 高驰 / Wahoo / Zwift 自动同步是否已断开，或在下方直接批量上传 .FIT 补全。`,
+            `Synced all ${res.sync.fetched} rides on Intervals.icu (latest: ${latestDate}, ${staleDays} days ago). If you have newer rides, check your Garmin / COROS / Wahoo / Zwift link inside Intervals.icu or batch-upload .FIT files below.`
+          ),
         });
       } else {
         setStatusMsg({
           type: 'ok',
-          text: `Intervals.icu 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（${
-            res.sync.added > 0 ? `新增 ${res.sync.added} 场，` : ''
-          }新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录${
-            latestDate ? `，最新 ${latestDate}` : ''
-          }）`,
+          text: isEn
+            ? `Intervals.icu sync complete: fetched ${res.sync.fetched} rides (${
+                res.sync.added > 0 ? `${res.sync.added} new, ` : ''
+              }${res.sync.streamFetched} new 1Hz streams parsed, ${res.sync.totalReal} total rides${
+                latestDate ? `, latest ${latestDate}` : ''
+              }).`
+            : `Intervals.icu 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（${
+                res.sync.added > 0 ? `新增 ${res.sync.added} 场，` : ''
+              }新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录${
+                latestDate ? `，最新 ${latestDate}` : ''
+              }）`,
         });
       }
     } catch (e: any) {
@@ -710,7 +840,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       onStateRefresh();
       setStatusMsg({
         type: 'ok',
-        text: `Strava 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
+        text: pick(
+          `Strava 同步完成：拉取 ${res.sync.fetched} 场近 1 年骑行（新增解析 ${res.sync.streamFetched} 场峰值 1Hz 功率流，当前共 ${res.sync.totalReal} 场真实记录）`,
+          `Strava sync complete: fetched ${res.sync.fetched} rides (${res.sync.streamFetched} new 1Hz streams parsed, ${res.sync.totalReal} total rides).`
+        ),
       });
     } catch (e: any) {
       analytics.track('sync_complete', { provider: 'strava', surface: 'connections', ok: false }, Date.now() - startedAt);
@@ -728,16 +861,29 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       onStateRefresh();
       const parts: string[] = [];
       if (res.results.icu?.connected) {
-        parts.push(`ICU 已同步 ${res.results.icu.fetched} 场（${res.results.icu.streamFetched} 场功率流）`);
+        parts.push(
+          pick(
+            `ICU 已同步 ${res.results.icu.fetched} 场（${res.results.icu.streamFetched} 场功率流）`,
+            `ICU synced ${res.results.icu.fetched} rides (${res.results.icu.streamFetched} streams)`
+          )
+        );
       } else if (res.results.icu?.error) {
-        parts.push(`ICU：${res.results.icu.error}`);
+        parts.push(`ICU: ${res.results.icu.error}`);
       }
       if (res.results.strava?.connected) {
-        parts.push(`Strava 已同步 ${res.results.strava.fetched} 场（${res.results.strava.streamFetched} 场功率流）`);
+        parts.push(
+          pick(
+            `Strava 已同步 ${res.results.strava.fetched} 场（${res.results.strava.streamFetched} 场功率流）`,
+            `Strava synced ${res.results.strava.fetched} rides (${res.results.strava.streamFetched} streams)`
+          )
+        );
       } else if (res.results.strava?.error) {
-        parts.push(`Strava：${res.results.strava.error}`);
+        parts.push(`Strava: ${res.results.strava.error}`);
       }
-      setStatusMsg({ type: 'ok', text: `真实数据同步完成：${parts.join(' ｜ ')}` });
+      setStatusMsg({
+        type: 'ok',
+        text: pick(`真实数据同步完成：${parts.join(' ｜ ')}`, `Local sync complete: ${parts.join(' | ')}`),
+      });
     } catch (e: any) {
       setStatusMsg({ type: 'err', text: e.message });
     } finally {
@@ -750,8 +896,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       {localDevAvailable && (appState.isDemoData || !appState.connections.icu.connected || !appState.connections.strava.connected) && (
         <section className="bg-white rounded-[20px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-[#18181B]">本机已配置 Intervals.icu / Strava 凭据</h2>
-            <p className="text-xs text-[#71717A] mt-0.5">一键拉取近 1 年真实骑行与 1Hz 功率流</p>
+            <h2 className="text-sm font-semibold text-[#18181B]">
+              {pick('本机已配置 Intervals.icu / Strava 凭据', 'Local Intervals.icu / Strava credentials detected')}
+            </h2>
+            <p className="text-xs text-[#71717A] mt-0.5">
+              {pick('一键拉取近 1 年真实骑行与 1Hz 功率流', 'Pull the last 365 days of rides and 1Hz power streams in one click')}
+            </p>
           </div>
           <button
             type="button"
@@ -759,7 +909,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             onClick={handleLocalDevSync}
             className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-50"
           >
-            {syncingLocal ? '同步中…' : '同步近 1 年数据'}
+            {syncingLocal ? pick('同步中…', 'Syncing…') : pick('同步近 1 年数据', 'Sync Last 365 Days')}
           </button>
         </section>
       )}
@@ -779,14 +929,22 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       {/* Quiet top bar with quick jump to Data Sync FAQ */}
       <div className="flex items-center justify-between gap-3 flex-wrap px-0.5">
         <p className="text-xs text-[#71717A]">
-          优先推荐通过 <strong className="text-[#18181B] font-medium">Intervals.icu</strong> 自动汇聚 Garmin / 高驰 / Wahoo / Zwift，或直接批量传 <strong className="text-[#18181B] font-medium">.FIT / .ZIP</strong>
+          {isEn ? (
+            <>
+              Recommended: connect <strong className="text-[#18181B] font-medium">Intervals.icu</strong> to auto-sync Garmin, COROS, Wahoo &amp; Zwift, or batch-upload <strong className="text-[#18181B] font-medium">.FIT / .ZIP</strong>
+            </>
+          ) : (
+            <>
+              优先推荐通过 <strong className="text-[#18181B] font-medium">Intervals.icu</strong> 自动汇聚 Garmin / 高驰 / Wahoo / Zwift，或直接批量传 <strong className="text-[#18181B] font-medium">.FIT / .ZIP</strong>
+            </>
+          )}
         </p>
         <a
           href="#sync-faq"
           onClick={() => analytics.track('sync_faq_action', { action: 'top_jump_link' })}
           className="text-xs font-medium text-[#D94E1F] hover:underline shrink-0"
         >
-          同步遇到问题？查看常见解答 ↓
+          {pick('同步遇到问题？查看常见解答 ↓', 'Sync issues? View FAQ ↓')}
         </a>
       </div>
 
@@ -802,7 +960,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               />
               <div className="flex items-baseline gap-2">
                 <h2 className="text-base font-semibold text-[#18181B] tracking-tight">Intervals.icu</h2>
-                <span className="text-[11px] text-[#A1A1AA]">双向同步</span>
+                <span className="text-[11px] text-[#A1A1AA]">{pick('双向同步', '2-Way Sync')}</span>
               </div>
             </div>
             {icuConnected ? (
@@ -813,18 +971,28 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   onClick={handleSyncIcu}
                   className="btn-surface h-9 px-4 rounded-[10px] text-[13px] font-medium disabled:opacity-50"
                 >
-                  {syncingIcu ? '同步中…' : '同步骑行'}
+                  {syncingIcu ? pick('同步中…', 'Syncing…') : pick('同步骑行', 'Sync Rides')}
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
+                    if (
+                      !window.confirm(
+                        pick(
+                          '确定断开 Intervals.icu 连接吗？已同步到本地的历史骑行不会被删除。',
+                          'Disconnect Intervals.icu? Your already-synced rides will remain in your account.'
+                        )
+                      )
+                    ) {
+                      return;
+                    }
                     analytics.track('provider_disconnect', { provider: 'icu' });
                     await icuOauth.disconnect();
                     onStateRefresh();
                   }}
                   className="h-9 px-2.5 rounded-[10px] text-[13px] text-[#71717A] hover:text-[#18181B] transition-colors"
                 >
-                  断开
+                  {pick('断开', 'Disconnect')}
                 </button>
               </div>
             ) : (
@@ -847,7 +1015,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   }}
                   className="btn-primary h-9 px-4 rounded-[10px] text-[13px] font-medium"
                 >
-                  OAuth 连接
+                  {pick('OAuth 连接', 'Connect OAuth')}
                 </button>
               </div>
             )}
@@ -868,8 +1036,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   type="text"
                   value={icuAthleteIdInput}
                   onChange={(e) => setIcuAthleteIdInput(e.target.value)}
-                  placeholder="Athlete ID（选填）"
-                  className="w-32 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                  placeholder={pick('Athlete ID（选填）', 'Athlete ID (optional)')}
+                  className="w-36 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
                 />
                 <button
                   type="button"
@@ -877,7 +1045,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   onClick={handleConnectIcuKey}
                   className="btn-primary px-3.5 py-1.5 rounded-lg font-medium disabled:opacity-50"
                 >
-                  {syncingIcu ? '验证中…' : '连接'}
+                  {syncingIcu ? pick('验证中…', 'Verifying…') : pick('连接', 'Connect')}
                 </button>
               </div>
             </div>
@@ -896,7 +1064,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 {icuZwiftDirectSync === true || hasZwiftDirectRides ? (
                   <span className="inline-flex items-center gap-1.5 text-[11px] text-[#15803D]">
                     <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                    Zwift 直连已开启
+                    {pick('Zwift 直连已开启', 'Zwift direct sync on')}
                   </span>
                 ) : icuZwiftDirectSync === false ? (
                   <a
@@ -906,12 +1074,17 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     onClick={() => analytics.track('icu_zwift_guide_click', { action: 'card_footer_link' })}
                     className="text-[11px] text-[#71717A] hover:text-[#D94E1F] transition-colors"
                   >
-                    ICU 开启 Zwift 直连 ↗
+                    {pick('ICU 开启 Zwift 直连 ↗', 'Enable Zwift direct on ICU ↗')}
                   </a>
                 ) : null}
               </>
             ) : (
-              <span>Garmin / 高驰 / Wahoo / Zwift 用户推荐通过 ICU 自动汇聚</span>
+              <span>
+                {pick(
+                  'Garmin / 高驰 / Wahoo / Zwift 用户推荐通过 ICU 自动汇聚',
+                  'Best for Garmin, COROS, Wahoo & Zwift — auto-aggregates rides & workouts'
+                )}
+              </span>
             )}
           </div>
           {icuOauth.error && <div className="text-xs text-[#D94E1F]">{icuOauth.error}</div>}
@@ -923,10 +1096,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               <h2 className="text-base font-semibold text-[#18181B] tracking-tight">Strava</h2>
               {!appState.connections.strava.connected && stravaAtCapacity ? (
                 <span className="text-[11px] font-medium text-[#D94E1F]">
-                  首批 10/10 名额已满 · 官方扩容审核中
+                  {pick('首批 10/10 名额已满 · 官方扩容审核中', 'Initial 10/10 slots full · Expansion under review')}
                 </span>
               ) : (
-                <span className="text-[11px] text-[#A1A1AA]">骑行与回写</span>
+                <span className="text-[11px] text-[#A1A1AA]">{pick('骑行与回写', 'Rides & Writeback')}</span>
               )}
             </div>
             {appState.connections.strava.connected ? (
@@ -937,7 +1110,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   onClick={handleSyncStrava}
                   className="btn-surface h-9 px-4 rounded-[10px] text-[13px] font-medium disabled:opacity-50"
                 >
-                  {syncingStrava ? '同步中…' : '同步骑行'}
+                  {syncingStrava ? pick('同步中…', 'Syncing…') : pick('同步骑行', 'Sync Rides')}
                 </button>
                 <button
                   type="button"
@@ -945,7 +1118,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     if (
                       stravaAtCapacity &&
                       !window.confirm(
-                        '当前 Strava 官方 10/10 直连名额已满（扩容审核中），断开后在审核通过前可能无法重新绑定，确定要断开吗？'
+                        pick(
+                          '当前 Strava 官方 10/10 直连名额已满（扩容审核中），断开后在审核通过前可能无法重新绑定，确定要断开吗？',
+                          "Strava's initial 10/10 direct-connect slots are currently full (expansion under review). If you disconnect now, you may not be able to reconnect until Strava approves higher capacity. Disconnect anyway?"
+                        )
                       )
                     ) {
                       return;
@@ -956,7 +1132,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   }}
                   className="h-9 px-2.5 rounded-[10px] text-[13px] text-[#71717A] hover:text-[#18181B] transition-colors"
                 >
-                  断开
+                  {pick('断开', 'Disconnect')}
                 </button>
               </div>
             ) : (
@@ -972,8 +1148,23 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               }`}
             >
               <p className="text-[#52525B] leading-relaxed">
-                <strong className="text-[#18181B] font-semibold">为什么暂时无法直连？</strong> Strava 官方对新上线应用默认限制最多{' '}
-                <strong className="text-[#18181B]">10 位</strong> 骑友授权（当前 10/10 已满，官方扩容审核排队中，直接跳转会触发 Strava 报错）。无需等待，用以下方式即可完整导入：
+                {isEn ? (
+                  <>
+                    <strong className="text-[#18181B] font-semibold">Why is direct connect paused?</strong> Strava caps newly launched apps at{' '}
+                    <strong className="text-[#18181B]">10 athletes</strong> by default (10/10 slots are filled while our quota expansion review is in queue). No need to wait — import your full history now:
+                  </>
+                ) : (
+                  <>
+                    <strong className="text-[#18181B] font-semibold">为什么暂时无法直连？</strong> Strava 官方对新上线应用默认限制最多{' '}
+                    <strong className="text-[#18181B]">10 位</strong> 骑友授权（当前 10/10 已满，官方扩容审核排队中，直接跳转会触发 Strava 报错）。无需等待，用以下方式即可完整导入：
+                  </>
+                )}
+              </p>
+              <p className="text-[11px] text-[#71717A] leading-relaxed">
+                {pick(
+                  '室内骑行提示：可通过 Zwift → Garmin Connect → Intervals.icu（或直接在 ICU 开启 Zwift 直连）绕开 Strava 转发限制。',
+                  'Tip for Zwift riders: routing Zwift → Garmin Connect → Intervals.icu (or enabling Zwift direct sync on ICU) bypasses Strava relay limits automatically.'
+                )}
               </p>
               <div className="flex items-center gap-2 flex-wrap">
                 <button
@@ -988,7 +1179,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   }}
                   className="btn-primary px-3 py-1.5 rounded-lg text-xs font-medium"
                 >
-                  导入码表 .FIT / Strava 导出 .ZIP
+                  {pick('导入码表 .FIT / Strava 导出 .ZIP', 'Import .FIT / Strava .ZIP')}
                 </button>
                 {!icuConnected ? (
                   <button
@@ -1002,7 +1193,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     }}
                     className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium bg-white"
                   >
-                    连接 Intervals.icu（无上限）
+                    {pick('连接 Intervals.icu（无上限）', 'Connect Intervals.icu (Unlimited)')}
                   </button>
                 ) : (
                   <a
@@ -1017,7 +1208,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     }
                     className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium bg-white"
                   >
-                    去 Intervals.icu 绑码表直连 ↗
+                    {pick('去 Intervals.icu 绑码表直连 ↗', 'Link Devices on Intervals.icu ↗')}
                   </a>
                 )}
               </div>
@@ -1025,7 +1216,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           ) : (
             !appState.connections.strava.connected && (
               <p className="text-xs text-[#A1A1AA]">
-                官方扩容审核中 · 若遇名额上限请优先用 Intervals.icu 或导入 .FIT
+                {pick(
+                  '官方扩容审核中 · 若遇名额上限请优先用 Intervals.icu 或导入 .FIT',
+                  'Quota expansion pending · Use Intervals.icu or .FIT upload if Strava reaches its slot cap'
+                )}
               </p>
             )
           )}
@@ -1034,10 +1228,14 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             {appState.connections.strava.connected ? (
               <span className="inline-flex items-center gap-2 text-[#18181B] font-medium">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                {appState.connections.strava.athleteName || 'Strava 骑友'}
+                {appState.connections.strava.athleteName || pick('Strava 骑友', 'Strava Athlete')}
               </span>
             ) : (
-              <span>{stravaAtCapacity ? '排队扩容中（已保护免跳 403）' : '未连接'}</span>
+              <span>
+                {stravaAtCapacity
+                  ? pick('排队扩容中（已保护免跳 403）', 'Waitlist active (403 redirect guarded)')
+                  : pick('未连接', 'Not connected')}
+              </span>
             )}
             <PoweredByStravaBadge compact />
           </div>
@@ -1111,7 +1309,19 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       {/* Riduck-style Auto Description Settings — borderless pure white sheet */}
       <section className="bg-white rounded-[20px] p-5 sm:p-8 space-y-6">
         <div className="flex items-center justify-between flex-wrap gap-3 pb-5 border-b border-[#F2F2EE]">
-          <h3 className="text-[15px] sm:text-base font-semibold text-[#18181B] tracking-tight">Strava 简介自动战报</h3>
+          <div className="flex items-baseline gap-2.5 flex-wrap">
+            <h3 className="text-[15px] sm:text-base font-semibold text-[#18181B] tracking-tight">
+              {pick('Strava 简介自动战报', 'Strava Auto-Description Reports')}
+            </h3>
+            {appState.connections.strava.connected && appState.stravaRateLimit?.dailyLimit > 0 && (
+              <span className="text-[11px] text-[#A1A1AA] num-tabular">
+                {pick(
+                  `API 配额 15m ${appState.stravaRateLimit.shortUsage}/${appState.stravaRateLimit.shortLimit} · 日 ${appState.stravaRateLimit.dailyUsage}/${appState.stravaRateLimit.dailyLimit}`,
+                  `API quota 15m ${appState.stravaRateLimit.shortUsage}/${appState.stravaRateLimit.shortLimit} · 24h ${appState.stravaRateLimit.dailyUsage}/${appState.stravaRateLimit.dailyLimit}`
+                )}
+              </span>
+            )}
+          </div>
           <button
             type="button"
             role="switch"
@@ -1119,7 +1329,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             onClick={() => saveWritebackSetting({ enabled: !settings.enabled })}
             className="inline-flex items-center gap-2.5 text-[13px] text-[#52525B] hover:text-[#18181B] cursor-pointer select-none rounded-lg"
           >
-            <span>骑行后自动写入（保留手写原文）</span>
+            <span>{pick('骑行后自动写入（保留手写原文）', 'Auto-write after rides (preserves your notes)')}</span>
             <span
               className={`inline-flex items-center w-9 h-5 p-0.5 rounded-full transition-colors shrink-0 ${
                 settings.enabled ? 'bg-[#D94E1F]' : 'bg-[#DCDCD6]'
@@ -1139,10 +1349,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             <div className="grid grid-cols-2 gap-2.5">
               {(
                 [
-                  { id: 'compact', title: '极简指标', desc: 'NP / IF / TSS + 峰值' },
-                  { id: 'detailed', title: '详细 + 点评', desc: '做功块 + AI 短评' },
-                  { id: 'climb_blocks', title: '爬坡战报', desc: '爬升与分段保持' },
-                  { id: 'social_minimal', title: '轻社交打卡', desc: '距离爬升 + 消耗' },
+                  { id: 'compact', title: pick('极简指标', 'Compact'), desc: pick('NP / IF / TSS + 峰值', 'NP / IF / TSS + peaks') },
+                  { id: 'detailed', title: pick('详细 + 点评', 'Detailed + AI'), desc: pick('做功块 + AI 短评', 'Work blocks + AI note') },
+                  { id: 'climb_blocks', title: pick('爬坡战报', 'Climb Report'), desc: pick('爬升与分段保持', 'Elevation & split holds') },
+                  { id: 'social_minimal', title: pick('轻社交打卡', 'Social Summary'), desc: pick('距离爬升 + 消耗', 'Distance, elev & kJ') },
                 ] as const
               ).map((tpl) => {
                 const active = settings.template === tpl.id;
@@ -1169,11 +1379,13 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 }`}
               >
                 <div>
-                  <div className="text-[13px] font-semibold text-[#18181B]">自定义模板</div>
-                  <div className="text-[11px] text-[#8A8A93] mt-1">自由编排文案与变量占位符</div>
+                  <div className="text-[13px] font-semibold text-[#18181B]">{pick('自定义模板', 'Custom Template')}</div>
+                  <div className="text-[11px] text-[#8A8A93] mt-1">
+                    {pick('自由编排文案与变量占位符', 'Build your own layout with variable placeholders')}
+                  </div>
                 </div>
                 <span className="text-xs text-[#71717A] shrink-0">
-                  {settings.template === 'custom' ? '编辑中' : '编辑 →'}
+                  {settings.template === 'custom' ? pick('编辑中', 'Editing') : pick('编辑 →', 'Edit →')}
                 </span>
               </button>
             </div>
@@ -1182,17 +1394,17 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               <div className="p-4 rounded-2xl bg-[#F7F7F5] space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
                   <span className="font-medium text-[#18181B]">
-                    自定义战报模板
+                    {pick('自定义战报模板', 'Custom Report Template')}
                     {customSaveStatus === 'saving' && (
-                      <span className="text-[#A1A1AA] font-normal ml-1.5">· 保存中…</span>
+                      <span className="text-[#A1A1AA] font-normal ml-1.5">{pick('· 保存中…', '· Saving…')}</span>
                     )}
                     {customSaveStatus === 'saved' && (
-                      <span className="text-[#15803D] font-normal ml-1.5">· 已保存</span>
+                      <span className="text-[#15803D] font-normal ml-1.5">{pick('· 已保存', '· Saved')}</span>
                     )}
                   </span>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] text-[#A1A1AA]">载入起点:</span>
-                    {CUSTOM_TEMPLATE_STARTERS.map((st) => (
+                    <span className="text-[10px] text-[#A1A1AA]">{pick('载入起点:', 'Starter:')}</span>
+                    {templateStarters.map((st) => (
                       <button
                         key={st.id}
                         type="button"
@@ -1211,13 +1423,13 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   maxLength={800}
                   value={customTemplateDraft}
                   onChange={(e) => handleCustomTemplateChange(e.target.value)}
-                  placeholder="输入自定义战报模板，点击下方变量一键插入…"
+                  placeholder={pick('输入自定义战报模板，点击下方变量一键插入…', 'Write your custom template or click a variable below to insert…')}
                   className="w-full px-3 py-2.5 rounded-xl bg-white text-[11px] font-mono leading-relaxed text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/20 resize-y"
                 />
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
-                    <span>点击插入指标变量</span>
+                    <span>{pick('点击插入指标变量', 'Click to insert metric variable')}</span>
                     <span className="num-tabular">{customTemplateDraft.length}/800</span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -1229,7 +1441,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                         title={item.token}
                         className="px-2 py-0.5 rounded-md bg-white hover:bg-[#E7E7E1] text-[10px] text-[#52525B] hover:text-[#18181B] transition-colors"
                       >
-                        +{item.label}
+                        +{isEn ? item.labelEn : item.label}
                       </button>
                     ))}
                   </div>
@@ -1241,8 +1453,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               <div className="segmented-track inline-flex p-0.5 rounded-lg">
                 {(
                   [
-                    ['append', '原文下方'],
-                    ['prepend', '原文上方'],
+                    ['append', pick('原文下方', 'Below notes')],
+                    ['prepend', pick('原文上方', 'Above notes')],
                   ] as const
                 ).map(([pos, label]) => (
                   <button
@@ -1271,7 +1483,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   }}
                   className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
                 />
-                <span>附 CyclingHub 署名</span>
+                <span>{pick('附 CyclingHub 署名', 'Include CyclingHub signature')}</span>
               </label>
             </div>
 
@@ -1279,14 +1491,20 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="text-[#8C9099]">
                   {loadingActivityNote
-                    ? '正在读取该场 Strava 原有文案…'
+                    ? pick('正在读取该场 Strava 原有文案…', 'Loading existing Strava description…')
                     : noteEditedByUser && userNoteInput !== originalStravaNote
-                      ? '预览模拟文案（实际写入时自动保留线上原文）'
+                      ? pick('预览模拟文案（实际写入时自动保留线上原文）', 'Simulated preview note (live write preserves original)')
                       : noteMeta.fetchedFromStrava
                         ? originalStravaNote
-                          ? `已载入该场 Strava 原有文案${noteMeta.hasExistingReportOnStrava ? '（已剥离旧战报）' : ''}`
-                          : `该场 Strava 暂无手写文案${noteMeta.hasExistingReportOnStrava ? '（线上已有战报块）' : ''}`
-                        : '预览附加文案（可输入文字测试合并排版）'}
+                          ? pick(
+                              `已载入该场 Strava 原有文案${noteMeta.hasExistingReportOnStrava ? '（已剥离旧战报）' : ''}`,
+                              `Loaded existing Strava notes${noteMeta.hasExistingReportOnStrava ? ' (previous report stripped)' : ''}`
+                            )
+                          : pick(
+                              `该场 Strava 暂无手写文案${noteMeta.hasExistingReportOnStrava ? '（线上已有战报块）' : ''}`,
+                              `No manual notes on this ride${noteMeta.hasExistingReportOnStrava ? ' (existing report detected)' : ''}`
+                            )
+                        : pick('预览附加文案（可输入文字测试合并排版）', 'Sample note (type to test merged layout)')}
                 </span>
                 {noteEditedByUser && userNoteInput !== originalStravaNote && (
                   <button
@@ -1297,7 +1515,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                     }}
                     className="text-[11px] text-[#D94E1F] hover:underline shrink-0"
                   >
-                    恢复该场原文
+                    {pick('恢复该场原文', 'Restore original')}
                   </button>
                 )}
               </div>
@@ -1310,10 +1528,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                 }}
                 placeholder={
                   loadingActivityNote
-                    ? '正在同步该场 Strava 原有简介…'
+                    ? pick('正在同步该场 Strava 原有简介…', 'Syncing original Strava description…')
                     : noteMeta.fetchedFromStrava
-                      ? '该场暂无手写简介（可在此输入文字模拟合并预览）…'
-                      : '可输入模拟手写日记测试合并排版…'
+                      ? pick('该场暂无手写简介（可在此输入文字模拟合并预览）…', 'No manual notes yet (type here to simulate merged preview)…')
+                      : pick('可输入模拟手写日记测试合并排版…', 'Type sample ride notes to preview layout…')
                 }
                 className="field w-full px-3.5 py-2.5 rounded-xl text-xs resize-y"
               />
@@ -1332,7 +1550,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   .filter((a) => a && typeof a.id === 'string' && typeof a.date === 'string')
                   .map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.date} · {(a.name || '骑行记录').slice(0, 22)}
+                      {a.date} · {(a.name || pick('骑行记录', 'Cycling Ride')).slice(0, 22)}
                     </option>
                   ))}
               </select>
@@ -1343,7 +1561,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   onClick={handleWriteToStrava}
                   className="btn-primary h-9 px-4 rounded-[10px] font-medium shrink-0 disabled:opacity-50"
                 >
-                  {writingStrava ? '写入中…' : '写入 Strava'}
+                  {writingStrava ? pick('写入中…', 'Writing…') : pick('写入 Strava', 'Write to Strava')}
                 </button>
               )}
             </div>
@@ -1363,11 +1581,14 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           <div className="lg:col-span-7 flex flex-col">
             <div className="flex-1 p-5 sm:p-6 rounded-[14px] bg-[#F7F7F5] space-y-3">
               <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
-                <span>实时预览{previewBusy ? ' · 更新中…' : ''}</span>
+                <span>{pick('实时预览', 'Live Preview')}{previewBusy ? pick(' · 更新中…', ' · Updating…') : ''}</span>
                 {previewHash && <span className="num-tabular">v.{previewHash.slice(0, 8)}</span>}
               </div>
               <pre className="text-[13px] text-[#3F3F46] whitespace-pre-wrap leading-[1.85] font-sans">
-                {previewText || (appState.activities.length === 0 ? '同步至少 1 场骑行后可预览战报排版' : '生成预览中…')}
+                {previewText ||
+                  (appState.activities.length === 0
+                    ? pick('同步至少 1 场骑行后可预览战报排版', 'Sync at least 1 ride to preview the report layout')
+                    : pick('生成预览中…', 'Generating preview…'))}
               </pre>
             </div>
           </div>
@@ -1375,7 +1596,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
 
         {appState.writebackLogs.length > 0 && (
           <div className="pt-5 border-t border-[#F2F2EE] space-y-2">
-            <div className="text-[11px] font-medium text-[#A1A1AA]">最近回写</div>
+            <div className="text-[11px] font-medium text-[#A1A1AA]">{pick('最近回写', 'Recent Writebacks')}</div>
             <div className="divide-y divide-[#F2F2EE] text-xs">
               {appState.writebackLogs.slice(0, 5).map((log) => (
                 <div key={log.id} className="py-2.5 flex items-center justify-between gap-3">
@@ -1395,12 +1616,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                         }`}
                       />
                       {log.status === 'written'
-                        ? '已写入'
+                        ? pick('已写入', 'Written')
                         : log.status === 'skipped'
-                          ? '已跳过'
+                          ? pick('已跳过', 'Skipped')
                           : log.status === 'failed'
-                            ? '失败'
-                            : '预览'}
+                            ? pick('失败', 'Failed')
+                            : pick('预览', 'Preview')}
                     </span>
                     <span className="text-[11px] text-[#A1A1AA] num-tabular">
                       {(log.timestamp || '').slice(5, 16).replace('T', ' ')}
@@ -1416,10 +1637,10 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
       {/* Account Email & Password Binding */}
       <section className="bg-white rounded-[20px] p-5 sm:p-7 space-y-4">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h3 className="text-sm font-bold text-[#111214]">邮箱与密码登录</h3>
+          <h3 className="text-sm font-bold text-[#111214]">{pick('邮箱与密码登录', 'Email & Password Sign-In')}</h3>
           <span className="text-xs text-[#5E626B] num-tabular">
-            {appState.user?.emailMasked || appState.user?.accountMasked || '已登录'}
-            {appState.user?.hasPassword ? ' · 已设密码' : ''}
+            {appState.user?.emailMasked || appState.user?.accountMasked || pick('已登录', 'Signed in')}
+            {appState.user?.hasPassword ? pick(' · 已设密码', ' · Password set') : ''}
           </span>
         </div>
         <form
@@ -1436,7 +1657,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               setBindEmailInput('');
               setBindPasswordInput('');
               onStateRefresh();
-              setStatusMsg({ type: 'ok', text: '登录邮箱 / 密码已更新。' });
+              setStatusMsg({ type: 'ok', text: pick('登录邮箱 / 密码已更新。', 'Email / password updated.') });
             } catch (err: any) {
               setStatusMsg({ type: 'err', text: err.message });
             } finally {
@@ -1449,7 +1670,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             type="email"
             value={bindEmailInput}
             onChange={(e) => setBindEmailInput(e.target.value)}
-            placeholder={appState.user?.emailMasked ? `更换邮箱（${appState.user.emailMasked}）` : '绑定邮箱地址'}
+            placeholder={
+              appState.user?.emailMasked
+                ? pick(`更换邮箱（${appState.user.emailMasked}）`, `Change email (${appState.user.emailMasked})`)
+                : pick('绑定邮箱地址', 'Link email address')
+            }
             className="field flex-1 h-9 px-3.5 rounded-[10px]"
           />
           <input
@@ -1457,7 +1682,11 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             minLength={6}
             value={bindPasswordInput}
             onChange={(e) => setBindPasswordInput(e.target.value)}
-            placeholder={appState.user?.hasPassword ? '新密码（≥6位）' : '设置密码（≥6位）'}
+            placeholder={
+              appState.user?.hasPassword
+                ? pick('新密码（≥6位）', 'New password (6+ chars)')
+                : pick('设置密码（≥6位）', 'Set password (6+ chars)')
+            }
             className="field flex-1 h-9 px-3.5 rounded-[10px]"
           />
           <button
@@ -1465,7 +1694,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             disabled={savingAccount || (!bindEmailInput.trim() && bindPasswordInput.length < 6)}
             className="btn-surface h-9 px-4 rounded-[10px] font-medium shrink-0 disabled:opacity-45"
           >
-            {savingAccount ? '保存中…' : '保存'}
+            {savingAccount ? pick('保存中…', 'Saving…') : pick('保存', 'Save')}
           </button>
         </form>
       </section>

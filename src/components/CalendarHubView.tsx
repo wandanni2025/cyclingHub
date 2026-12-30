@@ -16,6 +16,7 @@ import { buildCheatCardSummary } from '../services/workoutExport';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { RacePlanView } from './RacePlanView';
 import { ScheduleWorkoutDialog } from './ScheduleWorkoutDialog';
+import { useI18n, WEEKDAY_SHORT_I18N } from '../i18n';
 import {
   formatDuration,
   type ActivityRecord,
@@ -27,18 +28,77 @@ import {
   type Workout,
 } from '../types';
 
-const WEEKDAY_ZH = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+function getOriginLabel(origin: ActivityRecord['originProvider'], isEn: boolean): string {
+  const map: Record<ActivityRecord['originProvider'], string> = {
+    icu_garmin: 'Garmin',
+    icu_coros: 'COROS',
+    icu_wahoo: 'Wahoo',
+    icu_zwift: 'Zwift',
+    fit_upload: '.FIT',
+    direct_api: isEn ? 'Direct' : '直连',
+    strava: 'Strava',
+    demo_seed: isEn ? 'Sample' : '示例',
+  };
+  return map[origin] || '.FIT';
+}
 
-const ORIGIN_MINI: Record<ActivityRecord['originProvider'], string> = {
-  icu_garmin: 'Garmin',
-  icu_coros: 'COROS',
-  icu_wahoo: 'Wahoo',
-  icu_zwift: 'Zwift',
-  fit_upload: '.FIT',
-  direct_api: '直连',
-  strava: 'Strava',
-  demo_seed: '示例',
-};
+function formatCalendarSourceLabel(entry: CalendarPlannedEntry, isEn: boolean): string {
+  const raw = entry.sourceLabel || '';
+  if (!isEn || !/[\u4e00-\u9fa5]/.test(raw)) return raw;
+  const exact: Record<string, string> = {
+    课表库排课: 'Library Workout',
+    自建课表: 'Custom Workout',
+    今日私教调课: 'AI Coach Swap',
+    调课替换: 'Rescheduled',
+    'ICU 日历': 'Intervals.icu',
+    手动排课: 'Manual',
+    'AI 本周排课': 'AI Weekly Plan',
+  };
+  if (exact[raw]) return exact[raw];
+  const limiterMatch = raw.match(/^AI 短板提升 · 第 (\d+) 周$/);
+  if (limiterMatch) return `AI Limiter Block · Wk ${limiterMatch[1]}`;
+  const raceMatch = raw.match(/^AI 备赛 · 第 (\d+) 周$/);
+  if (raceMatch) return `AI Race Plan · Wk ${raceMatch[1]}`;
+  if (entry.origin === 'race_plan') {
+    return entry.weekIndex ? `AI Plan · Wk ${entry.weekIndex}` : 'AI Plan';
+  }
+  return 'Scheduled';
+}
+
+function formatWorkSourceLabel(raw: string | undefined, isEn: boolean): string {
+  if (!raw) return '';
+  if (!isEn || !/[\u4e00-\u9fa5]/.test(raw)) return raw;
+  const exact: Record<string, string> = {
+    当日休息恢复日: 'Rest / Recovery Day',
+    完全休息日: 'Full Rest Day',
+    '休息/力量日（无骑行）': 'Rest / Strength (No Ride)',
+    按首周安排休息: 'Scheduled Rest (Wk 1)',
+    '今日骑行已完成（不再叠加排课）': 'Ride Completed Today',
+    赛前减量休息日: 'Taper Rest Day',
+    '赛前完全休息 & 补碳日': 'Pre-Race Rest & Carb Loading',
+    '赛前完全休息 & 充碳补库日': 'Pre-Race Rest & Carb Loading',
+    复测前完全休息日: 'Pre-Test Rest Day',
+    复测前恢复与补碳日: 'Pre-Test Recovery & Carbs',
+    手动补充骑行消耗: 'Manual ride est.',
+  };
+  if (exact[raw]) return exact[raw];
+  return raw
+    .replace(/当日休息恢复日/g, 'Rest / Recovery Day')
+    .replace(/手动补充骑行消耗/g, 'Manual ride est.')
+    .replace(/实测骑行「([^」]+)」/g, 'Ride "$1"')
+    .replace(/当日\s*(\d+)\s*场实测骑行合计/g, '$1 completed rides total')
+    .replace(/计划课表「([^」]+)」/g, 'Planned "$1"')
+    .replace(/已排课表「([^」]+)」/g, 'Scheduled "$1"')
+    .replace(/能力复测日约/g, 'Retest est.')
+    .replace(/比赛日预估/g, 'Race est.')
+    .replace(/赛前开腿激活/g, 'Pre-race openers')
+    .replace(/赛前轻踩排酸/g, 'Easy taper spin')
+    .replace(/计划约/g, 'Planned est.');
+}
+
+function formatShortEnDate(ymd: string): string {
+  return parseYmd(ymd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
 
 function getTodayLocalYmd(): string {
   const now = new Date();
@@ -68,7 +128,10 @@ function getMonday(ymd: string): string {
   return formatYmd(dt);
 }
 
-function getMonthGridRange(anchorYmd: string): { from: string; to: string; monthLabel: string; monthNum: number } {
+function getMonthGridRange(
+  anchorYmd: string,
+  isEn: boolean
+): { from: string; to: string; monthLabel: string; monthNum: number } {
   const dt = parseYmd(anchorYmd);
   const firstOfMonth = new Date(dt.getFullYear(), dt.getMonth(), 1);
   const lastOfMonth = new Date(dt.getFullYear(), dt.getMonth() + 1, 0);
@@ -78,7 +141,9 @@ function getMonthGridRange(anchorYmd: string): { from: string; to: string; month
   return {
     from,
     to,
-    monthLabel: `${dt.getFullYear()} 年 ${dt.getMonth() + 1} 月`,
+    monthLabel: isEn
+      ? dt.toLocaleDateString('en-US', { year: 'numeric', month: 'long' })
+      : `${dt.getFullYear()} 年 ${dt.getMonth() + 1} 月`,
     monthNum: dt.getMonth() + 1,
   };
 }
@@ -110,6 +175,7 @@ function DraggablePlannedCard({
   onDelete: (entry: CalendarPlannedEntry) => void;
   onOpenPro: (trigger: string) => void;
 }) {
+  const { locale, isEn, pick } = useI18n();
   const canDrag = entry.origin === 'scheduled' && entry.status !== 'completed';
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: entry.id,
@@ -117,12 +183,13 @@ function DraggablePlannedCard({
     data: { entry },
   });
   const style = transform ? { transform: CSS.Translate.toString(transform), zIndex: 30 } : undefined;
+  const sourceLabel = formatCalendarSourceLabel(entry, isEn);
 
   if (entry.lockedForFree) {
     return (
       <div className="space-y-2 py-1">
         <div className="flex items-center justify-between gap-1 text-[11px] text-[#A1A1AA]">
-          <span>{entry.sourceLabel}</span>
+          <span>{sourceLabel}</span>
           <span className="text-[#D94E1F] font-medium">PRO</span>
         </div>
         <div className="text-[13px] font-medium text-[#71717A] line-clamp-2">{entry.title}</div>
@@ -131,7 +198,7 @@ function DraggablePlannedCard({
           onClick={() => onOpenPro('calendar_plan_lock')}
           className="text-xs font-medium text-[#D94E1F] hover:underline"
         >
-          解锁全周期备赛 →
+          {pick('解锁全周期备赛 →', 'Unlock Full Plan →')}
         </button>
       </div>
     );
@@ -140,7 +207,7 @@ function DraggablePlannedCard({
   if (entry.status === 'completed') {
     return (
       <div className="pt-3.5 mt-3.5 border-t border-[#F2F2EE] text-[11px] text-[#A1A1AA] space-y-0.5 leading-relaxed">
-        <div className="truncate">✓ 原计划已完成</div>
+        <div className="truncate">{pick('✓ 原计划已完成', '✓ Planned Session Completed')}</div>
         <div className="truncate num-tabular">
           {entry.title} · ~{entry.estimatedTss} TSS
         </div>
@@ -161,11 +228,15 @@ function DraggablePlannedCard({
       <div className="flex items-center justify-between gap-1 text-[11px] text-[#A1A1AA]">
         <span
           {...(canDrag ? { ...attributes, ...listeners } : {})}
-          title={canDrag ? '拖动此标签可改期到其他日期' : undefined}
+          title={
+            canDrag
+              ? pick('拖动此标签可改期到其他日期', 'Drag this handle to reschedule')
+              : undefined
+          }
           className={`truncate ${canDrag ? 'cursor-grab active:cursor-grabbing text-[#71717A]' : ''}`}
         >
           {canDrag ? '⋮⋮ ' : ''}
-          {entry.longRideRuleApplied ? '≥3h 长骑' : entry.sourceLabel}
+          {entry.longRideRuleApplied ? pick('≥3h 长骑', '≥3h Long Ride') : sourceLabel}
         </span>
         <span className="num-tabular shrink-0">{entry.estimatedTss} TSS</span>
       </div>
@@ -183,14 +254,14 @@ function DraggablePlannedCard({
           type="button"
           onClick={() => onOpenDetail(entry.workout!, entry.date)}
           className="block w-full text-left focus:outline-none"
-          aria-label={`查看 ${entry.title} 详情`}
+          aria-label={pick(`查看 ${entry.title} 详情`, `View details for ${entry.title}`)}
         >
           <WorkoutBarChart workout={entry.workout} compact height={52} ftp={ftp} />
         </button>
       )}
 
       <div className="text-xs text-[#71717A] num-tabular">
-        {formatDuration(entry.durationSec)}
+        {formatDuration(entry.durationSec, locale)}
         {entry.workout ? ` · NP ${Math.round(entry.workout.normalized_power_pct * 100)}%` : ''}
       </div>
 
@@ -201,21 +272,22 @@ function DraggablePlannedCard({
             onClick={() => onOpenDetail(entry.workout!, entry.date)}
             className="font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
           >
-            同步码表
+            {pick('同步码表', 'Sync')}
           </button>
           <button
             type="button"
             onClick={() => onCopyCheat(entry)}
             className="text-[#A1A1AA] hover:text-[#18181B] transition-colors"
           >
-            速记
+            {pick('速记', 'Steps')}
           </button>
           {entry.origin === 'scheduled' && (
             <span className="ml-auto inline-flex items-center gap-2 text-[#A1A1AA]">
               <button
                 type="button"
                 onClick={() => onMoveDate(entry, nextDay)}
-                title={`顺延至 ${nextDay.slice(5)}`}
+                title={pick(`顺延至 ${nextDay.slice(5)}`, `Move to ${formatShortEnDate(nextDay)}`)}
+                aria-label={pick(`顺延至 ${nextDay.slice(5)}`, `Move to ${formatShortEnDate(nextDay)}`)}
                 className="hover:text-[#18181B] transition-colors"
               >
                 →
@@ -223,8 +295,8 @@ function DraggablePlannedCard({
               <button
                 type="button"
                 onClick={() => onDelete(entry)}
-                title="移出日历"
-                aria-label="移出日历"
+                title={pick('移出日历', 'Remove from calendar')}
+                aria-label={pick('移出日历', 'Remove from calendar')}
                 className="hover:text-[#D94E1F] transition-colors"
               >
                 ✕
@@ -304,6 +376,11 @@ export function CalendarHubView({
   onGoConnect,
   onStateRefresh,
 }: CalendarHubViewProps) {
+  const { locale, isEn, pick } = useI18n();
+  const weekdays = useMemo(
+    () => [1, 2, 3, 4, 5, 6, 7].map((d) => WEEKDAY_SHORT_I18N[locale][d]),
+    [locale]
+  );
   const today = useMemo(() => getTodayLocalYmd(), []);
   const [subtab, setSubtab] = useState<'calendar' | 'studio'>(initialSubtab);
   const [visitedStudio, setVisitedStudio] = useState<boolean>(initialSubtab === 'studio');
@@ -346,13 +423,15 @@ export function CalendarHubView({
       return {
         from,
         to,
-        label: `${from.slice(5).replace('-', '/')} – ${to.slice(5).replace('-', '/')}`,
+        label: isEn
+          ? `${formatShortEnDate(from)} – ${formatShortEnDate(to)}`
+          : `${from.slice(5).replace('-', '/')} – ${to.slice(5).replace('-', '/')}`,
         monthNum: parseYmd(anchorDate).getMonth() + 1,
       };
     }
-    const m = getMonthGridRange(anchorDate);
+    const m = getMonthGridRange(anchorDate, isEn);
     return { from: m.from, to: m.to, label: m.monthLabel, monthNum: m.monthNum };
-  }, [calMode, anchorDate]);
+  }, [calMode, anchorDate, isEn]);
 
   const loadCalendar = useCallback(async () => {
     setLoading(true);
@@ -360,11 +439,14 @@ export function CalendarHubView({
       const res = await apiClient.getCalendarRange(rangeInfo.from, rangeInfo.to);
       setPayload(res.calendar);
     } catch (err: any) {
-      setToast({ tone: 'err', text: err?.message || '日历加载失败，请重试' });
+      setToast({
+        tone: 'err',
+        text: err?.message || pick('日历加载失败，请重试', 'Failed to load calendar. Please try again.'),
+      });
     } finally {
       setLoading(false);
     }
-  }, [rangeInfo.from, rangeInfo.to]);
+  }, [rangeInfo.from, rangeInfo.to, pick]);
 
   useEffect(() => {
     if (subtab === 'calendar') {
@@ -445,17 +527,35 @@ export function CalendarHubView({
       if (icuConnected) {
         try {
           await syncToIntervals(workout, profile.ftp, dateYmd, true);
-          setToast({ tone: 'ok', text: `已将「${workout.name}」排入 ${dateYmd} 并同步至 Intervals.icu` });
+          setToast({
+            tone: 'ok',
+            text: pick(
+              `已将「${workout.name}」排入 ${dateYmd} 并同步至 Intervals.icu`,
+              `Scheduled "${workout.name}" on ${dateYmd} and synced to Intervals.icu`
+            ),
+          });
         } catch (icuErr: any) {
-          setToast({ tone: 'err', text: `已排入 ${dateYmd}，但同步 ICU 失败：${icuErr?.message || '请重试'}` });
+          setToast({
+            tone: 'err',
+            text: pick(
+              `已排入 ${dateYmd}，但同步 ICU 失败：${icuErr?.message || '请重试'}`,
+              `Scheduled on ${dateYmd}, but Intervals.icu sync failed: ${icuErr?.message || 'Please retry'}`
+            ),
+          });
         }
       } else {
-        setToast({ tone: 'ok', text: `已将「${workout.name}」排入 ${dateYmd}` });
+        setToast({
+          tone: 'ok',
+          text: pick(
+            `已将「${workout.name}」排入 ${dateYmd}`,
+            `Scheduled "${workout.name}" on ${dateYmd}`
+          ),
+        });
       }
       await loadCalendar();
       onStateRefresh();
     } catch (err: any) {
-      setToast({ tone: 'err', text: err?.message || '排课失败' });
+      setToast({ tone: 'err', text: err?.message || pick('排课失败', 'Failed to schedule workout') });
     } finally {
       setMutating(false);
     }
@@ -467,11 +567,17 @@ export function CalendarHubView({
     try {
       await apiClient.updateCalendarItem(entry.id, { date: nextDate });
       analytics.track('calendar_reschedule_workout', { from: entry.date, to: nextDate });
-      setToast({ tone: 'ok', text: `已将「${entry.title}」改期至 ${nextDate.slice(5)}` });
+      setToast({
+        tone: 'ok',
+        text: pick(
+          `已将「${entry.title}」改期至 ${nextDate.slice(5)}`,
+          `Rescheduled "${entry.title}" to ${formatShortEnDate(nextDate)}`
+        ),
+      });
       await loadCalendar();
       onStateRefresh();
     } catch (err: any) {
-      setToast({ tone: 'err', text: err?.message || '改期失败' });
+      setToast({ tone: 'err', text: err?.message || pick('改期失败', 'Failed to reschedule workout') });
     } finally {
       setMutating(false);
     }
@@ -483,11 +589,14 @@ export function CalendarHubView({
     try {
       await apiClient.deleteCalendarItem(entry.id);
       analytics.track('calendar_delete_workout', { date: entry.date });
-      setToast({ tone: 'ok', text: `已移出「${entry.title}」` });
+      setToast({
+        tone: 'ok',
+        text: pick(`已移出「${entry.title}」`, `Removed "${entry.title}"`),
+      });
       await loadCalendar();
       onStateRefresh();
     } catch (err: any) {
-      setToast({ tone: 'err', text: err?.message || '删除失败' });
+      setToast({ tone: 'err', text: err?.message || pick('删除失败', 'Failed to remove workout') });
     } finally {
       setMutating(false);
     }
@@ -499,9 +608,18 @@ export function CalendarHubView({
     try {
       await navigator.clipboard.writeText(summary.plainText);
       analytics.track('workout_cheat_copy', { workoutId: entry.workout.id, surface: 'calendar' });
-      setToast({ tone: 'ok', text: `已复制「${entry.title}」速记步骤：${summary.oneLiner}` });
+      setToast({
+        tone: 'ok',
+        text: pick(
+          `已复制「${entry.title}」速记步骤：${summary.oneLiner}`,
+          `Copied steps for "${entry.title}": ${summary.oneLiner}`
+        ),
+      });
     } catch {
-      setToast({ tone: 'ok', text: `速记：${summary.oneLiner}` });
+      setToast({
+        tone: 'ok',
+        text: pick(`速记：${summary.oneLiner}`, `Steps: ${summary.oneLiner}`),
+      });
     }
   };
 
@@ -518,10 +636,16 @@ export function CalendarHubView({
     try {
       const res = await apiClient.applyPlanReplacement();
       onPlanUpdated(res.plan);
-      setToast({ tone: 'ok', text: '已应用动态调课：目标质量课已替换为轻松有氧恢复' });
+      setToast({
+        tone: 'ok',
+        text: pick(
+          '已应用动态调课：目标质量课已替换为轻松有氧恢复',
+          'Adaptive adjustment applied: quality session swapped to easy aerobic recovery'
+        ),
+      });
       await loadCalendar();
     } catch (err: any) {
-      setToast({ tone: 'err', text: err?.message || '应用调课失败' });
+      setToast({ tone: 'err', text: err?.message || pick('应用调课失败', 'Failed to apply adjustment') });
     } finally {
       setApplyingDynamic(false);
     }
@@ -533,7 +657,7 @@ export function CalendarHubView({
       const res = await apiClient.dismissPlanReplacement();
       onPlanUpdated(res.plan);
     } catch (err: any) {
-      setToast({ tone: 'err', text: err?.message || '关闭建议失败' });
+      setToast({ tone: 'err', text: err?.message || pick('关闭建议失败', 'Failed to dismiss suggestion') });
     } finally {
       setApplyingDynamic(false);
     }
@@ -561,23 +685,36 @@ export function CalendarHubView({
       if (importedCount === 0 && removed === 0) {
         setToast({
           tone: 'ok',
-          text: '已连接 Intervals.icu 校验，当前至未来 6 周暂无待练计划课表',
+          text: pick(
+            '已连接 Intervals.icu 校验，当前至未来 6 周暂无待练计划课表',
+            'Checked Intervals.icu — no planned workouts found for the next 6 weeks'
+          ),
         });
       } else {
         const parts: string[] = [];
-        if (added > 0) parts.push(`新增 ${added} 节`);
-        if (updated > 0) parts.push(`更新 ${updated} 节`);
-        if (linked > 0) parts.push(`关联 ${linked} 节`);
-        if (removed > 0) parts.push(`清理已删 ${removed} 节`);
+        if (added > 0) parts.push(pick(`新增 ${added} 节`, `${added} added`));
+        if (updated > 0) parts.push(pick(`更新 ${updated} 节`, `${updated} updated`));
+        if (linked > 0) parts.push(pick(`关联 ${linked} 节`, `${linked} linked`));
+        if (removed > 0) parts.push(pick(`清理已删 ${removed} 节`, `${removed} removed`));
         setToast({
           tone: 'ok',
-          text: `已导入 Intervals.icu 日历（共 ${importedCount} 节计划课表${
-            parts.length ? ` · ${parts.join(' / ')}` : ''
-          }）`,
+          text: pick(
+            `已导入 Intervals.icu 日历（共 ${importedCount} 节计划课表${
+              parts.length ? ` · ${parts.join(' / ')}` : ''
+            }）`,
+            `Imported Intervals.icu calendar (${importedCount} planned workout${
+              importedCount === 1 ? '' : 's'
+            }${parts.length ? ` · ${parts.join(' / ')}` : ''})`
+          ),
         });
       }
     } catch (err: any) {
-      setToast({ tone: 'err', text: err?.message || '导入 Intervals.icu 日历失败，请重试' });
+      setToast({
+        tone: 'err',
+        text:
+          err?.message ||
+          pick('导入 Intervals.icu 日历失败，请重试', 'Failed to import Intervals.icu calendar. Please retry.'),
+      });
     } finally {
       setImportingIcu(false);
     }
@@ -591,12 +728,18 @@ export function CalendarHubView({
       onPlanUpdated(res.plan);
       setToast({
         tone: 'ok',
-        text: `已从训练日历撤回「${res.plan.input.raceName}」（方案仍保留在 AI 教练）`,
+        text: pick(
+          `已从训练日历撤回「${res.plan.input.raceName}」（方案仍保留在 AI 教练）`,
+          `Removed "${res.plan.input.raceName}" from calendar (plan saved in AI Coach)`
+        ),
       });
       await loadCalendar();
       onStateRefresh();
     } catch (err: any) {
-      setToast({ tone: 'err', text: err?.message || '撤回失败' });
+      setToast({
+        tone: 'err',
+        text: err?.message || pick('撤回失败', 'Failed to remove plan from calendar'),
+      });
     } finally {
       setUnapplyingPlan(false);
     }
@@ -623,12 +766,12 @@ export function CalendarHubView({
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 sm:min-h-9">
         <div className="flex items-center justify-between sm:justify-start gap-3 sm:gap-4 w-full sm:w-auto">
           <h1 className="font-editorial text-lg sm:text-2xl font-bold text-[#18181B] leading-none shrink-0">
-            训练日历
+            {pick('训练日历', 'Calendar')}
           </h1>
 
           <div
             role="tablist"
-            aria-label="日历与 AI 教练切换"
+            aria-label={pick('日历与 AI 教练切换', 'Switch between Calendar and AI Coach')}
             className="segmented-track relative inline-grid grid-cols-2 p-[3px] rounded-[10px] h-10 sm:h-9 items-center text-xs select-none shrink-0"
           >
             <span
@@ -647,7 +790,7 @@ export function CalendarHubView({
                 subtab === 'calendar' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
               }`}
             >
-              周 / 月日历
+              {pick('周 / 月日历', 'Week / Month')}
             </button>
             <button
               type="button"
@@ -658,11 +801,14 @@ export function CalendarHubView({
                 subtab === 'studio' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
               }`}
             >
-              <span>AI 教练</span>
+              <span>{pick('AI 教练', 'AI Coach')}</span>
               {activePlan && !activePlan.appliedToCalendar && (
                 <span
-                  aria-label="有待应用的训练方案"
-                  title="有待应用到训练日历的训练方案"
+                  aria-label={pick('有待应用的训练方案', 'Draft plan ready to apply')}
+                  title={pick(
+                    '有待应用到训练日历的训练方案',
+                    'A draft training plan is ready to apply to your calendar'
+                  )}
                   className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0"
                 />
               )}
@@ -676,7 +822,7 @@ export function CalendarHubView({
               <button
                 type="button"
                 onClick={() => shiftRange(-1)}
-                aria-label="上一周期"
+                aria-label={pick('上一周期', 'Previous period')}
                 className="text-[#A1A1AA] hover:text-[#18181B] px-0.5"
               >
                 ‹
@@ -685,7 +831,7 @@ export function CalendarHubView({
               <button
                 type="button"
                 onClick={() => shiftRange(1)}
-                aria-label="下一周期"
+                aria-label={pick('下一周期', 'Next period')}
                 className="text-[#A1A1AA] hover:text-[#18181B] px-0.5"
               >
                 ›
@@ -700,7 +846,7 @@ export function CalendarHubView({
               }}
               className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium"
             >
-              今天
+              {pick('今天', 'Today')}
             </button>
 
             <div className="segmented-track hidden md:inline-flex p-[3px] rounded-[9px] h-9 items-center text-xs gap-0.5">
@@ -711,7 +857,7 @@ export function CalendarHubView({
                   calMode === 'week' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
-                周
+                {pick('周', 'Week')}
               </button>
               <button
                 type="button"
@@ -720,7 +866,7 @@ export function CalendarHubView({
                   calMode === 'month' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
-                月
+                {pick('月', 'Month')}
               </button>
             </div>
 
@@ -730,12 +876,22 @@ export function CalendarHubView({
               onClick={handleImportIcuCalendar}
               title={
                 icuConnected
-                  ? '从 Intervals.icu 拉取计划课表与目标赛事到训练日历'
-                  : '连接 Intervals.icu 后可一键导入日历计划'
+                  ? pick(
+                      '从 Intervals.icu 拉取计划课表与目标赛事到训练日历',
+                      'Pull planned workouts and target events from Intervals.icu'
+                    )
+                  : pick(
+                      '连接 Intervals.icu 后可一键导入日历计划',
+                      'Connect Intervals.icu to import your calendar plan'
+                    )
               }
               className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
             >
-              {importingIcu ? '同步 ICU 中…' : icuConnected ? '导入 ICU 日历' : '连接并导入 ICU'}
+              {importingIcu
+                ? pick('同步 ICU 中…', 'Syncing ICU…')
+                : icuConnected
+                  ? pick('导入 ICU 日历', 'Import ICU Calendar')
+                  : pick('连接并导入 ICU', 'Connect & Import ICU')}
             </button>
 
             <button
@@ -743,7 +899,7 @@ export function CalendarHubView({
               onClick={() => setScheduleDate(mobileDay || today)}
               className="btn-primary h-9 px-4 rounded-[9px] text-xs font-medium"
             >
-              + 排入课表
+              {pick('+ 排入课表', '+ Schedule')}
             </button>
           </div>
         ) : (
@@ -754,7 +910,8 @@ export function CalendarHubView({
                 onClick={() => onOpenPro('plan_header')}
                 className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium shrink-0"
               >
-                第 1 周免费 · <span className="text-[#D94E1F]">Pro 全周期</span>
+                {pick('第 1 周免费', 'Week 1 Free')} ·{' '}
+                <span className="text-[#D94E1F]">{pick('Pro 全周期', 'Pro Full Plan')}</span>
               </button>
             )}
           </div>
@@ -812,7 +969,7 @@ export function CalendarHubView({
                 type="button"
                 onClick={() => setToast(null)}
                 className="text-[#A1A1AA] hover:text-[#18181B] px-1 shrink-0"
-                aria-label="关闭提示"
+                aria-label={pick('关闭提示', 'Dismiss notice')}
               >
                 ✕
               </button>
@@ -824,16 +981,24 @@ export function CalendarHubView({
             <div className="bg-white rounded-[14px] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
               <div className="flex items-center gap-2 min-w-0 flex-wrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] shrink-0" />
-                <span className="text-[#71717A]">当前执行计划：</span>
+                <span className="text-[#71717A]">{pick('当前执行计划：', 'Active plan:')}</span>
                 <strong className="text-[#18181B] font-semibold truncate">
                   {activePlan.input.raceName}
                 </strong>
                 <span className="text-[#A1A1AA] num-tabular">
                   {activePlan.totalWeeks === 1 || activePlan.input.goalMode === 'weekly_free'
-                    ? `· 本周自由排课（至 ${activePlan.input.raceDate}）`
-                    : `· 共 ${activePlan.totalWeeks} 周 · ${
-                        activePlan.input.goalMode === 'improvement' ? '复测日' : '目标日'
-                      } ${activePlan.input.raceDate}`}
+                    ? pick(
+                        `· 本周自由排课（至 ${activePlan.input.raceDate}）`,
+                        `· Open week plan (through ${activePlan.input.raceDate})`
+                      )
+                    : pick(
+                        `· 共 ${activePlan.totalWeeks} 周 · ${
+                          activePlan.input.goalMode === 'improvement' ? '复测日' : '目标日'
+                        } ${activePlan.input.raceDate}`,
+                        `· ${activePlan.totalWeeks} wks · ${
+                          activePlan.input.goalMode === 'improvement' ? 'Retest' : 'Target'
+                        } ${activePlan.input.raceDate}`
+                      )}
                 </span>
               </div>
               <div className="flex items-center gap-3 shrink-0">
@@ -842,7 +1007,7 @@ export function CalendarHubView({
                   onClick={() => switchSubtab('studio')}
                   className="font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
                 >
-                  调整方案
+                  {pick('调整方案', 'Edit Plan')}
                 </button>
                 <button
                   type="button"
@@ -850,7 +1015,7 @@ export function CalendarHubView({
                   onClick={handleUnapplyPlanFromCalendar}
                   className="text-[#A1A1AA] hover:text-[#B42318] disabled:opacity-50 transition-colors"
                 >
-                  {unapplyingPlan ? '撤回中…' : '从日历撤回'}
+                  {unapplyingPlan ? pick('撤回中…', 'Removing…') : pick('从日历撤回', 'Unapply')}
                 </button>
               </div>
             </div>
@@ -859,9 +1024,23 @@ export function CalendarHubView({
               <div className="flex items-center gap-2 min-w-0 flex-wrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
                 <span className="text-[#52525B]">
-                  AI 教练有一份待应用方案「
-                  <strong className="text-[#18181B] font-semibold">{activePlan.input.raceName}</strong>
-                  」，审阅确认后才会排入你的训练日历
+                  {isEn ? (
+                    <>
+                      Draft plan ready:{' '}
+                      <strong className="text-[#18181B] font-semibold">
+                        &ldquo;{activePlan.input.raceName}&rdquo;
+                      </strong>{' '}
+                      — review and confirm before adding to your calendar
+                    </>
+                  ) : (
+                    <>
+                      AI 教练有一份待应用方案「
+                      <strong className="text-[#18181B] font-semibold">
+                        {activePlan.input.raceName}
+                      </strong>
+                      」，审阅确认后才会排入你的训练日历
+                    </>
+                  )}
                 </span>
               </div>
               <button
@@ -869,7 +1048,7 @@ export function CalendarHubView({
                 onClick={() => setSubtab('studio')}
                 className="font-semibold text-[#D94E1F] hover:underline shrink-0"
               >
-                去预览并应用 →
+                {pick('去预览并应用 →', 'Review & Apply →')}
               </button>
             </div>
           ) : null}
@@ -880,8 +1059,12 @@ export function CalendarHubView({
               <div className="flex items-start sm:items-center gap-2.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 sm:mt-0 shrink-0" />
                 <span className="text-[#52525B] leading-relaxed">
-                  <strong className="text-[#18181B] font-semibold">动态调课建议：</strong>
-                  {activePlan.dynamicAdjustmentAlert.suggestedAction}
+                  <strong className="text-[#18181B] font-semibold">
+                    {pick('动态调课建议：', 'Adaptive Adjustment: ')}
+                  </strong>
+                  {isEn && /[\u4e00-\u9fa5]/.test(activePlan.dynamicAdjustmentAlert.suggestedAction)
+                    ? `High recent load detected. Consider swapping the quality session on ${activePlan.dynamicAdjustmentAlert.targetReplaceDate} to an easy recovery ride.`
+                    : activePlan.dynamicAdjustmentAlert.suggestedAction}
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -891,7 +1074,7 @@ export function CalendarHubView({
                   onClick={handleDismissDynamicAdjustment}
                   className="h-8.5 px-2.5 rounded-[9px] text-xs font-medium text-[#71717A] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors disabled:opacity-50"
                 >
-                  保留原课
+                  {pick('保留原课', 'Keep Original')}
                 </button>
                 <button
                   type="button"
@@ -899,7 +1082,7 @@ export function CalendarHubView({
                   onClick={handleApplyDynamicAdjustment}
                   className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50"
                 >
-                  {applyingDynamic ? '应用中…' : '一键替换'}
+                  {applyingDynamic ? pick('应用中…', 'Applying…') : pick('一键替换', 'Swap to Recovery')}
                 </button>
               </div>
             </div>
@@ -925,7 +1108,7 @@ export function CalendarHubView({
                 {activeWeekSummary && (
                   <div className="bg-white rounded-2xl p-4 grid grid-cols-2 gap-3 num-tabular">
                     <div>
-                      <div className="text-[11px] text-[#A1A1AA]">周时长</div>
+                      <div className="text-[11px] text-[#A1A1AA]">{pick('周时长', 'Weekly Time')}</div>
                       <div className="text-base font-bold text-[#18181B] mt-0.5">
                         {(activeWeekSummary.actualSec / 3600).toFixed(1)}h
                         <span className="text-xs font-normal text-[#A1A1AA] ml-1">
@@ -934,7 +1117,7 @@ export function CalendarHubView({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#A1A1AA]">周负荷 TSS</div>
+                      <div className="text-[11px] text-[#A1A1AA]">{pick('周负荷 TSS', 'Weekly TSS')}</div>
                       <div className="text-base font-bold text-[#18181B] mt-0.5">
                         {activeWeekSummary.actualTss}
                         <span className="text-xs font-normal text-[#A1A1AA] ml-1">
@@ -962,7 +1145,7 @@ export function CalendarHubView({
                         }`}
                       >
                         <span className={`text-[10px] ${ymd === today ? 'text-[#D94E1F] font-semibold' : 'text-[#A1A1AA]'}`}>
-                          {WEEKDAY_ZH[idx].replace('周', '')}
+                          {isEn ? weekdays[idx] : weekdays[idx].replace('周', '')}
                         </span>
                         <span className={`text-xs font-bold num-tabular ${ymd === today ? 'text-[#D94E1F]' : ''}`}>
                           {ymd.slice(8)}
@@ -986,13 +1169,13 @@ export function CalendarHubView({
                     <div className="flex items-center justify-between text-xs">
                       <span className="inline-flex items-center gap-1.5 text-[#18181B] font-semibold">
                         <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                        已实骑
+                        {pick('已实骑', 'Completed')}
                       </span>
-                      <span className="text-[11px] text-[#A1A1AA]">{ORIGIN_MINI[act.originProvider] || '.FIT'}</span>
+                      <span className="text-[11px] text-[#A1A1AA]">{getOriginLabel(act.originProvider, isEn)}</span>
                     </div>
                     <div className="font-semibold text-sm text-[#18181B]">{act.name}</div>
                     <div className="text-xs text-[#71717A] num-tabular">
-                      {formatDuration(act.movingSec)} · {Math.round(act.npWatts)}W NP · {Math.round(act.tss)} TSS · {Math.round(act.workKj)} kJ
+                      {formatDuration(act.movingSec, locale)} · {Math.round(act.npWatts)}W NP · {Math.round(act.tss)} TSS · {Math.round(act.workKj)} kJ
                     </div>
                   </button>
                 ))}
@@ -1000,8 +1183,8 @@ export function CalendarHubView({
                 {mobilePlans.map((entry) => (
                   <div key={entry.id} className="bg-white rounded-2xl p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2 text-xs text-[#A1A1AA]">
-                      <span>{entry.sourceLabel}</span>
-                      <span className="num-tabular">{formatDuration(entry.durationSec)} · ~{entry.estimatedTss} TSS</span>
+                      <span>{formatCalendarSourceLabel(entry, isEn)}</span>
+                      <span className="num-tabular">{formatDuration(entry.durationSec, locale)} · ~{entry.estimatedTss} TSS</span>
                     </div>
 
                     {entry.lockedForFree ? (
@@ -1012,7 +1195,10 @@ export function CalendarHubView({
                           onClick={() => onOpenPro('calendar_mobile_plan_lock')}
                           className="btn-primary w-full py-2.5 rounded-xl text-xs font-medium"
                         >
-                          升级 Pro 解锁备赛第 {entry.weekIndex} 周
+                          {pick(
+                            `升级 Pro 解锁备赛第 ${entry.weekIndex} 周`,
+                            `Upgrade to Pro to unlock Week ${entry.weekIndex}`
+                          )}
                         </button>
                       </div>
                     ) : (
@@ -1027,7 +1213,7 @@ export function CalendarHubView({
                           </button>
                           {entry.workout && (
                             <div className="text-xs text-[#71717A] mt-0.5 num-tabular">
-                              目标 NP {Math.round(entry.workout.normalized_power_pct * 100)}% (
+                              {pick('目标 NP', 'Target NP')} {Math.round(entry.workout.normalized_power_pct * 100)}% (
                               {Math.round(entry.workout.normalized_power_pct * profile.ftp)}W)
                             </div>
                           )}
@@ -1050,14 +1236,14 @@ export function CalendarHubView({
                               onClick={() => onSelectWorkout(entry.workout!, entry.date)}
                               className="btn-surface flex-1 py-2 rounded-xl text-xs font-medium"
                             >
-                              查看 / 导出
+                              {pick('查看 / 导出', 'View / Export')}
                             </button>
                             <button
                               type="button"
                               onClick={() => handleCopyCheat(entry)}
                               className="px-3 py-2 rounded-xl text-xs text-[#71717A]"
                             >
-                              复制速记
+                              {pick('复制速记', 'Copy Steps')}
                             </button>
                           </div>
                         )}
@@ -1065,14 +1251,14 @@ export function CalendarHubView({
                         {entry.origin === 'scheduled' && (
                           <div className="flex items-center justify-end gap-4 text-xs pt-2 border-t border-[#F2F2EE] text-[#71717A]">
                             <button type="button" onClick={() => handleMoveEntry(entry, addDays(entry.date, 1))}>
-                              顺延明天
+                              {pick('顺延明天', 'Move to Tomorrow')}
                             </button>
                             <button
                               type="button"
                               onClick={() => handleDeleteEntry(entry)}
                               className="text-[#D94E1F]"
                             >
-                              移出日历
+                              {pick('移出日历', 'Remove')}
                             </button>
                           </div>
                         )}
@@ -1083,13 +1269,15 @@ export function CalendarHubView({
 
                 {mobileActs.length === 0 && mobilePlans.length === 0 && (
                   <div className="bg-white rounded-2xl p-6 text-center space-y-2.5">
-                    <div className="text-sm font-medium text-[#18181B] num-tabular">{mobileDay} · 休息日</div>
+                    <div className="text-sm font-medium text-[#18181B] num-tabular">
+                      {mobileDay} · {pick('休息日', 'Rest Day')}
+                    </div>
                     <button
                       type="button"
                       onClick={() => setScheduleDate(mobileDay)}
                       className="btn-surface px-4 py-2 rounded-xl text-xs font-medium"
                     >
-                      + 排入课表
+                      {pick('+ 排入课表', '+ Schedule Workout')}
                     </button>
                   </div>
                 )}
@@ -1097,19 +1285,19 @@ export function CalendarHubView({
                 {mobileNut && (
                   <button
                     type="button"
-                    title={mobileNut.workSource}
+                    title={formatWorkSourceLabel(mobileNut.workSource, isEn)}
                     onClick={() => onOpenNutritionDate(mobileDay)}
                     className="w-full text-left bg-white rounded-2xl p-4 flex items-center justify-between gap-2 text-xs"
                   >
                     <div>
                       <div className="font-semibold text-[#18181B] num-tabular">
-                        营养目标 · {mobileNut.kcal} kcal
+                        {pick('营养目标', 'Nutrition Target')} · {mobileNut.kcal} kcal
                       </div>
                       <div className="text-[#71717A] mt-0.5 num-tabular">
-                        碳水 {mobileNut.carbLowG}–{mobileNut.carbHighG}g
+                        {pick('碳水', 'Carbs')} {mobileNut.carbLowG}–{mobileNut.carbHighG}g
                       </div>
                     </div>
-                    <span className="text-[#71717A] shrink-0">去记餐 →</span>
+                    <span className="text-[#71717A] shrink-0">{pick('去记餐 →', 'Log meal →')}</span>
                   </button>
                 )}
               </div>
@@ -1121,7 +1309,7 @@ export function CalendarHubView({
                   <div className="px-7 py-5.5 border-b border-[#EFEFED] flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                     <div className="flex items-center gap-10 lg:gap-14 flex-wrap">
                       <div>
-                        <div className="text-[11px] text-[#A1A1AA]">周时长</div>
+                        <div className="text-[11px] text-[#A1A1AA]">{pick('周时长', 'Weekly Time')}</div>
                         <div className="text-xl font-bold text-[#18181B] num-tabular mt-1">
                           {(activeWeekSummary.actualSec / 3600).toFixed(1)}h
                           <span className="text-[13px] font-normal text-[#A1A1AA] ml-1">
@@ -1130,7 +1318,7 @@ export function CalendarHubView({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-[#A1A1AA]">周负荷 TSS</div>
+                        <div className="text-[11px] text-[#A1A1AA]">{pick('周负荷 TSS', 'Weekly TSS')}</div>
                         <div className="text-xl font-bold text-[#18181B] num-tabular mt-1">
                           {activeWeekSummary.actualTss}
                           <span className="text-[13px] font-normal text-[#A1A1AA] ml-1">
@@ -1139,7 +1327,7 @@ export function CalendarHubView({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-[#A1A1AA]">累计做功 kJ</div>
+                        <div className="text-[11px] text-[#A1A1AA]">{pick('累计做功 kJ', 'Total Work (kJ)')}</div>
                         <div className="text-xl font-bold text-[#18181B] num-tabular mt-1">
                           {activeWeekSummary.actualKj.toLocaleString()}
                           <span className="text-[13px] font-normal text-[#A1A1AA] ml-1">
@@ -1148,21 +1336,23 @@ export function CalendarHubView({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-[#A1A1AA]">完成度</div>
+                        <div className="text-[11px] text-[#A1A1AA]">{pick('完成度', 'Compliance')}</div>
                         <div className="text-xl font-bold text-[#18181B] num-tabular mt-1">
                           {activeWeekSummary.completedPlanCount}
                           <span className="text-[13px] font-normal text-[#A1A1AA] ml-1">
-                            / {activeWeekSummary.totalPlanCount > 0 ? `${activeWeekSummary.totalPlanCount} 课` : '自由周'}
+                            / {activeWeekSummary.totalPlanCount > 0
+                              ? pick(`${activeWeekSummary.totalPlanCount} 课`, `${activeWeekSummary.totalPlanCount} sessions`)
+                              : pick('自由周', 'open wk')}
                           </span>
                         </div>
                       </div>
                     </div>
 
-                    <div className="w-full lg:w-60 shrink-0 space-y-2">
+                    <div className="w-full lg:w-64 shrink-0 space-y-2">
                       <div className="flex items-center justify-between text-[11px] text-[#71717A]">
-                        <span>刺激构成</span>
+                        <span>{pick('刺激构成', 'Strain Split')}</span>
                         {payload?.planName && (
-                          <span className="text-[#18181B] font-medium truncate max-w-[120px]">{payload.planName}</span>
+                          <span className="text-[#18181B] font-medium truncate max-w-[130px]">{payload.planName}</span>
                         )}
                       </div>
                       <div className="h-1 rounded-full bg-[#F1F1ED] overflow-hidden flex gap-0.5">
@@ -1180,9 +1370,9 @@ export function CalendarHubView({
                         />
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-[#A1A1AA] num-tabular">
-                        <span>耐力 {activeWeekSummary.strainSplit.lowPct}%</span>
-                        <span>阈值 {activeWeekSummary.strainSplit.thresholdPct}%</span>
-                        <span>高强 {activeWeekSummary.strainSplit.highPct}%</span>
+                        <span>{pick('耐力', 'Endurance')} {activeWeekSummary.strainSplit.lowPct}%</span>
+                        <span>{pick('阈值', 'Threshold')} {activeWeekSummary.strainSplit.thresholdPct}%</span>
+                        <span>{pick('高强', 'High')} {activeWeekSummary.strainSplit.highPct}%</span>
                       </div>
                     </div>
                   </div>
@@ -1198,7 +1388,7 @@ export function CalendarHubView({
                         const nut = payload?.nutritionByDate?.[ymd];
 
                         return (
-                          <DroppableDayColumn key={ymd} ymd={ymd} weekdayLabel={WEEKDAY_ZH[idx]} isToday={isToday}>
+                          <DroppableDayColumn key={ymd} ymd={ymd} weekdayLabel={weekdays[idx]} isToday={isToday}>
                             <div>
                               {/* Clean Day Header */}
                               <div className="flex items-baseline justify-between mb-5">
@@ -1208,8 +1398,8 @@ export function CalendarHubView({
                                       isToday ? 'text-[#D94E1F] font-semibold' : 'text-[#8A8A93]'
                                     }`}
                                   >
-                                    {WEEKDAY_ZH[idx]}
-                                    {isToday ? ' · 今日' : ''}
+                                    {weekdays[idx]}
+                                    {isToday ? pick(' · 今日', ' · Today') : ''}
                                   </span>
                                   <span
                                     className={`text-[15px] font-semibold num-tabular ${
@@ -1222,8 +1412,8 @@ export function CalendarHubView({
                                 <button
                                   type="button"
                                   onClick={() => setScheduleDate(ymd)}
-                                  title={`向 ${ymd} 排入课表`}
-                                  aria-label={`向 ${ymd} 排入课表`}
+                                  title={pick(`向 ${ymd} 排入课表`, `Schedule workout on ${ymd}`)}
+                                  aria-label={pick(`向 ${ymd} 排入课表`, `Schedule workout on ${ymd}`)}
                                   className="text-[#D4D4D8] hover:text-[#18181B] text-base leading-none px-1 transition-colors"
                                 >
                                   +
@@ -1242,7 +1432,7 @@ export function CalendarHubView({
                                     <div className="flex items-center justify-between text-[11px]">
                                       <span className="inline-flex items-center gap-1.5 font-semibold text-[#18181B]">
                                         <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                                        已实骑
+                                        {pick('已实骑', 'Completed')}
                                       </span>
                                       <span className="text-[#A1A1AA] num-tabular">{Math.round(act.tss)} TSS</span>
                                     </div>
@@ -1250,10 +1440,10 @@ export function CalendarHubView({
                                       {act.name}
                                     </div>
                                     <div className="text-xs text-[#71717A] num-tabular leading-relaxed">
-                                      {formatDuration(act.movingSec)} · {Math.round(act.npWatts)}W NP · {Math.round(act.workKj)} kJ
+                                      {formatDuration(act.movingSec, locale)} · {Math.round(act.npWatts)}W NP · {Math.round(act.workKj)} kJ
                                     </div>
                                     <div className="text-[11px] text-[#A1A1AA]">
-                                      {ORIGIN_MINI[act.originProvider] || '.FIT'}
+                                      {getOriginLabel(act.originProvider, isEn)}
                                     </div>
                                   </button>
                                 ))}
@@ -1273,13 +1463,13 @@ export function CalendarHubView({
 
                                 {dayActs.length === 0 && dayPlans.length === 0 && (
                                   <div className="py-10 text-center space-y-2">
-                                    <div className="text-xs text-[#D4D4D8]">休息日</div>
+                                    <div className="text-xs text-[#D4D4D8]">{pick('休息日', 'Rest Day')}</div>
                                     <button
                                       type="button"
                                       onClick={() => setScheduleDate(ymd)}
                                       className="text-[11px] text-[#A1A1AA] hover:text-[#18181B] transition-colors"
                                     >
-                                      + 排入课表
+                                      {pick('+ 排入课表', '+ Schedule')}
                                     </button>
                                   </div>
                                 )}
@@ -1289,15 +1479,18 @@ export function CalendarHubView({
                             {nut && (
                               <button
                                 type="button"
-                                title={nut.workSource}
+                                title={formatWorkSourceLabel(nut.workSource, isEn)}
                                 onClick={() => onOpenNutritionDate(ymd)}
                                 className="mt-6 pt-3 border-t border-[#F5F5F2] text-left hover:opacity-75 transition-opacity space-y-0.5 text-[11px] text-[#A1A1AA] num-tabular"
                               >
                                 <div>
-                                  营养目标 <strong className="text-[#52525B] font-semibold">{nut.kcal.toLocaleString()} kcal</strong>
+                                  {pick('营养目标', 'Target')}{' '}
+                                  <strong className="text-[#52525B] font-semibold">
+                                    {nut.kcal.toLocaleString()} kcal
+                                  </strong>
                                 </div>
                                 <div className="truncate">
-                                  碳水 {nut.carbLowG}–{nut.carbHighG}g
+                                  {pick('碳水', 'Carbs')} {nut.carbLowG}–{nut.carbHighG}g
                                 </div>
                               </button>
                             )}
@@ -1310,12 +1503,14 @@ export function CalendarHubView({
                   <div className="overflow-x-auto">
                     <div className="min-w-[780px]">
                       <div className="grid grid-cols-8 border-b border-[#EFEFED] text-xs font-medium text-[#8A8A93]">
-                        {WEEKDAY_ZH.map((w) => (
+                        {weekdays.map((w) => (
                           <div key={w} className="px-4 py-2.5">
                             {w}
                           </div>
                         ))}
-                        <div className="px-4 py-2.5 text-[#18181B] bg-[#FAFAFA]">周汇总</div>
+                        <div className="px-4 py-2.5 text-[#18181B] bg-[#FAFAFA]">
+                          {pick('周汇总', 'Weekly')}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-8 divide-x divide-y divide-[#F2F2EE]">
@@ -1359,7 +1554,7 @@ export function CalendarHubView({
                                       <button
                                         type="button"
                                         onClick={() => setScheduleDate(ymd)}
-                                        aria-label={`排入 ${ymd}`}
+                                        aria-label={pick(`排入 ${ymd}`, `Schedule on ${ymd}`)}
                                         className="text-[#D4D4D8] hover:text-[#18181B] text-sm leading-none"
                                       >
                                         +
@@ -1407,7 +1602,9 @@ export function CalendarHubView({
                                       isCurWeek ? 'text-[#D94E1F]' : 'text-[#71717A]'
                                     }`}
                                   >
-                                    {isCurWeek ? '本周汇总' : `${row.weekStart.slice(5)} 周`}
+                                    {isCurWeek
+                                      ? pick('本周汇总', 'This Week')
+                                      : pick(`${row.weekStart.slice(5)} 周`, `Wk ${row.weekStart.slice(5)}`)}
                                   </div>
                                   <div className="text-xs font-bold text-[#18181B]">
                                     {((wkSum?.actualSec || 0) / 3600).toFixed(1)} /{' '}

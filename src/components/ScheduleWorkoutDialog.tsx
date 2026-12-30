@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatDuration, type Workout } from '../types';
+import { useI18n } from '../i18n';
 import { WorkoutBarChart } from './WorkoutBarChart';
 
 interface ScheduleWorkoutDialogProps {
@@ -13,15 +14,15 @@ interface ScheduleWorkoutDialogProps {
   onPickWorkout: (workout: Workout, targetDate: string) => Promise<void> | void;
 }
 
-const CATEGORY_PILLS: Array<{ id: string; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'favorites', label: '我的收藏' },
-  { id: 'custom', label: '自建课表' },
-  { id: 'recovery', label: '恢复' },
-  { id: 'endurance', label: '有氧 Z2' },
-  { id: 'sweetspot', label: '甜区' },
-  { id: 'threshold', label: '阈值' },
-  { id: 'vo2max', label: 'VO2max' },
+const CATEGORY_PILLS: Array<{ id: string; zh: string; en: string }> = [
+  { id: 'all', zh: '全部', en: 'All' },
+  { id: 'favorites', zh: '我的收藏', en: 'Favorites' },
+  { id: 'custom', zh: '自建课表', en: 'Custom' },
+  { id: 'recovery', zh: '恢复', en: 'Recovery' },
+  { id: 'endurance', zh: '有氧 Z2', en: 'Endurance Z2' },
+  { id: 'sweetspot', zh: '甜区', en: 'Sweet Spot' },
+  { id: 'threshold', zh: '阈值', en: 'Threshold' },
+  { id: 'vo2max', zh: 'VO2max', en: 'VO2max' },
 ];
 
 export function ScheduleWorkoutDialog({
@@ -34,6 +35,7 @@ export function ScheduleWorkoutDialog({
   onClose,
   onPickWorkout,
 }: ScheduleWorkoutDialogProps) {
+  const { locale, isEn, pick } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
   const [cat, setCat] = useState('all');
@@ -120,10 +122,13 @@ export function ScheduleWorkoutDialog({
         <div className="px-5 py-4 border-b border-[#F2F2EE] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2 id="sched-dialog-title" className="font-editorial text-base sm:text-lg font-bold text-[#18181B]">
-              排入训练课表
+              {pick('排入训练课表', 'Schedule Workout')}
             </h2>
             <p className="text-[11px] text-[#A1A1AA] mt-0.5">
-              从 {workouts.length} 节结构化课表 / 收藏 / 自建课表排入日历
+              {pick(
+                `从 ${workouts.length} 节结构化课表 / 收藏 / 自建课表排入日历`,
+                `Pick from ${workouts.length} structured, favorite, or custom workouts`
+              )}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -136,7 +141,7 @@ export function ScheduleWorkoutDialog({
             <button
               type="button"
               onClick={() => dialogRef.current?.close()}
-              aria-label="关闭排课窗口"
+              aria-label={pick('关闭排课窗口', 'Close schedule dialog')}
               className="w-8 h-8 rounded-lg hover:bg-[#F5F5F2] text-[#A1A1AA] hover:text-[#18181B] flex items-center justify-center"
             >
               ✕
@@ -149,7 +154,10 @@ export function ScheduleWorkoutDialog({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索甜区、阈值、VO2max、爬坡、Z2、恢复…"
+            placeholder={pick(
+              '搜索甜区、阈值、VO2max、爬坡、Z2、恢复…',
+              'Search Sweet Spot, Threshold, VO2max, Climbing, Z2, Recovery…'
+            )}
             className="w-full px-3.5 py-2 rounded-xl bg-white text-xs text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
           />
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
@@ -162,7 +170,7 @@ export function ScheduleWorkoutDialog({
                   cat === p.id ? 'chip-selected' : 'chip-selectable'
                 }`}
               >
-                {p.label}
+                {isEn ? p.en : p.zh}
               </button>
             ))}
           </div>
@@ -171,7 +179,10 @@ export function ScheduleWorkoutDialog({
         <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
           {filtered.length === 0 ? (
             <div className="sm:col-span-2 py-12 text-center text-xs text-[#A1A1AA]">
-              没有匹配的课表，试试切换分类或清空搜索词
+              {pick(
+                '没有匹配的课表，试试切换分类或清空搜索词',
+                'No matching workouts — try another category or clear your search'
+              )}
             </div>
           ) : (
             filtered.map((w) => {
@@ -187,7 +198,7 @@ export function ScheduleWorkoutDialog({
                     <div className="flex items-start justify-between gap-2">
                       <div className="text-xs font-semibold text-[#18181B] leading-snug line-clamp-1">{w.name}</div>
                       <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
-                        {formatDuration(w.duration_seconds)}
+                        {formatDuration(w.duration_seconds, locale)}
                       </span>
                     </div>
                     <WorkoutBarChart workout={w} compact ftp={ftp} />
@@ -195,7 +206,7 @@ export function ScheduleWorkoutDialog({
                       <span>
                         NP {Math.round(ifv * 100)}% ({Math.round(ifv * ftp)}W)
                       </span>
-                      <span>约 {estTss} TSS</span>
+                      <span>{pick(`约 ${estTss} TSS`, `~${estTss} TSS`)}</span>
                     </div>
                   </div>
                   <button
@@ -211,7 +222,9 @@ export function ScheduleWorkoutDialog({
                     }}
                     className="btn-surface bg-white hover:bg-[#ECECE7] w-full py-1.5 rounded-lg text-xs font-medium disabled:opacity-50"
                   >
-                    {isPicking ? '排入中…' : `排入 ${dateInput.slice(5)}`}
+                    {isPicking
+                      ? pick('排入中…', 'Scheduling…')
+                      : pick(`排入 ${dateInput.slice(5)}`, `Schedule ${dateInput.slice(5)}`)}
                   </button>
                 </div>
               );

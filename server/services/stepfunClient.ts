@@ -118,8 +118,128 @@ export async function callStepFunChat(params: {
   }
 }
 
-function formatGpxProfileForPrompt(gpx?: RacePlanInput['gpxProfile']): string {
+const EN_ONLY_GUARD =
+  'IMPORTANT: Respond strictly in natural, idiomatic English using authentic Coggan / Intervals.icu / Zwift / Strava cycling coach terminology. Do NOT output any Chinese characters anywhere in your response.';
+
+const WEEKDAY_EN_LIST = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+const STIMULUS_EN_LABEL: Record<string, string> = {
+  recovery: 'Active Recovery',
+  endurance: 'Aerobic Endurance',
+  tempo_threshold: 'Tempo & Threshold',
+  vo2_climb: 'VO2max Climb',
+  race_stochastic: 'Race Surge',
+  mixed_quality: 'Long Mixed Quality',
+};
+
+const DIM_EN_LABEL: Record<string, string> = {
+  sprint: 'Sprint (≤15s)',
+  anaerobic: 'Anaerobic (30s–1m)',
+  vo2max: 'VO2max (5m)',
+  threshold: 'Threshold (FTP)',
+  durability: 'Durability (60m)',
+  climbing: 'Climbing (20m W/kg)',
+};
+
+const DIM_EN_SHORT: Record<string, string> = {
+  sprint: 'Sprint',
+  anaerobic: 'Anaerobic',
+  vo2max: 'VO2max',
+  threshold: 'Threshold',
+  durability: 'Durability',
+  climbing: 'Climbing',
+};
+
+const STIMULUS_EMPHASIS_EN_LABELS: Record<PlanStimulusEmphasis, string> = {
+  vo2max: 'VO2max',
+  threshold: 'Threshold (FTP)',
+  sweetspot: 'Sweet Spot',
+  climbing: 'Low-Cadence Climbing',
+  anaerobic: 'Anaerobic Capacity',
+  sprint: 'Neuromuscular Sprint',
+  durability: 'Aerobic Durability',
+  recovery: 'Active Recovery',
+};
+
+const SLOT_EN: Record<MealSlot, string> = {
+  breakfast: 'Breakfast',
+  lunch: 'Lunch',
+  dinner: 'Dinner',
+  ride_fuel: 'On-Bike Fuelling',
+  snack: 'Snack',
+};
+
+function formatEnAuditSummary(audit?: TrainingAudit30d): string {
+  if (!audit) return '';
+  const w90 = audit.window90d;
+  const parts = [
+    `[Last 30d & 90d Training Summary]`,
+    `- 30d: ${audit.totalRides} rides, avg ${audit.avgWeeklyHours} h/wk, ${audit.qualityCount} quality sessions, longest ride ${audit.longestRideMin} min`,
+  ];
+  if (w90) {
+    parts.push(`- 90d: ${w90.totalRides} rides, avg ${w90.avgWeeklyHours} h/wk`);
+  }
+  if (audit.abilityProfile) {
+    const ab = audit.abilityProfile;
+    parts.push(
+      `- 6-Axis Profile: ${ab.riderTypeEn || 'All-Rounder'}, Strength: ${DIM_EN_SHORT[ab.strength.key] || ab.strength.key} (P${ab.strength.percentile}), #1 Limiter: ${DIM_EN_LABEL[ab.limiter.key] || ab.limiter.key} (P${ab.limiter.percentile})`
+    );
+  }
+  if (audit.habitProfile && audit.habitProfile.inferredAvailableDays.length > 0) {
+    parts.push(
+      `- Typical riding days: ${audit.habitProfile.inferredAvailableDays.map((d) => WEEKDAY_EN_LIST[d]).join('/')}, typical weekly volume ~${audit.habitProfile.typicalWeeklyHours}h`
+    );
+  }
+  return parts.join('\n');
+}
+
+function formatEnCoachMemory(mem?: CoachMemoryProfile | null): string {
+  if (!mem) return '';
+  const parts: string[] = [];
+  if (mem.workSchedule === 'big_small_week') parts.push('Work schedule: alternating 5/6-day weeks (flexible weekends)');
+  else if (mem.workSchedule === 'flexible') parts.push('Work schedule: flexible');
+  if (mem.outdoorStyle === 'feel_outdoor_structured_indoor') {
+    parts.push('Riding preference: ride by feel outdoors; structured intervals indoors on the trainer');
+  } else if (mem.outdoorStyle === 'mostly_indoor') {
+    parts.push('Riding preference: mostly structured indoor trainer workouts');
+  }
+  if (mem.taperPreference === 'keep_sharpness') {
+    parts.push('Taper preference: keep sharpness with short openers rather than excessive rest');
+  } else {
+    parts.push('Taper preference: standard progressive taper prioritizing freshness');
+  }
+  parts.push(`Min recovery between hard sessions: ${mem.minHardIntervalHours || 48} hours`);
+  if (mem.strengthDays?.length) {
+    parts.push(`Regular strength days: ${mem.strengthDays.map((d) => WEEKDAY_EN_LIST[d] || d).join(', ')}`);
+  }
+  if (mem.allowTwoRidesPerDay) parts.push('Open to splitting long volume into two-a-day rides');
+  if (mem.cycleSensitive) parts.push('Sensitive to menstrual cycle / luteal phase shifts in HRV & RPE');
+  if (mem.customNotes?.trim()) parts.push(`Athlete notes: ${mem.customNotes.trim()}`);
+  return `[Athlete Coach Memory]\n- ${parts.join('\n- ')}`;
+}
+
+function formatGpxProfileForPrompt(gpx?: RacePlanInput['gpxProfile'], locale: 'zh' | 'en' = 'zh'): string {
   if (!gpx) return '';
+  if (locale === 'en') {
+    const climbLines =
+      gpx.climbs.length > 0
+        ? gpx.climbs
+            .slice(0, 6)
+            .map(
+              (c) =>
+                `  · Climb #${c.index} (${c.category}): km ${c.startKm}–${c.endKm}, ${c.lengthKm}km, +${c.gainM}m, avg ${c.avgGradePct}% (max ${c.maxGradePct}%), est. ${c.estMinutes} min, target ~${Math.round(c.targetPctFtp * 100)}% FTP`
+            )
+            .join('\n')
+        : '  · No major categorized climbs — predominantly steady cruising terrain';
+    return [
+      `[Uploaded GPX Route Analysis: ${gpx.routeName}]`,
+      `- Overview: ${gpx.distanceKm} km, +${gpx.elevationGainM} m gain (-${gpx.elevationLossM} m loss), elevation ${gpx.minEleM}–${gpx.maxEleM} m, max grade ${gpx.maxGradePct}%`,
+      `- Pacing estimate: est. finish ~${Math.floor(gpx.estimatedFinishMin / 60)}h ${gpx.estimatedFinishMin % 60}m, ~${gpx.estimatedWorkKj} kJ / ~${gpx.estimatedTss} TSS${
+        gpx.lowCadenceTorqueNeeded ? '; includes steep gradients requiring low-cadence torque work' : ''
+      }`,
+      `- Climbs:\n${climbLines}`,
+    ].join('\n');
+  }
   const climbLines =
     gpx.climbs.length > 0
       ? gpx.climbs
@@ -140,22 +260,129 @@ function formatGpxProfileForPrompt(gpx?: RacePlanInput['gpxProfile']): string {
   ].join('\n');
 }
 
+function fallbackParseEnglishMeal(rawText: string): FoodItemEstimate[] {
+  const dict: Array<{ re: RegExp; name: string; portion: string; kcal: number; carbG: number; proteinG: number; fatG: number }> = [
+    { re: /\bgels?\b/i, name: 'Energy Gel', portion: '1 packet', kcal: 100, carbG: 25, proteinG: 0, fatG: 0 },
+    { re: /sports?\s*drink|electrolyte|mix|gatorade|skrach|maurten/i, name: 'Sports Carb Drink', portion: '1 bottle', kcal: 140, carbG: 35, proteinG: 0, fatG: 0 },
+    { re: /bananas?/i, name: 'Banana', portion: '1 medium', kcal: 105, carbG: 27, proteinG: 1, fatG: 0 },
+    { re: /eggs?/i, name: 'Egg', portion: '1 large', kcal: 78, carbG: 1, proteinG: 6, fatG: 5 },
+    { re: /oatmeal|oats|porridge/i, name: 'Oatmeal', portion: '1 bowl', kcal: 220, carbG: 38, proteinG: 8, fatG: 4 },
+    { re: /\brice\b/i, name: 'Cooked Rice', portion: '1 bowl', kcal: 230, carbG: 50, proteinG: 4, fatG: 1 },
+    { re: /chicken(\s*breast)?/i, name: 'Chicken Breast', portion: '150g', kcal: 185, carbG: 0, proteinG: 35, fatG: 4 },
+    { re: /salmon|tuna|shrimp|fish/i, name: 'Fish / Seafood', portion: '150g', kcal: 210, carbG: 0, proteinG: 30, fatG: 9 },
+    { re: /beef|steak/i, name: 'Lean Beef', portion: '150g', kcal: 240, carbG: 0, proteinG: 32, fatG: 11 },
+    { re: /pasta|spaghetti|noodles?|ramen/i, name: 'Pasta / Noodles', portion: '1 bowl', kcal: 380, carbG: 68, proteinG: 12, fatG: 6 },
+    { re: /bagel|toast|bread|muffin/i, name: 'Bagel / Toast', portion: '1 serving', kcal: 240, carbG: 46, proteinG: 8, fatG: 3 },
+    { re: /sweet\s*potato|potato/i, name: 'Potato', portion: '1 medium', kcal: 160, carbG: 37, proteinG: 3, fatG: 0 },
+    { re: /protein\s*shake|whey|scoop/i, name: 'Whey Protein', portion: '1 scoop', kcal: 120, carbG: 3, proteinG: 24, fatG: 1 },
+    { re: /yogurt|milk|latte/i, name: 'Milk / Yogurt / Latte', portion: '1 cup', kcal: 145, carbG: 12, proteinG: 9, fatG: 6 },
+    { re: /coffee|americano|espresso/i, name: 'Black Coffee', portion: '1 cup', kcal: 10, carbG: 1, proteinG: 0, fatG: 0 },
+    { re: /avocado/i, name: 'Avocado', portion: '1/2 fruit', kcal: 120, carbG: 6, proteinG: 1, fatG: 11 },
+    { re: /salad|veggies?|vegetables?|broccoli|greens/i, name: 'Mixed Vegetables', portion: '1 serving', kcal: 65, carbG: 9, proteinG: 3, fatG: 2 },
+  ];
+  const clauses = rawText
+    .split(/[,;\n+]+|\band\b/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out: FoodItemEstimate[] = [];
+  for (const cl of clauses) {
+    const qtyM = cl.match(/(\d+(?:\.\d+)?)\s*(?:x|×|\s|$)/);
+    const mult = qtyM ? Math.min(10, Math.max(0.25, parseFloat(qtyM[1]))) : /half/i.test(cl) ? 0.5 : 1;
+    const hit = dict.find((d) => d.re.test(cl));
+    if (hit) {
+      out.push({
+        name: hit.name,
+        portion: mult !== 1 ? `${mult} × ${hit.portion}` : hit.portion,
+        kcal: Math.round(hit.kcal * mult),
+        carbG: Math.round(hit.carbG * mult),
+        proteinG: Math.round(hit.proteinG * mult),
+        fatG: Math.round(hit.fatG * mult),
+        source: 'fallback',
+      });
+    }
+  }
+  if (out.length === 0) {
+    out.push({
+      name: rawText.trim().slice(0, 24) || 'Meal',
+      portion: '1 serving',
+      kcal: 350,
+      carbG: 42,
+      proteinG: 18,
+      fatG: 11,
+      source: 'fallback',
+    });
+  }
+  return out;
+}
+
 export async function generateRaceCoachBrief(
   plan: TrainingPlan,
-  audit30d?: TrainingAudit30d
+  audit30d?: TrainingAudit30d,
+  locale: 'zh' | 'en' = 'zh'
 ): Promise<{ text: string; model: string; live: boolean }> {
+  const isEn = locale === 'en';
   const phaseSummary = plan.phases
-    .map((p) => `${p.label}(${p.weeks}周)：${p.focus}`)
-    .join('；');
+    .map((p) => (isEn ? `${p.phase} (${p.weeks}w)` : `${p.label}(${p.weeks}周)：${p.focus}`))
+    .join(isEn ? ', ' : '；');
   const longDays = plan.days.filter((d) => d.nutrition.longRideRuleApplied).length;
   const matchedLibraryNames = plan.days
     .filter((d) => d.workout && d.workout.source !== 'CyclingHub AI')
     .slice(0, 6)
-    .map((d) => `${d.date}「${d.workout!.name}」(${Math.round(d.workout!.duration_seconds / 60)}m)`)
-    .join('、');
+    .map((d) => `${d.date} "${d.workout!.name}" (${Math.round(d.workout!.duration_seconds / 60)}m)`)
+    .join(isEn ? ', ' : '、');
   const isWeeklyFree = plan.input.goalMode === 'weekly_free';
   const isImp = plan.input.goalMode === 'improvement';
-  const gpxText = formatGpxProfileForPrompt(plan.input.gpxProfile);
+  const gpxText = formatGpxProfileForPrompt(plan.input.gpxProfile, locale);
+
+  if (isEn) {
+    if (isWeeklyFree) {
+      const resFreeEn = await callStepFunChat({
+        system: `You are CyclingHub's cycling coach. The rider chose a flexible 1-week plan (7 days, no race pressure). Write 2–3 crisp English sentences (50–85 words) covering intensity balance, endurance/recovery spacing, and hydration/fuelling. ${EN_ONLY_GUARD}`,
+        user: [
+          `Weekly theme: ${plan.input.raceName} (${plan.input.weeklyHours}h, focus: ${plan.input.weeklyFocus || 'balanced'})`,
+          `Athlete: FTP ${plan.input.ftp}W, weight ${plan.input.weightKg}kg`,
+          formatEnAuditSummary(audit30d),
+          plan.input.coachNotes ? `Athlete notes: ${plan.input.coachNotes}` : '',
+          matchedLibraryNames ? `Core workouts: ${matchedLibraryNames}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      });
+      if (resFreeEn.live && resFreeEn.text) return resFreeEn;
+      return {
+        text: `This 7-day flexible block schedules ${plan.days.filter((d) => d.workout && d.dayType !== 'rest').length} rides (~${plan.input.weeklyHours}h) with at least 48h separating quality sessions to protect freshness. Swap any day to recovery or rest whenever fatigue or schedule demands shift.`,
+        model: 'rule-coach-fallback',
+        live: false,
+      };
+    }
+
+    const userPromptEn = [
+      isImp
+        ? `Mode: Limiter Improvement | Focus: ${plan.input.raceName} (target: ${DIM_EN_SHORT[plan.input.targetLimiter || 'threshold'] || 'Threshold'}, ${plan.totalWeeks} weeks, re-test ${plan.input.raceDate}).`
+        : `Mode: Event / Segment Prep | Goal: ${plan.input.raceName} (${plan.input.raceDate}), ${plan.input.distanceKm} km, +${plan.input.elevationM} m.`,
+      `Athlete: FTP ${plan.input.ftp}W, weight ${plan.input.weightKg}kg (${(plan.input.ftp / plan.input.weightKg).toFixed(2)} W/kg), ${plan.input.weeklyHours} h/wk, weekend group ride: ${plan.input.weekendHardRide ? 'Yes (replace, never stack)' : 'No'}.`,
+      formatEnAuditSummary(audit30d),
+      gpxText,
+      `Phases (${plan.totalWeeks}w): ${phaseSummary}.`,
+      plan.input.coachNotes ? `Athlete constraints: ${plan.input.coachNotes}` : '',
+      matchedLibraryNames ? `Key workouts scheduled: ${matchedLibraryNames}.` : '',
+      `Long rides (>=3h fuelling rule): ${longDays} days.`,
+      'Give 3 concise English bullet points (130–190 words total): 1) Key periodization priorities referencing 90d baseline, limiters, and GPX climbs if present; 2) Hard/easy recovery discipline (max 2 quality sessions, replace rather than stack group rides); 3) Fuelling (kJ-based, 60–90 g/h carbs on long rides) and taper execution. Do not fabricate metrics.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const resEn = await callStepFunChat({
+      system: `You are a senior CyclingHub power-based cycling coach following Coggan / Intervals.icu methodology: continuous power windows, max two quality sessions per week (replace rather than stack), and kJ-matched carbohydrate fuelling. ${EN_ONLY_GUARD}`,
+      user: userPromptEn,
+    });
+    if (resEn.live && resEn.text) return resEn;
+    return {
+      text: `1) Periodization Focus: Build toward ${plan.input.raceName} (${plan.input.distanceKm}km / +${plan.input.elevationM}m) across ${plan.phases.map((p) => p.phase).join(' → ')}, sharpening sustainable threshold power and late-ride durability.\n2) Load Discipline: Cap quality sessions at 2 per week. If an outdoor group ride delivers a hard effort, swap out a mid-week interval rather than stacking fatigue.\n3) Fuelling & Taper: On 3h+ endurance rides, match real kJ output and practice 60–90 g/h carb intake; cut volume in the final 7 days while keeping short openers for sharpness.`,
+      model: 'rule-coach-fallback',
+      live: false,
+    };
+  }
 
   if (isWeeklyFree) {
     const resFree = await callStepFunChat({
@@ -212,7 +439,28 @@ export async function generateRaceCoachBrief(
   };
 }
 
-export async function generateHexagonCoachAdvice(report: HexagonReport): Promise<{ text: string; model: string; live: boolean }> {
+export async function generateHexagonCoachAdvice(
+  report: HexagonReport,
+  locale: 'zh' | 'en' = 'zh'
+): Promise<{ text: string; model: string; live: boolean }> {
+  if (locale === 'en') {
+    const dimLinesEn = report.dimensions
+      .map((d) => `${DIM_EN_SHORT[d.key] || d.key}: ${d.rawValue}${d.rawUnit} (P${d.percentile})`)
+      .join('; ');
+    const strengthEn = DIM_EN_LABEL[report.strength.key] || report.strength.key;
+    const limiterEn = DIM_EN_LABEL[report.limiter.key] || report.limiter.key;
+    const resEn = await callStepFunChat({
+      system: `You are a CyclingHub power-based cycling coach. Write a crisp 60–95 word English diagnosis covering the rider's top strength and a 4-week actionable plan to raise their #1 limiter. Never fabricate metrics. ${EN_ONLY_GUARD}`,
+      user: `Archetype: ${report.riderTypeEn || 'All-Rounder'} (overall P${report.overallPercentile}). Axes: ${dimLinesEn}. Strength: ${strengthEn}; #1 Limiter: ${limiterEn}.`,
+    });
+    if (resEn.live && resEn.text) return resEn;
+    return {
+      text: `Your ${strengthEn} stands out (P${report.strength.percentile}), defining your ${report.riderTypeEn || 'All-Rounder'} profile. Your #1 limiter right now is ${limiterEn} (P${report.limiter.percentile}). Over the next 4 weeks, schedule 1 targeted session per week from the recommended workouts below alongside 1 steady endurance ride to build your aerobic floor.`,
+      model: 'rule-coach-fallback',
+      live: false,
+    };
+  }
+
   const dimLines = report.dimensions
     .map((d) => `${d.shortLabel}: ${d.rawValue}${d.rawUnit} (超越 ${d.percentile}%)`)
     .join('；');
@@ -232,15 +480,37 @@ export async function generateHexagonCoachAdvice(report: HexagonReport): Promise
   };
 }
 
-export async function generateRiduckOneLiner(summary: {
-  name: string;
-  npWatts: number;
-  intensityFactor: number;
-  tss: number;
-  workKj: number;
-  stimulusClass: string;
-  blockSummary: string;
-}): Promise<{ text: string; model: string; live: boolean }> {
+export async function generateRiduckOneLiner(
+  summary: {
+    name: string;
+    npWatts: number;
+    intensityFactor: number;
+    tss: number;
+    workKj: number;
+    stimulusClass: string;
+    blockSummary: string;
+  },
+  locale: 'zh' | 'en' = 'zh'
+): Promise<{ text: string; model: string; live: boolean }> {
+  if (locale === 'en') {
+    const stimEn = STIMULUS_EN_LABEL[summary.stimulusClass] || summary.stimulusClass;
+    const resEn = await callStepFunChat({
+      system: `You are a cycling coach writing a single crisp Strava ride note (max 16 words, no quotes, no emojis). ${EN_ONLY_GUARD}`,
+      user: `Ride "${summary.name}": NP ${summary.npWatts}W, IF ${summary.intensityFactor}, TSS ${summary.tss}, ${summary.workKj} kJ, stimulus ${stimEn}, efforts ${summary.blockSummary || 'steady aerobic'}.`,
+      maxTokens: 2400,
+      timeoutMs: 20000,
+    });
+    if (resEn.live && resEn.text) return resEn;
+    return {
+      text:
+        summary.intensityFactor >= 0.85
+          ? 'Solid quality session — refuel carbs well and keep tomorrow easy Z1.'
+          : 'Steady aerobic miles in the bank, building durable base fitness.',
+      model: 'rule-coach-fallback',
+      live: false,
+    };
+  }
+
   const res = await callStepFunChat({
     system: '你是专业骑行教练，写一句不超过 28 字的中文骑行点评，简洁有质感，不带引号和表情。',
     user: `骑行「${summary.name}」：NP ${summary.npWatts}W，IF ${summary.intensityFactor}，TSS ${summary.tss}，做功 ${summary.workKj}kJ，刺激类型 ${summary.stimulusClass}，做功块 ${summary.blockSummary || '匀速耐力'}。`,
@@ -265,17 +535,22 @@ const SLOT_ZH: Record<MealSlot, string> = {
 };
 
 /**
- * Parse free-form Chinese meal description into structured food items & macros using StepFun AI,
- * with a deterministic Chinese cycling-food fallback so logging NEVER fails.
+ * Parse free-form meal description into structured food items & macros using StepFun AI,
+ * with a deterministic cycling-food fallback so logging NEVER fails.
  */
 export async function parseMealWithAi(
   rawText: string,
-  slot: MealSlot
+  slot: MealSlot,
+  locale: 'zh' | 'en' = 'zh'
 ): Promise<{ items: FoodItemEstimate[]; aiNote: string }> {
+  const isEn = locale === 'en';
   const res = await callStepFunChat({
-    system:
-      '你是精准的中国营养成分估算师（熟悉中餐、外卖、便利店及骑行运动补给）。只输出严格合法的 JSON 对象，不要输出任何额外解释或 markdown 代码块。格式：{"items":[{"name":"食物名","portion":"份量","kcal":整数,"carbG":整数,"proteinG":整数,"fatG":整数}],"note":"一句不超过22字的简短饮食评价"}。估算务必贴近中国常见份量（如1碗熟米饭约230kcal/50g碳水，1条能量胶约100kcal/25g碳水，1个水煮蛋约78kcal/6g蛋白）。',
-    user: `餐次：${SLOT_ZH[slot]}\n用户记录：${rawText.trim()}`,
+    system: isEn
+      ? `You are a sports nutrition estimator for cyclists. Output ONLY a strictly valid JSON object (no markdown fences, no extra prose). Format: {"items":[{"name":"Food name","portion":"serving size","kcal":integer,"carbG":integer,"proteinG":integer,"fatG":integer}],"note":"One concise coaching note (max 14 words)"}. ${EN_ONLY_GUARD}`
+      : '你是精准的中国营养成分估算师（熟悉中餐、外卖、便利店及骑行运动补给）。只输出严格合法的 JSON 对象，不要输出任何额外解释或 markdown 代码块。格式：{"items":[{"name":"食物名","portion":"份量","kcal":整数,"carbG":整数,"proteinG":整数,"fatG":整数}],"note":"一句不超过22字的简短饮食评价"}。估算务必贴近中国常见份量（如1碗熟米饭约230kcal/50g碳水，1条能量胶约100kcal/25g碳水，1个水煮蛋约78kcal/6g蛋白）。',
+    user: isEn
+      ? `Meal slot: ${SLOT_EN[slot]}\nEntry: ${rawText.trim()}`
+      : `餐次：${SLOT_ZH[slot]}\n用户记录：${rawText.trim()}`,
     maxTokens: 2800,
     timeoutMs: 24000,
   });
@@ -290,8 +565,8 @@ export async function parseMealWithAi(
         if (Array.isArray(parsed.items) && parsed.items.length > 0) {
           const items: FoodItemEstimate[] = parsed.items
             .map((x: any) => ({
-              name: String(x.name || '食物').slice(0, 24),
-              portion: String(x.portion || '1份').slice(0, 18),
+              name: String(x.name || (isEn ? 'Food item' : '食物')).slice(0, 32),
+              portion: String(x.portion || (isEn ? '1 serving' : '1份')).slice(0, 22),
               kcal: Math.max(0, Math.round(Number(x.kcal) || 0)),
               carbG: Math.max(0, Math.round(Number(x.carbG) || 0)),
               proteinG: Math.max(0, Math.round(Number(x.proteinG) || 0)),
@@ -302,7 +577,7 @@ export async function parseMealWithAi(
           if (items.length > 0) {
             return {
               items,
-              aiNote: typeof parsed.note === 'string' ? parsed.note.trim().slice(0, 48) : '',
+              aiNote: typeof parsed.note === 'string' ? parsed.note.trim().slice(0, 96) : '',
             };
           }
         }
@@ -312,6 +587,12 @@ export async function parseMealWithAi(
     }
   }
 
+  if (isEn) {
+    return {
+      items: fallbackParseEnglishMeal(rawText),
+      aiNote: 'Estimated using standard cycling nutrition references',
+    };
+  }
   const fallbackItems = fallbackParseChineseMeal(rawText);
   return {
     items: fallbackItems,
@@ -329,8 +610,10 @@ export async function generateNutritionAiAdvice(params: {
   ftp: number;
   question?: string;
   tomorrowWorkoutSummary?: string | null;
+  locale?: 'zh' | 'en';
 }): Promise<{ text: string; model: string; live: boolean }> {
-  const { dashboard, weightKg, ftp, question, tomorrowWorkoutSummary } = params;
+  const { dashboard, weightKg, ftp, question, tomorrowWorkoutSummary, locale = 'zh' } = params;
+  const isEn = locale === 'en';
   const b = dashboard.budget;
   const safeW = Math.max(40, Math.min(120, Number(weightKg) || 60));
 
@@ -349,8 +632,138 @@ export async function generateNutritionAiAdvice(params: {
           : hour < 21
             ? '晚间晚餐时段'
             : '夜间临睡前时段';
+  const timePeriodEn =
+    hour < 10
+      ? 'morning'
+      : hour < 14
+        ? 'midday'
+        : hour < 17
+          ? 'afternoon'
+          : hour < 21
+            ? 'evening / dinner'
+            : 'late night / pre-sleep';
 
   const hasCompletedRide = dashboard.dayActivities.length > 0;
+  // Comfortable single-meal ceiling scaled to rider body weight (e.g. 50kg -> ~550-750 kcal dinner, 70kg -> ~700-950 kcal)
+  const dinnerComfortLow = Math.round((safeW * 11) / 50) * 50;
+  const dinnerComfortHigh = Math.round((safeW * 15) / 50) * 50;
+  const dinnerProteinG = Math.round(safeW * 0.7);
+  const dinnerCarbG = Math.round(safeW * 1.6);
+
+  if (isEn) {
+    const rideStatusEn = hasCompletedRide
+      ? `[TODAY'S RIDE ALREADY COMPLETED — DO NOT give pre-ride or on-bike g/h fuelling tips unless asked!] Completed ${dashboard.dayActivities
+          .map(
+            (a) =>
+              `"${a.name}" ${Math.round(a.movingSec / 60)} min / ${a.workKj} kJ${
+                a.npWatts ? ` / NP ${Math.round(a.npWatts)}W` : ''
+              }${a.countsAsQuality ? ' (quality)' : ' (aerobic)'}`
+          )
+          .join('; ')}`
+      : dashboard.plannedRideEstimate
+        ? `[Planned ride still pending] "${dashboard.plannedRideEstimate.title}" (~${dashboard.plannedRideEstimate.durationMin} min / ~${dashboard.plannedRideEstimate.kj} kJ, ${dashboard.plannedRideEstimate.included ? 'included in budget' : 'not yet added to budget'})`
+        : dashboard.plannedWorkoutTitle || b.trainingKj > 0
+          ? `[Planned ride pending] ${dashboard.plannedWorkoutTitle || 'Scheduled session'} (~${b.trainingKj} kJ)`
+          : '[Rest / Recovery Day — no riding burn]';
+    const mealLinesEn =
+      dashboard.meals.length > 0
+        ? dashboard.meals
+            .map(
+              (m) =>
+                `- ${SLOT_EN[m.slot]}: ${m.rawText} (${m.totalKcal} kcal | C ${m.carbG}g P ${m.proteinG}g F ${m.fatG}g)`
+            )
+            .join('\n')
+        : 'No meals logged yet';
+    const customFoodNamesEn = (dashboard.customFoods || [])
+      .slice(0, 8)
+      .map((f) => `${f.name} (${f.kcal}kcal/${f.unit})`)
+      .join(', ');
+    const goalEn = b.goal === 'fat_loss' ? 'Fat Loss' : b.goal === 'performance' ? 'Performance / Fueling' : 'Maintenance';
+
+    const resEn = await callStepFunChat({
+      system: [
+        'You are CyclingHub’s practical sports nutritionist: direct, zero fluff, familiar with everyday meals and endurance fuelling.',
+        'Hard rules:',
+        '1. Do NOT parrot back the dashboard target/consumed/remaining numbers verbatim.',
+        '2. If today’s ride is ALREADY COMPLETED, never suggest pre-ride meals or on-bike g/h intake (unless the athlete asks to review it).',
+        `3. Respect time of day and digestion: in the evening with a large apparent deficit (>1000 kcal), assume earlier meals or gels were missed; recommend one comfortable recovery meal (~${dinnerComfortLow}–${dinnerComfortHigh} kcal), or a light 200–350 kcal snack after 21:30.`,
+        `4. Keep your response to 60–110 words in 2–3 short paragraphs with concrete foods and portions. ${EN_ONLY_GUARD}`,
+      ].join('\n'),
+      user: [
+        isToday ? `Time: ${dashboard.date} ${hhmm} (${timePeriodEn})` : `Date: ${dashboard.date}`,
+        `Athlete: ${safeW}kg, FTP ${ftp}W | Goal: ${goalEn} (${b.deltaKcal >= 0 ? `+${b.deltaKcal}` : b.deltaKcal} kcal)`,
+        `Ride status: ${rideStatusEn}`,
+        tomorrowWorkoutSummary ? `Tomorrow: ${tomorrowWorkoutSummary}` : 'Tomorrow: No hard session scheduled',
+        `Logged meals:\n${mealLinesEn}`,
+        customFoodNamesEn ? `Saved staple foods: ${customFoodNamesEn}` : '',
+        question?.trim()
+          ? `Athlete question: ${question.trim()}`
+          : 'Give the single most practical assessment and exact next meal suggestion.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      maxTokens: 1600,
+      timeoutMs: 16000,
+      reasoningEffort: 'low',
+    });
+    if (resEn.live && resEn.text) return { text: resEn.text, model: resEn.model, live: true };
+
+    const remKcal = dashboard.remaining.kcal;
+    const isEvening = isToday && hour >= 18;
+    const isLateNight = isToday && hour >= 21;
+    if (hasCompletedRide) {
+      const rideLabel =
+        dashboard.dayActivities.length === 1
+          ? `"${dashboard.dayActivities[0].name}" (${b.trainingKj} kJ)`
+          : `${dashboard.dayActivities.length} rides (${b.trainingKj} kJ total)`;
+      if (isLateNight) {
+        return {
+          text: `${rideLabel} is done. Since it's late, skip trying to cram leftover calories before bed — heavy food will hurt sleep and HRV.\nIf genuinely hungry, have a cup of milk or Greek yogurt (~15g protein) with half a banana, then refuel carbs normally at breakfast.`,
+          model: 'rule-nutrition-fallback',
+          live: false,
+        };
+      }
+      if (isEvening && remKcal > 1000) {
+        return {
+          text: `${rideLabel} is done. The large remaining number likely reflects unlogged earlier meals or gels — don't force an oversized dinner.\nAim for a comfortable recovery plate (~${dinnerComfortLow}–${dinnerComfortHigh} kcal): a bowl of rice or pasta (~${dinnerCarbG}g carbs), 150g lean fish/chicken/beef (~${dinnerProteinG}g protein), and cooked greens.`,
+          model: 'rule-nutrition-fallback',
+          live: false,
+        };
+      }
+      if (remKcal < -150) {
+        return {
+          text: `${rideLabel} is done and your glycogen refuel is well covered (${Math.abs(remKcal)} kcal over target is fine after training). Stick to water, keep dinner light on oil and salt, and sleep well.`,
+          model: 'rule-nutrition-fallback',
+          live: false,
+        };
+      }
+      return {
+        text: `${rideLabel} is done — focus the next meal on glycogen and muscle repair: ~${Math.max(45, Math.min(100, dashboard.remaining.carbG))}g easy-digesting carbs (rice, pasta, or potato), ~${Math.max(25, Math.min(42, dashboard.remaining.proteinG))}g lean protein (150g chicken/fish/lean beef), and vegetables with light oil.`,
+        model: 'rule-nutrition-fallback',
+        live: false,
+      };
+    }
+    if (remKcal < -150) {
+      return {
+        text: `Intake is slightly above target (${Math.abs(remKcal)} kcal). No stress on a single day — keep the rest of the evening to water or light veggies and resume your usual rhythm tomorrow.`,
+        model: 'rule-nutrition-fallback',
+        live: false,
+      };
+    }
+    if (isEvening && remKcal > 1000) {
+      return {
+        text: `Rather than forcing a huge late meal, aim for a calm ~${dinnerComfortLow}–${dinnerComfortHigh} kcal dinner (grains/rice, 150g lean protein, and two fists of greens) so digestion and sleep stay light.`,
+        model: 'rule-nutrition-fallback',
+        live: false,
+      };
+    }
+    return {
+      text: `Prioritize ~${Math.max(25, Math.min(42, dashboard.remaining.proteinG))}g lean protein (150g chicken, shrimp, or lean beef) plus ~${Math.max(40, Math.min(85, dashboard.remaining.carbG))}g clean carbs and vegetables.${dashboard.plannedWorkoutTitle ? ` Leave 1.5–2h before "${dashboard.plannedWorkoutTitle}" and keep pre-ride fat/fiber low.` : ''}`,
+      model: 'rule-nutrition-fallback',
+      live: false,
+    };
+  }
+
   const rideStatusLine = hasCompletedRide
     ? `【今日骑行已完成（绝对禁止再讲今天课前吃什么或骑行中每小时补多少碳水！）】已完成 ${dashboard.dayActivities
         .map(
@@ -384,12 +797,6 @@ export async function generateNutritionAiAdvice(params: {
     .slice(0, 8)
     .map((f) => `${f.name}(${f.kcal}kcal/${f.unit})`)
     .join('、');
-
-  // Comfortable single-meal ceiling scaled to rider body weight (e.g. 50kg -> ~550-750 kcal dinner, 70kg -> ~700-950 kcal)
-  const dinnerComfortLow = Math.round((safeW * 11) / 50) * 50;
-  const dinnerComfortHigh = Math.round((safeW * 15) / 50) * 50;
-  const dinnerProteinG = Math.round(safeW * 0.7);
-  const dinnerCarbG = Math.round(safeW * 1.6);
 
   const systemPrompt = [
     '你是 CyclingHub 随身运动营养师，说话像懂功率训练的真人私教：一针见血、零废话、贴合中国家常餐与外卖场景。',
@@ -501,8 +908,10 @@ export async function generateSingleRideAiReview(params: {
   ftp: number;
   weightKg: number;
   recent7dTss?: number;
+  locale?: 'zh' | 'en';
 }): Promise<{ text: string; model: string; live: boolean }> {
-  const { activity: a, ftp, weightKg, recent7dTss } = params;
+  const { activity: a, ftp, weightKg, recent7dTss, locale = 'zh' } = params;
+  const isEn = locale === 'en';
   const safeFtp = Math.max(80, Number(ftp) || 200);
   const safeW = Math.max(40, Number(weightKg) || 60);
   const avgWatts = Number(a.avgWatts || 0);
@@ -555,6 +964,64 @@ export async function generateSingleRideAiReview(params: {
           .map(([z, sec]) => `${z} ${Math.round(Number(sec) / 60)}m`)
           .join(' · ')
       : '';
+
+  if (isEn) {
+    const blockLinesEn =
+      workBlocks.length > 0
+        ? workBlocks
+            .slice(0, 6)
+            .map(
+              (b, i) =>
+                `${i + 1}. [${b?.placement === 'fresh' ? 'Early' : b?.placement === 'mid' ? 'Mid' : 'Late'}] ${Math.round(Number(b?.durationSec || 0) / 60)}m @ ${Math.round(Number(b?.avgWatts || 0))}W (${Math.round(Number(b?.pctFtp || 0))}% FTP${b?.avgHr ? `, HR ${Math.round(Number(b.avgHr))}` : ''}${b?.elevationGainM && Number(b.elevationGainM) >= 15 ? `, +${Math.round(Number(b.elevationGainM))}m` : ''})`
+            )
+            .join('\n')
+        : 'No major high-intensity blocks detected (steady aerobic or non-power ride)';
+    const resEn = await callStepFunChat({
+      system: `You are a senior CyclingHub power-based cycling coach following Coggan / Intervals.icu methodology: continuous power windows, real outdoor effort blocks, max 2 quality sessions per week, and kJ-matched refuelling. ${EN_ONLY_GUARD}`,
+      user: [
+        `Ride: ${a.name || 'Ride'} (${a.date || ''}, ${a.sportType === 'VirtualRide' ? 'Indoor trainer' : 'Outdoor'})`,
+        `Athlete: FTP ${safeFtp}W, weight ${safeW}kg (${(safeFtp / safeW).toFixed(2)} W/kg)${recent7dTss ? `, 7d TSS ~${recent7dTss}` : ''}`,
+        `Core: ${Math.round(movingSec / 60)} min, ${distanceKm} km, +${elevationM} m, ${workKj} kJ`,
+        npWatts > 0
+          ? `Power & Load: Avg ${Math.round(avgWatts)}W / NP ${Math.round(npWatts)}W${vi ? ` (VI ${vi})` : ''}, IF ${intensityFactor.toFixed(2)}, TSS ${Math.round(tss)}${avgHr ? `, Avg HR ${avgHr} bpm` : ''}${ef ? `, EF ${ef}` : ''}${a.decouplingPct !== null && a.decouplingPct !== undefined ? `, Pw:Hr decoupling ${a.decouplingPct}%` : ''}`
+          : `HR & Load: No power data${avgHr ? `, Avg HR ${avgHr} bpm` : ''}`,
+        cpLines ? `Peak continuous windows: ${cpLines}` : '',
+        zoneSummary ? `Power zones: ${zoneSummary}` : '',
+        `Detected key efforts:\n${blockLinesEn}`,
+        'Write 3 concise English bullet points (120–180 words total):',
+        '1) Training Stimulus — classify energy systems targeted and whether this counts as a quality session;',
+        '2) Pacing & Execution — comment on VI, effort execution, Pw:Hr decoupling (if present), or late fade;',
+        '3) Recovery & Next Step — recovery window (24–48h), kJ-matched carb/protein refuel, and ideal next workout.',
+        'Do not fabricate missing metrics.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      maxTokens: 3200,
+      timeoutMs: 30000,
+    });
+    if (resEn.live && resEn.text) return resEn;
+
+    const qualityVerdictEn = a.countsAsQuality
+      ? `Counts as a quality session (TSS ${Math.round(tss)}, IF ${intensityFactor.toFixed(2)}) with ${workBlocks.length} key effort blocks — replace a scheduled mid-week hard session rather than stacking.`
+      : `Aerobic / recovery stimulus (${Math.round(movingSec / 60)} min, ${workKj} kJ) — manageable load supporting endurance base and recovery.`;
+    const pacingNoteEn =
+      a.decouplingPct !== null && a.decouplingPct !== undefined
+        ? Math.abs(Number(a.decouplingPct)) <= 5
+          ? `Pw:Hr decoupling held at ${a.decouplingPct}%, reflecting solid aerobic durability, hydration, and even pacing.`
+          : `Pw:Hr decoupling reached ${a.decouplingPct}%, signaling late fatigue or slightly behind on carbs/fluids — aim for 60–75 g/h carbs earlier on long rides.`
+        : vi && Number(vi) > 1.12
+          ? `VI of ${vi} points to stochastic surging / group-ride dynamics, burning more glycogen than average watts suggest.`
+          : `Smooth, steady output suited for efficient aerobic adaptation.`;
+    const nextStepEn =
+      tss >= 120 || a.countsAsQuality
+        ? `Take 24–36h easy (Z1–Z2 45–60 min spin or rest) and refuel ~${workKj} kJ with quality carbs and ~1.8 g/kg protein today.`
+        : `Low recovery cost — you are good to move into a Sweet Spot or Threshold session tomorrow.`;
+    return {
+      text: `1) Training Stimulus: ${qualityVerdictEn}\n2) Pacing & Execution: ${pacingNoteEn}\n3) Recovery & Next Step: ${nextStepEn}`,
+      model: 'rule-coach-fallback',
+      live: false,
+    };
+  }
 
   const userPrompt = [
     `骑行名称：${a.name || '骑行记录'}（${a.date || ''}，${a.sportType === 'VirtualRide' ? '室内骑行台' : '室外骑行'}）`,
@@ -650,6 +1117,7 @@ export async function chatForRacePlanIntake(params: {
   coachMemory?: CoachMemoryProfile | null;
   audit?: TrainingAudit30d;
   gpxRecommendations?: GpxSpecialtyRecommendation[];
+  locale?: 'zh' | 'en';
 }): Promise<{
   reply: string;
   extractedPatch: Partial<RacePlanInput>;
@@ -659,42 +1127,70 @@ export async function chatForRacePlanIntake(params: {
   readyToGenerate: boolean;
   recommendGpxUpload?: boolean;
 }> {
+  const isEn = params.locale === 'en';
   const todayChina = new Date(Date.now() + 8 * 3600_000);
   const todayYmd = todayChina.toISOString().slice(0, 10);
   const weekdayZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][todayChina.getUTCDay()];
+  const weekdayEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][todayChina.getUTCDay()];
 
   const gpx = params.currentInput.gpxProfile || null;
   const audit90 = params.audit || buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
-  const auditPromptText = formatAudit30dForPrompt(audit90);
-  const gpxPromptText = formatGpxProfileForPrompt(gpx);
+  const auditPromptText = isEn ? formatEnAuditSummary(audit90) : formatAudit30dForPrompt(audit90);
+  const gpxPromptText = formatGpxProfileForPrompt(gpx, isEn ? 'en' : 'zh');
   const gpxRecText =
     params.gpxRecommendations && params.gpxRecommendations.length > 0
       ? [
-          '【系统已为该 GPX 路书匹配好的专项候选课程（策略确认后在课程概括中优先点名推荐）】',
-          ...params.gpxRecommendations.map(
-            (r, i) =>
-              `  ${i + 1}. [${r.badge}]「${r.workout.name}」（${Math.round(r.workout.duration_seconds / 60)}m，NP ${Math.round(
-                r.workout.normalized_power_pct * 100
-              )}%FTP）— ${r.reason}`
+          isEn
+            ? '[Matched GPX Specialty Workouts (reference in blueprint)]'
+            : '【系统已为该 GPX 路书匹配好的专项候选课程（策略确认后在课程概括中优先点名推荐）】',
+          ...params.gpxRecommendations.map((r, i) =>
+            isEn
+              ? `  ${i + 1}. "${r.workout.name}" (${Math.round(r.workout.duration_seconds / 60)}m, NP ${Math.round(r.workout.normalized_power_pct * 100)}% FTP)`
+              : `  ${i + 1}. [${r.badge}]「${r.workout.name}」（${Math.round(r.workout.duration_seconds / 60)}m，NP ${Math.round(
+                  r.workout.normalized_power_pct * 100
+                )}%FTP）— ${r.reason}`
           ),
         ].join('\n')
       : '';
 
   const userTurns = params.messages.filter((m) => m.role === 'user');
   const latestUser = userTurns[userTurns.length - 1]?.content || '';
-  const explicitlyAbandonRace = /不比赛|放弃路书|取消比赛|不跑这场|改回纯短板|改成个人提升/.test(latestUser);
-  const explicitNoRace = /没有比赛|没比赛|无比赛|暂无比赛|近期没赛事|不参加比赛|不跑比赛/.test(latestUser);
+  const explicitlyAbandonRace =
+    /不比赛|放弃路书|取消比赛|不跑这场|改回纯短板|改成个人提升|no race|skip race|cancel race|drop gpx/i.test(
+      latestUser
+    );
+  const explicitNoRace =
+    /没有比赛|没比赛|无比赛|暂无比赛|近期没赛事|不参加比赛|不跑比赛|no upcoming race|no event/i.test(
+      latestUser
+    );
   const isPureInitialRoadbookAsk =
     Boolean(gpx) &&
     userTurns.length <= 1 &&
-    !/冲站台|冲成绩|PB|稳健完赛|控瓦|每周\s*\d|月\s*\d+日|周[一二三四五六日天]|工作日|课程概括/i.test(latestUser);
+    !/冲站台|冲成绩|PB|稳健完赛|控瓦|每周\s*\d|月\s*\d+日|周[一二三四五六日天]|工作日|课程概括|podium|pacing|\b\d+\s*h\/?w|\bhours?\b/i.test(
+      latestUser
+    );
 
   const historyLines = params.messages
     .slice(-10)
-    .map((m) => `${m.role === 'user' ? '车手' : 'AI教练'}：${m.content.trim()}`)
+    .map((m) =>
+      isEn
+        ? `${m.role === 'user' ? 'Athlete' : 'Coach'}: ${m.content.trim()}`
+        : `${m.role === 'user' ? '车手' : 'AI教练'}：${m.content.trim()}`
+    )
     .join('\n');
 
-  const systemPrompt = [
+  const systemPrompt = isEn
+    ? [
+        'You are a senior CyclingHub power-based AI cycling coach supporting 3 clear training modes:',
+        '1. goalMode="weekly_free" (1-week flexible schedule): when the athlete just wants this week planned without a multi-week commitment. Extract weeklyFocus (balanced|endurance|climbing|threshold|recovery), hours & available days, give a crisp 7-day summary, and set stage="blueprint_ready", readyToGenerate=true.',
+        '2. goalMode="improvement" (4–8 week limiter focus): focus on durationWeeks (4–8) and targetLimiter tied to the 90d profile; set readyToGenerate=true.',
+        '3. goalMode="race" (segment PR / event prep):',
+        '   - If hasGpx=false: gently recommend uploading the route .GPX file (for climb gradients, pacing, and 1:1 simulation) and set recommendGpxUpload=true; still set readyToGenerate=true if basic distance/elevation are clear.',
+        '   - If hasGpx=true: on turn 1 use stage="diagnose_and_align", readyToGenerate=false to break down the key climbs, link to 90d strengths/limiters, and align aggressive PB vs steady pacing. Once aligned, use stage="blueprint_ready", readyToGenerate=true.',
+        'Keep GPX active (goalMode="race") unless explicitly dropped. Cap hard quality at 2/week (allow back-to-back weekend block only when requested or habitual). Never fabricate metrics.',
+        `Output ONLY strictly valid JSON (no markdown fences): {"stage":"diagnose_and_align | blueprint_ready","reply":"Concise English reply (70-140 words)","suggestedReplies":["2-3 short English quick replies"],"recommendGpxUpload":true|false,"extractedPatch":{"goalMode":"weekly_free|improvement|race","weeklyFocus":"balanced|endurance|climbing|threshold|recovery","targetLimiter":"sprint|anaerobic|vo2max|threshold|durability|climbing","durationWeeks":1..16,"raceName":"string","raceDate":"YYYY-MM-DD","raceType":"climb|gran_fondo|lake_endurance|criterium","distanceKm":number,"elevationM":number,"weeklyHours":3..25,"availableDays":[1..7],"strengthDays":[1..7],"weekendHardRide":boolean,"allowBackToBack":boolean,"coachNotes":"constraints only"},"patchSummary":["short English update labels"],"readyToGenerate":true|false}. ${EN_ONLY_GUARD}`,
+      ].join('\n')
+    : [
     '你是 CyclingHub 资深功率训练学 AI 教练，支持三种清晰、无负担的训练规划流派：',
     '1. 【goalMode="weekly_free" · 自由训练派（只排这一周 7 天）】：当车手只想安排这一周/本周的训练、不想绑长期周期时，保持轻松自由！直接提取本周可练星期、总时长和偏好（`weeklyFocus`: balanced|endurance|climbing|threshold|recovery），立即输出简明本周安排概括并将 `stage="blueprint_ready", readyToGenerate=true`（绝不追问比赛日期！）。',
     '2. 【goalMode="improvement" · 长期主义短板提升（4–8 周）】：当车手想系统补强某项能力短板时，聚焦 `durationWeeks`（4/6/8 周）与 `targetLimiter`，结合 90 天六维评估给出简洁阶段规划，`readyToGenerate=true`。',
@@ -735,16 +1231,20 @@ export async function chatForRacePlanIntake(params: {
     '}',
   ].join('\n');
 
-  const memoryPromptText = formatCoachMemoryForPrompt(params.coachMemory);
+  const memoryPromptText = isEn
+    ? formatEnCoachMemory(params.coachMemory)
+    : formatCoachMemoryForPrompt(params.coachMemory);
 
   const userPrompt = [
-    `今天日期：${todayYmd}（${weekdayZh}）`,
-    `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
+    isEn ? `Today: ${todayYmd} (${weekdayEn})` : `今天日期：${todayYmd}（${weekdayZh}）`,
+    isEn
+      ? `Athlete: FTP ${params.ftp}W, weight ${params.weightKg}kg (${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg)`
+      : `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
     auditPromptText,
     gpxPromptText,
     gpxRecText,
     memoryPromptText,
-    `当前表单草稿：${JSON.stringify({
+    `${isEn ? 'Current draft' : '当前表单草稿'}：${JSON.stringify({
       goalMode: gpx && !explicitlyAbandonRace ? 'race' : params.currentInput.goalMode || 'race',
       targetLimiter: params.currentInput.targetLimiter,
       durationWeeks: params.currentInput.durationWeeks,
@@ -761,10 +1261,16 @@ export async function chatForRacePlanIntake(params: {
       hasGpx: Boolean(gpx),
     })}`,
     isPureInitialRoadbookAsk
-      ? '【本轮提示】车手刚上传路书要求解读，请先执行步骤 1（diagnose_and_align）：深度解读路书地形 + 结合 90 天短板诚实诊断相关性 + 沟通参赛策略（不要急着跳过沟通直接生成）。'
+      ? isEn
+        ? '[Hint] Athlete just uploaded a GPX file — start with Stage 1 (diagnose_and_align): break down terrain, connect to 90d limiters, and confirm pacing strategy.'
+        : '【本轮提示】车手刚上传路书要求解读，请先执行步骤 1（diagnose_and_align）：深度解读路书地形 + 结合 90 天短板诚实诊断相关性 + 沟通参赛策略（不要急着跳过沟通直接生成）。'
       : '',
-    params.activePlan ? `当前已有计划：${params.activePlan.input.raceName}（${params.activePlan.totalWeeks}周）` : '',
-    `对话记录：\n${historyLines}`,
+    params.activePlan
+      ? isEn
+        ? `Existing plan: ${params.activePlan.input.raceName} (${params.activePlan.totalWeeks}w)`
+        : `当前已有计划：${params.activePlan.input.raceName}（${params.activePlan.totalWeeks}周）`
+      : '',
+    `${isEn ? 'Conversation' : '对话记录'}：\n${historyLines}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -973,7 +1479,9 @@ export async function chatForRacePlanIntake(params: {
         const reply =
           typeof parsed.reply === 'string' && parsed.reply.trim()
             ? parsed.reply.trim()
-            : '已读取你的路书与近 90 天训练数据，请告诉我这场的目标定位和每周可用时长，我先为你整理课程概括。';
+            : isEn
+              ? 'Got your route and 90-day profile. Tell me your target pacing and weekly hours and I will outline the plan.'
+              : '已读取你的路书与近 90 天训练数据，请告诉我这场的目标定位和每周可用时长，我先为你整理课程概括。';
 
         const effectiveGoalAfterPatch =
           enrichIntakePatch(patch).goalMode || params.currentInput.goalMode || 'weekly_free';
@@ -982,7 +1490,9 @@ export async function chatForRacePlanIntake(params: {
           !explicitlyAbandonRace &&
           (Boolean(parsed.recommendGpxUpload) ||
             effectiveGoalAfterPatch === 'race' ||
-            /刷赛段|刷段|刷坡|赛段|PR|比赛|备赛|格兰芬多|爬坡赛|计时赛|ITT/i.test(latestUser));
+            /刷赛段|刷段|刷坡|赛段|PR|比赛|备赛|格兰芬多|爬坡赛|计时赛|ITT|segment|race|event|gran\s*fondo|climb/i.test(
+              latestUser
+            ));
 
         return {
           reply,
@@ -1005,27 +1515,128 @@ export async function chatForRacePlanIntake(params: {
   const ab = audit90.abilityProfile;
   const w90 = audit90.window90d;
 
-  const hMatch = latestUser.match(/每周\D{0,4}(\d+(?:\.\d+)?)\s*(?:小时|h)/i);
+  const hMatch = latestUser.match(/(?:每周\D{0,4}|weekly\D{0,4}|~)?(\d+(?:\.\d+)?)\s*(?:小时|h\/?w|hrs?|hours?|h\b)/i);
   if (hMatch) {
     patch.weeklyHours = Math.max(3, Math.min(25, parseFloat(hMatch[1])));
-    summary.push(`每周 ${patch.weeklyHours}h`);
+    summary.push(isEn ? `${patch.weeklyHours} h/wk` : `每周 ${patch.weeklyHours}h`);
   }
   const kmMatch = !gpx ? latestUser.match(/(\d{2,3})\s*(?:km|公里)/i) : null;
   if (kmMatch) {
     patch.distanceKm = parseInt(kmMatch[1], 10);
-    summary.push(`距离 ${patch.distanceKm}km`);
+    summary.push(isEn ? `${patch.distanceKm} km` : `距离 ${patch.distanceKm}km`);
   }
-  const elevMatch = !gpx ? latestUser.match(/爬升\D{0,3}(\d{2,4})\s*(?:m|米)?/i) : null;
+  const elevMatch = !gpx ? latestUser.match(/(?:爬升|elev(?:ation)?|\+)\D{0,3}(\d{2,4})\s*(?:m|米)?/i) : null;
   if (elevMatch) {
     patch.elevationM = parseInt(elevMatch[1], 10);
-    summary.push(`爬升 ${patch.elevationM}m`);
+    summary.push(isEn ? `+${patch.elevationM} m` : `爬升 ${patch.elevationM}m`);
   }
-  if (/无团练|不团练|自己练|单刷/.test(latestUser)) {
+  if (/无团练|不团练|自己练|单刷|no group ride|solo/i.test(latestUser)) {
     patch.weekendHardRide = false;
-    summary.push('关闭周末团练替换');
-  } else if (/团练|车队拉练|跟大集团/.test(latestUser)) {
+    summary.push(isEn ? 'Solo weekends' : '关闭周末团练替换');
+  } else if (/团练|车队拉练|跟大集团|group ride/i.test(latestUser)) {
     patch.weekendHardRide = true;
-    summary.push('开启周末团练自动替换');
+    summary.push(isEn ? 'Weekend group ride replace' : '开启周末团练自动替换');
+  }
+
+  if (isEn) {
+    const avgWkH = w90?.avgWeeklyHours ?? audit90.avgWeeklyHours;
+    if (gpx && !explicitlyAbandonRace) {
+      const keyClimb = gpx.climbs.length > 0 ? [...gpx.climbs].sort((a, b) => b.gainM - a.gainM)[0] : null;
+      const estTimeText = `${Math.floor(gpx.estimatedFinishMin / 60)}h ${gpx.estimatedFinishMin % 60}m`;
+      const hasStrategy = userTurns.length >= 2 || /pb|pr|podium|steady|pace|hours|h\/w|60/i.test(latestUser);
+      if (!hasStrategy) {
+        return {
+          reply: `Route Breakdown: "${gpx.routeName}" is ${gpx.distanceKm} km / +${gpx.elevationGainM} m (est. ${estTimeText}, ~${gpx.estimatedWorkKj} kJ)${keyClimb ? `, with the decisive climb at km ${keyClimb.startKm} (${keyClimb.lengthKm}km @ ${keyClimb.avgGradePct}%, est. ${keyClimb.estMinutes} min)` : ''}. Your 90d baseline averages ${avgWkH} h/wk${ab ? ` (strength: ${DIM_EN_SHORT[ab.strength.key] || ab.strength.key}, #1 limiter: ${DIM_EN_SHORT[ab.limiter.key] || ab.limiter.key})` : ''}. Before I draft the blueprint: are you targeting an aggressive PB or steady pacing, and how many hours/week can you ride?`,
+          extractedPatch: { goalMode: 'race' },
+          patchSummary: [],
+          suggestedReplies: [
+            'Target PB — prioritize decisive climb specificity, 8–10 h/wk',
+            'Steady pacing — endurance durability, ≤60 min weekdays',
+            'Go ahead and outline the phase blueprint',
+          ],
+          stage: 'diagnose_and_align',
+          readyToGenerate: false,
+          recommendGpxUpload: false,
+        };
+      }
+      const isAgg = /pb|pr|podium|attack|aggressive/i.test(latestUser);
+      patch.goalMode = 'race';
+      patch.coachNotes = isAgg ? 'Aggressive PB / climb-specific focus' : 'Steady pacing & durability focus';
+      return {
+        reply: `Blueprint ready for "${gpx.routeName}" (${patch.coachNotes}): Base phase builds aerobic capacity and Sweet Spot TiZ; Build phase runs 2 spaced quality sessions/wk targeting key climb demands without stacking; Peak/Taper adds route simulation and drops volume in the final 7 days while keeping short openers. Click Generate whenever you're ready.`,
+        extractedPatch: patch,
+        patchSummary: [patch.coachNotes],
+        suggestedReplies: [
+          'Cap weekday rides at 60 minutes',
+          'Set weekly volume to 8 hours',
+        ],
+        stage: 'blueprint_ready',
+        readyToGenerate: true,
+        recommendGpxUpload: false,
+      };
+    }
+
+    const enRaceWords = !explicitlyAbandonRace && /segment|pr\b|race|event|gran\s*fondo|climb\s*race|crit|itt|time\s*trial/i.test(latestUser);
+    const enImpWords = /limiter|improv|long[- ]term|weakness/i.test(latestUser) || (/[4-8]\s*w(?:eeks?)?/i.test(latestUser) && !enRaceWords);
+    const enWeekly = (/this week|one week|1 week|7 days|flexible|free/i.test(latestUser) && !enRaceWords && !enImpWords) || (params.currentInput.goalMode === 'weekly_free' && !enRaceWords && !enImpWords);
+    if (enWeekly) {
+      patch.goalMode = 'weekly_free';
+      patch.durationWeeks = 1;
+      patch.weeklyFocus = /recover|easy|tired/i.test(latestUser)
+        ? 'recovery'
+        : /climb/i.test(latestUser)
+          ? 'climbing'
+          : /threshold|ftp/i.test(latestUser)
+            ? 'threshold'
+            : /endurance|long/i.test(latestUser)
+              ? 'endurance'
+              : 'balanced';
+      patch.raceName = `This Week — ${patch.weeklyFocus}`;
+      return {
+        reply: `All set for a flexible 7-day plan tuned to your recent ${avgWkH} h/wk baseline, keeping at least 48h between hard efforts. Click Generate to build your week — you can adjust any single day afterward.`,
+        extractedPatch: patch,
+        patchSummary: [...summary, 'Flexible 1-week plan'],
+        suggestedReplies: ['Cap weekday sessions at 60 min', 'Make it an easy recovery week'],
+        stage: 'blueprint_ready',
+        readyToGenerate: true,
+        recommendGpxUpload: false,
+      };
+    }
+    if (!enRaceWords || enImpWords) {
+      patch.goalMode = 'improvement';
+      const wkM = latestUser.match(/([4-8])\s*w(?:eeks?)?/i);
+      patch.durationWeeks = wkM ? parseInt(wkM[1], 10) : Math.min(8, Math.max(4, params.currentInput.durationWeeks || 6));
+      if (/sprint/i.test(latestUser)) patch.targetLimiter = 'sprint';
+      else if (/anaerobic/i.test(latestUser)) patch.targetLimiter = 'anaerobic';
+      else if (/vo2/i.test(latestUser)) patch.targetLimiter = 'vo2max';
+      else if (/threshold|ftp|sweet/i.test(latestUser)) patch.targetLimiter = 'threshold';
+      else if (/climb/i.test(latestUser)) patch.targetLimiter = 'climbing';
+      else if (/durab|endur/i.test(latestUser)) patch.targetLimiter = 'durability';
+      else patch.targetLimiter = params.currentInput.targetLimiter || ab?.limiter.key || 'threshold';
+      return {
+        reply: `Locked in a ${patch.durationWeeks}-week ${DIM_EN_SHORT[patch.targetLimiter] || 'Threshold'} limiter block anchored to your ${avgWkH} h/wk base: 2 quality stimuli per week + 1 steady endurance ride, tapering in the final week for a clean re-test.`,
+        extractedPatch: patch,
+        patchSummary: [...summary, `${patch.durationWeeks}-week limiter focus`],
+        suggestedReplies: ['Switch to 4 weeks, ≤60 min weekdays', 'Set volume to 8 h/wk with a long weekend ride'],
+        stage: 'blueprint_ready',
+        readyToGenerate: true,
+        recommendGpxUpload: false,
+      };
+    }
+    patch.goalMode = 'race';
+    if (/climb|hill/i.test(latestUser)) patch.raceType = 'climb';
+    else if (/fondo/i.test(latestUser)) patch.raceType = 'gran_fondo';
+    else if (/crit/i.test(latestUser)) patch.raceType = 'criterium';
+    else if (/flat|lake|itt|time\s*trial/i.test(latestUser)) patch.raceType = 'lake_endurance';
+    return {
+      reply: `Switched to Event / Segment PR mode. Upload a .GPX route file so I can break down every climb gradient, pacing target, and low-cadence demand for your ${params.ftp}W / ${params.weightKg}kg profile — or share approximate distance/elevation and click Generate.`,
+      extractedPatch: patch,
+      patchSummary: [...summary, 'Event / Segment PR mode'],
+      suggestedReplies: ['12km climb, +750m, PB in 4 weeks', 'Weekday cap 60 min, long weekend ride'],
+      stage: 'blueprint_ready',
+      readyToGenerate: true,
+      recommendGpxUpload: true,
+    };
   }
 
   // GPX Roadbook-Aware Fallback (Stage 1: Diagnose & Align Strategy -> Stage 2: Course Blueprint)
@@ -1250,29 +1861,47 @@ export async function generateTodayCoachDecision(params: {
   userNote: string;
   availableMin?: number | null;
   candidates: Workout[];
+  locale?: 'zh' | 'en';
 }): Promise<TodayCoachRecommendation> {
+  const isEn = params.locale === 'en';
   const todayChina = new Date(Date.now() + 8 * 3600_000);
   const todayYmd = todayChina.toISOString().slice(0, 10);
   const weekdayZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][todayChina.getUTCDay()];
+  const weekdayEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][todayChina.getUTCDay()];
 
   const audit30d = buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
-  const auditPrompt = formatAudit30dForPrompt(audit30d);
-  const memoryPrompt = formatCoachMemoryForPrompt(params.coachMemory);
+  const auditPrompt = isEn ? formatEnAuditSummary(audit30d) : formatAudit30dForPrompt(audit30d);
+  const memoryPrompt = isEn
+    ? formatEnCoachMemory(params.coachMemory)
+    : formatCoachMemoryForPrompt(params.coachMemory);
 
   const signalStr = [...params.quickTags, params.userNote.trim()].filter(Boolean).join('；');
-  const wantsRecover = /睡不好|HRV|生理期|经期|黄体|腿酸|累|困|状态差|发烧|烫伤|休息|恢复/.test(signalStr);
-  const wantsOutdoor = /户外|爬坡|团练|外骑/.test(signalStr);
-  const wantsHard = /状态极佳|状态很好|加量|刺激|冲|间歇|阈值|vo2/i.test(signalStr) && !wantsRecover;
+  const wantsRecover =
+    /睡不好|HRV|生理期|经期|黄体|腿酸|累|困|状态差|发烧|烫伤|休息|恢复|poor sleep|bad sleep|period|cycle|luteal|sore|tired|fatigue|exhaust|rest|recover|sick|low hrv/i.test(
+      signalStr
+    );
+  const wantsOutdoor = /户外|爬坡|团练|外骑|outdoor|outside|group ride|climb/i.test(signalStr);
+  const wantsHard =
+    /状态极佳|状态很好|加量|刺激|冲|间歇|阈值|vo2|great|fresh|hard|push|interval|threshold/i.test(
+      signalStr
+    ) && !wantsRecover;
 
   const candidateLines = params.candidates
     .slice(0, 8)
-    .map(
-      (w) =>
-        `- id="${w.id}" | 名称="${w.name}" | 分类=${w.category} | 时长=${Math.round(w.duration_seconds / 60)}m | 强度=${Math.round(w.normalized_power_pct * 100)}%FTP | 标签=${w.tags.slice(0, 4).join(',')}`
+    .map((w) =>
+      isEn
+        ? `- id="${w.id}" | name="${w.name}" | cat=${w.category} | dur=${Math.round(w.duration_seconds / 60)}m | IF=${Math.round(w.normalized_power_pct * 100)}% FTP`
+        : `- id="${w.id}" | 名称="${w.name}" | 分类=${w.category} | 时长=${Math.round(w.duration_seconds / 60)}m | 强度=${Math.round(w.normalized_power_pct * 100)}%FTP | 标签=${w.tags.slice(0, 4).join(',')}`
     )
     .join('\n');
 
-  const systemPrompt = [
+  const systemPrompt = isEn
+    ? [
+        'You are CyclingHub’s on-demand AI cycling coach making today’s adaptive training decision.',
+        'Principles: 1) Prioritize the athlete’s exact time/feel/interval request; compose 1 bespoke native %FTP workout in customWorkouts when helpful, plus 0–1 reference pick. 2) Be empathetic and evidence-based: if sleep/HRV/soreness/cycle call for recovery, validate it as smart training, never laziness. 3) Rate difficulty 1–10 honestly.',
+        `Output ONLY strictly valid JSON (no markdown fences): {"readinessLevel":"go|adjust|recover|outdoor_flex","readinessLabel":"2-3 word label","verdictTitle":"Crisp English headline","difficultyScore":1..10,"expectedLegFeel":"Short leg-feel cue","coachRationale":"60-110 word rationale citing 30d load and 1 actionable cue","outdoorTip":"1 outdoor pacing cue or null","customWorkouts":[{"name":"English name","description":"2-3 concise English coach sentences matching blocks","category":"recovery|endurance|tempo|sweetspot|threshold|vo2max|anaerobic|sprint","blocks":[{"type":"Warmup","durationMin":10,"powerLowPct":50,"powerHighPct":70},{"type":"IntervalsT","repeat":3,"onMin":10,"offMin":4,"onPowerPct":88,"offPowerPct":56,"cadence":75},{"type":"Cooldown","durationMin":8,"powerLowPct":60,"powerHighPct":45}]}],"selectedWorkoutIds":["optional reference id"]}. ${EN_ONLY_GUARD}`,
+      ].join('\n')
+    : [
     '你是 CyclingHub 的随身 AI 骑行私教，负责帮车手做【今日动态调课】决策。',
     '核心原则：',
     '1. 【用户需求第一，课表库只是编排参考】下面提供的课表库仅作结构参考，**绝不是只能从里面选**！只要车手提出了具体时长、功率、踏频、间歇结构或体感要求（或现有参考库不够贴合），优先直接原创编排 1 节专属 `customWorkouts` 原生 `%FTP` 课表（精准写出 Warmup / IntervalsT / SteadyState / Cooldown 分段、功率百分比与踏频），再附 0–1 节参考库备选即可。',
@@ -1305,17 +1934,31 @@ export async function generateTodayCoachDecision(params: {
   ].join('\n');
 
   const userPrompt = [
-    `今天日期：${todayYmd}（${weekdayZh}）`,
-    `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
+    isEn ? `Today: ${todayYmd} (${weekdayEn})` : `今天日期：${todayYmd}（${weekdayZh}）`,
+    isEn
+      ? `Athlete: FTP ${params.ftp}W, weight ${params.weightKg}kg (${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg)`
+      : `车手基础：FTP ${params.ftp}W，体重 ${params.weightKg}kg（${(params.ftp / Math.max(40, params.weightKg)).toFixed(2)} W/kg）`,
     auditPrompt,
     memoryPrompt,
     params.todayPlannedTitle
-      ? `今日原计划：${params.todayPlannedTitle}${params.todayPlannedPurpose ? `（${params.todayPlannedPurpose}）` : ''}`
-      : '今日原计划：暂无已排定课表',
-    `车手今日实时状态标签：${params.quickTags.length ? params.quickTags.join('、') : '未点选'}`,
-    `车手补充说明：${params.userNote.trim() || '无'}`,
-    params.availableMin ? `今日可用时长上限：约 ${params.availableMin} 分钟` : '',
-    `参考课表库范例（仅作编排参考与可选备选，不必局限于此）：\n${candidateLines}`,
+      ? isEn
+        ? `Planned today: ${params.todayPlannedTitle}${params.todayPlannedPurpose ? ` (${params.todayPlannedPurpose})` : ''}`
+        : `今日原计划：${params.todayPlannedTitle}${params.todayPlannedPurpose ? `（${params.todayPlannedPurpose}）` : ''}`
+      : isEn
+        ? 'Planned today: None'
+        : '今日原计划：暂无已排定课表',
+    isEn
+      ? `Check-in tags: ${params.quickTags.length ? params.quickTags.join(', ') : 'None'}`
+      : `车手今日实时状态标签：${params.quickTags.length ? params.quickTags.join('、') : '未点选'}`,
+    isEn ? `Notes: ${params.userNote.trim() || 'None'}` : `车手补充说明：${params.userNote.trim() || '无'}`,
+    params.availableMin
+      ? isEn
+        ? `Available time cap: ~${params.availableMin} min`
+        : `今日可用时长上限：约 ${params.availableMin} 分钟`
+      : '',
+    isEn
+      ? `Reference workouts (optional inspiration):\n${candidateLines}`
+      : `参考课表库范例（仅作编排参考与可选备选，不必局限于此）：\n${candidateLines}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -1372,11 +2015,24 @@ export async function generateTodayCoachDecision(params: {
         return {
           date: todayYmd,
           readinessLevel: level,
-          readinessLabel: String(parsed.readinessLabel || (wantsRecover ? '科学恢复' : '动态微调')).slice(0, 14),
-          verdictTitle: String(parsed.verdictTitle || '已结合近期负荷为你微调今日训练').slice(0, 48),
+          readinessLabel: String(
+            parsed.readinessLabel ||
+              (isEn ? (wantsRecover ? 'Smart Recovery' : 'Adaptive') : wantsRecover ? '科学恢复' : '动态微调')
+          ).slice(0, isEn ? 24 : 14),
+          verdictTitle: String(
+            parsed.verdictTitle ||
+              (isEn ? 'Adjusted today’s session around your recent load' : '已结合近期负荷为你微调今日训练')
+          ).slice(0, isEn ? 80 : 48),
           difficultyScore: diff,
-          expectedLegFeel: String(parsed.expectedLegFeel || '呼吸平稳、腿部可控，不强撑掉频').slice(0, 48),
-          coachRationale: String(parsed.coachRationale || '').trim() || audit30d.coachOpeningInsight,
+          expectedLegFeel: String(
+            parsed.expectedLegFeel ||
+              (isEn ? 'Controlled breathing and steady, manageable legs' : '呼吸平稳、腿部可控，不强撑掉频')
+          ).slice(0, isEn ? 80 : 48),
+          coachRationale:
+            String(parsed.coachRationale || '').trim() ||
+            (isEn
+              ? `Based on your past 30 days (${audit30d.totalRides} rides, ${audit30d.avgWeeklyHours} h/wk), keep intensity aligned with today's readiness and recovery gap.`
+              : audit30d.coachOpeningInsight),
           outdoorTip: typeof parsed.outdoorTip === 'string' && parsed.outdoorTip.trim() ? parsed.outdoorTip.trim() : null,
           plannedTitle: params.todayPlannedTitle || null,
           recommendedWorkouts: combined.length > 0 ? combined : params.candidates.slice(0, 2),
@@ -1389,44 +2045,72 @@ export async function generateTodayCoachDecision(params: {
 
   if (wantsRecover) {
     const easyPicks = params.candidates.filter((w) => w.normalized_power_pct <= 0.72).slice(0, 2);
-    return {
-      date: todayYmd,
-      readinessLevel: 'recover',
-      readinessLabel: '科学恢复',
-      verdictTitle: '今天改做轻松有氧排酸，这是科学恢复不是偷懒',
-      difficultyScore: 3,
-      expectedLegFeel: '双腿轻盈微热，下车后反而比上车更松快',
-      coachRationale: `你近 30 天已累计完成 ${audit30d.totalRides} 场骑行（周均 ${audit30d.avgWeeklyHours}h，${audit30d.qualityCount} 次质量刺激）。在睡眠偏少、腿酸或生理期波动时强顶高强度只会透支恢复，把今天降阶为 Z1–Z2 轻松踩踏（控制呼吸可顺畅对话、心率保持低位），能把前期的训练适应真正“落袋为安”。`,
-      outdoorTip: wantsOutdoor ? '如果出门骑车，建议选平路咖啡骑，遇到坡稳住轻齿比高踏频，不拉扯。' : null,
-      plannedTitle: params.todayPlannedTitle || null,
-      recommendedWorkouts: easyPicks.length > 0 ? easyPicks : params.candidates.slice(0, 2),
-    };
+    return isEn
+      ? {
+          date: todayYmd,
+          readinessLevel: 'recover',
+          readinessLabel: 'Smart Recovery',
+          verdictTitle: 'Swap to an easy Z1–Z2 spin — smart recovery beats digging a hole',
+          difficultyScore: 3,
+          expectedLegFeel: 'Light and loose; legs should feel fresher afterwards',
+          coachRationale: `You logged ${audit30d.totalRides} rides (${audit30d.avgWeeklyHours} h/wk, ${audit30d.qualityCount} quality sessions) over the past 30 days. Pushing hard on poor sleep, sore legs, or cycle fatigue blunts adaptation; keeping today conversational in Z1–Z2 locks in the fitness you already earned.`,
+          outdoorTip: wantsOutdoor ? 'If heading outside, pick a flat coffee spin and stay light on the gears over rises.' : null,
+          plannedTitle: params.todayPlannedTitle || null,
+          recommendedWorkouts: easyPicks.length > 0 ? easyPicks : params.candidates.slice(0, 2),
+        }
+      : {
+          date: todayYmd,
+          readinessLevel: 'recover',
+          readinessLabel: '科学恢复',
+          verdictTitle: '今天改做轻松有氧排酸，这是科学恢复不是偷懒',
+          difficultyScore: 3,
+          expectedLegFeel: '双腿轻盈微热，下车后反而比上车更松快',
+          coachRationale: `你近 30 天已累计完成 ${audit30d.totalRides} 场骑行（周均 ${audit30d.avgWeeklyHours}h，${audit30d.qualityCount} 次质量刺激）。在睡眠偏少、腿酸或生理期波动时强顶高强度只会透支恢复，把今天降阶为 Z1–Z2 轻松踩踏（控制呼吸可顺畅对话、心率保持低位），能把前期的训练适应真正“落袋为安”。`,
+          outdoorTip: wantsOutdoor ? '如果出门骑车，建议选平路咖啡骑，遇到坡稳住轻齿比高踏频，不拉扯。' : null,
+          plannedTitle: params.todayPlannedTitle || null,
+          recommendedWorkouts: easyPicks.length > 0 ? easyPicks : params.candidates.slice(0, 2),
+        };
   }
 
   if (wantsOutdoor) {
     const picks = params.candidates.slice(0, 2);
-    return {
-      date: todayYmd,
-      readinessLevel: 'outdoor_flex',
-      readinessLabel: '户外弹性',
-      verdictTitle: '户外按体感自由发挥，长坡控节奏不盲目追死瓦数',
-      difficultyScore: 6,
-      expectedLegFeel: '上坡有扎实发力感，后半程仍留有余力',
-      coachRationale: `你近 30 天周均 ${audit30d.avgWeeklyHours}h（${audit30d.statusTag}）。户外骑行不必被死板 ERG 组数绑住：平路巡航保持 Z2 省体能，遇到主坡再按 88–98% FTP 体感稳步推进，并记得每小时补足 60g 碳水；如果临时改室内，可直接选用下方两节对应课表。`,
-      outdoorTip: '前 30 分钟充分热身不猛拉；爬坡按体感稳定输出，避免前段起步过猛掏空无氧。',
-      plannedTitle: params.todayPlannedTitle || null,
-      recommendedWorkouts: picks,
-    };
+    return isEn
+      ? {
+          date: todayYmd,
+          readinessLevel: 'outdoor_flex',
+          readinessLabel: 'Outdoor Flex',
+          verdictTitle: 'Ride by feel outdoors — pace climbs steadily without chasing rigid watts',
+          difficultyScore: 6,
+          expectedLegFeel: 'Steady pressure on climbs with fuel left for the finish',
+          coachRationale: `Over the past 30 days you averaged ${audit30d.avgWeeklyHours} h/wk. Keep flats relaxed in Z2, settle into 88–98% FTP on main climbs, and take ~60 g/h carbs on longer rides. Swap in one of the indoor backups below if weather changes.`,
+          outdoorTip: 'Warm up gently for the first 30 min and avoid surging out of the base of climbs.',
+          plannedTitle: params.todayPlannedTitle || null,
+          recommendedWorkouts: picks,
+        }
+      : {
+          date: todayYmd,
+          readinessLevel: 'outdoor_flex',
+          readinessLabel: '户外弹性',
+          verdictTitle: '户外按体感自由发挥，长坡控节奏不盲目追死瓦数',
+          difficultyScore: 6,
+          expectedLegFeel: '上坡有扎实发力感，后半程仍留有余力',
+          coachRationale: `你近 30 天周均 ${audit30d.avgWeeklyHours}h（${audit30d.statusTag}）。户外骑行不必被死板 ERG 组数绑住：平路巡航保持 Z2 省体能，遇到主坡再按 88–98% FTP 体感稳步推进，并记得每小时补足 60g 碳水；如果临时改室内，可直接选用下方两节对应课表。`,
+          outdoorTip: '前 30 分钟充分热身不猛拉；爬坡按体感稳定输出，避免前段起步过猛掏空无氧。',
+          plannedTitle: params.todayPlannedTitle || null,
+          recommendedWorkouts: picks,
+        };
   }
 
   if (wantsHard) {
     const targetMin = Math.max(35, Math.min(120, params.availableMin || 60));
     let bespokeHard: Workout | null = null;
-    if (/30\s*\/\s*15|微间歇/i.test(signalStr)) {
+    if (/30\s*\/\s*15|微间歇|micro/i.test(signalStr)) {
       const sets = targetMin >= 55 ? 3 : 2;
       bespokeHard = sanitizeAiCustomWorkout(
         {
-          name: `高踏频 30/15s VO2max 微间歇 · ${sets}×10 组 @118%`,
+          name: isEn
+            ? `High-Cadence 30/15s VO2max · ${sets}×10 @118%`
+            : `高踏频 30/15s VO2max 微间歇 · ${sets}×10 组 @118%`,
           category: 'vo2max',
           blocks: [
             { type: 'Warmup', durationMin: 10, powerLowPct: 50, powerHighPct: 72, cadence: 92 },
@@ -1456,32 +2140,58 @@ export async function generateTodayCoachDecision(params: {
       : hardPicks.length > 0
         ? hardPicks
         : params.candidates.slice(0, 2);
-    return {
-      date: todayYmd,
-      readinessLevel: 'go',
-      readinessLabel: '状态在线',
-      verdictTitle: '状态在线！适合安排一节高质量甜区 / 阈值或 VO2 刺激',
-      difficultyScore: 8,
-      expectedLegFeel: '中后段大腿有明显酸胀感，但能咬住踏频稳步收官',
-      coachRationale: `近 30 天共 ${audit30d.totalRides} 场（周均 ${audit30d.avgWeeklyHours}h，${audit30d.qualityCount} 次质量刺激），当前基础足以承接一次高质量课。建议做好 15 分钟渐进热身，并在课中补充碳水；练完确保接下来至少留出 ${params.coachMemory?.minHardIntervalHours || 48} 小时轻骑或休息间隔。`,
-      outdoorTip: null,
-      plannedTitle: params.todayPlannedTitle || null,
-      recommendedWorkouts: recs,
-    };
+    return isEn
+      ? {
+          date: todayYmd,
+          readinessLevel: 'go',
+          readinessLabel: 'Green Light',
+          verdictTitle: 'Good to go — ideal window for a quality Sweet Spot, Threshold, or VO2 session',
+          difficultyScore: 8,
+          expectedLegFeel: 'Deep burn late in the reps while holding crisp cadence',
+          coachRationale: `With ${audit30d.totalRides} rides (${audit30d.avgWeeklyHours} h/wk, ${audit30d.qualityCount} quality sessions) in the past 30 days, your base supports a hard session today. Take a 15-min progressive warm-up, fuel carbs during work sets, and leave ${params.coachMemory?.minHardIntervalHours || 48}h before your next hard ride.`,
+          outdoorTip: null,
+          plannedTitle: params.todayPlannedTitle || null,
+          recommendedWorkouts: recs,
+        }
+      : {
+          date: todayYmd,
+          readinessLevel: 'go',
+          readinessLabel: '状态在线',
+          verdictTitle: '状态在线！适合安排一节高质量甜区 / 阈值或 VO2 刺激',
+          difficultyScore: 8,
+          expectedLegFeel: '中后段大腿有明显酸胀感，但能咬住踏频稳步收官',
+          coachRationale: `近 30 天共 ${audit30d.totalRides} 场（周均 ${audit30d.avgWeeklyHours}h，${audit30d.qualityCount} 次质量刺激），当前基础足以承接一次高质量课。建议做好 15 分钟渐进热身，并在课中补充碳水；练完确保接下来至少留出 ${params.coachMemory?.minHardIntervalHours || 48} 小时轻骑或休息间隔。`,
+          outdoorTip: null,
+          plannedTitle: params.todayPlannedTitle || null,
+          recommendedWorkouts: recs,
+        };
   }
 
-  return {
-    date: todayYmd,
-    readinessLevel: 'adjust',
-    readinessLabel: '稳健推进',
-    verdictTitle: '用一节结构清晰的中等有氧 / 甜区课稳步积累',
-    difficultyScore: 5,
-    expectedLegFeel: '呼吸略深但可控，练完不会透支明天状态',
-    coachRationale: `结合你近 30 天底盘（${audit30d.totalRides} 场 / 周均 ${audit30d.avgWeeklyHours}h / ${audit30d.statusTag}）与今天的可用时间，优先选一节节奏流畅、疲劳性价比高的课表稳住周训练量；如果上车热身 15 分钟后感觉腿特别沉，可随时降低 5% 强度转为纯 Z2。`,
-    outdoorTip: null,
-    plannedTitle: params.todayPlannedTitle || null,
-    recommendedWorkouts: params.candidates.slice(0, 2),
-  };
+  return isEn
+    ? {
+        date: todayYmd,
+        readinessLevel: 'adjust',
+        readinessLabel: 'Steady Build',
+        verdictTitle: 'Stack consistent aerobic or Sweet Spot work without overreaching',
+        difficultyScore: 5,
+        expectedLegFeel: 'Controlled breathing, finishing with energy in reserve',
+        coachRationale: `Based on your past 30 days (${audit30d.totalRides} rides, ${audit30d.avgWeeklyHours} h/wk), a smooth Sweet Spot or aerobic endurance session gives the best fitness-to-fatigue ratio today. Drop intensity 5% to pure Z2 if legs feel heavy after warm-up.`,
+        outdoorTip: null,
+        plannedTitle: params.todayPlannedTitle || null,
+        recommendedWorkouts: params.candidates.slice(0, 2),
+      }
+    : {
+        date: todayYmd,
+        readinessLevel: 'adjust',
+        readinessLabel: '稳健推进',
+        verdictTitle: '用一节结构清晰的中等有氧 / 甜区课稳步积累',
+        difficultyScore: 5,
+        expectedLegFeel: '呼吸略深但可控，练完不会透支明天状态',
+        coachRationale: `结合你近 30 天底盘（${audit30d.totalRides} 场 / 周均 ${audit30d.avgWeeklyHours}h / ${audit30d.statusTag}）与今天的可用时间，优先选一节节奏流畅、疲劳性价比高的课表稳住周训练量；如果上车热身 15 分钟后感觉腿特别沉，可随时降低 5% 强度转为纯 Z2。`,
+        outdoorTip: null,
+        plannedTitle: params.todayPlannedTitle || null,
+        recommendedWorkouts: params.candidates.slice(0, 2),
+      };
 }
 
 const WEEKDAY_ZH_LIST = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -1727,6 +2437,7 @@ export async function reviseTrainingPlanWithAi(params: {
   ftp: number;
   weightKg: number;
   coachMemory?: CoachMemoryProfile | null;
+  locale?: 'zh' | 'en';
 }): Promise<{
   mode: 'patch_days' | 'regenerate_with_patch';
   reply: string;
@@ -1734,7 +2445,8 @@ export async function reviseTrainingPlanWithAi(params: {
   inputPatch?: Partial<RacePlanInput>;
   live: boolean;
 }> {
-  const { plan, feedback, ftp, weightKg } = params;
+  const { plan, feedback, ftp, weightKg, locale = 'zh' } = params;
+  const isEn = locale === 'en';
   const focusWeek = Math.max(1, Math.min(plan.totalWeeks, params.selectedWeek || 1));
   const defaultLongMin = Math.max(120, Math.min(210, Math.round((plan.input.weeklyHours * 0.38 * 60) / 15) * 15));
   const explicitRule = extractExplicitWeekdayDurationRule(feedback, defaultLongMin);
@@ -1788,10 +2500,18 @@ export async function reviseTrainingPlanWithAi(params: {
     )
     .join('\n');
 
-  const gpxPrompt = formatGpxProfileForPrompt(plan.input.gpxProfile);
-  const memoryPrompt = formatCoachMemoryForPrompt(params.coachMemory);
+  const gpxPrompt = formatGpxProfileForPrompt(plan.input.gpxProfile, isEn ? 'en' : 'zh');
+  const memoryPrompt = isEn
+    ? formatEnCoachMemory(params.coachMemory)
+    : formatCoachMemoryForPrompt(params.coachMemory);
 
-  const systemPrompt = [
+  const systemPrompt = isEn
+    ? [
+        'You are CyclingHub’s AI cycling coach surgically revising an existing TrainingPlan based on athlete feedback.',
+        'Rules: 1) Only emit fields explicitly requested in inputPatch/dayOps (never echo unchanged fields). 2) For plan-wide stimulus shifts (more VO2max/threshold/sweetspot/climbing/anaerobic/sprint/durability/recovery), use mode="regenerate_with_patch" with inputPatch.stimulusEmphasis and dayOps=[]. 3) For single-day or current-week edits, use mode="patch_days" with set_custom_workout / replace_workout / set_rest / swap_day / scale_week_intensity. 4) Workout titles must match exact block durations/%FTP.',
+        `Output ONLY strictly valid JSON (no markdown fences): {"mode":"patch_days|regenerate_with_patch","reply":"Concise English summary (50-95 words)","dayOps":[],"inputPatch":{"stimulusEmphasis":"vo2max|threshold|sweetspot|climbing|anaerobic|sprint|durability|recovery","weeklyHours":number,"availableDays":[1..7],"allowBackToBack":boolean,"coachNotes":"string"}}. Focus week: ${focusWeek}. ${EN_ONLY_GUARD}`,
+      ].join('\n')
+    : [
     '你是 CyclingHub 的 AI 骑行教练，正在根据车手对【已生成训练计划】的修改意见，进行**精准联动重排**。',
     '核心原则（必须严格执行）：',
     '1. 【只输出本次明确要求修改的项 · 严禁复读未改动的现有参数】',
@@ -1823,7 +2543,22 @@ export async function reviseTrainingPlanWithAi(params: {
     '}',
   ].join('\n');
 
-  const userPrompt = [
+  const userPrompt = isEn
+    ? [
+        `Plan: "${plan.input.raceName}" (${plan.totalWeeks}w, ${plan.input.weeklyHours} h/wk, days ${plan.input.availableDays
+          .map((w) => WEEKDAY_EN_LIST[w])
+          .join('/')})`,
+        `Athlete: FTP ${ftp}W, weight ${weightKg}kg`,
+        plan.input.coachNotes ? `Notes: ${plan.input.coachNotes}` : '',
+        gpxPrompt,
+        memoryPrompt,
+        `Viewing Week ${focusWeek}`,
+        `Schedule:\n${scheduleLines}`,
+        `Feedback: ${feedback.trim()}`,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [
     `当前计划：「${plan.input.raceName}」（共 ${plan.totalWeeks} 周，每周 ${plan.input.weeklyHours}h，骑行日 ${plan.input.availableDays
       .map((w) => WEEKDAY_ZH_LIST[w])
       .join('、')}）`,
@@ -2234,7 +2969,9 @@ export async function reviseTrainingPlanWithAi(params: {
             reply:
               typeof parsed.reply === 'string' && parsed.reply.trim()
                 ? parsed.reply.trim()
-                : '已按你的修改意见更新对应训练课表与营养预算。',
+                : isEn
+                  ? 'Updated your workouts and daily nutrition targets based on your feedback.'
+                  : '已按你的修改意见更新对应训练课表与营养预算。',
             dayOps,
             inputPatch,
             live: true,
@@ -2246,13 +2983,15 @@ export async function reviseTrainingPlanWithAi(params: {
     }
   }
 
-  // Deterministic Chinese revision fallback so feedback ALWAYS works cleanly even without LLM
+  // Deterministic revision fallback so feedback ALWAYS works cleanly even without LLM
   if (explicitRule?.removeOverride) {
     const nextOv = { ...(plan.input.weekdayOverrides || {}) };
     delete nextOv[explicitRule.weekday];
     return {
       mode: 'regenerate_with_patch',
-      reply: `已取消每${WEEKDAY_ZH_LIST[explicitRule.weekday]}的固定长骑绑定，全周期恢复为灵活均衡排课并同步重算前后训练日负荷与营养预算。`,
+      reply: isEn
+        ? `Removed the fixed ${WEEKDAY_EN_LIST[explicitRule.weekday]} ride rule and rebalanced the weekly load and nutrition targets.`
+        : `已取消每${WEEKDAY_ZH_LIST[explicitRule.weekday]}的固定长骑绑定，全周期恢复为灵活均衡排课并同步重算前后训练日负荷与营养预算。`,
       dayOps: [],
       inputPatch: { weekdayOverrides: nextOv },
       live: false,
@@ -2261,7 +3000,9 @@ export async function reviseTrainingPlanWithAi(params: {
   if (explicitWeeklyHours !== null && explicitWeeklyHours !== plan.input.weeklyHours) {
     return {
       mode: 'regenerate_with_patch',
-      reply: `已将全周期每周目标训练量调整为 ${explicitWeeklyHours} 小时，有氧容量与周末长骑已按新周量重新平衡，高强度间歇严格保持合理刺激上限与 ≥48h 恢复间隔。`,
+      reply: isEn
+        ? `Adjusted weekly training volume to ${explicitWeeklyHours}h across the plan while preserving ≥48h recovery between quality sessions.`
+        : `已将全周期每周目标训练量调整为 ${explicitWeeklyHours} 小时，有氧容量与周末长骑已按新周量重新平衡，高强度间歇严格保持合理刺激上限与 ≥48h 恢复间隔。`,
       dayOps: [],
       inputPatch: { weeklyHours: explicitWeeklyHours },
       live: false,
@@ -2270,7 +3011,9 @@ export async function reviseTrainingPlanWithAi(params: {
   if (explicitWeekdayCap && !explicitWeekdayCap.isSingleWeek) {
     return {
       mode: 'regenerate_with_patch',
-      reply: `已将全周期周中工作日（周一至周五）单次骑行严格压缩至 ${explicitWeekdayCap.capMin} 分钟以内，保留高效率核心主课并将有氧耐力合理分配至周末。`,
+      reply: isEn
+        ? `Capped Mon–Fri weekday sessions at ${explicitWeekdayCap.capMin} min across the plan and shifted endurance volume to the weekend.`
+        : `已将全周期周中工作日（周一至周五）单次骑行严格压缩至 ${explicitWeekdayCap.capMin} 分钟以内，保留高效率核心主课并将有氧耐力合理分配至周末。`,
       dayOps: [],
       inputPatch: {
         coachNotes: mergeCoachNotesWithWeekdayCap(plan.input.coachNotes, explicitWeekdayCap.capMin),
@@ -2281,7 +3024,9 @@ export async function reviseTrainingPlanWithAi(params: {
   if (stimulusIntent?.isGlobal) {
     return {
       mode: 'regenerate_with_patch',
-      reply: `已按你的意见提高全周期「${stimulusIntent.labelZh}」主课占比：在基础期、强化期与模拟期排入随周阶梯递进的 ${stimulusIntent.labelZh} 专项间歇，同时严格保持高强度课 ≥48 小时恢复间隔并保留你原有的固定训练习惯。`,
+      reply: isEn
+        ? `Increased ${STIMULUS_EMPHASIS_EN_LABELS[stimulusIntent.emphasis]} focus across the plan with progressive intervals and ≥48h recovery spacing.`
+        : `已按你的意见提高全周期「${stimulusIntent.labelZh}」主课占比：在基础期、强化期与模拟期排入随周阶梯递进的 ${stimulusIntent.labelZh} 专项间歇，同时严格保持高强度课 ≥48 小时恢复间隔并保留你原有的固定训练习惯。`,
       dayOps: [],
       inputPatch: {
         stimulusEmphasis: stimulusIntent.emphasis,
@@ -2295,9 +3040,13 @@ export async function reviseTrainingPlanWithAi(params: {
     const enableB2B = !/不要|不连练|隔天|避免连续/.test(txt);
     return {
       mode: 'regenerate_with_patch',
-      reply: enableB2B
-        ? '已为你开启双日背靠背负荷块模式：首日安排高强度质量主课、次日衔接疲劳态稳态续航，随后强制留出恢复窗口（严禁连续3天高负荷及破坏赛前72h减量）。'
-        : '已恢复高强度课至少间隔 48 小时的标准恢复保护，避免连续高负荷叠加。',
+      reply: isEn
+        ? enableB2B
+          ? 'Enabled back-to-back 2-day overload blocks (Day 1 quality + Day 2 fatigued endurance, followed by recovery).'
+          : 'Restored ≥48h recovery spacing between hard sessions.'
+        : enableB2B
+          ? '已为你开启双日背靠背负荷块模式：首日安排高强度质量主课、次日衔接疲劳态稳态续航，随后强制留出恢复窗口（严禁连续3天高负荷及破坏赛前72h减量）。'
+          : '已恢复高强度课至少间隔 48 小时的标准恢复保护，避免连续高负荷叠加。',
       dayOps: [],
       inputPatch: { allowBackToBack: enableB2B },
       live: false,
@@ -2415,9 +3164,9 @@ export async function reviseTrainingPlanWithAi(params: {
         focusNote: txt.slice(0, 90),
       });
     }
-  } else if (/降|轻松|太难|太累|太狠|减量/.test(txt)) {
+  } else if (/降|轻松|太难|太累|太狠|减量|easier|lighter|too hard|reduce|fatigue|tired/i.test(txt)) {
     dayOps.push({ op: 'scale_week_intensity', weekIndex: focusWeek, direction: 'easier' });
-  } else if (/加难|太轻|太简单|加强度|狠一点/.test(txt)) {
+  } else if (/加难|太轻|太简单|加强度|狠一点|harder|tougher|more intense/i.test(txt)) {
     dayOps.push({ op: 'scale_week_intensity', weekIndex: focusWeek, direction: 'harder' });
   } else {
     dayOps.push({ op: 'scale_week_intensity', weekIndex: focusWeek, direction: 'easier' });
@@ -2425,7 +3174,11 @@ export async function reviseTrainingPlanWithAi(params: {
 
   return {
     mode: 'patch_days',
-    reply: explicitRule
+    reply: isEn
+      ? explicitRule
+        ? `Updated ${explicitRule.isRecurring ? 'weekly ' : `Week ${focusWeek} `}${WEEKDAY_EN_LIST[explicitRule.weekday]} to ${explicitRule.durationMin} min progressive structure and rebalanced adjacent recovery days and nutrition budgets.`
+        : `Got it — rebalanced Week ${focusWeek} workouts, recovery spacing, and daily nutrition budgets.`
+      : explicitRule
       ? `已将${explicitRule.isRecurring ? '每周' : `第 ${focusWeek} 周`}${WEEKDAY_ZH_LIST[explicitRule.weekday]}排为${
           explicitRule.progressiveDuration
             ? '随周期递进的长距离主课'
@@ -2448,8 +3201,10 @@ export async function reviseTrainingPlanWithAi(params: {
  */
 export async function composeCustomWorkoutsForPlan(
   plan: TrainingPlan,
-  audit90d?: TrainingAudit30d
+  audit90d?: TrainingAudit30d,
+  locale: 'zh' | 'en' = 'zh'
 ): Promise<PlanRevisionOp[]> {
+  const isEn = locale === 'en';
   const hasCustomIntent = Boolean(
     plan.input.coachNotes?.trim() ||
       plan.input.gpxProfile ||
@@ -2475,21 +3230,30 @@ export async function composeCustomWorkoutsForPlan(
   if (targetSlots.length === 0) return [];
 
   const slotLines = targetSlots
-    .map(
-      (d) =>
-        `- date="${d.date}" (W${d.weekIndex} ${WEEKDAY_ZH_LIST[d.weekday]}, ${d.phase}, 目标时长约 ${Math.round(
-          (d.workout?.duration_seconds || 3600) / 60
-        )}m, 当前参考课="${d.title}", 目的="${d.purpose}")`
+    .map((d) =>
+      isEn
+        ? `- date="${d.date}" (W${d.weekIndex} ${WEEKDAY_EN_LIST[d.weekday]}, ${d.phase}, target ~${Math.round((d.workout?.duration_seconds || 3600) / 60)}m)`
+        : `- date="${d.date}" (W${d.weekIndex} ${WEEKDAY_ZH_LIST[d.weekday]}, ${d.phase}, 目标时长约 ${Math.round(
+            (d.workout?.duration_seconds || 3600) / 60
+          )}m, 当前参考课="${d.title}", 目的="${d.purpose}")`
     )
     .join('\n');
 
-  const gpxText = formatGpxProfileForPrompt(plan.input.gpxProfile);
+  const gpxText = formatGpxProfileForPrompt(plan.input.gpxProfile, locale);
   const limiterText = audit90d?.abilityProfile
-    ? `90天画像：${audit90d.abilityProfile.riderType}，优势 ${audit90d.abilityProfile.strength.shortLabel}，第一短板 ${audit90d.abilityProfile.limiter.label}`
+    ? isEn
+      ? `90d profile: ${audit90d.abilityProfile.riderTypeEn || 'All-Rounder'}, strength ${DIM_EN_SHORT[audit90d.abilityProfile.strength.key] || audit90d.abilityProfile.strength.key}, #1 limiter ${DIM_EN_SHORT[audit90d.abilityProfile.limiter.key] || audit90d.abilityProfile.limiter.key}`
+      : `90天画像：${audit90d.abilityProfile.riderType}，优势 ${audit90d.abilityProfile.strength.shortLabel}，第一短板 ${audit90d.abilityProfile.limiter.label}`
     : '';
 
   const res = await callStepFunChat({
-    system: [
+    system: isEn
+      ? [
+          'You are a CyclingHub workout architect. Compose 2–3 bespoke native %FTP workouts tailored to the athlete’s goal, GPX climbs, and 90d limiter.',
+          'Requirements: 1) Clear English workout name matching exact block durations and %FTP (e.g., "Low-Cadence Climb Sweet Spot | 3×14m @ 88% (70rpm)"). 2) Standard blocks: Warmup/Cooldown {"type":"Warmup","durationMin":10,"powerLowPct":50,"powerHighPct":70}, SteadyState {"type":"SteadyState","durationMin":60,"powerPct":68,"cadence":90}, IntervalsT {"type":"IntervalsT","repeat":3,"onMin":12,"offMin":4,"onPowerPct":90,"offPowerPct":56,"cadence":72}. Total duration within ±10 min of target. 3) Crisp 2-sentence English coach note in description. 4) Output ONLY strictly valid JSON: {"customDays":[{"date":"YYYY-MM-DD","focusNote":"1-line rationale","workout":{"name":"...","description":"...","category":"sweetspot|threshold|vo2max|endurance|tempo|anaerobic|sprint","blocks":[...]}}]}.',
+          EN_ONLY_GUARD,
+        ].join('\n')
+      : [
       '你是 CyclingHub 功率训练课表编排师。请根据车手的具体目标、GPX 路书地形、90 天短板和个人诉求，为下面 2–3 个核心训练日原创编排专属的原生 `%FTP` 结构化课表（现有参考课仅作时长与结构参考，请完全以车手需求为第一优先）。',
       '要求：',
       '1. 每节课使用清晰的中文名称（含组数/强度/踏频亮点，如「高山低踏频爬坡甜区｜3×14m @ 88% (70rpm)」），且标题中的总时长、组数与 %FTP 必须与下方 blocks 严格一致！',
@@ -2497,7 +3261,18 @@ export async function composeCustomWorkoutsForPlan(
       '3. 每节课的 workout.description 必须是车手一眼能看懂的 2–3 句中文教练笔记（严禁英文或空洞套话），格式如：「周期第X天（第W周·阶段名）｜本周质量课 #1（若力量同日需点明 + 力量同日）。主课执行 3×15m @98% (206 W) 持续阈值，共 45 分钟 Z4 推高 FTP 上限。建议第 1 组微控瓦数（若力量同日则提示先骑车、隔 4 小时以上再练力量且下肢留 1–2 次余力不力竭），骑后立刻补碳水与蛋白。」；',
       '4. 严格只输出合法 JSON：{"customDays":[{"date":"YYYY-MM-DD","focusNote":"一句说明为何按车手需求这样编排","workout":{"name":"...","description":"...","category":"sweetspot|threshold|vo2max|endurance|tempo|anaerobic|sprint","blocks":[...]}}]}',
     ].join('\n'),
-    user: [
+    user: isEn
+      ? [
+          `Plan: ${plan.input.raceName} (${plan.input.goalMode || 'race'})`,
+          `Athlete: FTP ${plan.input.ftp}W, weight ${plan.input.weightKg}kg`,
+          limiterText,
+          plan.input.coachNotes ? `Constraints: ${plan.input.coachNotes}` : '',
+          gpxText,
+          `Target slots:\n${slotLines}`,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : [
       `计划名称：${plan.input.raceName}（${
         plan.input.goalMode === 'weekly_free'
           ? '本周自由排课'

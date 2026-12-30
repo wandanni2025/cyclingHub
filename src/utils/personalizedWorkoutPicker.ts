@@ -21,9 +21,11 @@ import type {
   Workout,
 } from '../types';
 import { formatDuration } from '../types';
+import { getCurrentLocale } from '../i18n';
 import { enrichPersonalizedCandidatesWithNotes } from './coachWorkoutNotes';
 
 const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const WEEKDAY_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const SOURCE_SHORT: Record<ScheduledWorkoutSource, string> = {
   library: '手动排课',
@@ -33,13 +35,23 @@ const SOURCE_SHORT: Record<ScheduledWorkoutSource, string> = {
   icu_import: 'ICU 日历',
 };
 
+const SOURCE_SHORT_EN: Record<ScheduledWorkoutSource, string> = {
+  library: 'Scheduled',
+  custom: 'Custom',
+  today_coach: 'Today Coach',
+  plan_override: 'Adjusted',
+  icu_import: 'ICU Calendar',
+};
+
 const LIMITER_SPEC: Record<
   HexagonDimensionKey,
-  { shortLabel: string; fullLabel: string; tags: string[]; minNp: number; maxNp: number }
+  { shortLabel: string; fullLabel: string; shortLabelEn: string; fullLabelEn: string; tags: string[]; minNp: number; maxNp: number }
 > = {
   sprint: {
     shortLabel: '冲刺爆发',
     fullLabel: '冲刺爆发 (≤15s)',
+    shortLabelEn: 'Sprint',
+    fullLabelEn: 'Sprint Power (≤15s)',
     tags: ['sprint', 'anaerobic', 'interval'],
     minNp: 0.66,
     maxNp: 0.88,
@@ -47,6 +59,8 @@ const LIMITER_SPEC: Record<
   anaerobic: {
     shortLabel: '无氧能力',
     fullLabel: '无氧能力 (30s–1m)',
+    shortLabelEn: 'Anaerobic',
+    fullLabelEn: 'Anaerobic Capacity (30s–1m)',
     tags: ['anaerobic', 'vo2max'],
     minNp: 0.76,
     maxNp: 0.95,
@@ -54,6 +68,8 @@ const LIMITER_SPEC: Record<
   vo2max: {
     shortLabel: 'VO2max',
     fullLabel: '最大摄氧 (5m VO2max)',
+    shortLabelEn: 'VO2max',
+    fullLabelEn: '5m VO2max Power',
     tags: ['vo2max'],
     minNp: 0.80,
     maxNp: 0.96,
@@ -61,6 +77,8 @@ const LIMITER_SPEC: Record<
   threshold: {
     shortLabel: '乳酸阈值',
     fullLabel: '乳酸阈值 (FTP)',
+    shortLabelEn: 'Threshold',
+    fullLabelEn: 'Threshold (FTP)',
     tags: ['threshold', 'sweetspot'],
     minNp: 0.79,
     maxNp: 0.92,
@@ -68,6 +86,8 @@ const LIMITER_SPEC: Record<
   durability: {
     shortLabel: '有氧耐久',
     fullLabel: '有氧耐久 (抗衰减)',
+    shortLabelEn: 'Durability',
+    fullLabelEn: 'Aerobic Durability',
     tags: ['sweetspot', 'tempo', 'endurance'],
     minNp: 0.73,
     maxNp: 0.86,
@@ -75,6 +95,8 @@ const LIMITER_SPEC: Record<
   climbing: {
     shortLabel: '爬坡能力',
     fullLabel: '爬坡功重比',
+    shortLabelEn: 'Climbing',
+    fullLabelEn: 'Climbing W/kg',
     tags: ['threshold', 'sweetspot', 'vo2max'],
     minNp: 0.79,
     maxNp: 0.93,
@@ -127,11 +149,11 @@ export function addDaysLocalYmd(ymd: string, delta: number): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
-function getWeekdayInfo(ymd: string): { isoWeekday: number; label: string } {
+function getWeekdayInfo(ymd: string, locale: 'zh' | 'en' = 'zh'): { isoWeekday: number; label: string } {
   const dow = parseYmdLocal(ymd).getDay();
   return {
     isoWeekday: dow === 0 ? 7 : dow,
-    label: WEEKDAY_ZH[dow] || '',
+    label: (locale === 'en' ? WEEKDAY_EN : WEEKDAY_ZH)[dow] || '',
   };
 }
 
@@ -259,6 +281,7 @@ export function resolveDashboardWorkoutSlot(params: {
   catalogWorkouts: Workout[];
   limiterKey?: HexagonDimensionKey | null;
   limiterLabel?: string | null;
+  locale?: 'zh' | 'en';
 }): DashboardWorkoutSlot {
   const {
     todayYmd,
@@ -271,7 +294,9 @@ export function resolveDashboardWorkoutSlot(params: {
     catalogWorkouts = [],
     limiterKey,
     limiterLabel,
+    locale = getCurrentLocale(),
   } = params;
+  const isEn = locale === 'en';
 
   const tomorrowYmd = addDaysLocalYmd(todayYmd, 1);
   const horizonEndYmd = addDaysLocalYmd(todayYmd, 7);
@@ -309,7 +334,9 @@ export function resolveDashboardWorkoutSlot(params: {
     calEntries.push({
       id: item.id,
       date: item.date,
-      sourceLabel: SOURCE_SHORT[item.source] || '已排课表',
+      sourceLabel: isEn
+        ? SOURCE_SHORT_EN[item.source] || 'Scheduled'
+        : SOURCE_SHORT[item.source] || '已排课表',
       title: item.title || item.workout.name,
       purpose: item.notes || item.workout.description?.slice(0, 90),
       status: completed ? 'completed' : 'planned',
@@ -330,7 +357,7 @@ export function resolveDashboardWorkoutSlot(params: {
       calEntries.push({
         id: `plan_${activePlan.id}_${day.date}`,
         date: day.date,
-        sourceLabel: `AI 教练 · 第 ${day.weekIndex} 周`,
+        sourceLabel: isEn ? `AI Coach · Week ${day.weekIndex}` : `AI 教练 · 第 ${day.weekIndex} 周`,
         title: day.title || day.workout.name,
         purpose: day.purpose,
         status: completed ? 'completed' : 'planned',
@@ -360,7 +387,7 @@ export function resolveDashboardWorkoutSlot(params: {
     date: chosen.date,
     isToday: chosen.date === todayYmd,
     isTomorrow: chosen.date === tomorrowYmd,
-    weekdayLabel: getWeekdayInfo(chosen.date).label,
+    weekdayLabel: getWeekdayInfo(chosen.date, locale).label,
     sourceLabel: chosen.sourceLabel,
     title: chosen.title,
     purpose: chosen.purpose,
@@ -374,8 +401,12 @@ export function resolveDashboardWorkoutSlot(params: {
   }
   if ((todayCompleted || alreadyTrainedToday) && upcomingUncompleted) {
     const doneNote = todayCompleted
-      ? `✓ 今日「${todayCompleted.title.slice(0, 18)}」已完成`
-      : `✓ 今日已完成 ${formatDuration(todaySec)} 骑行`;
+      ? isEn
+        ? `✓ Completed "${todayCompleted.title.slice(0, 22)}" today`
+        : `✓ 今日「${todayCompleted.title.slice(0, 18)}」已完成`
+      : isEn
+        ? `✓ Logged ${formatDuration(todaySec, 'en')} of riding today`
+        : `✓ 今日已完成 ${formatDuration(todaySec)} 骑行`;
     return toScheduledSlot(upcomingUncompleted, doneNote);
   }
   if (todayCompleted) {
@@ -395,7 +426,7 @@ export function resolveDashboardWorkoutSlot(params: {
 
   const targetDate = alreadyTrainedToday ? tomorrowYmd : todayYmd;
   const isTomorrow = targetDate === tomorrowYmd;
-  const { isoWeekday: targetWeekday, label: weekdayLabel } = getWeekdayInfo(targetDate);
+  const { isoWeekday: targetWeekday, label: weekdayLabel } = getWeekdayInfo(targetDate, locale);
 
   const prev1Ymd = addDaysLocalYmd(targetDate, -1);
   const prev3StartYmd = addDaysLocalYmd(targetDate, -3);
@@ -445,7 +476,11 @@ export function resolveDashboardWorkoutSlot(params: {
   const effLimiterKey: HexagonDimensionKey =
     limiterKey || inferClientFallbackLimiter(rides90, profile.ftp);
   const limMeta = LIMITER_SPEC[effLimiterKey];
-  const effLimiterName = limiterLabel || limMeta.fullLabel;
+  const effLimiterName = isEn
+    ? limiterLabel && !/[\u4e00-\u9fa5]/.test(limiterLabel)
+      ? limiterLabel
+      : limMeta.fullLabelEn
+    : limiterLabel || limMeta.fullLabel;
 
   // Case A: Recovery / Active Flush needed
   if (prev1HadHard || prev2HadHard || prev3Tss >= 230 || isStrengthDay) {
@@ -463,15 +498,23 @@ export function resolveDashboardWorkoutSlot(params: {
     );
     let rationale: string;
     if (isTomorrow) {
-      rationale = `今日已完成 ${formatDuration(todaySec)}（${todayTss} TSS），近 4 天累计 ${prev4Tss} TSS${
-        prev4Quality > 0 ? `（含 ${prev4Quality} 次质量长骑）` : ''
-      }；明日宜安排 45–60m Z1–Z2 轻松恢复排酸，消化负荷不叠加疲劳。`;
+      rationale = isEn
+        ? `You already rode ${formatDuration(todaySec, 'en')} (${todayTss} TSS) today, with ${prev4Tss} TSS over the past 4 days${
+            prev4Quality > 0 ? ` (including ${prev4Quality} quality session${prev4Quality > 1 ? 's' : ''})` : ''
+          }. Spin an easy 45–60m Z1–Z2 recovery ride tomorrow to absorb the load.`
+        : `今日已完成 ${formatDuration(todaySec)}（${todayTss} TSS），近 4 天累计 ${prev4Tss} TSS${
+            prev4Quality > 0 ? `（含 ${prev4Quality} 次质量长骑）` : ''
+          }；明日宜安排 45–60m Z1–Z2 轻松恢复排酸，消化负荷不叠加疲劳。`;
     } else if (isStrengthDay) {
-      rationale = `今日为你设定的常规力量日（近 3 天已累积 ${prev3Tss} TSS），建议仅做 40–50m 高踏频低功率主动恢复。`;
+      rationale = isEn
+        ? `Today is set as a strength day (${prev3Tss} TSS over the past 3 days). Stick to a light 40–50m high-cadence active recovery spin.`
+        : `今日为你设定的常规力量日（近 3 天已累积 ${prev3Tss} TSS），建议仅做 40–50m 高踏频低功率主动恢复。`;
     } else {
-      rationale = `近 3 天累计负荷达 ${prev3Tss} TSS，按 ${minHardHours}h 强度恢复间隔原则，今日优先轻松有氧排酸促超量恢复。`;
+      rationale = isEn
+        ? `Your 3-day load is ${prev3Tss} TSS. Respecting your ${minHardHours}h hard-day spacing, prioritize an easy aerobic flush today.`
+        : `近 3 天累计负荷达 ${prev3Tss} TSS，按 ${minHardHours}h 强度恢复间隔原则，今日优先轻松有氧排酸促超量恢复。`;
     }
-    const focusBadge = '主动恢复排酸';
+    const focusBadge = isEn ? 'Active Recovery' : '主动恢复排酸';
     return {
       kind: 'personalized',
       date: targetDate,
@@ -484,6 +527,7 @@ export function resolveDashboardWorkoutSlot(params: {
         focusBadge,
         isTomorrow,
         isStrengthDay,
+        locale,
       }),
     };
   }
@@ -505,13 +549,21 @@ export function resolveDashboardWorkoutSlot(params: {
     );
     const rationale =
       prev7QualityCount >= 2
-        ? `近 7 天已完成 ${prev7QualityCount} 次质量刺激（累计 ${prev7Tss} TSS），守住“每周最多 2 次高强度”红线，${
-            isTomorrow ? '明日' : '今日'
-          }安排稳态 Z2 有氧夯实耐力底座。`
-        : `结合你周末长有氧节奏与近 3 天 ${prev3Tss} TSS 负荷，${
-            isTomorrow ? '明日' : '今日'
-          }建议稳态耐力巡航提升脂肪氧化与抗衰减。`;
-    const focusBadge = '稳态有氧底座';
+        ? isEn
+          ? `You've hit ${prev7QualityCount} quality sessions in the last 7 days (${prev7Tss} TSS). Keeping to the 2-hard-days/week cap, go with steady Z2 endurance ${
+              isTomorrow ? 'tomorrow' : 'today'
+            } to consolidate aerobic base.`
+          : `近 7 天已完成 ${prev7QualityCount} 次质量刺激（累计 ${prev7Tss} TSS），守住“每周最多 2 次高强度”红线，${
+              isTomorrow ? '明日' : '今日'
+            }安排稳态 Z2 有氧夯实耐力底座。`
+        : isEn
+          ? `Based on your weekend endurance rhythm and ${prev3Tss} TSS over the last 3 days, a steady aerobic ride ${
+              isTomorrow ? 'tomorrow' : 'today'
+            } will boost durability and fat oxidation.`
+          : `结合你周末长有氧节奏与近 3 天 ${prev3Tss} TSS 负荷，${
+              isTomorrow ? '明日' : '今日'
+            }建议稳态耐力巡航提升脂肪氧化与抗衰减。`;
+    const focusBadge = isEn ? 'Steady Aerobic Base' : '稳态有氧底座';
     return {
       kind: 'personalized',
       date: targetDate,
@@ -524,6 +576,7 @@ export function resolveDashboardWorkoutSlot(params: {
         focusBadge,
         isTomorrow,
         isStrengthDay,
+        locale,
       }),
     };
   }
@@ -545,12 +598,25 @@ export function resolveDashboardWorkoutSlot(params: {
 
   const rationale =
     rides90.length > 0
-      ? `${isTomorrow ? `今日骑行负荷温和（${todayTss} TSS），` : '近 48h 恢复充分，'}结合你近 90 天周均 ${avgWeeklyHours90}h 底盘与第一短板「${effLimiterName}」，${
-          isTomorrow ? '明日' : '今日'
-        }适合安排一节定向突破课。`
-      : `按你当前 FTP ${profile.ftp}W（${(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg）匹配的今日核心课表；同步骑行数据后将自动结合近 90 天短板动态排课。`;
+      ? isEn
+        ? `${isTomorrow ? `Today's load was light (${todayTss} TSS). ` : 'Well-rested over the past 48h. '}Pairing your ${avgWeeklyHours90}h/wk 90-day baseline with your #1 limiter (${effLimiterName}), ${
+            isTomorrow ? 'tomorrow' : 'today'
+          } is a great window for targeted intensity.`
+        : `${isTomorrow ? `今日骑行负荷温和（${todayTss} TSS），` : '近 48h 恢复充分，'}结合你近 90 天周均 ${avgWeeklyHours90}h 底盘与第一短板「${effLimiterName}」，${
+            isTomorrow ? '明日' : '今日'
+          }适合安排一节定向突破课。`
+      : isEn
+        ? `Matched to your current FTP of ${profile.ftp}W (${(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg). Sync your rides to tailor workouts to your 90-day power profile.`
+        : `按你当前 FTP ${profile.ftp}W（${(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg）匹配的今日核心课表；同步骑行数据后将自动结合近 90 天短板动态排课。`;
 
-  const focusBadge = rides90.length > 0 ? `短板补强 · ${limMeta.shortLabel}` : '核心阈值建构';
+  const focusBadge =
+    rides90.length > 0
+      ? isEn
+        ? `Target Limiter · ${limMeta.shortLabelEn}`
+        : `短板补强 · ${limMeta.shortLabel}`
+      : isEn
+        ? 'Threshold Builder'
+        : '核心阈值建构';
   return {
     kind: 'personalized',
     date: targetDate,
@@ -563,6 +629,7 @@ export function resolveDashboardWorkoutSlot(params: {
       focusBadge,
       isTomorrow,
       isStrengthDay,
+      locale,
     }),
   };
 }

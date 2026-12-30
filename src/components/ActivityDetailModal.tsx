@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
+import { STIMULUS_LABELS_I18N, translateBlockKind, useI18n, type Locale } from '../i18n';
 import type { ActivityRecord, AthleteProfile, StreamPreviewPoint, Zone } from '../types';
-import { ZONE_COLORS, ZONE_LABELS, formatDuration, getZone } from '../types';
+import { ZONE_COLORS, formatDuration, getZone, getZoneLabel } from '../types';
 
 interface ActivityDetailModalProps {
   activity: ActivityRecord;
@@ -14,42 +15,36 @@ interface ActivityDetailModalProps {
   onJumpWorkoutsByTags: (tags: string[]) => void;
 }
 
-const ORIGIN_LABEL: Record<ActivityRecord['originProvider'], string> = {
-  icu_garmin: 'Garmin · ICU',
-  icu_coros: 'COROS · ICU',
-  icu_wahoo: 'Wahoo · ICU',
-  icu_zwift: 'Zwift · ICU',
-  fit_upload: '.FIT 原文件',
-  direct_api: '官方直连',
-  strava: 'Strava',
-  demo_seed: '示例数据',
-};
+function getOriginLabel(provider: ActivityRecord['originProvider'], locale: Locale): string {
+  const map: Record<ActivityRecord['originProvider'], { zh: string; en: string }> = {
+    icu_garmin: { zh: 'Garmin · ICU', en: 'Garmin · ICU' },
+    icu_coros: { zh: 'COROS · ICU', en: 'COROS · ICU' },
+    icu_wahoo: { zh: 'Wahoo · ICU', en: 'Wahoo · ICU' },
+    icu_zwift: { zh: 'Zwift · ICU', en: 'Zwift · ICU' },
+    fit_upload: { zh: '.FIT 原文件', en: '.FIT File' },
+    direct_api: { zh: '官方直连', en: 'Direct API' },
+    strava: { zh: 'Strava', en: 'Strava' },
+    demo_seed: { zh: '示例数据', en: 'Sample Data' },
+  };
+  return map[provider]?.[locale] || provider;
+}
 
-const STIMULUS_ZH: Record<ActivityRecord['stimulusClass'], string> = {
-  recovery: '主动恢复',
-  endurance: '有氧耐力',
-  tempo_threshold: '阈值质量课',
-  vo2_climb: '爬坡 / VO2 质量课',
-  race_stochastic: '比赛拉扯刺激',
-  mixed_quality: '长距离混合质量课',
-};
-
-const CP_DURATIONS: Array<{ key: string; label: string }> = [
-  { key: '5', label: '5 秒' },
-  { key: '15', label: '15 秒' },
-  { key: '30', label: '30 秒' },
-  { key: '60', label: '1 分钟' },
-  { key: '180', label: '3 分钟' },
-  { key: '300', label: '5 分钟' },
-  { key: '600', label: '10 分钟' },
-  { key: '1200', label: '20 分钟' },
-  { key: '3600', label: '60 分钟' },
+const CP_DURATIONS: Array<{ key: string; zh: string; en: string }> = [
+  { key: '5', zh: '5 秒', en: '5s' },
+  { key: '15', zh: '15 秒', en: '15s' },
+  { key: '30', zh: '30 秒', en: '30s' },
+  { key: '60', zh: '1 分钟', en: '1m' },
+  { key: '180', zh: '3 分钟', en: '3m' },
+  { key: '300', zh: '5 分钟', en: '5m' },
+  { key: '600', zh: '10 分钟', en: '10m' },
+  { key: '1200', zh: '20 分钟', en: '20m' },
+  { key: '3600', zh: '60 分钟', en: '60m' },
 ];
 
-const PLACEMENT_ZH: Record<'fresh' | 'mid' | 'late', string> = {
-  fresh: '前程',
-  mid: '中程',
-  late: '后程',
+const PLACEMENT_LABEL: Record<'fresh' | 'mid' | 'late', { zh: string; en: string }> = {
+  fresh: { zh: '前程', en: 'Early' },
+  mid: { zh: '中程', en: 'Mid' },
+  late: { zh: '后程', en: 'Late' },
 };
 
 function fmtClock(sec: number): string {
@@ -72,6 +67,7 @@ function RideStreamChart({
   showHr: boolean;
   showAlt: boolean;
 }) {
+  const { pick } = useI18n();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const chart = useMemo(() => {
@@ -319,19 +315,28 @@ function RideStreamChart({
             <span className="font-semibold text-[#111214]">{fmtClock(hoverPt.t)}</span>
             {chart.hasPower && (
               <span>
-                功率 <strong className="text-[#D94E1F]">{hoverPt.w}W</strong> ({Math.round((hoverPt.w / Math.max(80, ftp)) * 100)}% FTP
+                {pick('功率 ', 'Power ')}
+                <strong className="text-[#D94E1F]">{hoverPt.w}W</strong> ({Math.round((hoverPt.w / Math.max(80, ftp)) * 100)}% FTP
                 {hoverZone ? ` · ${hoverZone}` : ''})
               </span>
             )}
             {typeof hoverPt.hr === 'number' && hoverPt.hr > 40 && (
               <span>
-                心率 <strong className="text-[#B42318]">{hoverPt.hr} bpm</strong>
+                {pick('心率 ', 'HR ')}
+                <strong className="text-[#B42318]">{hoverPt.hr} bpm</strong>
               </span>
             )}
-            {typeof hoverPt.alt === 'number' && <span>海拔 {hoverPt.alt} m</span>}
+            {typeof hoverPt.alt === 'number' && (
+              <span>{pick(`海拔 ${hoverPt.alt} m`, `Elev ${hoverPt.alt} m`)}</span>
+            )}
           </div>
         ) : (
-          <span className="text-[#8C9099]">鼠标滑过曲线查看逐段功率、心率与海拔读数</span>
+          <span className="text-[#8C9099]">
+            {pick(
+              '鼠标滑过曲线查看逐段功率、心率与海拔读数',
+              'Hover over the chart to inspect power, heart rate, and elevation'
+            )}
+          </span>
         )}
       </div>
     </div>
@@ -346,6 +351,7 @@ export function ActivityDetailModal({
   onGoNutrition,
   onJumpWorkoutsByTags,
 }: ActivityDetailModalProps) {
+  const { locale, isEn, pick } = useI18n();
   const [act, setAct] = useState<ActivityRecord>(initialActivity);
   const [loadingStream, setLoadingStream] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -410,7 +416,7 @@ export function ActivityDetailModal({
       setAct(res.activity);
       onActivityUpdated(res.activity);
     } catch (err: any) {
-      setReviewError(err.message || '生成复盘失败');
+      setReviewError(err.message || pick('生成复盘失败', 'Failed to generate ride review.'));
     } finally {
       setLoadingReview(false);
     }
@@ -421,24 +427,30 @@ export function ActivityDetailModal({
   const vi = act.avgWatts > 0 && act.npWatts > 0 ? (act.npWatts / act.avgWatts).toFixed(2) : null;
   const ef = act.avgHr && act.avgHr > 50 && act.npWatts > 0 ? (act.npWatts / act.avgHr).toFixed(2) : null;
   const recoveryWindow =
-    act.tss >= 180 ? '36–48h 重点恢复' : act.tss >= 120 ? '24–36h 轻松恢复' : act.tss >= 70 ? '18–24h 常规恢复' : '12h 轻度恢复';
+    act.tss >= 180
+      ? pick('36–48h 重点恢复', '36–48h priority recovery')
+      : act.tss >= 120
+        ? pick('24–36h 轻松恢复', '24–36h easy recovery')
+        : act.tss >= 70
+          ? pick('18–24h 常规恢复', '18–24h normal recovery')
+          : pick('12h 轻度恢复', '12h light recovery');
 
   const decouplingLabel =
     act.decouplingPct === null || act.decouplingPct === undefined
-      ? '暂无心率解耦'
+      ? pick('暂无心率解耦', 'No HR decoupling')
       : Math.abs(act.decouplingPct) <= 5
-        ? '有氧底座扎实'
+        ? pick('有氧底座扎实', 'Solid aerobic base')
         : Math.abs(act.decouplingPct) <= 8
-          ? '轻度后程漂移'
-          : '后程衰减 / 需提前补碳';
+          ? pick('轻度后程漂移', 'Mild late drift')
+          : pick('后程衰减 / 需提前补碳', 'Late fade / fuel earlier');
 
   const cpEntries = useMemo(() => {
-    const list = CP_DURATIONS.map(({ key, label }) => {
+    const list = CP_DURATIONS.map(({ key, zh, en }) => {
       const hit = act.cpWindows?.[key];
       if (!hit || !hit.watts) return null;
       return {
         key,
-        label,
+        label: isEn ? en : zh,
         watts: Math.round(hit.watts),
         wKg: (hit.watts / safeWeight).toFixed(2),
         pctFtp: Math.round((hit.watts / safeFtp) * 100),
@@ -448,7 +460,7 @@ export function ActivityDetailModal({
     }).filter((x): x is NonNullable<typeof x> => x !== null);
     const maxW = Math.max(1, ...list.map((x) => x.watts));
     return list.map((x) => ({ ...x, barPct: Math.round((x.watts / maxW) * 100) }));
-  }, [act.cpWindows, safeFtp, safeWeight]);
+  }, [act.cpWindows, safeFtp, safeWeight, isEn]);
 
   const zoneEntries = useMemo(() => {
     if (!act.zoneSeconds) return [];
@@ -457,12 +469,12 @@ export function ActivityDetailModal({
     return (['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7'] as Zone[])
       .map((z) => ({
         zone: z,
-        label: ZONE_LABELS[z],
+        label: getZoneLabel(z, locale),
         sec: act.zoneSeconds![z] || 0,
         pct: Math.round(((act.zoneSeconds![z] || 0) / total) * 100),
       }))
       .filter((x) => x.sec >= 15);
-  }, [act.zoneSeconds]);
+  }, [act.zoneSeconds, locale]);
 
   const suggestedTags = act.countsAsQuality || act.tss >= 110 ? ['recovery', 'endurance'] : ['sweetspot', 'threshold'];
 
@@ -480,14 +492,14 @@ export function ActivityDetailModal({
             <div className="flex items-center gap-2 flex-wrap text-xs">
               <span className="text-[#A1A1AA] num-tabular">{act.date}</span>
               <span className="text-[#D4D4D8]">·</span>
-              <span className="text-[#71717A]">{ORIGIN_LABEL[act.originProvider]}</span>
+              <span className="text-[#71717A]">{getOriginLabel(act.originProvider, locale)}</span>
               <span className="text-[#D4D4D8]">·</span>
               <span
                 className={`font-medium ${
                   act.countsAsQuality ? 'text-[#D94E1F]' : 'text-[#71717A]'
                 }`}
               >
-                {STIMULUS_ZH[act.stimulusClass]}
+                {STIMULUS_LABELS_I18N[act.stimulusClass]?.[locale] || act.stimulusClass}
               </span>
               {act.stravaActivityId && (
                 <>
@@ -511,7 +523,7 @@ export function ActivityDetailModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={pick('关闭', 'Close')}
             className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors"
           >
             ✕
@@ -523,25 +535,33 @@ export function ActivityDetailModal({
           {/* 6 Telemetry Summary Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             <div className="bg-white rounded-2xl p-3.5">
-              <div className="text-[11px] text-[#A1A1AA]">时长 / 距离</div>
-              <div className="text-base font-bold text-[#18181B] num-tabular mt-1">{formatDuration(act.movingSec)}</div>
+              <div className="text-[11px] text-[#A1A1AA]">{pick('时长 / 距离', 'Time / Distance')}</div>
+              <div className="text-base font-bold text-[#18181B] num-tabular mt-1">
+                {formatDuration(act.movingSec, locale)}
+              </div>
               <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">
                 {act.distanceKm} km · ↗ {act.elevationM}m
               </div>
             </div>
 
             <div className="bg-white rounded-2xl p-3.5">
-              <div className="text-[11px] text-[#A1A1AA]">标准化功率 NP</div>
+              <div className="text-[11px] text-[#A1A1AA]">
+                {pick('标准化功率 NP', 'Normalized Power')}
+              </div>
               <div className="text-base font-bold text-[#18181B] num-tabular mt-1">
                 {act.npWatts > 0 ? `${Math.round(act.npWatts)} W` : '—'}
               </div>
               <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">
-                {act.avgWatts > 0 ? `均功 ${Math.round(act.avgWatts)}W${vi ? ` · VI ${vi}` : ''}` : '无功率计数据'}
+                {act.avgWatts > 0
+                  ? isEn
+                    ? `Avg ${Math.round(act.avgWatts)}W${vi ? ` · VI ${vi}` : ''}`
+                    : `均功 ${Math.round(act.avgWatts)}W${vi ? ` · VI ${vi}` : ''}`
+                  : pick('无功率计数据', 'No power data')}
               </div>
             </div>
 
             <div className="bg-white rounded-2xl p-3.5">
-              <div className="text-[11px] text-[#A1A1AA]">强度 IF / 负荷</div>
+              <div className="text-[11px] text-[#A1A1AA]">{pick('强度 IF / 负荷', 'IF / Load (TSS)')}</div>
               <div className="text-base font-bold text-[#18181B] num-tabular mt-1">
                 {act.npWatts > 0 ? `TSS ${Math.round(act.tss)}` : '—'}
               </div>
@@ -551,25 +571,29 @@ export function ActivityDetailModal({
             </div>
 
             <div className="bg-white rounded-2xl p-3.5">
-              <div className="text-[11px] text-[#A1A1AA]">真实做功</div>
+              <div className="text-[11px] text-[#A1A1AA]">{pick('真实做功', 'Total Work')}</div>
               <div className="text-base font-bold text-[#18181B] num-tabular mt-1">
                 {act.workKj > 0 ? `${act.workKj.toLocaleString()} kJ` : '—'}
               </div>
               <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">
-                {act.workKj > 0 ? `≈ ${act.workKj.toLocaleString()} kcal` : '未计做功'}
+                {act.workKj > 0
+                  ? `≈ ${act.workKj.toLocaleString()} kcal`
+                  : pick('未计做功', 'Not recorded')}
               </div>
             </div>
 
             <div className="bg-white rounded-2xl p-3.5">
-              <div className="text-[11px] text-[#A1A1AA]">心率 / 效率 EF</div>
+              <div className="text-[11px] text-[#A1A1AA]">{pick('心率 / 效率 EF', 'HR / Efficiency EF')}</div>
               <div className="text-base font-bold text-[#18181B] num-tabular mt-1">
                 {act.avgHr ? `${act.avgHr} bpm` : '—'}
               </div>
-              <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">{ef ? `EF ${ef}` : '无心率或功率'}</div>
+              <div className="text-[11px] text-[#71717A] num-tabular mt-0.5">
+                {ef ? `EF ${ef}` : pick('无心率或功率', 'No HR or power')}
+              </div>
             </div>
 
             <div className="bg-white rounded-2xl p-3.5">
-              <div className="text-[11px] text-[#A1A1AA]">功率心率解耦</div>
+              <div className="text-[11px] text-[#A1A1AA]">{pick('功率心率解耦', 'Pw:Hr Decoupling')}</div>
               <div
                 className={`text-base font-bold num-tabular mt-1 ${
                   act.decouplingPct !== null && act.decouplingPct !== undefined && Math.abs(act.decouplingPct) > 8
@@ -587,9 +611,13 @@ export function ActivityDetailModal({
           <div className="bg-white rounded-[20px] p-5 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
-                <h3 className="text-sm font-semibold text-[#18181B]">实测功率与心率曲线</h3>
+                <h3 className="text-sm font-semibold text-[#18181B]">
+                  {pick('实测功率与心率曲线', 'Power & Heart Rate Stream')}
+                </h3>
                 {loadingStream && (
-                  <p className="text-[11px] text-[#D94E1F] mt-0.5">正在按需拉取本场 1Hz 功率流与分段…</p>
+                  <p className="text-[11px] text-[#D94E1F] mt-0.5">
+                    {pick('正在按需拉取本场 1Hz 功率流与分段…', 'Fetching 1Hz power stream & segments…')}
+                  </p>
                 )}
               </div>
               <div className="flex items-center gap-3 text-[11px] text-[#71717A]">
@@ -600,7 +628,7 @@ export function ActivityDetailModal({
                     onChange={(e) => setShowHr(e.target.checked)}
                     className="accent-[#B42318]"
                   />
-                  心率
+                  {pick('心率', 'HR')}
                 </label>
                 <label className="inline-flex items-center gap-1 cursor-pointer">
                   <input
@@ -609,7 +637,7 @@ export function ActivityDetailModal({
                     onChange={(e) => setShowAlt(e.target.checked)}
                     className="accent-[#D94E1F]"
                   />
-                  海拔
+                  {pick('海拔', 'Elevation')}
                 </label>
               </div>
             </div>
@@ -625,11 +653,14 @@ export function ActivityDetailModal({
             ) : loadingStream ? (
               <div className="h-44 rounded-xl bg-[#F7F7F5] flex items-center justify-center gap-2 text-xs text-[#A1A1AA]">
                 <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#18181B] rounded-full animate-spin" />
-                正在解析本场功率流…
+                {pick('正在解析本场功率流…', 'Parsing ride stream…')}
               </div>
             ) : (
               <div className="py-8 text-center text-xs text-[#A1A1AA] bg-[#F7F7F5] rounded-xl">
-                本场暂无逐秒流数据（仍可查看下方已统计指标与 AI 复盘）。
+                {pick(
+                  '本场暂无逐秒流数据（仍可查看下方已统计指标与 AI 复盘）。',
+                  'No 1Hz stream available for this ride — summary metrics and AI review are still available below.'
+                )}
               </div>
             )}
           </div>
@@ -639,7 +670,9 @@ export function ActivityDetailModal({
             {/* Z1-Z7 Distribution */}
             <div className="lg:col-span-5 bg-white rounded-[20px] p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[#18181B]">功率区间分布</h3>
+                <h3 className="text-sm font-semibold text-[#18181B]">
+                  {pick('功率区间分布', 'Power Zone Distribution')}
+                </h3>
                 <span className="text-[11px] text-[#A1A1AA] num-tabular">FTP {safeFtp}W</span>
               </div>
 
@@ -652,7 +685,7 @@ export function ActivityDetailModal({
                           {z.zone} · {z.label}
                         </span>
                         <span className="text-[#71717A] num-tabular">
-                          {formatDuration(z.sec)} ({z.pct}%)
+                          {formatDuration(z.sec, locale)} ({z.pct}%)
                         </span>
                       </div>
                       <div className="h-2 rounded-full bg-[#F2F2EE] overflow-hidden">
@@ -665,15 +698,21 @@ export function ActivityDetailModal({
                   ))}
                 </div>
               ) : (
-                <div className="py-6 text-center text-xs text-[#A1A1AA]">本场暂无功率区间统计</div>
+                <div className="py-6 text-center text-xs text-[#A1A1AA]">
+                  {pick('本场暂无功率区间统计', 'No power zone data for this ride')}
+                </div>
               )}
             </div>
 
             {/* Continuous CP Peaks */}
             <div className="lg:col-span-7 bg-white rounded-[20px] p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[#18181B]">本场连续时间窗峰值（CP）</h3>
-                <span className="text-[11px] text-[#A1A1AA]">不跨停表拼接</span>
+                <h3 className="text-sm font-semibold text-[#18181B]">
+                  {pick('本场连续时间窗峰值（CP）', 'Ride Peak Power Curve (CP)')}
+                </h3>
+                <span className="text-[11px] text-[#A1A1AA]">
+                  {pick('不跨停表拼接', 'No pause stitching')}
+                </span>
               </div>
 
               {cpEntries.length > 0 ? (
@@ -698,7 +737,9 @@ export function ActivityDetailModal({
                   ))}
                 </div>
               ) : (
-                <div className="py-6 text-center text-xs text-[#A1A1AA]">本场暂无连续时间窗峰值数据</div>
+                <div className="py-6 text-center text-xs text-[#A1A1AA]">
+                  {pick('本场暂无连续时间窗峰值数据', 'No continuous peak power data for this ride')}
+                </div>
               )}
             </div>
           </div>
@@ -707,9 +748,13 @@ export function ActivityDetailModal({
           <div className="bg-white rounded-[20px] p-5 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <h3 className="text-sm font-semibold text-[#18181B]">
-                核心做功块拆解（共 {act.workBlocks.length} 段）
+                {isEn
+                  ? `Key Efforts (${act.workBlocks.length} blocks)`
+                  : `核心做功块拆解（共 ${act.workBlocks.length} 段）`}
               </h3>
-              <span className="text-[11px] text-[#A1A1AA]">自动识别爬坡、阈值、VO2 与团练拉扯</span>
+              <span className="text-[11px] text-[#A1A1AA]">
+                {pick('自动识别爬坡、阈值、VO2 与团练拉扯', 'Auto-detected climbs, threshold, VO2max & surges')}
+              </span>
             </div>
 
             {act.workBlocks.length > 0 ? (
@@ -717,13 +762,13 @@ export function ActivityDetailModal({
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[#F2F2EE] text-[11px] text-[#A1A1AA]">
-                      <th className="py-2 pr-3 font-medium">时间段</th>
-                      <th className="py-2 pr-3 font-medium">阶段</th>
-                      <th className="py-2 pr-3 font-medium">类型</th>
-                      <th className="py-2 pr-3 font-medium">时长</th>
-                      <th className="py-2 pr-3 font-medium">均功 (%FTP)</th>
-                      <th className="py-2 pr-3 font-medium">心率 / 踏频</th>
-                      <th className="py-2 font-medium text-right">爬升 / 坡度</th>
+                      <th className="py-2 pr-3 font-medium">{pick('时间段', 'Time')}</th>
+                      <th className="py-2 pr-3 font-medium">{pick('阶段', 'Phase')}</th>
+                      <th className="py-2 pr-3 font-medium">{pick('类型', 'Type')}</th>
+                      <th className="py-2 pr-3 font-medium">{pick('时长', 'Duration')}</th>
+                      <th className="py-2 pr-3 font-medium">{pick('均功 (%FTP)', 'Avg Power (%FTP)')}</th>
+                      <th className="py-2 pr-3 font-medium">{pick('心率 / 踏频', 'HR / Cadence')}</th>
+                      <th className="py-2 font-medium text-right">{pick('爬升 / 坡度', 'Gain / Grade')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F5F5F2] num-tabular">
@@ -738,11 +783,15 @@ export function ActivityDetailModal({
                               b.placement === 'late' ? 'text-[#D94E1F] font-medium' : 'text-[#71717A]'
                             }`}
                           >
-                            {PLACEMENT_ZH[b.placement]}
+                            {PLACEMENT_LABEL[b.placement]?.[locale] || b.placement}
                           </span>
                         </td>
-                        <td className="py-2.5 pr-3 font-medium text-[#18181B] whitespace-nowrap">{b.kind}</td>
-                        <td className="py-2.5 pr-3 text-[#18181B]">{formatDuration(b.durationSec)}</td>
+                        <td className="py-2.5 pr-3 font-medium text-[#18181B] whitespace-nowrap">
+                          {translateBlockKind(b.kind, locale)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-[#18181B]">
+                          {formatDuration(b.durationSec, locale)}
+                        </td>
                         <td className="py-2.5 pr-3 whitespace-nowrap">
                           <strong className="text-[#18181B]">{Math.round(b.avgWatts)}W</strong>{' '}
                           <span className="text-[#71717A]">
@@ -756,7 +805,7 @@ export function ActivityDetailModal({
                         <td className="py-2.5 text-right text-[#71717A] whitespace-nowrap">
                           {b.elevationGainM && b.elevationGainM >= 15
                             ? `+${Math.round(b.elevationGainM)}m${b.avgGradePct ? ` (${b.avgGradePct.toFixed(1)}%)` : ''}`
-                            : '平路'}
+                            : pick('平路', 'Flat')}
                         </td>
                       </tr>
                     ))}
@@ -765,7 +814,10 @@ export function ActivityDetailModal({
               </div>
             ) : (
               <div className="py-5 text-center text-xs text-[#A1A1AA] bg-[#F7F7F5] rounded-xl">
-                本场未检测到独立高强度做功块（属于匀速有氧/恢复骑行或无功率流数据）。
+                {pick(
+                  '本场未检测到独立高强度做功块（属于匀速有氧/恢复骑行或无功率流数据）。',
+                  'No distinct high-intensity effort blocks detected (steady endurance/recovery ride or missing power stream).'
+                )}
               </div>
             )}
           </div>
@@ -774,9 +826,14 @@ export function ActivityDetailModal({
           <div className="bg-white rounded-[20px] p-5 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
-                <h3 className="text-sm font-semibold text-[#18181B]">AI 教练单场深度复盘</h3>
+                <h3 className="text-sm font-semibold text-[#18181B]">
+                  {pick('AI 教练单场深度复盘', 'AI Coach Ride Review')}
+                </h3>
                 <p className="text-[11px] text-[#A1A1AA] mt-0.5">
-                  结合做功块、解耦与近期负荷，给出恢复与下一次衔接建议
+                  {pick(
+                    '结合做功块、解耦与近期负荷，给出恢复与下一次衔接建议',
+                    'Reviews key efforts, decoupling, and acute load to guide recovery and your next session.'
+                  )}
                 </p>
               </div>
               <button
@@ -785,7 +842,11 @@ export function ActivityDetailModal({
                 onClick={() => handleGenerateReview(Boolean(review))}
                 className={`${review ? 'btn-surface' : 'btn-primary'} px-4 py-1.5 rounded-[10px] text-xs font-medium disabled:opacity-50 shrink-0`}
               >
-                {loadingReview ? '复盘分析中…' : review ? '重新分析' : '生成深度复盘'}
+                {loadingReview
+                  ? pick('复盘分析中…', 'Analyzing…')
+                  : review
+                    ? pick('重新分析', 'Regenerate')
+                    : pick('生成深度复盘', 'Generate Review')}
               </button>
             </div>
 
@@ -801,7 +862,10 @@ export function ActivityDetailModal({
               </div>
             ) : (
               <div className="p-4 rounded-xl bg-[#F7F7F5] text-xs text-[#71717A]">
-                点击「生成深度复盘」，从刺激定性、配速/后程表现与 24–48h 恢复衔接三个维度复盘本场骑行。
+                {pick(
+                  '点击「生成深度复盘」，从刺激定性、配速/后程表现与 24–48h 恢复衔接三个维度复盘本场骑行。',
+                  'Click "Generate Review" to evaluate stimulus quality, pacing/durability, and 24–48h recovery next steps.'
+                )}
               </div>
             )}
           </div>
@@ -818,7 +882,7 @@ export function ActivityDetailModal({
               }}
               className="btn-surface px-3.5 py-1.5 rounded-[9px] font-medium"
             >
-              去营养页看当日预算 →
+              {pick('去营养页看当日预算 →', 'Daily Nutrition Budget →')}
             </button>
             <button
               type="button"
@@ -828,7 +892,9 @@ export function ActivityDetailModal({
               }}
               className="btn-surface px-3.5 py-1.5 rounded-[9px] font-medium"
             >
-              {act.countsAsQuality || act.tss >= 110 ? '去选一节轻松恢复课 →' : '去选下一节甜区/阈值课 →'}
+              {act.countsAsQuality || act.tss >= 110
+                ? pick('去选一节轻松恢复课 →', 'Pick a Recovery Ride →')
+                : pick('去选下一节甜区/阈值课 →', 'Pick Sweet Spot / Threshold →')}
             </button>
           </div>
           <button
@@ -836,7 +902,7 @@ export function ActivityDetailModal({
             onClick={onClose}
             className="text-[#71717A] hover:text-[#18181B] px-3 py-1.5 font-medium"
           >
-            关闭
+            {pick('关闭', 'Close')}
           </button>
         </div>
       </div>

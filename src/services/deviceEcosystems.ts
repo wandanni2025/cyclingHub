@@ -166,3 +166,89 @@ export function savePreferredEcosystem(id: EcosystemId) {
     // ignore
   }
 }
+
+const ECOSYSTEM_EN_OVERRIDES: Record<
+  EcosystemId,
+  Pick<EcosystemSpec, 'name' | 'shortBadge' | 'regionBadge' | 'inboundGuide' | 'outboundGuide'>
+> = {
+  igpsport: {
+    name: 'iGPSPORT',
+    shortBadge: 'Cheat Card / Batch .FIT',
+    inboundGuide:
+      'Export .fit files from the iGPSPORT app (multi-select or bundle into .zip for batch upload with auto deduplication). The international iGPSPORT Ride app also supports direct Intervals.icu sync.',
+    outboundGuide:
+      'The mobile app does not yet open local .fit workouts directly. Use our Cheat Card to enter intervals in ~30 seconds, or copy FIT V2 via USB to Workouts/ on iGS630/iGS800/BSC300 (or bridge via TrainingPeaks).',
+  },
+  magene: {
+    name: 'Magene / Onelap',
+    shortBadge: 'OnelapFit ↔ ICU',
+    inboundGuide:
+      'OnelapFit supports official two-way Intervals.icu sync. You can also batch-upload .fit or .zip exports directly.',
+    outboundGuide:
+      'Best option: link OnelapFit to Intervals.icu so pushed Ride workouts auto-sync to C506 / C506SE / C606 head units. Use .ZWO exports directly in Onelap virtual cycling.',
+  },
+  garmin_cn: {
+    name: 'Garmin China',
+    shortBadge: 'USB NewFiles',
+    regionBadge: 'CN',
+    inboundGuide:
+      'Log in to connect.garmin.cn → open an activity → Export Original (.fit). Multi-select or upload a .zip archive for lossless 1Hz power parsing.',
+    outboundGuide:
+      'Download FIT V2 (%FTP) and copy via USB into Garmin/NewFiles on your Edge or watch (use OpenMTP on macOS for MTP watches).',
+  },
+  garmin_global: {
+    name: 'Garmin Global',
+    shortBadge: 'ICU Auto-Sync',
+    regionBadge: 'Global',
+    inboundGuide:
+      'Connect Garmin Connect inside Intervals.icu for automatic lossless 1Hz ride syncing (bypasses Strava placeholder stubs), or batch-upload .fit / .zip files.',
+    outboundGuide:
+      'Once linked to Intervals.icu, scheduled workouts sync automatically to your Garmin Connect calendar and Edge head unit. You can also export .FIT to Garmin/NewFiles.',
+  },
+  coros: {
+    name: 'COROS',
+    shortBadge: 'DURA / ICU Sync',
+    inboundGuide:
+      'COROS supports official two-way sync with Intervals.icu, or you can export historical .fit / .zip archives from Training Hub.',
+    outboundGuide:
+      'Push upcoming 7–14 days of structured workouts via Intervals.icu straight to Training Hub and DURA. (Note: Training Hub web import only accepts completed rides, not workout .fit files.)',
+  },
+  xingzhe: {
+    name: 'Xingzhe / Blackbird',
+    shortBadge: 'Batch .FIT / Cheat Card',
+    inboundGuide:
+      'Export raw .fit files from the app or via USB to upload in bulk (.fit or .zip) with automatic climb and effort detection.',
+    outboundGuide:
+      'Use our Cheat Card for outdoor interval execution or export .ZWO / .MRC for indoor smart trainer apps.',
+  },
+  bryton: {
+    name: 'Bryton',
+    shortBadge: 'App / Dropbox .FIT',
+    inboundGuide:
+      'Export .fit files from Bryton Active, or zip your Dropbox-synced ride folder for one-shot batch upload.',
+    outboundGuide:
+      'S500 / S800 do not support USB workout .fit copy directly. Use the Cheat Card in Bryton Active or sync through TrainingPeaks.',
+  },
+  wahoo: {
+    name: 'Wahoo',
+    shortBadge: 'ICU Cloud Sync',
+    inboundGuide:
+      'Connect Wahoo Cloud inside Intervals.icu for automatic .fit syncing, or share/export .fit directly from the ELEMNT app.',
+    outboundGuide:
+      'With Intervals.icu connected, the next 7 days of planned workouts sync over Wi-Fi straight to ELEMNT / BOLT / ROAM.',
+  },
+  zwift: {
+    name: 'Zwift / Trainers',
+    shortBadge: '.ZWO / .MRC',
+    inboundGuide:
+      'Connect Zwift directly inside Intervals.icu (or via Zwift → Garmin Connect → Intervals.icu) for automatic syncing, or upload .fit files from Documents/Zwift/Activities.',
+    outboundGuide:
+      'Export .ZWO into Documents/Zwift/Workouts/<ID>/, or download .MRC / .ERG for MyWhoosh, Rouvy, GoldenCheetah, and smart trainers.',
+  },
+};
+
+export function getLocalizedEcosystem(spec: EcosystemSpec, locale: 'zh' | 'en'): EcosystemSpec {
+  if (locale === 'zh') return spec;
+  const ov = ECOSYSTEM_EN_OVERRIDES[spec.id];
+  return ov ? { ...spec, ...ov } : spec;
+}

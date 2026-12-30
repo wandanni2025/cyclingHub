@@ -23,6 +23,7 @@ import {
   type WorkoutBlock,
   type Zone,
 } from '../types';
+import { getCurrentLocale, type Locale } from '../i18n';
 
 export interface WorkoutStructureSummary {
   mainSetText: string;
@@ -44,11 +45,25 @@ const PHASE_ZH: Record<PlanPhase, string> = {
   Taper: '减量保锋期',
 };
 
+const PHASE_EN: Record<PlanPhase, string> = {
+  Capacity: 'Capacity Base',
+  Specificity: 'Specificity Build',
+  Simulation: 'Race Simulation',
+  Taper: 'Taper',
+};
+
 const IMPROVEMENT_PHASE_ZH: Record<PlanPhase, string> = {
   Capacity: '有氧底座期',
   Specificity: '短板攻坚期',
   Simulation: '综合转化期',
   Taper: '恢复与复测周',
+};
+
+const IMPROVEMENT_PHASE_EN: Record<PlanPhase, string> = {
+  Capacity: 'Aerobic Base',
+  Specificity: 'Limiter Focus',
+  Simulation: 'Integration',
+  Taper: 'Recovery & Retest',
 };
 
 function fmtBlockDurCompact(secRaw: number): string {
@@ -61,7 +76,18 @@ function fmtBlockDurCompact(secRaw: number): string {
   return `${m}m${s}s`;
 }
 
-function classifyEffortLabel(pctFrac: number): string {
+function classifyEffortLabel(pctFrac: number, locale: Locale = 'zh'): string {
+  if (locale === 'en') {
+    if (pctFrac >= 1.28) return 'Sprint burst';
+    if (pctFrac >= 1.16) return 'Anaerobic intervals';
+    if (pctFrac >= 1.05) return 'VO2max efforts';
+    if (pctFrac >= 0.94) return 'Sustained threshold';
+    if (pctFrac >= 0.90) return 'Sweet Spot / sub-threshold';
+    if (pctFrac >= 0.85) return 'Sweet Spot cruise';
+    if (pctFrac >= 0.76) return 'Tempo cruise';
+    if (pctFrac >= 0.64) return 'Steady aerobic';
+    return 'Easy recovery';
+  }
   if (pctFrac >= 1.28) return '冲刺爆发';
   if (pctFrac >= 1.16) return '无氧间歇';
   if (pctFrac >= 1.05) return 'VO2max 高摄氧';
@@ -73,7 +99,17 @@ function classifyEffortLabel(pctFrac: number): string {
   return '轻松恢复';
 }
 
-function classifyShortEffortNoun(pctFrac: number): string {
+function classifyShortEffortNoun(pctFrac: number, locale: Locale = 'zh'): string {
+  if (locale === 'en') {
+    if (pctFrac >= 1.28) return 'Sprint';
+    if (pctFrac >= 1.16) return 'Anaerobic';
+    if (pctFrac >= 1.05) return 'VO2max';
+    if (pctFrac >= 0.91) return 'Threshold';
+    if (pctFrac >= 0.85) return 'Sweet Spot';
+    if (pctFrac >= 0.76) return 'Tempo';
+    if (pctFrac >= 0.64) return 'Z2 Aerobic';
+    return 'Active Recovery';
+  }
   if (pctFrac >= 1.28) return '冲刺';
   if (pctFrac >= 1.16) return '无氧';
   if (pctFrac >= 1.05) return 'VO2max';
@@ -98,7 +134,13 @@ function resolveExpandedBlocks(workout: Workout): WorkoutBlock[] {
  * Inspects actual workout blocks to extract an immediately understandable summary of the main set
  * (with both %FTP and personalized Watts), zone time totals, and plain-language physiological effect.
  */
-export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): WorkoutStructureSummary {
+export function analyzeWorkoutStructureForNote(
+  workout: Workout,
+  ftp: number,
+  locale?: Locale
+): WorkoutStructureSummary {
+  const loc: Locale = locale ?? getCurrentLocale();
+  const isEn = loc === 'en';
   const safeFtp = Math.max(80, Math.min(600, Math.round(Number(ftp) || 200)));
   const expanded = resolveExpandedBlocks(workout);
 
@@ -145,20 +187,34 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
   // Build plain-language physiological benefit clause grounded in real zone durations
   let benefitClause: string;
   if (z5PlusMin >= 6) {
-    benefitClause = `共 ${z5PlusMin} 分钟 Z5+ 高摄氧刺激，直接抬高心肺摄氧天花板与陡坡抗拉爆上限`;
+    benefitClause = isEn
+      ? `${z5PlusMin} min in Z5+ to raise VO2max ceiling and steep-climb surge resistance`
+      : `共 ${z5PlusMin} 分钟 Z5+ 高摄氧刺激，直接抬高心肺摄氧天花板与陡坡抗拉爆上限`;
   } else if (maxWorkPow >= 1.22 && zoneSec.Z5 + zoneSec.Z6 + zoneSec.Z7 >= 90) {
-    benefitClause = `通过高功率无氧/神经爆发刺激，强化瞬间提速响应与高乳酸清酸效率`;
+    benefitClause = isEn
+      ? `high-power anaerobic/neuromuscular stimuli to sharpen accelerations and lactate clearance`
+      : `通过高功率无氧/神经爆发刺激，强化瞬间提速响应与高乳酸清酸效率`;
   } else if (z4Min >= 12 && maxWorkPow >= 0.94) {
-    benefitClause = `共 ${z4Min} 分钟 Z4 阈值区做功，直接推高 FTP 可持续上限与乳酸清除能力`;
+    benefitClause = isEn
+      ? `${z4Min} min in Z4 Threshold to lift sustainable FTP and lactate clearance`
+      : `共 ${z4Min} 分钟 Z4 阈值区做功，直接推高 FTP 可持续上限与乳酸清除能力`;
   } else if (z3Min + z4Min >= 12) {
-    benefitClause = `共 ${z3Min + z4Min} 分钟甜区/亚阈值有效做功，在可控疲劳下拉长高功率抗衰减时长`;
+    benefitClause = isEn
+      ? `${z3Min + z4Min} min of Sweet Spot / sub-threshold work to build fatigue resistance under controlled load`
+      : `共 ${z3Min + z4Min} 分钟甜区/亚阈值有效做功，在可控疲劳下拉长高功率抗衰减时长`;
   } else if (workout.duration_seconds >= 7200) {
     const aeroMin = Math.max(z2Min + z3Min, Math.round(totalMin * 0.78));
-    benefitClause = `共 ${aeroMin} 分钟有氧耐力累积，夯实脂肪供能底盘并压低后程心率漂移`;
+    benefitClause = isEn
+      ? `${aeroMin} min of aerobic endurance to boost fat oxidation and curb late-ride cardiac drift`
+      : `共 ${aeroMin} 分钟有氧耐力累积，夯实脂肪供能底盘并压低后程心率漂移`;
   } else if (maxWorkPow <= 0.65 || workout.category === 'recovery') {
-    benefitClause = `全程心率压在 Z1–Z2 低区，加速下肢血流排酸、为下一节质量课蓄力`;
+    benefitClause = isEn
+      ? `keeps HR in Z1–Z2 to flush the legs and recharge for your next quality session`
+      : `全程心率压在 Z1–Z2 低区，加速下肢血流排酸、为下一节质量课蓄力`;
   } else {
-    benefitClause = `共 ${Math.max(15, z2Min + z3Min)} 分钟稳态有氧输出，巩固有氧底座与踩踏经济性`;
+    benefitClause = isEn
+      ? `${Math.max(15, z2Min + z3Min)} min of steady aerobic work to reinforce base endurance and pedaling economy`
+      : `共 ${Math.max(15, z2Min + z3Min)} 分钟稳态有氧输出，巩固有氧底座与踩踏经济性`;
   }
 
   // 1) Special case: GPX 1:1 Full-Route Terrain Simulation
@@ -177,8 +233,10 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
       const maxW = Math.round((maxPct / 100) * safeFtp);
       const pctSpan = minPct === maxPct ? `${minPct}% (${minW} W)` : `${minPct}%–${maxPct}% (${minW}–${maxW} W)`;
       return {
-        mainSetText: `全程 ${durLabel} 1:1 路书地形还原（爬坡主段 @${pctSpan}，平路及下坡衔接按真实配速过渡）`,
-        shortTag: `GPX 1:1 模拟 ${durLabel}`,
+        mainSetText: isEn
+          ? `${durLabel} 1:1 GPX route simulation (key climbs @${pctSpan}, flats & descents paced to terrain)`
+          : `全程 ${durLabel} 1:1 路书地形还原（爬坡主段 @${pctSpan}，平路及下坡衔接按真实配速过渡）`,
+        shortTag: isEn ? `GPX 1:1 Sim ${durLabel}` : `GPX 1:1 模拟 ${durLabel}`,
         benefitClause,
         maxWorkPow,
         dominantCadence,
@@ -199,8 +257,10 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
         : Math.round((workout.normalized_power_pct || 0.74) * 100);
     const cruiseW = Math.round((avgCruisePct / 100) * safeFtp);
     return {
-      mainSetText: `全程 ${durLabel} @${avgCruisePct}% (${cruiseW} W) 1:1 路书巡航模拟`,
-      shortTag: `GPX 1:1 模拟 ${durLabel}`,
+      mainSetText: isEn
+        ? `${durLabel} @${avgCruisePct}% (${cruiseW} W) 1:1 GPX cruise simulation`
+        : `全程 ${durLabel} @${avgCruisePct}% (${cruiseW} W) 1:1 路书巡航模拟`,
+      shortTag: isEn ? `GPX 1:1 Sim ${durLabel}` : `GPX 1:1 模拟 ${durLabel}`,
       benefitClause,
       maxWorkPow,
       dominantCadence,
@@ -216,10 +276,12 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
   if (body.length === 0) {
     const npPct = Math.round((workout.normalized_power_pct || 0.75) * 100);
     const npW = Math.round((npPct / 100) * safeFtp);
-    const noun = classifyEffortLabel(workout.normalized_power_pct || 0.75);
+    const noun = classifyEffortLabel(workout.normalized_power_pct || 0.75, loc);
     return {
-      mainSetText: `${totalMin} 分钟 ${noun}（目标 NP ${npPct}% / ${npW} W）`,
-      shortTag: `${classifyShortEffortNoun(workout.normalized_power_pct || 0.75)} ${totalMin}m`,
+      mainSetText: isEn
+        ? `${totalMin} min ${noun} (target NP ${npPct}% / ${npW} W)`
+        : `${totalMin} 分钟 ${noun}（目标 NP ${npPct}% / ${npW} W）`,
+      shortTag: `${classifyShortEffortNoun(workout.normalized_power_pct || 0.75, loc)} ${totalMin}m`,
       benefitClause,
       maxWorkPow,
       dominantCadence,
@@ -246,7 +308,12 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
   }
   const coreBody = body.slice(0, coreEnd);
   const z2TailMin = Math.round(z2TailSec / 60);
-  const tailSuffix = z2TailMin >= 18 ? ` + ${z2TailMin}m Z2 有氧延展` : '';
+  const tailSuffix =
+    z2TailMin >= 18
+      ? isEn
+        ? ` + ${z2TailMin}m Z2 aerobic extension`
+        : ` + ${z2TailMin}m Z2 有氧延展`
+      : '';
 
   // 2) Detect Over-Under alternating threshold blocks (oscillating ~85–96% under & ~99–115% over)
   const ouCandidates = coreBody.filter((b) => {
@@ -295,7 +362,9 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
     const avgClusterMin = Math.max(4, Math.round(clusters.reduce((a, b) => a + b, 0) / Math.max(1, clusters.length) / 60));
     const setStr = clusters.length >= 2 ? `${clusters.length}×${avgClusterMin}m` : `${avgClusterMin}m`;
     return {
-      mainSetText: `Over-Under ${setStr} @${underPct}%/${overPct}% (${underW}/${overW} W) 阈值交替${tailSuffix}`,
+      mainSetText: isEn
+        ? `Over-Under ${setStr} @${underPct}%/${overPct}% (${underW}/${overW} W) alternating threshold${tailSuffix}`
+        : `Over-Under ${setStr} @${underPct}%/${overPct}% (${underW}/${overW} W) 阈值交替${tailSuffix}`,
       shortTag: `Over-Under ${setStr}`,
       benefitClause,
       maxWorkPow,
@@ -317,10 +386,12 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
       const pct = Math.round(p * 100);
       const w = Math.round(p * safeFtp);
       const durStr = fmtBlockDurCompact(wb.duration);
-      const label = classifyEffortLabel(p);
+      const label = classifyEffortLabel(p, loc);
       return {
-        mainSetText: `连续 ${durStr} @${pct}% (${w} W) ${label}${tailSuffix}`,
-        shortTag: `${classifyShortEffortNoun(p)} 1×${durStr}`,
+        mainSetText: isEn
+          ? `Continuous ${durStr} @${pct}% (${w} W) ${label}${tailSuffix}`
+          : `连续 ${durStr} @${pct}% (${w} W) ${label}${tailSuffix}`,
+        shortTag: `${classifyShortEffortNoun(p, loc)} 1×${durStr}`,
         benefitClause,
         maxWorkPow,
         dominantCadence,
@@ -345,10 +416,10 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
       const durStr = fmtBlockDurCompact(medianDur);
       const pct = Math.round(avgPow * 100);
       const watts = Math.round(avgPow * safeFtp);
-      const label = classifyEffortLabel(avgPow);
+      const label = classifyEffortLabel(avgPow, loc);
       return {
         mainSetText: `${count}×${durStr} @${pct}% (${watts} W) ${label}${tailSuffix}`,
-        shortTag: `${classifyShortEffortNoun(avgPow)} ${count}×${durStr}`,
+        shortTag: `${classifyShortEffortNoun(avgPow, loc)} ${count}×${durStr}`,
         benefitClause,
         maxWorkPow,
         dominantCadence,
@@ -368,8 +439,10 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
     const maxW = Math.round((maxPct / 100) * safeFtp);
     const pctText = minPct === maxPct ? `${minPct}% (${minW} W)` : `${minPct}%–${maxPct}% (${minW}–${maxW} W)`;
     return {
-      mainSetText: `${workBlocks.length} 段组合主课（累计 ${totalWorkMin}m @${pctText}）${tailSuffix}`,
-      shortTag: `${classifyShortEffortNoun(avgPow)} ${totalWorkMin}m`,
+      mainSetText: isEn
+        ? `${workBlocks.length}-block main set (${totalWorkMin}m total @${pctText})${tailSuffix}`
+        : `${workBlocks.length} 段组合主课（累计 ${totalWorkMin}m @${pctText}）${tailSuffix}`,
+      shortTag: `${classifyShortEffortNoun(avgPow, loc)} ${totalWorkMin}m`,
       benefitClause,
       maxWorkPow,
       dominantCadence,
@@ -393,8 +466,10 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
 
   if (meanPow <= 0.63 || workout.category === 'recovery') {
     return {
-      mainSetText: `${durHuman} @${pct}% (${watts} W) 轻松高踏频主动恢复`,
-      shortTag: `主动恢复 ${durHuman}`,
+      mainSetText: isEn
+        ? `${durHuman} @${pct}% (${watts} W) easy high-cadence active recovery`
+        : `${durHuman} @${pct}% (${watts} W) 轻松高踏频主动恢复`,
+      shortTag: isEn ? `Active Recovery ${durHuman}` : `主动恢复 ${durHuman}`,
       benefitClause,
       maxWorkPow,
       dominantCadence,
@@ -407,8 +482,10 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
   }
 
   return {
-    mainSetText: `${durHuman} @${pct}% (${watts} W) 稳态 Z2 有氧巡航`,
-    shortTag: `Z2 有氧 ${durHuman}`,
+    mainSetText: isEn
+      ? `${durHuman} @${pct}% (${watts} W) steady Z2 aerobic cruise`
+      : `${durHuman} @${pct}% (${watts} W) 稳态 Z2 有氧巡航`,
+    shortTag: isEn ? `Z2 Aerobic ${durHuman}` : `Z2 有氧 ${durHuman}`,
     benefitClause,
     maxWorkPow,
     dominantCadence,
@@ -420,12 +497,12 @@ export function analyzeWorkoutStructureForNote(workout: Workout, ftp: number): W
   };
 }
 
-function extractExplicitCycleWindowTag(rawNotes: string): string | null {
+function extractExplicitCycleWindowTag(rawNotes: string, locale: Locale = 'zh'): string | null {
   if (!rawNotes) return null;
-  if (/卵泡期|排卵前/.test(rawNotes)) return '卵泡期高能窗';
-  if (/排卵期/.test(rawNotes)) return '排卵期高能窗';
-  if (/黄体期/.test(rawNotes)) return '黄体期稳态控温';
-  if (/经期|生理期/.test(rawNotes)) return '生理期温和调控';
+  if (/卵泡期|排卵前/.test(rawNotes)) return locale === 'en' ? 'Follicular High-Energy Window' : '卵泡期高能窗';
+  if (/排卵期/.test(rawNotes)) return locale === 'en' ? 'Ovulatory Peak Window' : '排卵期高能窗';
+  if (/黄体期/.test(rawNotes)) return locale === 'en' ? 'Luteal Steady Control' : '黄体期稳态控温';
+  if (/经期|生理期/.test(rawNotes)) return locale === 'en' ? 'Menstrual Gentle Load' : '生理期温和调控';
   return null;
 }
 
@@ -439,6 +516,7 @@ function buildActionableExecutionSentence(params: {
   stimulusTag?: string;
   isTaper?: boolean;
   isImprovement?: boolean;
+  locale?: Locale;
 }): string {
   const {
     workout,
@@ -450,49 +528,73 @@ function buildActionableExecutionSentence(params: {
     stimulusTag,
     isTaper,
     isImprovement,
+    locale = 'zh',
   } = params;
+  const isEn = locale === 'en';
   const durSec = workout.duration_seconds || 3600;
 
   if (stimulusTag === 'pre_race_openers') {
-    return '全程保持 7 分松弛、绝不恋战追瓦，唤醒段拉高到 95–100rpm 轻快踩开即收；骑后做好高碳低纤补库、检查车辆装备与胎压并保证充足睡眠。';
+    return isEn
+      ? 'Keep effort at 7/10 and avoid chasing extra watts; spin openers at 95–100 rpm and stop fresh. Carb-load with low fiber post-ride, check bike/tire pressure, and prioritize sleep.'
+      : '全程保持 7 分松弛、绝不恋战追瓦，唤醒段拉高到 95–100rpm 轻快踩开即收；骑后做好高碳低纤补库、检查车辆装备与胎压并保证充足睡眠。';
   }
 
   if (stimulusTag === 'pre_race_flush') {
-    return '严控心率在轻松交谈区，保持 88–95rpm 高踏频轻齿比排酸；赛前 72 小时内暂停下肢力量，多补水补电解质并稳步提高饮食碳水比例。';
+    return isEn
+      ? 'Stay in conversational HR at 88–95 rpm with light gears to flush the legs. Pause lower-body strength within 72h of race day, hydrate with electrolytes, and increase carb intake.'
+      : '严控心率在轻松交谈区，保持 88–95rpm 高踏频轻齿比排酸；赛前 72 小时内暂停下肢力量，多补水补电解质并稳步提高饮食碳水比例。';
   }
 
   if (hasSameDayStrength) {
     if (isHardOrLong) {
-      return '建议先骑完本课、隔 4 小时以上再练力量，骑后立刻补碳水与蛋白；力量下肢留 1–2 次余力不做到力竭。';
+      return isEn
+        ? 'Complete this ride first and leave 4+ hours before strength work. Refuel carbs and protein immediately post-ride, and leave 1–2 reps in reserve on leg exercises.'
+        : '建议先骑完本课、隔 4 小时以上再练力量，骑后立刻补碳水与蛋白；力量下肢留 1–2 次余力不做到力竭。';
     }
-    return `今日与力量同日：骑行保持 88–95rpm 轻快踩踏不攒乳酸，与下肢力量错开时段并在练后补足蛋白${
-      proteinRangeLabel ? `（今日目标 ${proteinRangeLabel}）` : ''
-    }。`;
+    return isEn
+      ? `Same-day strength: spin smoothly at 88–95 rpm without accumulating lactate, separate from lower-body lifting, and hit your protein target${
+          proteinRangeLabel ? ` (${proteinRangeLabel} today)` : ''
+        }.`
+      : `今日与力量同日：骑行保持 88–95rpm 轻快踩踏不攒乳酸，与下肢力量错开时段并在练后补足蛋白${
+          proteinRangeLabel ? `（今日目标 ${proteinRangeLabel}）` : ''
+        }。`;
   }
 
   if (durSec >= 7200) {
     const carbRate = durSec >= 10800 ? '60–90g' : '45–60g';
-    return `前 20 分钟压住心率克制起步，途中按每小时 ${carbRate} 碳水 + 500–700ml 电解质水定时补给，骑后 30 分钟内及时补碳水与蛋白促恢复。`;
+    return isEn
+      ? `Keep HR controlled for the first 20 min. Fuel ${carbRate} carbs + 500–700ml electrolytes per hour, and take carbs + protein within 30 min after finishing.`
+      : `前 20 分钟压住心率克制起步，途中按每小时 ${carbRate} 碳水 + 500–700ml 电解质水定时补给，骑后 30 分钟内及时补碳水与蛋白促恢复。`;
   }
 
   if (lowCadenceClimb || (struct.dominantCadence && struct.dominantCadence <= 76)) {
-    const cadLabel = struct.dominantCadence ? `${struct.dominantCadence}rpm 左右` : '68–74rpm';
-    return `主段刻意稳住 ${cadLabel} 坐姿圆周发力、核心收紧不晃上半身；第 1 组留半格余力稳住节奏，骑后立刻补碳水与蛋白。`;
+    const cadLabel = struct.dominantCadence ? `~${struct.dominantCadence} rpm` : '68–74 rpm';
+    return isEn
+      ? `Hold ${cadLabel} seated with smooth circular pedaling and a steady core. Leave a half-notch in reserve on the first rep, and refuel carbs + protein post-ride.`
+      : `主段刻意稳住 ${struct.dominantCadence ? `${struct.dominantCadence}rpm 左右` : '68–74rpm'} 坐姿圆周发力、核心收紧不晃上半身；第 1 组留半格余力稳住节奏，骑后立刻补碳水与蛋白。`;
   }
 
   if (struct.maxWorkPow >= 1.05) {
-    return '课前确保碳水充足并彻底热身开肺；间歇段维持 90–100rpm 高踏频咬住后半程瓦数，组间放轻至 55% FTP 以下排酸，骑后及时补碳水与蛋白。';
+    return isEn
+      ? 'Start well-fueled with a thorough warmup. Hold 90–100 rpm during intervals to protect late-rep watts, drop below 55% FTP between sets, and refuel promptly afterwards.'
+      : '课前确保碳水充足并彻底热身开肺；间歇段维持 90–100rpm 高踏频咬住后半程瓦数，组间放轻至 55% FTP 以下排酸，骑后及时补碳水与蛋白。';
   }
 
   if (struct.maxWorkPow >= 0.76) {
-    return '第 1 组前 3 分钟微控瓦数别起步过猛，保持 85–92rpm 平顺呼吸把每组稳到最后 1 分钟；骑后 30 分钟内补碳水与蛋白加速糖原回填。';
+    return isEn
+      ? 'Pace the first 3 min of rep 1 conservatively. Hold 85–92 rpm and steady breathing through the final minute of each block, then replenish carbs + protein within 30 min post-ride.'
+      : '第 1 组前 3 分钟微控瓦数别起步过猛，保持 85–92rpm 平顺呼吸把每组稳到最后 1 分钟；骑后 30 分钟内补碳水与蛋白加速糖原回填。';
   }
 
   if (isTaper) {
-    return `全程守住功率上限不追瓦（体感能轻松完整交谈），保持 88–95rpm 轻快踏频促循环排酸，把满格新鲜度留给${isImprovement ? '复测日' : '比赛日'}。`;
+    return isEn
+      ? `Respect the power cap (easy conversational effort) at 88–95 rpm to flush legs and bring peak freshness to ${isImprovement ? 'retest day' : 'race day'}.`
+      : `全程守住功率上限不追瓦（体感能轻松完整交谈），保持 88–95rpm 轻快踏频促循环排酸，把满格新鲜度留给${isImprovement ? '复测日' : '比赛日'}。`;
   }
 
-  return '全程守住功率上限不追瓦（体感能轻松完整交谈），保持 88–95rpm 轻快踏频促循环排酸，把满格状态留给下一节质量课。';
+  return isEn
+    ? 'Respect the power cap (easy conversational effort) at 88–95 rpm to flush legs and stay fresh for your next quality session.'
+    : '全程守住功率上限不追瓦（体感能轻松完整交谈），保持 88–95rpm 轻快踏频促循环排酸，把满格状态留给下一节质量课。';
 }
 
 function isGenericOrEnglishDescription(desc: string | undefined): boolean {
@@ -516,8 +618,11 @@ export function enrichPlanWithCoachNotes(
     ftp?: number;
     audit?: TrainingAudit30d;
     coachMemory?: CoachMemoryProfile | null;
+    locale?: Locale;
   }
 ): TrainingPlan {
+  const loc: Locale = options?.locale ?? getCurrentLocale();
+  const isEn = loc === 'en';
   const safeFtp = Math.max(80, Math.min(600, Math.round(Number(options?.ftp || plan.input.ftp) || 200)));
   const isWeeklyFree = plan.input.goalMode === 'weekly_free';
   const isImprovement = plan.input.goalMode === 'improvement';
@@ -532,7 +637,7 @@ export function enrichPlanWithCoachNotes(
     ...(options?.coachMemory?.strengthDays || []),
   ]);
   const combinedNotes = [plan.input.coachNotes, options?.coachMemory?.customNotes].filter(Boolean).join(' ');
-  const explicitCycleTag = extractExplicitCycleWindowTag(combinedNotes);
+  const explicitCycleTag = extractExplicitCycleWindowTag(combinedNotes, loc);
   const limiterShort = options?.audit?.abilityProfile?.limiter.shortLabel || null;
 
   // Track each week's role shortTags (e.g. "quality_1", "quality_2", "long") for week-over-week progression notes
@@ -545,49 +650,81 @@ export function enrichPlanWithCoachNotes(
     }
 
     const planDayNum = idx + 1;
-    const phaseLabel = isImprovement
-      ? IMPROVEMENT_PHASE_ZH[day.phase] || PHASE_ZH[day.phase]
-      : PHASE_ZH[day.phase];
+    const phaseLabel = isEn
+      ? isImprovement
+        ? IMPROVEMENT_PHASE_EN[day.phase] || PHASE_EN[day.phase]
+        : PHASE_EN[day.phase]
+      : isImprovement
+        ? IMPROVEMENT_PHASE_ZH[day.phase] || PHASE_ZH[day.phase]
+        : PHASE_ZH[day.phase];
     const isPreRaceProtected =
       day.stimulusTag === 'pre_race_openers' || day.stimulusTag === 'pre_race_flush';
     const hasSameDayStrength = !isPreRaceProtected && strengthWeekdays.has(day.weekday);
-    const struct = analyzeWorkoutStructureForNote(day.workout, safeFtp);
+    const struct = analyzeWorkoutStructureForNote(day.workout, safeFtp, loc);
 
     let roleKey = 'easy';
-    let roleLabel = '有氧恢复衔接';
+    let roleLabel = isEn ? 'Aerobic Recovery Link' : '有氧恢复衔接';
     if (day.stimulusTag === 'milestone_retest') {
       roleKey = 'retest';
-      roleLabel = '阶段能力复测';
+      roleLabel = isEn ? 'Phase Retest' : '阶段能力复测';
     } else if (day.stimulusTag === 'pre_race_openers') {
       roleKey = 'pre_race_openers';
-      roleLabel = isImprovement ? '复测前开腿激活' : '赛前开腿激活';
+      roleLabel = isEn
+        ? isImprovement
+          ? 'Pre-Retest Openers'
+          : 'Pre-Race Openers'
+        : isImprovement
+          ? '复测前开腿激活'
+          : '赛前开腿激活';
     } else if (day.stimulusTag === 'pre_race_flush') {
       roleKey = 'easy';
-      roleLabel = isImprovement ? '复测前轻踩排酸' : '赛前轻踩排酸';
+      roleLabel = isEn
+        ? isImprovement
+          ? 'Pre-Retest Easy Flush'
+          : 'Pre-Race Easy Flush'
+        : isImprovement
+          ? '复测前轻踩排酸'
+          : '赛前轻踩排酸';
     } else if (day.stimulusTag === 'gpx_route_sim') {
       roleKey = day.dayType === 'long' ? 'long' : 'quality_1';
-      roleLabel = `GPX 1:1 全程模拟`;
+      roleLabel = isEn ? 'GPX 1:1 Route Simulation' : `GPX 1:1 全程模拟`;
     } else if (day.stimulusTag.startsWith('weekday_override_') || day.stimulusTag.startsWith('weekday_rule_')) {
       roleKey = `weekday_anchor_${day.weekday}`;
-      roleLabel = day.dayType === 'long' ? '固定长骑主课' : day.dayType === 'quality' ? '固定专项主课' : '固定有氧课';
+      roleLabel = isEn
+        ? day.dayType === 'long'
+          ? 'Anchored Long Ride'
+          : day.dayType === 'quality'
+            ? 'Anchored Key Session'
+            : 'Anchored Aerobic Ride'
+        : day.dayType === 'long'
+          ? '固定长骑主课'
+          : day.dayType === 'quality'
+            ? '固定专项主课'
+            : '固定有氧课';
     } else if (day.stimulusTag === 'back_to_back_endurance') {
       roleKey = 'long';
-      roleLabel = '背靠背次日续航';
+      roleLabel = isEn ? 'Back-to-Back Day 2 Endurance' : '背靠背次日续航';
     } else if (day.stimulusTag === 'crit_weekend') {
       roleKey = 'long';
-      roleLabel = '周末绕圈专项拉练';
+      roleLabel = isEn ? 'Weekend Crit Specialty' : '周末绕圈专项拉练';
     } else if (day.dayType === 'long' || day.stimulusTag === 'long_endurance' || day.stimulusTag === 'weekend_hard') {
       roleKey = 'long';
-      roleLabel = day.stimulusTag === 'weekend_hard' ? '周末长距质量拉练' : '周末核心长骑';
+      roleLabel = isEn
+        ? day.stimulusTag === 'weekend_hard'
+          ? 'Weekend Hard Long Ride'
+          : 'Weekend Key Long Ride'
+        : day.stimulusTag === 'weekend_hard'
+          ? '周末长距质量拉练'
+          : '周末核心长骑';
     } else if (day.dayType === 'quality') {
       const qNum = (weekQualityCounter.get(day.weekIndex) || 0) + 1;
       weekQualityCounter.set(day.weekIndex, qNum);
       roleKey = `quality_${qNum}`;
-      roleLabel = `本周质量课 #${qNum}`;
+      roleLabel = isEn ? `Key Session #${qNum}` : `本周质量课 #${qNum}`;
     } else if (day.stimulusTag === 'post_hard_recovery') {
-      roleLabel = '高负荷次日主动排酸';
+      roleLabel = isEn ? 'Post-Hard Recovery Spin' : '高负荷次日主动排酸';
     } else if (day.stimulusTag === 'pre_long_primer') {
-      roleLabel = '长骑前日轻踩激活';
+      roleLabel = isEn ? 'Pre-Long-Ride Primer' : '长骑前日轻踩激活';
     }
 
     if (roleKey !== 'easy') {
@@ -598,16 +735,29 @@ export function enrichPlanWithCoachNotes(
     }
 
     const weekdayZhName = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'][day.weekday] || '';
-    const cycleBracket = explicitCycleTag
-      ? `（${explicitCycleTag} · 第 ${day.weekIndex} 周${phaseLabel}）`
-      : `（第 ${day.weekIndex} 周 · ${phaseLabel}）`;
-    const header = isWeeklyFree
-      ? `本周自由排课 · ${weekdayZhName}${explicitCycleTag ? `（${explicitCycleTag}）` : ''}｜${roleLabel}${
-          hasSameDayStrength ? ' + 力量同日' : ''
-        }。`
-      : `周期第 ${planDayNum} 天${cycleBracket}｜${roleLabel}${
-          hasSameDayStrength ? ' + 力量同日' : ''
-        }。`;
+    const weekdayEnName = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][day.weekday] || '';
+    const cycleBracket = isEn
+      ? explicitCycleTag
+        ? ` (${explicitCycleTag} · Week ${day.weekIndex} ${phaseLabel})`
+        : ` (Week ${day.weekIndex} · ${phaseLabel})`
+      : explicitCycleTag
+        ? `（${explicitCycleTag} · 第 ${day.weekIndex} 周${phaseLabel}）`
+        : `（第 ${day.weekIndex} 周 · ${phaseLabel}）`;
+    const header = isEn
+      ? isWeeklyFree
+        ? `Weekly Schedule · ${weekdayEnName}${explicitCycleTag ? ` (${explicitCycleTag})` : ''} | ${roleLabel}${
+            hasSameDayStrength ? ' + Same-Day Strength' : ''
+          }. `
+        : `Day ${planDayNum}${cycleBracket} | ${roleLabel}${
+            hasSameDayStrength ? ' + Same-Day Strength' : ''
+          }. `
+      : isWeeklyFree
+        ? `本周自由排课 · ${weekdayZhName}${explicitCycleTag ? `（${explicitCycleTag}）` : ''}｜${roleLabel}${
+            hasSameDayStrength ? ' + 力量同日' : ''
+          }。`
+        : `周期第 ${planDayNum} 天${cycleBracket}｜${roleLabel}${
+            hasSameDayStrength ? ' + 力量同日' : ''
+          }。`;
 
     const isDeloadWeek =
       plan.totalWeeks >= 6 && day.weekIndex >= 4 && day.weekIndex % 4 === 0 && day.phase !== 'Taper';
@@ -626,15 +776,61 @@ export function enrichPlanWithCoachNotes(
 
     const existingRevisedPrefix = (() => {
       if (!isSingleDateRevised || !day.purpose) return '';
-      if (!day.purpose.startsWith('周期第 ')) {
-        return day.purpose.split('。')[0].replace(/[。；.]+$/, '').trim();
+      if (!day.purpose.startsWith('周期第 ') && !day.purpose.startsWith('Day ')) {
+        return day.purpose.split(/[。.]/)[0].replace(/[。；.]+$/, '').trim();
       }
       const secondPart = day.purpose.split('。')[1] || '';
       return secondPart.includes('；主课执行 ') ? secondPart.split('；主课执行 ')[0].trim() : '';
     })();
 
     let middleSentence: string;
-    if (day.stimulusTag === 'milestone_retest') {
+    if (isEn) {
+      if (day.stimulusTag === 'milestone_retest') {
+        middleSentence = `Two-anchor 5m VO2max + 20m Threshold test (current FTP ${safeFtp} W) to validate gains and refresh your 6D Power Radar. `;
+      } else if (day.stimulusTag === 'pre_race_openers') {
+        middleSentence = `Final ${isImprovement ? 'pre-retest' : 'pre-race'} openers under 40 min: ${struct.mainSetText}. Brief high-cadence efforts maintain neuromuscular tension without depleting glycogen. `;
+      } else if (day.stimulusTag === 'pre_race_flush') {
+        middleSentence = `Within the final 72h taper window: ${struct.mainSetText} to flush legs and promote circulation without adding fatigue. `;
+      } else if (day.stimulusTag === 'gpx_route_sim' && gpx) {
+        middleSentence = `Modeled on "${gpx.routeName}" (${gpx.distanceKm}km / ↗${gpx.elevationGainM}m): ${struct.mainSetText} — ${struct.benefitClause}. `;
+      } else if (existingRevisedPrefix) {
+        middleSentence = `${existingRevisedPrefix}; main set: ${struct.mainSetText} — ${struct.benefitClause}. `;
+      } else if (prevPeer) {
+        if (day.phase === 'Taper') {
+          middleSentence = `Tapering down from last week's ${prevPeer.shortTag} to ${struct.mainSetText} to shed deep fatigue while keeping legs sharp. `;
+        } else if (isDeloadWeek) {
+          middleSentence = `Recovery/deload week: stepping back from last week's ${prevPeer.shortTag} to ${struct.mainSetText} to absorb prior training load. `;
+        } else {
+          const verb = prevPeer.category === day.workout.category ? 'progressing to' : 'rotating to';
+          const gpxHook =
+            day.stimulusTag === 'gpx_key_climb' && keyClimb
+              ? ` (targeting km ${keyClimb.startKm} climb: ${keyClimb.lengthKm}km @ ${keyClimb.avgGradePct}%)`
+              : '';
+          middleSentence = `From last week's ${prevPeer.shortTag}, ${verb} ${struct.mainSetText}${gpxHook} — ${struct.benefitClause}. `;
+        }
+      } else if (day.stimulusTag === 'back_to_back_endurance') {
+        middleSentence = `Day 2 of a back-to-back load block: hold ${struct.mainSetText} under pre-fatigue with steady hourly carbs to build multi-day durability (rest tomorrow). `;
+      } else if (day.stimulusTag === 'crit_weekend') {
+        middleSentence = `Tailored for criterium surges: ${struct.mainSetText} targeting repeated corner accelerations and sprint repeatability. `;
+      } else if (day.stimulusTag === 'post_hard_recovery') {
+        middleSentence = `Follow-up recovery after yesterday's key load: ${struct.mainSetText} — ${struct.benefitClause}. `;
+      } else if (day.stimulusTag === 'pre_long_primer') {
+        middleSentence = `Light primer ahead of tomorrow's long ride: ${struct.mainSetText} to wake the legs while preserving glycogen. `;
+      } else if (day.stimulusTag === 'gpx_key_climb' && keyClimb) {
+        middleSentence = `Targeting km ${keyClimb.startKm} key climb (${keyClimb.lengthKm}km @ ${keyClimb.avgGradePct}%, ~${keyClimb.estMinutes}m): ${struct.mainSetText} — ${struct.benefitClause}. `;
+      } else if (day.stimulusTag === 'gpx_punch_hills' && gpx) {
+        middleSentence = `Built for rolling/punchy terrain surges: ${struct.mainSetText} — ${struct.benefitClause}. `;
+      } else if (day.dayType === 'easy') {
+        middleSentence =
+          day.phase === 'Taper'
+            ? `Easy taper spin: ${struct.mainSetText} to keep blood flowing and top off glycogen for ${isImprovement ? 'retest day' : 'race day'}. `
+            : `Between quality days: ${struct.mainSetText} — ${struct.benefitClause}. `;
+      } else if (limiterShort && (isImprovement || day.phase === 'Capacity')) {
+        middleSentence = `Targeting your 90-day limiter (${limiterShort}): ${struct.mainSetText} — ${struct.benefitClause}. `;
+      } else {
+        middleSentence = `Main set: ${struct.mainSetText} — ${struct.benefitClause}. `;
+      }
+    } else if (day.stimulusTag === 'milestone_retest') {
       middleSentence = `通过 5 分钟高摄氧 + 20 分钟阈值连续稳态双锚点测试（当前参考 FTP ${safeFtp} W），验收本周期训练增益并刷新六维能力雷达。`;
     } else if (day.stimulusTag === 'pre_race_openers') {
       middleSentence = `进入${isImprovement ? '复测' : '比赛'}前最后开腿窗口，严控 40 分钟以内完成 ${struct.mainSetText}，通过极短高踏频唤醒维持神经募集与腿部张力，不消耗肌糖原储备。`;
@@ -690,17 +886,20 @@ export function enrichPlanWithCoachNotes(
       stimulusTag: day.stimulusTag,
       isTaper: day.phase === 'Taper',
       isImprovement,
+      locale: loc,
     });
 
     const fullCoachNote = `${header}${middleSentence}${executionSentence}`;
 
-    // If an AI bespoke workout already wrote a rich, concrete Chinese note containing Watts & execution advice, keep it; otherwise attach our structured coach note
+    // If an AI bespoke workout already wrote a rich, concrete coach note containing Watts & execution advice, keep it; otherwise attach our structured coach note
     const keepBespokeDesc =
       day.workout.source === 'CyclingHub AI' &&
       day.stimulusTag.startsWith('ai_custom_') &&
-      !isGenericOrEnglishDescription(day.workout.description) &&
-      /\d+\s*W\b/.test(day.workout.description) &&
-      day.workout.description.length >= 65;
+      (isEn
+        ? !/[\u4e00-\u9fff]/.test(day.workout.description || '') && /\d+\s*W\b/.test(day.workout.description || '') && (day.workout.description || '').length >= 65
+        : !isGenericOrEnglishDescription(day.workout.description) &&
+          /\d+\s*W\b/.test(day.workout.description) &&
+          day.workout.description.length >= 65);
 
     // Guard against legacy or LLM-authored custom workouts whose title claims a duration/power
     // that contradicts their actual compiled blocks (e.g. title says "120m" or "3×8m @110%" while blocks are 28m / 3×4m @92%).
@@ -746,7 +945,7 @@ export function enrichPlanWithCoachNotes(
           .replace(/\(\s*\d+\s*W\s*\)/gi, '')
           .replace(/\d{2,3}\s*(?:m|min|分钟)/gi, '')
           .trim();
-        const safePrefix = prefix.length >= 2 ? prefix : 'AI 定制课';
+        const safePrefix = prefix.length >= 2 ? prefix : isEn ? 'AI Custom' : 'AI 定制课';
         const durLabel =
           actualMin >= 90 && actualMin % 30 === 0
             ? `${(actualMin / 60).toFixed(actualMin % 60 === 0 ? 0 : 1)}h`
@@ -788,21 +987,31 @@ export function enrichGpxRecsWithCoachNotes(
     gpx: GpxRouteProfile;
     ftp: number;
     coachMemory?: CoachMemoryProfile | null;
+    locale?: Locale;
   }
 ): GpxSpecialtyRecommendation[] {
+  const loc: Locale = params.locale ?? getCurrentLocale();
+  const isEn = loc === 'en';
   const safeFtp = Math.max(80, Math.min(600, Math.round(Number(params.ftp) || 200)));
   return recs.map((rec) => {
-    const struct = analyzeWorkoutStructureForNote(rec.workout, safeFtp);
-    const header = `GPX 赛道专项｜${rec.badge}${rec.targetClimbLabel ? `（${rec.targetClimbLabel}）` : ''}。`;
-    const middle = rec.isGpxSimulation
-      ? `按「${params.gpx.routeName}」${params.gpx.distanceKm}km / ↗${params.gpx.elevationGainM}m 完整路书执行 ${struct.mainSetText}，${struct.benefitClause}。`
-      : `${rec.reason.replace(/[。；.]+$/, '')}；本课主段为 ${struct.mainSetText}，${struct.benefitClause}。`;
+    const struct = analyzeWorkoutStructureForNote(rec.workout, safeFtp, loc);
+    const header = isEn
+      ? `GPX Course Specialty | ${rec.badge}${rec.targetClimbLabel ? ` (${rec.targetClimbLabel})` : ''}. `
+      : `GPX 赛道专项｜${rec.badge}${rec.targetClimbLabel ? `（${rec.targetClimbLabel}）` : ''}。`;
+    const middle = isEn
+      ? rec.isGpxSimulation
+        ? `Modeled on "${params.gpx.routeName}" (${params.gpx.distanceKm}km / ↗${params.gpx.elevationGainM}m): ${struct.mainSetText} — ${struct.benefitClause}. `
+        : `${rec.reason.replace(/[。；.]+$/, '')}; main set: ${struct.mainSetText} — ${struct.benefitClause}. `
+      : rec.isGpxSimulation
+        ? `按「${params.gpx.routeName}」${params.gpx.distanceKm}km / ↗${params.gpx.elevationGainM}m 完整路书执行 ${struct.mainSetText}，${struct.benefitClause}。`
+        : `${rec.reason.replace(/[。；.]+$/, '')}；本课主段为 ${struct.mainSetText}，${struct.benefitClause}。`;
     const execution = buildActionableExecutionSentence({
       workout: rec.workout,
       struct,
       hasSameDayStrength: false,
       isHardOrLong: rec.workout.normalized_power_pct >= 0.75 || rec.workout.duration_seconds >= 5400,
       lowCadenceClimb: Boolean(params.gpx.lowCadenceTorqueNeeded && rec.id === 'rec_gpx_primary'),
+      locale: loc,
     });
 
     return {
@@ -817,7 +1026,7 @@ export function enrichGpxRecsWithCoachNotes(
 }
 
 /**
- * Attaches clear, block-accurate Chinese coach notes to Today AI Coach recommended workouts.
+ * Attaches clear, block-accurate Chinese/English coach notes to Today AI Coach recommended workouts.
  */
 export function enrichTodayCoachWithNotes(
   rec: TodayCoachRecommendation,
@@ -825,8 +1034,11 @@ export function enrichTodayCoachWithNotes(
     ftp: number;
     weekday?: number;
     coachMemory?: CoachMemoryProfile | null;
+    locale?: Locale;
   }
 ): TodayCoachRecommendation {
+  const loc: Locale = params.locale ?? getCurrentLocale();
+  const isEn = loc === 'en';
   const safeFtp = Math.max(80, Math.min(600, Math.round(Number(params.ftp) || 200)));
   const hasSameDayStrength = Boolean(
     params.weekday && (params.coachMemory?.strengthDays || []).includes(params.weekday)
@@ -834,16 +1046,23 @@ export function enrichTodayCoachWithNotes(
   return {
     ...rec,
     recommendedWorkouts: rec.recommendedWorkouts.map((w) => {
-      const struct = analyzeWorkoutStructureForNote(w, safeFtp);
-      const header = `今日 AI 私教｜${rec.readinessLabel}（体感难度 ${rec.difficultyScore}/10）${
-        hasSameDayStrength ? ' + 力量同日' : ''
-      }。`;
-      const middle = `结合你今日状态匹配 ${struct.mainSetText}，${struct.benefitClause}。`;
+      const struct = analyzeWorkoutStructureForNote(w, safeFtp, loc);
+      const header = isEn
+        ? `Today's AI Coach | ${rec.readinessLabel} (RPE ${rec.difficultyScore}/10)${
+            hasSameDayStrength ? ' + Same-Day Strength' : ''
+          }. `
+        : `今日 AI 私教｜${rec.readinessLabel}（体感难度 ${rec.difficultyScore}/10）${
+            hasSameDayStrength ? ' + 力量同日' : ''
+          }。`;
+      const middle = isEn
+        ? `Matched to your readiness today: ${struct.mainSetText} — ${struct.benefitClause}. `
+        : `结合你今日状态匹配 ${struct.mainSetText}，${struct.benefitClause}。`;
       const execution = buildActionableExecutionSentence({
         workout: w,
         struct,
         hasSameDayStrength,
         isHardOrLong: rec.readinessLevel !== 'recover' && struct.maxWorkPow >= 0.76,
+        locale: loc,
       });
       return {
         ...w,
@@ -855,7 +1074,7 @@ export function enrichTodayCoachWithNotes(
 }
 
 /**
- * Attaches clear Chinese coach notes to client-side Dashboard personalized prescription candidates.
+ * Attaches clear Chinese/English coach notes to client-side Dashboard personalized prescription candidates.
  */
 export function enrichPersonalizedCandidatesWithNotes(
   candidates: Workout[],
@@ -864,20 +1083,30 @@ export function enrichPersonalizedCandidatesWithNotes(
     focusBadge: string;
     isTomorrow: boolean;
     isStrengthDay: boolean;
+    locale?: Locale;
   }
 ): Workout[] {
+  const loc: Locale = params.locale ?? getCurrentLocale();
+  const isEn = loc === 'en';
   const safeFtp = Math.max(80, Math.min(600, Math.round(Number(params.ftp) || 200)));
   return candidates.map((w) => {
-    const struct = analyzeWorkoutStructureForNote(w, safeFtp);
-    const header = `${params.isTomorrow ? '明日' : '今日'}私教处方｜${params.focusBadge}${
-      params.isStrengthDay ? ' + 力量同日' : ''
-    }。`;
-    const middle = `主课安排 ${struct.mainSetText}，${struct.benefitClause}。`;
+    const struct = analyzeWorkoutStructureForNote(w, safeFtp, loc);
+    const header = isEn
+      ? `${params.isTomorrow ? "Tomorrow's" : "Today's"} Prescription | ${params.focusBadge}${
+          params.isStrengthDay ? ' + Same-Day Strength' : ''
+        }. `
+      : `${params.isTomorrow ? '明日' : '今日'}私教处方｜${params.focusBadge}${
+          params.isStrengthDay ? ' + 力量同日' : ''
+        }。`;
+    const middle = isEn
+      ? `Main set: ${struct.mainSetText} — ${struct.benefitClause}. `
+      : `主课安排 ${struct.mainSetText}，${struct.benefitClause}。`;
     const execution = buildActionableExecutionSentence({
       workout: w,
       struct,
       hasSameDayStrength: params.isStrengthDay,
       isHardOrLong: struct.maxWorkPow >= 0.76 || w.duration_seconds >= 5400,
+      locale: loc,
     });
     return {
       ...w,

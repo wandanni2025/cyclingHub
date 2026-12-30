@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { Workout, formatDuration, getIntensityLevel } from '../types';
+import { translateWorkoutCategory, useI18n } from '../i18n';
 import { WorkoutBarChart } from './WorkoutBarChart';
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -38,6 +39,7 @@ export const WorkoutCard = memo(function WorkoutCard({
   isCustom,
   onDeleteCustom,
 }: WorkoutCardProps) {
+  const { locale, isEn, pick } = useI18n();
   const intensity = getIntensityLevel(workout.normalized_power_pct);
   const npPct = Math.round(workout.normalized_power_pct * 100);
 
@@ -55,13 +57,13 @@ export const WorkoutCard = memo(function WorkoutCard({
       <button
         type="button"
         onClick={handleFavoriteClick}
-        aria-label={isFavorite ? '取消收藏' : '收藏课表'}
+        aria-label={isFavorite ? pick('取消收藏', 'Remove from favorites') : pick('收藏课表', 'Add to favorites')}
         className={`absolute top-3 right-3 z-10 w-8 h-8 flex items-center justify-center rounded-full transition-colors touch-manipulation ${
           isFavorite
             ? 'text-[#D94E1F] bg-[#FAF9F6]'
             : 'text-[#C2C0B8] hover:text-[#18181B] bg-white/85'
         }`}
-        title={isFavorite ? '取消收藏' : '收藏'}
+        title={isFavorite ? pick('取消收藏', 'Remove from favorites') : pick('收藏', 'Favorite')}
       >
         <svg
           xmlns="http://www.w3.org/2000/svg"
@@ -90,7 +92,7 @@ export const WorkoutCard = memo(function WorkoutCard({
       </h3>
 
       <div className="flex items-center justify-between mt-2 text-xs text-[#5E626B] num-tabular">
-        <span>{formatDuration(workout.duration_seconds)}</span>
+        <span>{formatDuration(workout.duration_seconds, locale)}</span>
         <span className="inline-flex items-center gap-1.5 font-medium text-[#111214]">
           <span
             className={`inline-block w-1.5 h-1.5 rounded-full ${
@@ -108,11 +110,13 @@ export const WorkoutCard = memo(function WorkoutCard({
       <div className="flex items-center gap-1.5 mt-2.5 pt-2.5 border-t border-[#F2F2EE]">
         {isCustom && (
           <span className="px-2 py-0.5 bg-[#18181B] text-white text-[10px] rounded-md font-medium">
-            自定义
+            {pick('自定义', 'Custom')}
           </span>
         )}
         <span className="px-2 py-0.5 bg-[#F4F4F0] text-[#71717A] text-[10px] rounded-md">
-          {CATEGORY_LABELS[workout.category] || workout.category}
+          {isEn
+            ? translateWorkoutCategory(workout.category, 'en')
+            : CATEGORY_LABELS[workout.category] || workout.category}
         </span>
         {isCustom && onDeleteCustom && (
           <button
@@ -121,9 +125,9 @@ export const WorkoutCard = memo(function WorkoutCard({
               onDeleteCustom(workout.id);
             }}
             className="ml-auto px-1.5 py-0.5 text-[11px] text-[#8C9099] hover:text-[#D94E1F] transition-colors"
-            title="删除自定义课程"
+            title={pick('删除自定义课程', 'Delete custom workout')}
           >
-            删除
+            {pick('删除', 'Delete')}
           </button>
         )}
       </div>

@@ -127,11 +127,15 @@ export interface StateEnvelope {
   state: ClientAppState | null;
 }
 
+import { getCurrentLocale } from '../i18n';
+
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const locale = getCurrentLocale();
   const resp = await fetch(url, {
     credentials: 'include',
     ...init,
     headers: {
+      'X-Locale': locale,
       ...(init?.body instanceof ArrayBuffer || init?.body instanceof Uint8Array
         ? {}
         : { 'Content-Type': 'application/json' }),
@@ -140,7 +144,8 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const err = new Error(data.error || `请求失败 (${resp.status})`) as Error & { status?: number; code?: string };
+    const fallbackMsg = locale === 'en' ? `Request failed (${resp.status})` : `请求失败 (${resp.status})`;
+    const err = new Error(data.error || fallbackMsg) as Error & { status?: number; code?: string };
     err.status = resp.status;
     if (typeof data.code === 'string') err.code = data.code;
     throw err;
@@ -226,7 +231,7 @@ export const apiClient = {
   askTodayCoach: (payload: { quickTags: string[]; note: string; availableMin?: number | null }) =>
     apiFetch<{ ok: boolean; recommendation: TodayCoachRecommendation }>('/api/coach/today', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
     }),
 
   getProgressCompare: (preset: '1m_vs_prev1m' | '3m_vs_prev3m' | '3m_vs_6m_ago' = '1m_vs_prev1m') =>
@@ -388,7 +393,7 @@ export const apiClient = {
   getActivityAiReview: (activityId: string, force = false) =>
     apiFetch<{ ok: boolean; activity: ActivityRecord; review: string; cached: boolean }>('/api/activities/ai-review', {
       method: 'POST',
-      body: JSON.stringify({ activityId, force }),
+      body: JSON.stringify({ activityId, force, locale: getCurrentLocale() }),
     }),
 
   getHexagonReport: (cohort: {
@@ -399,7 +404,7 @@ export const apiClient = {
   }, withAiAdvice = false) =>
     apiFetch<{ report: HexagonReport; aiAdvice?: string; aiModel?: string }>('/api/hexagon/report', {
       method: 'POST',
-      body: JSON.stringify({ cohort, withAiAdvice }),
+      body: JSON.stringify({ cohort, withAiAdvice, locale: getCurrentLocale() }),
     }),
 
   getTrainingAudit30d: () =>
@@ -421,13 +426,13 @@ export const apiClient = {
       recommendGpxUpload?: boolean;
     }>('/api/plan/chat', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
     }),
 
   generatePlan: (input: RacePlanInput, withAiBrief = true) =>
     apiFetch<{ plan: TrainingPlan }>('/api/plan/generate', {
       method: 'POST',
-      body: JSON.stringify({ input, withAiBrief }),
+      body: JSON.stringify({ input, withAiBrief, locale: getCurrentLocale() }),
     }),
 
   generatePlanBrief: (planId?: string, force = false) =>
@@ -440,7 +445,7 @@ export const apiClient = {
       stale?: boolean;
     }>('/api/plan/brief', {
       method: 'POST',
-      body: JSON.stringify({ planId, force }),
+      body: JSON.stringify({ planId, force, locale: getCurrentLocale() }),
     }),
 
   getGpxRecommendations: (gpxProfile: GpxRouteProfile) =>
@@ -448,14 +453,14 @@ export const apiClient = {
       '/api/plan/gpx-recommendations',
       {
         method: 'POST',
-        body: JSON.stringify({ gpxProfile }),
+        body: JSON.stringify({ gpxProfile, locale: getCurrentLocale() }),
       }
     ),
 
   revisePlanWithAi: (payload: { feedback: string; selectedWeek?: number }) =>
     apiFetch<PlanRevisionResponse>('/api/plan/revise', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
     }),
 
   applyPlanDayAction: (payload: { date: string; action: PlanDayQuickAction }) =>
@@ -546,7 +551,7 @@ export const apiClient = {
   }) =>
     apiFetch<{ ok: boolean; advice: string; dashboard: DailyNutritionDashboard }>('/api/nutrition/ai-advice', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
     }),
 
   getCustomFoods: () => apiFetch<{ customFoods: CustomFoodItem[] }>('/api/nutrition/custom-foods'),
@@ -638,6 +643,7 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({
         activityId,
+        locale: getCurrentLocale(),
         ...(existingDescription !== undefined ? { existingDescription } : {}),
         ...(settingsOverride ? { settingsOverride } : {}),
       }),
@@ -653,6 +659,6 @@ export const apiClient = {
       payloadHash: string;
     }>('/api/strava/writeback/execute', {
       method: 'POST',
-      body: JSON.stringify({ activityId, existingDescription, forceRewrite }),
+      body: JSON.stringify({ activityId, existingDescription, forceRewrite, locale: getCurrentLocale() }),
     }),
 };

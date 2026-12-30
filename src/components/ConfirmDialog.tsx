@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
+import { useI18n } from '../i18n';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -19,15 +20,18 @@ export function ConfirmDialog({
   open,
   title,
   children,
-  confirmLabel = '确认执行',
-  cancelLabel = '取消',
+  confirmLabel,
+  cancelLabel,
   confirmTone = 'primary',
   busy = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const { pick } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const resolvedConfirm = confirmLabel ?? pick('确认执行', 'Confirm');
+  const resolvedCancel = cancelLabel ?? pick('取消', 'Cancel');
 
   useEffect(() => {
     const dialog = ref.current;
@@ -84,7 +88,7 @@ export function ConfirmDialog({
         <button
           type="button"
           onClick={onCancel}
-          aria-label="关闭弹窗"
+          aria-label={pick('关闭弹窗', 'Close dialog')}
           className="w-8 h-8 rounded-lg flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors"
         >
           ✕
@@ -98,7 +102,7 @@ export function ConfirmDialog({
           onClick={onCancel}
           className="px-4 py-2 rounded-lg text-sm text-[#71717A] hover:text-[#18181B] hover:bg-[#ECECE7] transition-colors"
         >
-          {cancelLabel}
+          {resolvedCancel}
         </button>
         <button
           type="button"
@@ -106,7 +110,7 @@ export function ConfirmDialog({
           onClick={onConfirm}
           className={`px-4 py-2 rounded-[10px] text-sm font-medium disabled:opacity-50 ${toneClass}`}
         >
-          {busy ? '处理中...' : confirmLabel}
+          {busy ? pick('处理中...', 'Working...') : resolvedConfirm}
         </button>
       </div>
     </dialog>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { syncToIntervals } from '../services/intervalsSync';
+import { useI18n, WEEKDAY_SHORT_I18N } from '../i18n';
 import type {
   AthleteProfile,
   CoachMemoryProfile,
@@ -23,25 +24,26 @@ interface TodayCoachCardProps {
   onCalendarChanged?: () => void;
 }
 
-const QUICK_STATUS_CHIPS = [
-  '睡不好 / HRV 低',
-  '腿酸未恢复',
-  '生理期 / 状态差',
-  '今天只有 60 分钟',
-  '想去户外爬坡 / 团练',
-  '状态在线想加点刺激',
-  '可拆一天两骑',
-] as const;
+const QUICK_STATUS_CHIPS: ReadonlyArray<{ id: string; zh: string; en: string }> = [
+  { id: '睡不好 / HRV 低', zh: '睡不好 / HRV 低', en: 'Poor sleep / Low HRV' },
+  { id: '腿酸未恢复', zh: '腿酸未恢复', en: 'Heavy / sore legs' },
+  { id: '生理期 / 状态差', zh: '生理期 / 状态差', en: 'Low energy / Cycle' },
+  { id: '今天只有 60 分钟', zh: '今天只有 60 分钟', en: 'Only 60m today' },
+  { id: '想去户外爬坡 / 团练', zh: '想去户外爬坡 / 团练', en: 'Outdoor climb / Group ride' },
+  { id: '状态在线想加点刺激', zh: '状态在线想加点刺激', en: 'Feeling sharp — push harder' },
+  { id: '可拆一天两骑', zh: '可拆一天两骑', en: 'Can split into two-a-day' },
+];
 
-const WEEKDAYS = [
-  [1, '周一'],
-  [2, '周二'],
-  [3, '周三'],
-  [4, '周四'],
-  [5, '周五'],
-  [6, '周六'],
-  [7, '周日'],
-] as const;
+const WEEKDAY_NUMS = [1, 2, 3, 4, 5, 6, 7] as const;
+
+const READINESS_FALLBACK_EN: Record<TodayCoachRecommendation['readinessLevel'], string> = {
+  go: 'Ready to Push',
+  adjust: 'Adjust Load',
+  recover: 'Recover Today',
+  outdoor_flex: 'Outdoor Flex',
+};
+
+const CJK_RE = /[\u4e00-\u9fa5]/;
 
 const DEFAULT_MEM: CoachMemoryProfile = {
   workSchedule: 'standard',
@@ -64,6 +66,7 @@ export function TodayCoachCard({
   onGoCalendar,
   onCalendarChanged,
 }: TodayCoachCardProps) {
+  const { locale, isEn, pick } = useI18n();
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [note, setNote] = useState('');
@@ -114,7 +117,9 @@ export function TodayCoachCard({
       });
       setRec(res.recommendation);
     } catch (err: any) {
-      setError(err?.message || '今日私教分析失败，请稍后重试');
+      setError(
+        err?.message || pick('今日私教分析失败，请稍后重试', 'Failed to generate today’s adjustment. Please try again.')
+      );
     } finally {
       setAsking(false);
     }
@@ -137,16 +142,25 @@ export function TodayCoachCard({
       if (icuConnected) {
         try {
           await syncToIntervals(w, profile.ftp, todayYmd, true);
-          setScheduledNotice((prev) => ({ ...prev, [w.id]: `已排入并同步 ICU ✓` }));
+          setScheduledNotice((prev) => ({
+            ...prev,
+            [w.id]: pick('已排入并同步 ICU ✓', 'Added & synced to ICU ✓'),
+          }));
         } catch {
-          setScheduledNotice((prev) => ({ ...prev, [w.id]: `已排入日历（ICU 同步失败）` }));
+          setScheduledNotice((prev) => ({
+            ...prev,
+            [w.id]: pick('已排入日历（ICU 同步失败）', 'Added (ICU sync failed)'),
+          }));
         }
       } else {
-        setScheduledNotice((prev) => ({ ...prev, [w.id]: `已排入 ${todayYmd.slice(5)} 日历 ✓` }));
+        setScheduledNotice((prev) => ({
+          ...prev,
+          [w.id]: isEn ? `Added to ${todayYmd.slice(5)} ✓` : `已排入 ${todayYmd.slice(5)} 日历 ✓`,
+        }));
       }
       onCalendarChanged?.();
     } catch (err: any) {
-      setError(err?.message || '排入今日日历失败');
+      setError(err?.message || pick('排入今日日历失败', 'Failed to schedule workout for today.'));
     } finally {
       setSchedulingId(null);
     }
@@ -168,10 +182,15 @@ export function TodayCoachCard({
       });
       setMemDraft(res.coachMemory);
       onMemoryUpdated?.(res.coachMemory);
-      setMemToast('已记住你的训练习惯，后续今日调课与 AI 备赛都会自动遵循');
+      setMemToast(
+        pick(
+          '已记住你的训练习惯，后续今日调课与 AI 备赛都会自动遵循',
+          'Preferences saved. Daily adjustments and AI Coach plans will follow them automatically.'
+        )
+      );
       setTimeout(() => setMemToast(null), 3500);
     } catch (err: any) {
-      setError(err?.message || '保存偏好失败');
+      setError(err?.message || pick('保存偏好失败', 'Failed to save preferences.'));
     } finally {
       setSavingMem(false);
     }
@@ -191,7 +210,7 @@ export function TodayCoachCard({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-base font-semibold text-[#18181B] tracking-tight">
-            今日私教调课
+            {pick('今日私教调课', 'Today’s Coach Check-In')}
           </h2>
           {!isPro && (
             <span className="px-1.5 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] text-[10px] font-semibold">
@@ -208,7 +227,7 @@ export function TodayCoachCard({
           }}
           className="text-xs text-[#71717A] hover:text-[#18181B] transition-colors shrink-0"
         >
-          {showMemory ? '收起偏好' : '训练偏好'}
+          {showMemory ? pick('收起偏好', 'Hide prefs') : pick('训练偏好', 'Preferences')}
         </button>
       </div>
 
@@ -219,7 +238,9 @@ export function TodayCoachCard({
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <label className="space-y-1.5">
-              <span className="block text-[11px] text-[#71717A]">工作与周末作息</span>
+              <span className="block text-[11px] text-[#71717A]">
+                {pick('工作与周末作息', 'Weekly Schedule')}
+              </span>
               <select
                 value={memDraft.workSchedule}
                 onChange={(e) =>
@@ -230,14 +251,18 @@ export function TodayCoachCard({
                 }
                 className="w-full pl-3 pr-8.5 py-2 rounded-lg bg-white text-[#18181B]"
               >
-                <option value="standard">标准双休</option>
-                <option value="big_small_week">大小周（周末骑行日不固定）</option>
-                <option value="flexible">弹性排班 / 自由安排</option>
+                <option value="standard">{pick('标准双休', 'Standard weekends')}</option>
+                <option value="big_small_week">
+                  {pick('大小周（周末骑行日不固定）', 'Alternating weekends (variable Sat/Sun)')}
+                </option>
+                <option value="flexible">{pick('弹性排班 / 自由安排', 'Flexible / shift work')}</option>
               </select>
             </label>
 
             <label className="space-y-1.5">
-              <span className="block text-[11px] text-[#71717A]">户外 vs 室内风格</span>
+              <span className="block text-[11px] text-[#71717A]">
+                {pick('户外 vs 室内风格', 'Outdoor vs Indoor Style')}
+              </span>
               <select
                 value={memDraft.outdoorStyle}
                 onChange={(e) =>
@@ -248,14 +273,22 @@ export function TodayCoachCard({
                 }
                 className="w-full pl-3 pr-8.5 py-2 rounded-lg bg-white text-[#18181B]"
               >
-                <option value="feel_outdoor_structured_indoor">户外按体感，强度课放室内台子</option>
-                <option value="structured_everywhere">室内外均按结构化功率执行</option>
-                <option value="mostly_indoor">以室内骑行台训练为主</option>
+                <option value="feel_outdoor_structured_indoor">
+                  {pick('户外按体感，强度课放室内台子', 'Ride outdoor by feel, key intervals indoors')}
+                </option>
+                <option value="structured_everywhere">
+                  {pick('室内外均按结构化功率执行', 'Structured power targets everywhere')}
+                </option>
+                <option value="mostly_indoor">
+                  {pick('以室内骑行台训练为主', 'Mostly indoor trainer')}
+                </option>
               </select>
             </label>
 
             <label className="space-y-1.5">
-              <span className="block text-[11px] text-[#71717A]">赛前减量偏好</span>
+              <span className="block text-[11px] text-[#71717A]">
+                {pick('赛前减量偏好', 'Taper Preference')}
+              </span>
               <select
                 value={memDraft.taperPreference}
                 onChange={(e) =>
@@ -266,16 +299,20 @@ export function TodayCoachCard({
                 }
                 className="w-full pl-3 pr-8.5 py-2 rounded-lg bg-white text-[#18181B]"
               >
-                <option value="keep_sharpness">保留适度短刺激，避免过度减量腿软</option>
-                <option value="standard_taper">标准充分减量，追求赛前满血</option>
+                <option value="keep_sharpness">
+                  {pick('保留适度短刺激，避免过度减量腿软', 'Keep sharp openers (avoid flat legs)')}
+                </option>
+                <option value="standard_taper">
+                  {pick('标准充分减量，追求赛前满血', 'Full standard taper for peak freshness')}
+                </option>
               </select>
             </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 pt-1">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[11px] text-[#71717A]">常规力量日：</span>
-              {WEEKDAYS.map(([num, label]) => (
+              <span className="text-[11px] text-[#71717A]">{pick('常规力量日：', 'Strength days:')}</span>
+              {WEEKDAY_NUMS.map((num) => (
                 <button
                   key={num}
                   type="button"
@@ -284,13 +321,13 @@ export function TodayCoachCard({
                     memDraft.strengthDays.includes(num) ? 'chip-selected' : 'chip-selectable'
                   }`}
                 >
-                  {label}
+                  {WEEKDAY_SHORT_I18N[locale][num]}
                 </button>
               ))}
             </div>
 
             <label className="inline-flex items-center gap-1.5 text-[11px] text-[#71717A]">
-              <span>强度间隔</span>
+              <span>{pick('强度间隔', 'Min hard-day gap')}</span>
               <select
                 value={memDraft.minHardIntervalHours}
                 onChange={(e) =>
@@ -299,7 +336,7 @@ export function TodayCoachCard({
                 className="pl-2.5 pr-7.5 py-1 rounded-md bg-white text-[#18181B] num-tabular"
               >
                 <option value={24}>24h</option>
-                <option value={48}>48h（推荐）</option>
+                <option value={48}>{pick('48h（推荐）', '48h (recommended)')}</option>
                 <option value={72}>72h</option>
               </select>
             </label>
@@ -313,7 +350,7 @@ export function TodayCoachCard({
                 }
                 className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
               />
-              <span>支持一天两骑拆时长</span>
+              <span>{pick('支持一天两骑拆时长', 'Allow two-a-day splits')}</span>
             </label>
 
             <label className="inline-flex items-center gap-1.5 text-[11px] text-[#71717A] cursor-pointer">
@@ -325,7 +362,7 @@ export function TodayCoachCard({
                 }
                 className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
               />
-              <span>关注生理期 / 黄体期体感</span>
+              <span>{pick('关注生理期 / 黄体期体感', 'Factor in menstrual / luteal phase')}</span>
             </label>
           </div>
 
@@ -334,7 +371,10 @@ export function TodayCoachCard({
               type="text"
               value={memDraft.customNotes}
               onChange={(e) => setMemDraft((p) => ({ ...p, customNotes: e.target.value }))}
-              placeholder="补充你的专属习惯（如：热身保留 15m、通常晚上训练）"
+              placeholder={pick(
+                '补充你的专属习惯（如：热身保留 15m、通常晚上训练）',
+                'Personal notes (e.g. 15m warmup, evening sessions)'
+              )}
               className="flex-1 px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
             />
             <button
@@ -343,7 +383,7 @@ export function TodayCoachCard({
               onClick={handleSaveMemory}
               className="btn-primary px-4 py-2 rounded-lg font-medium shrink-0 disabled:opacity-50"
             >
-              {savingMem ? '保存中…' : '保存'}
+              {savingMem ? pick('保存中…', 'Saving…') : pick('保存', 'Save')}
             </button>
           </div>
         </div>
@@ -352,17 +392,17 @@ export function TodayCoachCard({
       {/* Quick Status Chips */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
         {QUICK_STATUS_CHIPS.map((chip) => {
-          const active = selectedTags.includes(chip);
+          const active = selectedTags.includes(chip.id);
           return (
             <button
-              key={chip}
+              key={chip.id}
               type="button"
-              onClick={() => toggleTag(chip)}
+              onClick={() => toggleTag(chip.id)}
               className={`px-3 py-1.5 rounded-lg text-xs shrink-0 ${
                 active ? 'chip-selected' : 'chip-selectable'
               }`}
             >
-              {chip}
+              {isEn ? chip.en : chip.zh}
             </button>
           );
         })}
@@ -374,7 +414,7 @@ export function TodayCoachCard({
           type="text"
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="今日体感或时间安排（选填）…"
+          placeholder={pick('今日体感或时间安排（选填）…', 'How are your legs or schedule today? (optional)…')}
           className="field min-w-0 flex-1 h-9 px-3.5 rounded-[10px]"
         />
         <div className="relative shrink-0">
@@ -385,17 +425,19 @@ export function TodayCoachCard({
             value={availableMin}
             onChange={(e) => setAvailableMin(e.target.value)}
             placeholder="60"
-            aria-label="可骑时长（分钟）"
+            aria-label={pick('可骑时长（分钟）', 'Available ride time (minutes)')}
             className="field w-16 h-9 px-2.5 pr-6 rounded-[10px] num-tabular"
           />
-          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#A1A1AA]">分</span>
+          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#A1A1AA]">
+            {pick('分', 'm')}
+          </span>
         </div>
         <button
           type="submit"
           disabled={asking}
           className="btn-primary h-9 px-4 rounded-[10px] font-medium disabled:opacity-50 shrink-0"
         >
-          {asking ? '生成中…' : isPro ? '调课' : 'Pro 调课'}
+          {asking ? pick('生成中…', 'Thinking…') : isPro ? pick('调课', 'Adjust') : pick('Pro 调课', 'Pro Adjust')}
         </button>
       </form>
 
@@ -411,11 +453,19 @@ export function TodayCoachCard({
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div className="space-y-1">
               <div className="flex items-center gap-2 flex-wrap text-xs text-[#71717A]">
-                <span className="font-semibold text-[#18181B]">{rec.readinessLabel}</span>
+                <span className="font-semibold text-[#18181B]">
+                  {isEn && CJK_RE.test(rec.readinessLabel)
+                    ? READINESS_FALLBACK_EN[rec.readinessLevel] || rec.readinessLabel
+                    : rec.readinessLabel}
+                </span>
                 <span>·</span>
                 <span className="num-tabular">
                   {rec.date}
-                  {rec.plannedTitle ? ` · 原计划 ${rec.plannedTitle}` : ''}
+                  {rec.plannedTitle
+                    ? isEn
+                      ? ` · Planned: ${rec.plannedTitle}`
+                      : ` · 原计划 ${rec.plannedTitle}`
+                    : ''}
                 </span>
               </div>
               <h3 className="text-base font-semibold text-[#18181B]">
@@ -424,15 +474,24 @@ export function TodayCoachCard({
             </div>
 
             <div className="text-xs text-[#71717A] num-tabular shrink-0">
-              难度 <strong className="text-[#18181B]">{rec.difficultyScore} / 10</strong>
+              {pick('难度 ', 'Difficulty ')}
+              <strong className="text-[#18181B]">{rec.difficultyScore} / 10</strong>
             </div>
           </div>
 
           <div className="space-y-2 text-[13px] text-[#52525B] leading-relaxed">
             <p>{rec.coachRationale}</p>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-[#71717A]">
-              <span>预期腿感：{rec.expectedLegFeel}</span>
-              {rec.outdoorTip && <span>户外提示：{rec.outdoorTip}</span>}
+              <span>
+                {pick('预期腿感：', 'Expected leg feel: ')}
+                {rec.expectedLegFeel}
+              </span>
+              {rec.outdoorTip && (
+                <span>
+                  {pick('户外提示：', 'Outdoor tip: ')}
+                  {rec.outdoorTip}
+                </span>
+              )}
             </div>
           </div>
 
@@ -447,7 +506,7 @@ export function TodayCoachCard({
                     <div className="flex items-start justify-between gap-2">
                       <div className="font-semibold text-[13px] text-[#18181B] leading-snug">{w.name}</div>
                       <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
-                        {formatDuration(w.duration_seconds)} · {Math.round(w.normalized_power_pct * 100)}%
+                        {formatDuration(w.duration_seconds, locale)} · {Math.round(w.normalized_power_pct * 100)}%
                       </span>
                     </div>
                     <WorkoutBarChart workout={w} compact height={64} ftp={profile.ftp} />
@@ -461,8 +520,8 @@ export function TodayCoachCard({
                       className="btn-primary flex-1 py-2 px-3 rounded-[9px] text-xs font-medium disabled:opacity-50"
                     >
                       {schedulingId === w.id
-                        ? '排入中…'
-                        : scheduledNotice[w.id] || '排入今日日历'}
+                        ? pick('排入中…', 'Scheduling…')
+                        : scheduledNotice[w.id] || pick('排入今日日历', 'Add to Today')}
                     </button>
                     {scheduledNotice[w.id] && onGoCalendar ? (
                       <button
@@ -470,7 +529,7 @@ export function TodayCoachCard({
                         onClick={onGoCalendar}
                         className="btn-surface px-3 py-2 rounded-[9px] text-xs font-medium"
                       >
-                        看日历 →
+                        {pick('看日历 →', 'Calendar →')}
                       </button>
                     ) : onSelectWorkout ? (
                       <button
@@ -478,7 +537,7 @@ export function TodayCoachCard({
                         onClick={() => onSelectWorkout(w)}
                         className="btn-surface px-3 py-2 rounded-[9px] text-xs font-medium"
                       >
-                        查看 / 导出
+                        {pick('查看 / 导出', 'View / Export')}
                       </button>
                     ) : null}
                   </div>

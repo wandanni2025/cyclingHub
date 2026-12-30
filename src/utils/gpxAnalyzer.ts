@@ -50,7 +50,7 @@ function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number)
   return 2 * EARTH_RADIUS_M * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 }
 
-function extractGpxRouteName(xml: string, fallbackFileName?: string): string {
+function extractGpxRouteName(xml: string, fallbackFileName?: string, locale: 'zh' | 'en' = 'zh'): string {
   const trkName = xml.match(/<(?:trk|rte)\b[^>]*>[\s\S]*?<name>([\s\S]*?)<\/name>/i)?.[1];
   const metaName = xml.match(/<metadata\b[^>]*>[\s\S]*?<name>([\s\S]*?)<\/name>/i)?.[1];
   const anyName = xml.match(/<name>([\s\S]*?)<\/name>/i)?.[1];
@@ -60,7 +60,7 @@ function extractGpxRouteName(xml: string, fallbackFileName?: string): string {
     const clean = fallbackFileName.replace(/\.gpx$/i, '').replace(/[_-]+/g, ' ').trim();
     if (clean) return clean.slice(0, 48);
   }
-  return '自定义 GPX 赛道路书';
+  return locale === 'en' ? 'Custom GPX Course' : '自定义 GPX 赛道路书';
 }
 
 function extractRawPoints(xml: string, tagName: 'trkpt' | 'rtept'): RawGpxPoint[] {
@@ -135,25 +135,40 @@ function classifyClimbCategory(lengthKm: number, avgGradePct: number, gainM: num
   return 'Cat 4';
 }
 
-function pickClimbTargetPctFtp(estMinutesAt90Pct: number): { pctFtp: number; demandLabel: string } {
+function pickClimbTargetPctFtp(estMinutesAt90Pct: number, locale: 'zh' | 'en' = 'zh'): { pctFtp: number; demandLabel: string } {
+  const isEn = locale === 'en';
   if (estMinutesAt90Pct <= 5) {
-    return { pctFtp: 1.06, demandLabel: 'VO2max 陡坡冲顶 (103–112% FTP)' };
+    return {
+      pctFtp: 1.06,
+      demandLabel: isEn ? 'VO2max Punch (103–112% FTP)' : 'VO2max 陡坡冲顶 (103–112% FTP)',
+    };
   }
   if (estMinutesAt90Pct <= 18) {
-    return { pctFtp: 0.96, demandLabel: '乳酸阈值爬坡耐受 (93–100% FTP)' };
+    return {
+      pctFtp: 0.96,
+      demandLabel: isEn ? 'Threshold Climb (93–100% FTP)' : '乳酸阈值爬坡耐受 (93–100% FTP)',
+    };
   }
   if (estMinutesAt90Pct <= 48) {
-    return { pctFtp: 0.90, demandLabel: '甜区–长阈值持续输出 (87–94% FTP)' };
+    return {
+      pctFtp: 0.90,
+      demandLabel: isEn ? 'Sweet Spot–Threshold Sustained (87–94% FTP)' : '甜区–长阈值持续输出 (87–94% FTP)',
+    };
   }
-  return { pctFtp: 0.85, demandLabel: '超长高山有氧阈值抗衰减 (82–88% FTP)' };
+  return {
+    pctFtp: 0.85,
+    demandLabel: isEn ? 'Long Alpine Tempo/Threshold (82–88% FTP)' : '超长高山有氧阈值抗衰减 (82–88% FTP)',
+  };
 }
 
 export function analyzeGpxRoute(
   xmlText: string,
-  options?: { ftp?: number; weightKg?: number; fileName?: string }
+  options?: { ftp?: number; weightKg?: number; fileName?: string; locale?: 'zh' | 'en' }
 ): GpxRouteProfile {
+  const locale = options?.locale === 'en' ? 'en' : 'zh';
+  const isEn = locale === 'en';
   if (typeof xmlText !== 'string' || !xmlText.includes('<')) {
-    throw new Error('文件内容不是有效的 GPX XML 格式');
+    throw new Error(isEn ? 'Invalid GPX XML file.' : '文件内容不是有效的 GPX XML 格式');
   }
 
   let rawPts = extractRawPoints(xmlText, 'trkpt');
@@ -161,13 +176,17 @@ export function analyzeGpxRoute(
     rawPts = extractRawPoints(xmlText, 'rtept');
   }
   if (rawPts.length < 5) {
-    throw new Error('该 GPX 文件轨迹点过少（少于 5 个坐标点），请上传完整的路线 GPX');
+    throw new Error(
+      isEn
+        ? 'Too few trackpoints in this GPX file (< 5 coordinates). Please upload a complete route.'
+        : '该 GPX 文件轨迹点过少（少于 5 个坐标点），请上传完整的路线 GPX'
+    );
   }
 
   const safeFtp = Math.max(80, Math.min(600, Number(options?.ftp) || 200));
   const safeWeight = Math.max(38, Math.min(140, Number(options?.weightKg) || 65));
   const totalMassKg = safeWeight + BIKE_AND_KIT_KG;
-  const routeName = extractGpxRouteName(xmlText, options?.fileName);
+  const routeName = extractGpxRouteName(xmlText, options?.fileName, locale);
 
   // 1) Build cumulative distance array & backfill missing elevations smoothly
   const hasElevation = rawPts.filter((p) => p.ele !== null).length >= Math.min(10, Math.ceil(rawPts.length * 0.4));
@@ -185,7 +204,11 @@ export function analyzeGpxRoute(
   }
 
   if (cumDistM < 800 || rawDistPts.length < 4) {
-    throw new Error('GPX 路线总长度不足 0.8 km，无法生成路线训练评估');
+    throw new Error(
+      isEn
+        ? 'GPX route is shorter than 0.8 km — cannot build a route profile.'
+        : 'GPX 路线总长度不足 0.8 km，无法生成路线训练评估'
+    );
   }
 
   // 2) Resample onto a uniform spatial grid (every 100m, or finer/coarser for ultra-long routes)
@@ -370,7 +393,7 @@ export function analyzeGpxRoute(
           altitudeM: meanAlt,
         });
         const estMin90 = (climbDistM / speed90) / 60;
-        const { pctFtp, demandLabel } = pickClimbTargetPctFtp(estMin90);
+        const { pctFtp, demandLabel } = pickClimbTargetPctFtp(estMin90, locale);
         const speedTarget = solveCyclingSpeedMps({
           watts: safeFtp * pctFtp,
           totalMassKg,
@@ -445,48 +468,64 @@ export function analyzeGpxRoute(
   const isIttRoute = /(?:^|[^a-z])i?tt(?:[^a-z]|$)|计时赛|个人计时|单飞计时/i.test(routeName);
 
   let recommendedRaceType: RaceType = 'lake_endurance';
-  let terrainArchetype = '平路 / 缓起伏巡航耐力';
+  let terrainArchetype = isEn ? 'Flat / Rolling Endurance' : '平路 / 缓起伏巡航耐力';
   if (isIttRoute) {
     if (longestClimbMin >= 15 || elePerKm >= 17) {
       recommendedRaceType = 'climb';
-      terrainArchetype = '爬坡个人计时赛 (Hill-Climb ITT)';
+      terrainArchetype = isEn ? 'Hill-Climb ITT' : '爬坡个人计时赛 (Hill-Climb ITT)';
     } else {
       recommendedRaceType = 'lake_endurance';
-      terrainArchetype = '个人计时赛 (ITT) · 稳态阈值与气动巡航';
+      terrainArchetype = isEn ? 'Individual Time Trial (ITT) · Steady Aero Pacing' : '个人计时赛 (ITT) · 稳态阈值与气动巡航';
     }
   } else if (distanceKm < 90 && (longestClimbMin >= 20 || elePerKm >= 17)) {
     recommendedRaceType = 'climb';
-    terrainArchetype = '长坡决胜 / 爬坡耐受主导';
+    terrainArchetype = isEn ? 'Sustained Climb / Mountain Finish' : '长坡决胜 / 爬坡耐受主导';
   } else if (distanceKm >= 85 && (elevationGainM >= 950 || longestClimbMin >= 18)) {
     recommendedRaceType = 'gran_fondo';
-    terrainArchetype = '长距离多山格兰芬多';
+    terrainArchetype = isEn ? 'Mountainous Gran Fondo' : '长距离多山格兰芬多';
   } else if (punchyClimbCount >= 3 || (distanceKm <= 65 && elePerKm >= 8 && longestClimbMin < 18)) {
     recommendedRaceType = 'criterium';
-    terrainArchetype = '丘陵起伏 / 多坡反复拉扯';
+    terrainArchetype = isEn ? 'Rolling Hills / Punchy Repeats' : '丘陵起伏 / 多坡反复拉扯';
   } else if (distanceKm < 55 && elevationGainM < 350) {
     recommendedRaceType = 'criterium';
-    terrainArchetype = '高速平路绕圈 / 集团变速';
+    terrainArchetype = isEn ? 'Fast Flat Criterium / Surge Race' : '高速平路绕圈 / 集团变速';
   }
 
   // Synthesize crisp coach physiological demand summary
-  const demandParts: string[] = [
-    `${terrainArchetype}（预计完赛约 ${Math.floor(estimatedFinishMin / 60)}h ${estimatedFinishMin % 60}m，约 ${estimatedWorkKj} kJ / ${estimatedTss} TSS）`,
-  ];
+  const demandParts: string[] = isEn
+    ? [
+        `${terrainArchetype} (est. finish ${Math.floor(estimatedFinishMin / 60)}h ${estimatedFinishMin % 60}m, ~${estimatedWorkKj} kJ / ${estimatedTss} TSS)`,
+      ]
+    : [
+        `${terrainArchetype}（预计完赛约 ${Math.floor(estimatedFinishMin / 60)}h ${estimatedFinishMin % 60}m，约 ${estimatedWorkKj} kJ / ${estimatedTss} TSS）`,
+      ];
   if (isIttRoute) {
     demandParts.push(
-      '个人计时赛（ITT）全程单飞无集团跟风，核心决胜力在于阈值持续稳态（TTE）、气动姿势下的功率保留率以及前稳后强的负分段控瓦'
+      isEn
+        ? 'Solo ITT with zero drafting — success hinges on Time-to-Exhaustion (TTE) near FTP, aero-position power retention, and negative-split pacing'
+        : '个人计时赛（ITT）全程单飞无集团跟风，核心决胜力在于阈值持续稳态（TTE）、气动姿势下的功率保留率以及前稳后强的负分段控瓦'
     );
   }
   if (climbs.length > 0) {
     const keyClimb = [...climbs].sort((a, b) => b.gainM - a.gainM)[0];
     demandParts.push(
-      `共识别 ${climbs.length} 段核心爬坡，决胜坡位于 km ${keyClimb.startKm}（${keyClimb.lengthKm}km @ ${keyClimb.avgGradePct}%，按你当前 ${safeFtp}W/${safeWeight}kg 预计爬升约 ${keyClimb.estMinutes} 分钟，需重点强化${keyClimb.demandLabel.split(' ')[0]}）`
+      isEn
+        ? `${climbs.length} categorized climbs detected; decisive climb at km ${keyClimb.startKm} (${keyClimb.lengthKm} km @ ${keyClimb.avgGradePct}%, est. ${keyClimb.estMinutes} min at ${safeFtp}W / ${safeWeight}kg — prioritize ${keyClimb.demandLabel})`
+        : `共识别 ${climbs.length} 段核心爬坡，决胜坡位于 km ${keyClimb.startKm}（${keyClimb.lengthKm}km @ ${keyClimb.avgGradePct}%，按你当前 ${safeFtp}W/${safeWeight}kg 预计爬升约 ${keyClimb.estMinutes} 分钟，需重点强化${keyClimb.demandLabel.split(' ')[0]}）`
     );
   } else if (!isIttRoute) {
-    demandParts.push('全程无显著长坡，核心决胜力在于气动巡航稳态功率（甜区/阈值 TT）与低解耦抗衰减');
+    demandParts.push(
+      isEn
+        ? 'No major climbs — focus on steady aero tempo/threshold power and low aerobic decoupling'
+        : '全程无显著长坡，核心决胜力在于气动巡航稳态功率（甜区/阈值 TT）与低解耦抗衰减'
+    );
   }
   if (lowCadenceTorqueNeeded) {
-    demandParts.push(`存在最大 ${Math.round(maxGradePct * 10) / 10}% 陡坡，需加入 60–70rpm 低踏频力量耐力适应`);
+    demandParts.push(
+      isEn
+        ? `Includes steep ramps up to ${Math.round(maxGradePct * 10) / 10}% — include 60–70 rpm low-cadence torque work`
+        : `存在最大 ${Math.round(maxGradePct * 10) / 10}% 陡坡，需加入 60–70rpm 低踏频力量耐力适应`
+    );
   }
 
   // 6) Downsample to <= 130 profile tuples [km, eleM, gradePct] for lightweight SVG chart + JSON payload
@@ -521,7 +560,7 @@ export function analyzeGpxRoute(
     estimatedWorkKj,
     estimatedTss,
     lowCadenceTorqueNeeded,
-    demandSummary: demandParts.join('；'),
+    demandSummary: demandParts.join(isEn ? '; ' : '；'),
     climbs,
     profilePoints,
   };

@@ -18,6 +18,8 @@ import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
 import { analytics } from './services/analytics';
 import { offlineCache, sanitizeClientAppState } from './services/offlineCache';
 import { apiClient, type AuthUserInfo, type ClientAppState, type ServerHealth } from './services/apiClient';
+import { useI18n } from './i18n';
+import { LocaleSwitcher } from './components/LocaleSwitcher';
 import { WorkoutCard } from './components/WorkoutCard';
 import { WorkoutModal } from './components/WorkoutModal';
 import { FilterBar } from './components/FilterBar';
@@ -87,13 +89,13 @@ function pathToRoute(pathname: string): AppRoute {
   return 'dashboard';
 }
 
-const NAV_ITEMS: Array<{ route: AppRoute; label: string; shortLabel: string }> = [
-  { route: 'dashboard', label: '总览', shortLabel: '总览' },
-  { route: 'library', label: '课表库', shortLabel: '课表' },
-  { route: 'radar', label: '能力雷达', shortLabel: '雷达' },
-  { route: 'calendar', label: '日历', shortLabel: '日历' },
-  { route: 'nutrition', label: '营养', shortLabel: '营养' },
-  { route: 'connections', label: '连接中心', shortLabel: '连接' },
+const NAV_ITEMS: Array<{ route: AppRoute; labelZh: string; labelEn: string; shortZh: string; shortEn: string }> = [
+  { route: 'dashboard', labelZh: '总览', labelEn: 'Dashboard', shortZh: '总览', shortEn: 'Home' },
+  { route: 'library', labelZh: '课表库', labelEn: 'Workouts', shortZh: '课表', shortEn: 'Library' },
+  { route: 'radar', labelZh: '能力雷达', labelEn: 'Power Profile', shortZh: '雷达', shortEn: 'Radar' },
+  { route: 'calendar', labelZh: '日历', labelEn: 'Calendar', shortZh: '日历', shortEn: 'Plan' },
+  { route: 'nutrition', labelZh: '营养', labelEn: 'Fueling', shortZh: '营养', shortEn: 'Fuel' },
+  { route: 'connections', labelZh: '连接中心', labelEn: 'Connections', shortZh: '连接', shortEn: 'Sync' },
 ];
 
 function NavTabIcon({ route, active }: { route: AppRoute; active: boolean }) {
@@ -214,6 +216,7 @@ function AuthGateCard({
   onLogin: () => void;
   onBrowseLibrary: () => void;
 }) {
+  const { pick } = useI18n();
   return (
     <div className="max-w-md mx-auto my-8 bg-white rounded-[20px] p-6 sm:p-7 text-center space-y-3.5">
       <h2 className="font-editorial text-xl font-bold text-[#18181B]">{title}</h2>
@@ -224,14 +227,14 @@ function AuthGateCard({
           onClick={onLogin}
           className="btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold"
         >
-          登录 / 注册
+          {pick('登录 / 注册', 'Sign In / Join')}
         </button>
         <button
           type="button"
           onClick={onBrowseLibrary}
           className="btn-surface px-4 py-2.5 rounded-xl text-xs font-medium"
         >
-          浏览课表库
+          {pick('浏览课表库', 'Browse Workouts')}
         </button>
       </div>
     </div>
@@ -239,6 +242,7 @@ function AuthGateCard({
 }
 
 function App() {
+  const { locale, isEn, pick } = useI18n();
   const oauth = useIntervalsOAuth({ passive: true });
   const { toggleFavorite, isFavorite, applyFavorites } = useFavorites();
   const { customWorkouts, addCustomWorkout, updateCustomWorkout, deleteCustomWorkout } = useCustomWorkouts();
@@ -451,7 +455,7 @@ function App() {
     const onResize = () => updateIndicator(false);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [activeTab]);
+  }, [activeTab, locale]);
 
   useEffect(() => {
     analytics.init();
@@ -610,11 +614,11 @@ function App() {
   useEffect(() => {
     if (route !== 'library') return;
     if (catalogLoading && workouts.length === 0) {
-      const t = window.setTimeout(() => setLibraryStatusText('正在加载课表库…'), 80);
+      const t = window.setTimeout(() => setLibraryStatusText(pick('正在加载课表库…', 'Loading workout library…')), 80);
       return () => window.clearTimeout(t);
     }
     setLibraryStatusText('');
-  }, [route, catalogLoading, workouts.length]);
+  }, [route, catalogLoading, workouts.length, pick]);
 
   // Smooth progressive infinite windowing via IntersectionObserver (keeps initial mount < 8ms instead of 956-SVG freeze)
   useEffect(() => {
@@ -829,7 +833,7 @@ function App() {
           apiClient
             .syncStravaActivities(365)
             .then((r) => ({ ok: true as const, sync: r.sync }))
-            .catch((e: any) => ({ ok: false as const, error: e?.message || 'Strava 同步失败' }))
+            .catch((e: any) => ({ ok: false as const, error: e?.message || pick('Strava 同步失败', 'Strava sync failed') }))
         );
       }
       if (oauth.connected || appState.connections.icu.connected) {
@@ -837,7 +841,7 @@ function App() {
           apiClient
             .syncIcuActivities(365)
             .then((r) => ({ ok: true as const, sync: r.sync }))
-            .catch((e: any) => ({ ok: false as const, error: e?.message || 'Intervals.icu 同步失败' }))
+            .catch((e: any) => ({ ok: false as const, error: e?.message || pick('Intervals.icu 同步失败', 'Intervals.icu sync failed') }))
         );
       }
       const results = await Promise.all(jobs);
@@ -871,15 +875,21 @@ function App() {
         setQuickSyncFeedback({
           tone: 'err',
           surface,
-          text: `同步失败：${errors[0] || '请检查网络连接或重新授权数据源'}`,
-          actionLabel: '检查连接',
+          text: pick(
+            `同步失败：${errors[0] || '请检查网络连接或重新授权数据源'}`,
+            `Sync failed: ${errors[0] || 'Please check your connection or re-authorize your data source.'}`
+          ),
+          actionLabel: pick('检查连接', 'Check Connections'),
         });
       } else if (totalAdded === 0 && totalStreams === 0 && totalFetched > 0 && latestDate && staleDays >= 14) {
         setQuickSyncFeedback({
           tone: 'warn',
           surface,
-          text: `已同步平台全部 ${totalFetched} 场记录（最新日期 ${latestDate}，距今 ${staleDays} 天无新数据）。若之后仍有骑行，说明你的 Intervals.icu 账户本身未收到码表或平台新记录，请先在 Intervals.icu 绑定码表直连，或直接批量上传 .FIT 补全。`,
-          actionLabel: '去导入 .FIT',
+          text: pick(
+            `已同步平台全部 ${totalFetched} 场记录（最新日期 ${latestDate}，距今 ${staleDays} 天无新数据）。若之后仍有骑行，说明你的 Intervals.icu 账户本身未收到码表或平台新记录，请先在 Intervals.icu 绑定码表直连，或直接批量上传 .FIT 补全。`,
+            `Synced all ${totalFetched} available rides (latest: ${latestDate}, ${staleDays} days ago). If you have newer rides, check that your head unit / Zwift is linked in Intervals.icu, or batch-upload .FIT files.`
+          ),
+          actionLabel: pick('去导入 .FIT', 'Import .FIT'),
         });
       } else if (totalAdded === 0 && totalStreams === 0) {
         setQuickSyncFeedback({
@@ -887,17 +897,25 @@ function App() {
           surface,
           text:
             totalFetched > 0
-              ? `已是最新 · 已同步近 1 年 ${totalFetched} 场骑行${latestDate ? `（最新 ${latestDate}）` : ''}`
-              : '同步完成 · 暂未检测到新的骑行记录',
+              ? pick(
+                  `已是最新 · 已同步近 1 年 ${totalFetched} 场骑行${latestDate ? `（最新 ${latestDate}）` : ''}`,
+                  `Up to date · ${totalFetched} rides synced from the past year${latestDate ? ` (latest ${latestDate})` : ''}`
+                )
+              : pick('同步完成 · 暂未检测到新的骑行记录', 'Sync complete · No new rides found'),
         });
       } else {
-        const parts: string[] = [`拉取 ${totalFetched} 场近 1 年骑行`];
-        if (totalAdded > 0) parts.push(`新增 ${totalAdded} 场`);
-        if (totalStreams > 0) parts.push(`解析 ${totalStreams} 场 1Hz 功率流`);
+        const parts: string[] = [
+          pick(`拉取 ${totalFetched} 场近 1 年骑行`, `Fetched ${totalFetched} rides`),
+        ];
+        if (totalAdded > 0) parts.push(pick(`新增 ${totalAdded} 场`, `${totalAdded} new`));
+        if (totalStreams > 0) parts.push(pick(`解析 ${totalStreams} 场 1Hz 功率流`, `${totalStreams} 1Hz power streams parsed`));
         setQuickSyncFeedback({
           tone: 'ok',
           surface,
-          text: `同步完成 · ${parts.join('，')}${latestDate ? `（最新 ${latestDate}）` : ''}`,
+          text: pick(
+            `同步完成 · ${parts.join('，')}${latestDate ? `（最新 ${latestDate}）` : ''}`,
+            `Sync complete · ${parts.join(', ')}${latestDate ? ` (latest ${latestDate})` : ''}`
+          ),
         });
       }
     } finally {
@@ -924,7 +942,7 @@ function App() {
             CyclingHub
           </button>
 
-          <nav className="relative hidden md:flex items-center gap-5 lg:gap-6 h-full" aria-label="主导航">
+          <nav className="relative hidden md:flex items-center gap-5 lg:gap-6 h-full" aria-label={pick('主导航', 'Main navigation')}>
             {NAV_ITEMS.map((item) => {
               const active = activeTab === item.route;
               return (
@@ -942,7 +960,7 @@ function App() {
                     active ? 'text-[#111214] font-semibold' : 'text-[#5E626B] hover:text-[#111214]'
                   }`}
                 >
-                  {item.label}
+                  {isEn ? item.labelEn : item.labelZh}
                 </button>
               );
             })}
@@ -961,8 +979,9 @@ function App() {
             />
           </nav>
 
-          {/* Right: Strictly Guest Login CTA OR Logged-in User Profile Pill + Account Menu */}
+          {/* Right: Locale Switcher + Guest Login CTA OR Logged-in User Profile Pill + Account Menu */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 min-w-0">
+            <LocaleSwitcher />
             {authLoading ? (
               <div className="flex items-center gap-2">
                 <div className="hidden sm:block w-28 h-7 rounded-full bg-[#EFECE6] animate-pulse" />
@@ -980,16 +999,16 @@ function App() {
                       setGenderInput(profile.gender);
                       setShowMetricsEditor((v) => !v);
                     }}
-                    title="点击修改 FTP、体重与性别"
-                    className={`flex items-center gap-1 sm:gap-1.5 text-xs num-tabular rounded-lg px-2.5 py-1.5 transition-colors ${
+                    title={pick('点击修改 FTP、体重与性别', 'Edit FTP, weight & gender')}
+                    className={`flex items-center gap-1 sm:gap-1.5 text-xs num-tabular rounded-lg px-2 sm:px-2.5 py-1.5 transition-colors ${
                       showMetricsEditor
                         ? 'bg-[#F2F2EE] text-[#18181B]'
                         : 'hover:bg-[#F4F4F0] text-[#71717A] hover:text-[#18181B]'
                     }`}
                   >
                     <span className="font-semibold text-[#18181B]">{profile.ftp}W</span>
-                    <span className="text-[#D4D4D8]">·</span>
-                    <span>{profile.weightKg}kg</span>
+                    <span className="hidden sm:inline text-[#D4D4D8]">·</span>
+                    <span className="hidden sm:inline">{profile.weightKg}kg</span>
                   </button>
 
                   {showMetricsEditor && (
@@ -998,7 +1017,7 @@ function App() {
                       className="absolute right-0 mt-2 w-72 rounded-[20px] bg-white shadow-xl p-5 z-50 space-y-3.5 text-xs"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-[#18181B]">编辑体能参数</span>
+                        <span className="font-semibold text-[#18181B]">{pick('编辑体能参数', 'Athlete Metrics')}</span>
                         <span className="text-[11px] text-[#D94E1F] font-semibold num-tabular">
                           {(
                             (parseInt(ftpInput, 10) || profile.ftp) /
@@ -1011,7 +1030,7 @@ function App() {
                       <div className="grid grid-cols-2 gap-2.5">
                         <label className="space-y-1">
                           <div className="flex items-center justify-between gap-1">
-                            <span className="text-[11px] text-[#71717A]">FTP 功率 (W)</span>
+                            <span className="text-[11px] text-[#71717A]">{pick('FTP 功率 (W)', 'FTP (W)')}</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -1020,7 +1039,7 @@ function App() {
                               }}
                               className="text-[10px] font-medium text-[#D94E1F] hover:underline"
                             >
-                              自动估算
+                              {pick('自动估算', 'Estimate')}
                             </button>
                           </div>
                           <input
@@ -1035,7 +1054,7 @@ function App() {
                           />
                         </label>
                         <label className="space-y-1">
-                          <span className="block text-[11px] text-[#71717A]">体重 (kg)</span>
+                          <span className="block text-[11px] text-[#71717A]">{pick('体重 (kg)', 'Weight (kg)')}</span>
                           <input
                             type="number"
                             min={35}
@@ -1050,12 +1069,12 @@ function App() {
                       </div>
 
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-[#71717A]">性别（用于营养与同组对比）</span>
+                        <span className="text-[11px] text-[#71717A]">{pick('性别（用于营养与同组对比）', 'Gender (fueling & cohort)')}</span>
                         <div className="segmented-track inline-flex p-0.5 rounded-lg">
                           {(
                             [
-                              ['F', '女'],
-                              ['M', '男'],
+                              ['F', pick('女', 'F')],
+                              ['M', pick('男', 'M')],
                             ] as const
                           ).map(([val, label]) => (
                             <button
@@ -1080,14 +1099,14 @@ function App() {
                           disabled={savingMetrics}
                           className="btn-primary flex-1 py-2 rounded-[10px] font-medium disabled:opacity-50"
                         >
-                          {savingMetrics ? '保存中…' : '保存修改'}
+                          {savingMetrics ? pick('保存中…', 'Saving…') : pick('保存修改', 'Save')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setShowMetricsEditor(false)}
                           className="btn-surface px-3 py-2 rounded-[10px] text-[#71717A]"
                         >
-                          取消
+                          {pick('取消', 'Cancel')}
                         </button>
                       </div>
                     </form>
@@ -1113,10 +1132,10 @@ function App() {
                       setShowMetricsEditor(false);
                       setShowUserMenu((v) => !v);
                     }}
-                    className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-[#F4F4F0] text-xs font-medium text-[#18181B] transition-colors"
+                    className="flex items-center gap-2 px-1.5 sm:px-2 py-1 rounded-lg hover:bg-[#F4F4F0] text-xs font-medium text-[#18181B] transition-colors"
                   >
                     <span className="w-6 h-6 rounded-full bg-[#F1F1ED] text-[#18181B] text-[11px] font-semibold flex items-center justify-center shrink-0">
-                      {(profile.nickname || '骑').slice(0, 1).toUpperCase()}
+                      {(profile.nickname || (isEn ? 'R' : '骑')).slice(0, 1).toUpperCase()}
                     </span>
                     <span className="hidden sm:inline max-w-[84px] truncate">{profile.nickname}</span>
                   </button>
@@ -1137,7 +1156,7 @@ function App() {
                         }}
                         className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#F7F7F5] text-[#18181B]"
                       >
-                        数据源与同步设置
+                        {pick('数据源与同步设置', 'Connections & Sync')}
                       </button>
                       <button
                         type="button"
@@ -1147,14 +1166,14 @@ function App() {
                         }}
                         className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#F7F7F5] text-[#18181B]"
                       >
-                        {isPro ? '会员与订单管理' : '升级 Pro 会员'}
+                        {isPro ? pick('会员与订单管理', 'Membership & Orders') : pick('升级 Pro 会员', 'Upgrade to Pro')}
                       </button>
                       <button
                         type="button"
                         onClick={handleLogout}
                         className="w-full text-left px-3 py-2 rounded-lg hover:bg-[#FEF2F0] text-[#B42318]"
                       >
-                        退出登录
+                        {pick('退出登录', 'Sign Out')}
                       </button>
                     </div>
                   )}
@@ -1166,7 +1185,7 @@ function App() {
                 onClick={() => openAuthModal('header')}
                 className="btn-primary px-3.5 py-1.5 rounded-full text-xs font-semibold"
               >
-                登录
+                {pick('登录', 'Sign In')}
               </button>
             )}
           </div>
@@ -1177,7 +1196,15 @@ function App() {
         <div className="bg-[#FFF8F5] border-b border-[#F3DFD6]">
           <div className="max-w-7xl mx-auto px-3.5 sm:px-5 py-1.5 flex items-center justify-between gap-2 text-xs">
             <span className="text-[#18181B] truncate">
-              刚在微信买完「<strong>{pendingProCheckout.name}</strong>」？
+              {isEn ? (
+                <>
+                  Just purchased <strong>{pendingProCheckout.name}</strong>?
+                </>
+              ) : (
+                <>
+                  刚在微信买完「<strong>{pendingProCheckout.name}</strong>」？
+                </>
+              )}
             </span>
             <div className="flex items-center gap-2 shrink-0">
               <button
@@ -1190,11 +1217,14 @@ function App() {
                 }}
                 className="text-[#D94E1F] font-semibold hover:underline"
               >
-                粘贴 {pendingProCheckout.codePrefix} 兑换码秒开 Pro →
+                {pick(
+                  `粘贴 ${pendingProCheckout.codePrefix} 兑换码秒开 Pro →`,
+                  `Paste ${pendingProCheckout.codePrefix} code to activate Pro →`
+                )}
               </button>
               <button
                 type="button"
-                aria-label="关闭待核销提示"
+                aria-label={pick('关闭待核销提示', 'Dismiss pending checkout banner')}
                 onClick={() => {
                   analytics.track('pro_pending_banner_dismiss', {
                     sku: pendingProCheckout.sku,
@@ -1214,13 +1244,13 @@ function App() {
       {isAuthenticated && isOfflineMode && (
         <div className="bg-[#FAF9F6] border-b border-[#E5E4DF]">
           <div className="max-w-7xl mx-auto px-4 sm:px-5 py-1.5 flex items-center justify-between gap-3 text-[11px] text-[#5E626B]">
-            <span>离线模式 · 展示本地缓存</span>
+            <span>{pick('离线模式 · 展示本地缓存', 'Offline mode · Showing cached data')}</span>
             <button
               type="button"
               onClick={() => refreshBackendState()}
               className="text-[#D94E1F] font-medium hover:underline shrink-0"
             >
-              刷新
+              {pick('刷新', 'Refresh')}
             </button>
           </div>
         </div>
@@ -1231,7 +1261,11 @@ function App() {
           <div className="max-w-7xl mx-auto px-4 sm:px-5 py-1.5 flex items-center gap-2 text-[11px] text-[#111214]">
             <span className="inline-block w-3 h-3 border-2 border-[#D0CEC7] border-t-[#D94E1F] rounded-full animate-spin shrink-0" />
             <span className="truncate font-medium">
-              {appState?.syncStatus?.message || '后台同步骑行与功率流中…'}
+              {appState?.syncStatus?.message
+                ? isEn && /[\u4e00-\u9fa5]/.test(appState.syncStatus.message)
+                  ? 'Syncing rides and power streams in background…'
+                  : appState.syncStatus.message
+                : pick('后台同步骑行与功率流中…', 'Syncing rides and power streams in background…')}
             </span>
           </div>
         </div>
@@ -1305,7 +1339,7 @@ function App() {
                     </svg>
                     <input
                       type="search"
-                      placeholder="搜索课表、甜区、阈值、VO2max…"
+                      placeholder={pick('搜索课表、甜区、阈值、VO2max…', 'Search workouts, Sweet Spot, Threshold, VO2max…')}
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       className="w-full pl-9 pr-3.5 py-2 bg-white rounded-xl text-xs sm:text-sm text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
@@ -1321,7 +1355,7 @@ function App() {
                     }}
                     className="btn-surface px-3.5 py-2 text-xs font-semibold rounded-xl shrink-0"
                   >
-                    + 自建
+                    {pick('+ 自建', '+ New')}
                   </button>
                 </div>
 
@@ -1375,7 +1409,7 @@ function App() {
                   <WorkoutLibrarySkeleton />
                 ) : deferredFiltered.length === 0 ? (
                   <div className="bg-white rounded-[20px] text-center py-16 text-[#8C9099] text-sm">
-                    没有匹配的训练课程，请调整筛选条件
+                    {pick('没有匹配的训练课程，请调整筛选条件', 'No matching workouts. Try adjusting your filters.')}
                   </div>
                 ) : (
                   <>
@@ -1410,7 +1444,10 @@ function App() {
                           }
                           className="btn-surface px-4 py-2 rounded-xl text-xs font-medium text-[#71717A] num-tabular"
                         >
-                          已展示 {visibleLibraryItems.length} / {deferredFiltered.length} 节 · 继续加载
+                          {pick(
+                            `已展示 ${visibleLibraryItems.length} / ${deferredFiltered.length} 节 · 继续加载`,
+                            `Showing ${visibleLibraryItems.length} of ${deferredFiltered.length} · Load more`
+                          )}
                         </button>
                       </div>
                     )}
@@ -1438,8 +1475,11 @@ function App() {
                   />
                 ) : (
                   <AuthGateCard
-                    title="每日营养与热量"
-                    description="按体重与当日骑行千焦计算热量余额，一句话快速记餐。"
+                    title={pick('每日营养与热量', 'Daily Fueling & Macros')}
+                    description={pick(
+                      '按体重与当日骑行千焦计算热量余额，一句话快速记餐。',
+                      'Calculate daily energy balance from body weight and ride kJ, and log meals in seconds.'
+                    )}
                     onLogin={() => openAuthModal('auth_gate_nutrition')}
                     onBrowseLibrary={() => navigate('library', 'auth_gate')}
                   />
@@ -1479,8 +1519,11 @@ function App() {
                   />
                 ) : (
                   <AuthGateCard
-                    title="六边形战力与成就卡"
-                    description="同步骑行功率后自动生成 6 维车手画像与免费可分享战力卡。"
+                    title={pick('六边形战力与成就卡', '6-Axis Power Profile')}
+                    description={pick(
+                      '同步骑行功率后自动生成 6 维车手画像与免费可分享战力卡。',
+                      'Sync your rides to unlock your 6-axis rider profile, cohort comparisons, and shareable athlete card.'
+                    )}
                     onLogin={() => openAuthModal('auth_gate_radar')}
                     onBrowseLibrary={() => navigate('library', 'auth_gate')}
                   />
@@ -1522,8 +1565,11 @@ function App() {
                   />
                 ) : (
                   <AuthGateCard
-                    title="训练日历与 AI 教练"
-                    description="统一查看真实骑行、导入 ICU 日历、支持 GPX 路书地形分析与近 90 天短板个性化排课。"
+                    title={pick('训练日历与 AI 教练', 'Training Calendar & AI Coach')}
+                    description={pick(
+                      '统一查看真实骑行、导入 ICU 日历、支持 GPX 路书地形分析与近 90 天短板个性化排课。',
+                      'View completed rides, sync Intervals.icu calendars, analyze GPX course profiles, and build adaptive training blocks.'
+                    )}
                     onLogin={() => openAuthModal('auth_gate_calendar')}
                     onBrowseLibrary={() => navigate('library', 'auth_gate')}
                   />
@@ -1554,8 +1600,11 @@ function App() {
                   />
                 ) : (
                   <AuthGateCard
-                    title="平台连接与 .FIT 导入"
-                    description="连接 Intervals.icu / Strava 或直接上传码表 .FIT 文件。"
+                    title={pick('平台连接与 .FIT 导入', 'Connections & .FIT Import')}
+                    description={pick(
+                      '连接 Intervals.icu / Strava 或直接上传码表 .FIT 文件。',
+                      'Connect Intervals.icu or Strava, or upload raw .FIT / .ZIP files from your head unit.'
+                    )}
                     onLogin={() => openAuthModal('auth_gate_connections')}
                     onBrowseLibrary={() => navigate('library', 'auth_gate')}
                   />
@@ -1577,7 +1626,7 @@ function App() {
             onClick={() => navigate('privacy', 'footer')}
             className="hover:text-[#111214] underline underline-offset-2"
           >
-            隐私与合规
+            {pick('隐私与合规', 'Privacy, Terms & Refunds')}
           </button>
         </div>
         <div className="flex items-center gap-2.5">
@@ -1589,7 +1638,7 @@ function App() {
 
       {/* Mobile Native-Style Fixed Bottom Tab Bar (Thumb-Friendly, Single-Row) */}
       <nav
-        aria-label="移动端底部导航"
+        aria-label={pick('移动端底部导航', 'Mobile bottom navigation')}
         className="mobile-tabbar md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E5E4DF] pb-[env(safe-area-inset-bottom,0px)]"
       >
         <div className="grid grid-cols-6 h-13 px-1">
@@ -1608,7 +1657,7 @@ function App() {
                 }`}
               >
                 <NavTabIcon route={item.route} active={active} />
-                <span className="text-[10px] leading-none">{item.shortLabel}</span>
+                <span className="text-[10px] leading-none">{isEn ? item.shortEn : item.shortZh}</span>
               </button>
             );
           })}
@@ -1622,7 +1671,7 @@ function App() {
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/30 backdrop-blur-[2px]">
                 <div className="px-5 py-3.5 rounded-2xl bg-white shadow-lg flex items-center gap-2.5 text-xs text-[#71717A]">
                   <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
-                  <span>正在打开骑行分析…</span>
+                  <span>{pick('正在打开骑行分析…', 'Opening ride analysis…')}</span>
                 </div>
               </div>
             }
@@ -1673,7 +1722,7 @@ function App() {
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/30 backdrop-blur-[2px]">
                 <div className="px-5 py-3.5 rounded-2xl bg-white shadow-lg flex items-center gap-2.5 text-xs text-[#71717A]">
                   <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
-                  <span>正在打开课程编辑器…</span>
+                  <span>{pick('正在打开课程编辑器…', 'Opening workout builder…')}</span>
                 </div>
               </div>
             }
@@ -1735,7 +1784,7 @@ function App() {
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/30 backdrop-blur-[2px]">
                 <div className="px-5 py-3.5 rounded-2xl bg-white shadow-lg flex items-center gap-2.5 text-xs text-[#71717A]">
                   <span className="inline-block w-4 h-4 border-2 border-[#E5E4DF] border-t-[#111214] rounded-full animate-spin" />
-                  <span>正在计算当前 FTP…</span>
+                  <span>{pick('正在计算当前 FTP…', 'Estimating current FTP…')}</span>
                 </div>
               </div>
             }

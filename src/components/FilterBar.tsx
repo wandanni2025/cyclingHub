@@ -1,5 +1,6 @@
 import { memo, useState } from 'react';
 import { DurationFilter, IntensityLevel, SortMode, TagFilter } from '../hooks/useFilters';
+import { useI18n } from '../i18n';
 
 interface FilterBarProps {
   selectedDurations: Set<DurationFilter>;
@@ -22,17 +23,17 @@ interface FilterBarProps {
   onSetShowFavoritesOnly: (v: boolean) => void;
 }
 
-const DURATION_OPTIONS: { key: DurationFilter; label: string; mobileSub: string }[] = [
-  { key: 'short', label: '<60m', mobileSub: '短时高效' },
-  { key: 'medium', label: '60–90m', mobileSub: '主力时长' },
-  { key: 'long', label: '90–120m', mobileSub: '耐力进阶' },
-  { key: 'extralong', label: '120m+', mobileSub: '长程有氧' },
+const DURATION_OPTIONS: { key: DurationFilter; label: string; mobileSubZh: string; mobileSubEn: string }[] = [
+  { key: 'short', label: '<60m', mobileSubZh: '短时高效', mobileSubEn: 'Quick hit' },
+  { key: 'medium', label: '60–90m', mobileSubZh: '主力时长', mobileSubEn: 'Core session' },
+  { key: 'long', label: '90–120m', mobileSubZh: '耐力进阶', mobileSubEn: 'Endurance build' },
+  { key: 'extralong', label: '120m+', mobileSubZh: '长程有氧', mobileSubEn: 'Long aerobic' },
 ];
 
-const INTENSITY_OPTIONS: { key: IntensityLevel; label: string; dot: string }[] = [
-  { key: 'easy', label: '轻松', dot: 'bg-[#22C55E]' },
-  { key: 'medium', label: '中等', dot: 'bg-[#EAB308]' },
-  { key: 'hard', label: '高强', dot: 'bg-[#D94E1F]' },
+const INTENSITY_OPTIONS: { key: IntensityLevel; zh: string; en: string; dot: string }[] = [
+  { key: 'easy', zh: '轻松', en: 'Easy', dot: 'bg-[#22C55E]' },
+  { key: 'medium', zh: '中等', en: 'Moderate', dot: 'bg-[#EAB308]' },
+  { key: 'hard', zh: '高强', en: 'Hard', dot: 'bg-[#D94E1F]' },
 ];
 
 const MOBILE_PRIMARY_TAG_LIMIT = 8;
@@ -57,6 +58,7 @@ export const FilterBar = memo(function FilterBar({
   onSetSortMode,
   onSetShowFavoritesOnly,
 }: FilterBarProps) {
+  const { isEn, pick } = useI18n();
   const hasRange = intensityRange[0] !== null || intensityRange[1] !== null;
   const [showAdvanced, setShowAdvanced] = useState(hasRange);
   const [showAllMobileTags, setShowAllMobileTags] = useState(false);
@@ -88,12 +90,12 @@ export const FilterBar = memo(function FilterBar({
     (hasRange ? 1 : 0);
 
   const activeSummaryTokens: string[] = [];
-  if (showFavoritesOnly) activeSummaryTokens.push('★收藏');
+  if (showFavoritesOnly) activeSummaryTokens.push(pick('★收藏', '★Saved'));
   for (const opt of DURATION_OPTIONS) {
     if (selectedDurations.has(opt.key)) activeSummaryTokens.push(opt.label);
   }
   for (const opt of INTENSITY_OPTIONS) {
-    if (selectedIntensities.has(opt.key)) activeSummaryTokens.push(opt.label);
+    if (selectedIntensities.has(opt.key)) activeSummaryTokens.push(isEn ? opt.en : opt.zh);
   }
   for (const t of selectedTags) {
     activeSummaryTokens.push(tagDisplayLabels[t] || t);
@@ -143,21 +145,32 @@ export const FilterBar = memo(function FilterBar({
           {activeFilterCount > 0 ? (
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="px-2 py-0.5 rounded-full bg-[#FFF0EA] border border-[#F1C9B9] text-[#BF3E13] text-[11px] font-semibold num-tabular shrink-0">
-                已选 {activeFilterCount}
+                {pick(`已选 ${activeFilterCount}`, `${activeFilterCount} active`)}
               </span>
               <span className="text-xs text-[#111214] font-medium truncate">
                 {activeSummaryTokens.slice(0, 3).join(' · ')}
                 {activeSummaryTokens.length > 3 ? ` +${activeSummaryTokens.length - 3}` : ''}
               </span>
               <span className="text-[11px] text-[#8C9099] num-tabular shrink-0">
-                ({mobileCollapsed ? `${totalFiltered}节` : `${totalFiltered}/${totalAll}节`})
+                (
+                {mobileCollapsed
+                  ? pick(`${totalFiltered}节`, `${totalFiltered}`)
+                  : pick(`${totalFiltered}/${totalAll}节`, `${totalFiltered}/${totalAll}`)}
+                )
               </span>
             </div>
           ) : (
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs font-semibold text-[#111214] shrink-0">筛选课表</span>
+              <span className="text-xs font-semibold text-[#111214] shrink-0">
+                {pick('筛选课表', 'Filter workouts')}
+              </span>
               <span className="text-[11px] text-[#8C9099] num-tabular truncate">
-                {mobileCollapsed ? `时长 / 强度 / 标签 · 共 ${totalFiltered} 节` : `共 ${totalFiltered} 节`}
+                {mobileCollapsed
+                  ? pick(
+                      `时长 / 强度 / 标签 · 共 ${totalFiltered} 节`,
+                      `Duration / Intensity / Tags · ${totalFiltered}`
+                    )
+                  : pick(`共 ${totalFiltered} 节`, `${totalFiltered} workouts`)}
               </span>
             </div>
           )}
@@ -170,7 +183,7 @@ export const FilterBar = memo(function FilterBar({
               onClick={handleResetAll}
               className="min-h-9 px-2.5 py-1 rounded-xl bg-[#FEF2F0] border border-[#F5C2B3] text-[#D94E1F] text-xs font-medium touch-manipulation active:scale-[0.98]"
             >
-              清空
+              {pick('清空', 'Clear')}
             </button>
           )}
           <button
@@ -179,7 +192,7 @@ export const FilterBar = memo(function FilterBar({
             onClick={() => toggleMobileCollapsed()}
             className="min-h-9 px-3 py-1 rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-xs font-medium text-[#111214] inline-flex items-center gap-1 touch-manipulation active:bg-[#F1F0EB]"
           >
-            <span>{mobileCollapsed ? '展开' : '收起'}</span>
+            <span>{mobileCollapsed ? pick('展开', 'Expand') : pick('收起', 'Collapse')}</span>
             <svg
               viewBox="0 0 16 16"
               fill="none"
@@ -208,20 +221,22 @@ export const FilterBar = memo(function FilterBar({
           {/* Duration Tags: 4 equal full-width touch tiles on mobile, compact pills on sm+ */}
           <div className="space-y-1.5 sm:space-y-0">
             <div className="flex items-center justify-between sm:hidden px-0.5">
-              <span className="text-[11px] font-medium text-[#5E626B]">时长区间（可多选）</span>
+              <span className="text-[11px] font-medium text-[#5E626B]">
+                {pick('时长区间（可多选）', 'Duration (multi-select)')}
+              </span>
               {selectedDurations.size > 0 && (
                 <button
                   type="button"
                   onClick={() => selectedDurations.forEach((d) => onToggleDuration(d))}
                   className="text-[11px] text-[#D94E1F] font-medium px-1.5 py-0.5 -mr-1.5 touch-manipulation"
                 >
-                  清除时长
+                  {pick('清除时长', 'Clear')}
                 </button>
               )}
             </div>
             <div
               role="group"
-              aria-label="按课表时长筛选"
+              aria-label={pick('按课表时长筛选', 'Filter by workout duration')}
               className="grid grid-cols-4 gap-2 sm:flex sm:items-center sm:gap-1.5"
             >
               {DURATION_OPTIONS.map((opt) => {
@@ -258,7 +273,7 @@ export const FilterBar = memo(function FilterBar({
           {/* Intensity + Favorites: 4 equal full-width touch buttons on mobile (>=40px), inline pills on sm+ */}
           <div
             role="group"
-            aria-label="按训练强度与收藏筛选"
+            aria-label={pick('按训练强度与收藏筛选', 'Filter by intensity and favorites')}
             className="grid grid-cols-4 gap-2 sm:flex sm:items-center sm:gap-1.5"
           >
             {INTENSITY_OPTIONS.map((opt) => {
@@ -274,7 +289,7 @@ export const FilterBar = memo(function FilterBar({
                   )}`}
                 >
                   <span className={`w-2 h-2 sm:w-1.5 sm:h-1.5 rounded-full shrink-0 ${opt.dot}`} aria-hidden="true" />
-                  <span>{opt.label}</span>
+                  <span>{isEn ? opt.en : opt.zh}</span>
                 </button>
               );
             })}
@@ -290,7 +305,7 @@ export const FilterBar = memo(function FilterBar({
               }`}
             >
               <span aria-hidden="true">★</span>
-              <span>收藏</span>
+              <span>{pick('收藏', 'Saved')}</span>
             </button>
           </div>
         </div>
@@ -303,25 +318,25 @@ export const FilterBar = memo(function FilterBar({
               onClick={handleResetAll}
               className="min-h-9 px-3 py-1 text-xs rounded-lg bg-[#FEF2F0] hover:bg-[#FDE6E2] border border-[#F5C2B3] text-[#D94E1F] font-medium transition-colors"
             >
-              重置 ({activeFilterCount})
+              {pick(`重置 (${activeFilterCount})`, `Reset (${activeFilterCount})`)}
             </button>
           )}
           <select
-            aria-label="排序方式"
+            aria-label={pick('排序方式', 'Sort workouts')}
             value={sortMode}
             onChange={(e) => onSetSortMode(e.target.value as SortMode)}
             className="min-h-9 pl-3 pr-8.5 py-1.5 text-xs rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
           >
-            <option value="default">推荐 ({totalFiltered})</option>
-            <option value="intensity">强度 ↓</option>
-            <option value="duration">时长 ↑</option>
-            <option value="favorite">收藏 ↓</option>
+            <option value="default">{pick(`推荐 (${totalFiltered})`, `Recommended (${totalFiltered})`)}</option>
+            <option value="intensity">{pick('强度 ↓', 'Intensity ↓')}</option>
+            <option value="duration">{pick('时长 ↑', 'Duration ↑')}</option>
+            <option value="favorite">{pick('收藏 ↓', 'Favorites ↓')}</option>
           </select>
           <button
             type="button"
             aria-expanded={showAdvanced}
             onClick={() => setShowAdvanced((v) => !v)}
-            title="按 %FTP 范围过滤"
+            title={pick('按 %FTP 范围过滤', 'Filter by %FTP range')}
             className={`min-h-9 px-2.5 py-1.5 text-xs rounded-lg border num-tabular transition-all ${
               showAdvanced || hasRange
                 ? 'chip-selected'
@@ -334,7 +349,7 @@ export const FilterBar = memo(function FilterBar({
       </div>
 
       {/* Row 2: Training Stimulus Tags (wrapped multi-row with >=38px touch height on mobile, zero awkward horizontal squinting) */}
-      <div role="group" aria-label="按训练类型标签筛选" className="flex flex-wrap items-center gap-2 sm:gap-1.5">
+      <div role="group" aria-label={pick('按训练类型标签筛选', 'Filter by training tags')} className="flex flex-wrap items-center gap-2 sm:gap-1.5">
         {allTagKeys.map((key, idx) => {
           const active = selectedTags.has(key);
           const count = counts.tags[key] || 0;
@@ -367,7 +382,9 @@ export const FilterBar = memo(function FilterBar({
             onClick={() => setShowAllMobileTags((v) => !v)}
             className="sm:hidden min-h-9 px-3.5 py-1.5 text-xs rounded-full border border-dashed border-[#D0CEC7] bg-white text-[#111214] font-medium touch-manipulation active:bg-[#FAF9F6]"
           >
-            {showAllMobileTags ? '收起标签' : `更多标签 +${hiddenMobileTagCount}`}
+            {showAllMobileTags
+              ? pick('收起标签', 'Less tags')
+              : pick(`更多标签 +${hiddenMobileTagCount}`, `More +${hiddenMobileTagCount}`)}
           </button>
         )}
       </div>
@@ -376,15 +393,15 @@ export const FilterBar = memo(function FilterBar({
       <div className="flex sm:hidden items-center justify-between gap-2 pt-2.5 border-t border-[#F1F0EB]">
         <div className="flex items-center gap-1.5 min-w-0">
           <select
-            aria-label="排序方式"
+            aria-label={pick('排序方式', 'Sort workouts')}
             value={sortMode}
             onChange={(e) => onSetSortMode(e.target.value as SortMode)}
             className="min-h-10 pl-3 pr-8.5 py-1.5 text-xs rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] touch-manipulation"
           >
-            <option value="default">推荐排序</option>
-            <option value="intensity">按强度 ↓</option>
-            <option value="duration">按时长 ↑</option>
-            <option value="favorite">按收藏 ↓</option>
+            <option value="default">{pick('推荐排序', 'Recommended')}</option>
+            <option value="intensity">{pick('按强度 ↓', 'Intensity ↓')}</option>
+            <option value="duration">{pick('按时长 ↑', 'Duration ↑')}</option>
+            <option value="favorite">{pick('按收藏 ↓', 'Favorites ↓')}</option>
           </select>
           <button
             type="button"
@@ -405,7 +422,7 @@ export const FilterBar = memo(function FilterBar({
           onClick={() => toggleMobileCollapsed(true)}
           className="btn-primary min-h-10 px-3.5 py-1.5 rounded-xl text-xs font-semibold num-tabular shrink-0 inline-flex items-center gap-1 touch-manipulation"
         >
-          <span>查看 {totalFiltered} 节</span>
+          <span>{pick(`查看 ${totalFiltered} 节`, `View ${totalFiltered}`)}</span>
           <svg
             viewBox="0 0 16 16"
             fill="none"
@@ -423,15 +440,15 @@ export const FilterBar = memo(function FilterBar({
       {showAdvanced && (
         <div className="flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-[#F1F0EB] text-xs">
           <div className="flex items-center gap-2">
-            <span className="text-xs text-[#5E626B]">NP 强度区间</span>
+            <span className="text-xs text-[#5E626B]">{pick('NP 强度区间', 'NP range')}</span>
             <input
               type="number"
               inputMode="numeric"
               step="5"
               min="0"
               max="300"
-              aria-label="最低 %FTP"
-              placeholder="最低"
+              aria-label={pick('最低 %FTP', 'Min %FTP')}
+              placeholder={pick('最低', 'Min')}
               value={intensityRange[0] === null ? '' : Math.round(intensityRange[0] * 100)}
               onChange={(e) => {
                 const v = e.target.value;
@@ -446,8 +463,8 @@ export const FilterBar = memo(function FilterBar({
               step="5"
               min="0"
               max="300"
-              aria-label="最高 %FTP"
-              placeholder="最高"
+              aria-label={pick('最高 %FTP', 'Max %FTP')}
+              placeholder={pick('最高', 'Max')}
               value={intensityRange[1] === null ? '' : Math.round(intensityRange[1] * 100)}
               onChange={(e) => {
                 const v = e.target.value;
@@ -466,7 +483,7 @@ export const FilterBar = memo(function FilterBar({
               }}
               className="min-h-9 px-3 py-1.5 rounded-lg text-xs text-[#D94E1F] font-medium touch-manipulation"
             >
-              重置区间
+              {pick('重置区间', 'Reset range')}
             </button>
           )}
         </div>

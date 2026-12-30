@@ -1,4 +1,5 @@
 import { Workout, WorkoutBlock, Zone, expandBlocks, formatDuration, getBlockPower, getZone, previewBarsToBlocks } from '../types';
+import { getCurrentLocale, type Locale } from '../i18n';
 
 export type FitPowerMode = 'pct_ftp' | 'watts';
 
@@ -623,15 +624,17 @@ function compileFitSteps(
 export function inspectFitWorkoutPlan(
   workout: Workout,
   ftp: number,
-  options?: FitExportOptions
+  options?: FitExportOptions,
+  locale?: Locale
 ): FitExportInspection {
+  const loc: Locale = locale ?? getCurrentLocale();
   const powerMode: FitPowerMode = options?.powerMode ?? 'pct_ftp';
   const compiled = compileFitSteps(workout, ftp, options);
   const workStep =
     compiled.steps.find((s) => s.durationType === 0 && s.targetType === 4 && s.intensity === 0) ||
     compiled.steps.find((s) => s.durationType === 0 && s.targetType === 4);
 
-  let sampleLabel = '无功率目标';
+  let sampleLabel = loc === 'en' ? 'No power target' : '无功率目标';
   if (workStep) {
     if (powerMode === 'pct_ftp') {
       sampleLabel = `${workStep.customLow}–${workStep.customHigh}% FTP`;
@@ -764,7 +767,8 @@ export function buildFitWorkoutBytes(
 
 // ── Cheat Card Builder (zero-friction fallback for non-ICU bike computers) ──
 
-function blockToCheatRow(block: WorkoutBlock, ftp: number): CheatCardRow {
+function blockToCheatRow(block: WorkoutBlock, ftp: number, locale: Locale = 'zh'): CheatCardRow {
+  const isEn = locale === 'en';
   const safeFtp = Math.max(80, Math.min(600, Math.round(ftp || 200)));
   const isFreeRide = block.type === 'FreeRide';
   const pLow = block.powerLow ?? block.power ?? 0.55;
@@ -781,17 +785,17 @@ function blockToCheatRow(block: WorkoutBlock, ftp: number): CheatCardRow {
     ? 0
     : Math.round((isRamp ? pHigh : pLow + 0.03) * safeFtp);
 
-  let label = '稳态骑行';
-  if (isFreeRide) label = '自由骑行';
-  else if (block.type === 'Warmup') label = '渐进热身';
-  else if (block.type === 'Cooldown') label = '放松冷身';
-  else if (avgP < 0.56) label = '排酸恢复';
-  else if (avgP < 0.76) label = 'Z2 耐力';
-  else if (avgP < 0.88) label = 'Z3 节奏';
-  else if (avgP < 0.95) label = '甜区 SweetSpot';
-  else if (avgP < 1.06) label = '阈值 Threshold';
-  else if (avgP < 1.22) label = 'VO2max 间歇';
-  else label = '无氧冲刺';
+  let label = isEn ? 'Steady Ride' : '稳态骑行';
+  if (isFreeRide) label = isEn ? 'Free Ride' : '自由骑行';
+  else if (block.type === 'Warmup') label = isEn ? 'Warmup' : '渐进热身';
+  else if (block.type === 'Cooldown') label = isEn ? 'Cooldown' : '放松冷身';
+  else if (avgP < 0.56) label = isEn ? 'Recovery' : '排酸恢复';
+  else if (avgP < 0.76) label = isEn ? 'Z2 Endurance' : 'Z2 耐力';
+  else if (avgP < 0.88) label = isEn ? 'Z3 Tempo' : 'Z3 节奏';
+  else if (avgP < 0.95) label = isEn ? 'Sweet Spot' : '甜区 SweetSpot';
+  else if (avgP < 1.06) label = isEn ? 'Threshold' : '阈值 Threshold';
+  else if (avgP < 1.22) label = isEn ? 'VO2max Intervals' : 'VO2max 间歇';
+  else label = isEn ? 'Anaerobic / Sprint' : '无氧冲刺';
 
   const cadenceLabel =
     block.cadenceLow && block.cadenceHigh
@@ -814,28 +818,43 @@ function blockToCheatRow(block: WorkoutBlock, ftp: number): CheatCardRow {
   };
 }
 
-export function buildCheatCardSummary(workout: Workout, ftp: number): CheatCardSummary {
+export function buildCheatCardSummary(
+  workout: Workout,
+  ftp: number,
+  locale?: Locale
+): CheatCardSummary {
+  const loc: Locale = locale ?? getCurrentLocale();
+  const isEn = loc === 'en';
   const safeFtp = Math.max(80, Math.min(600, Math.round(ftp || 200)));
   const nodes = groupWorkoutBlocks(workout.blocks, true);
   const segments: CheatCardSegment[] = nodes.map((n) => {
     if (n.kind === 'single') {
-      return { kind: 'single', row: blockToCheatRow(n.block, safeFtp) };
+      return { kind: 'single', row: blockToCheatRow(n.block, safeFtp, loc) };
     }
-    const rows = n.blocks.map((b) => blockToCheatRow(b, safeFtp));
+    const rows = n.blocks.map((b) => blockToCheatRow(b, safeFtp, loc));
     const totalDurationSec = rows.reduce((s, r) => s + r.durationSec, 0) * n.repeat;
     return { kind: 'repeat', repeat: n.repeat, totalDurationSec, rows };
   });
 
   const formatRowShort = (r: CheatCardRow) => {
-    const dur = formatDuration(r.durationSec);
-    if (r.isFreeRide) return `${dur} 自由骑`;
+    const dur = formatDuration(r.durationSec, loc);
+    if (r.isFreeRide) return isEn ? `${dur} Free Ride` : `${dur} 自由骑`;
     if (r.isRamp) return `${dur} ${r.pctLow}→${r.pctHigh}%`;
     return `${dur} ${r.pctLow}%`;
   };
 
   const parts = segments.map((seg) => {
     if (seg.kind === 'single') {
-      const prefix = seg.row.label === '渐进热身' ? '热身 ' : seg.row.label === '放松冷身' ? '冷身 ' : '';
+      const prefix =
+        seg.row.label === '渐进热身' || seg.row.label === 'Warmup'
+          ? isEn
+            ? 'Warmup '
+            : '热身 '
+          : seg.row.label === '放松冷身' || seg.row.label === 'Cooldown'
+            ? isEn
+              ? 'Cooldown '
+              : '冷身 '
+            : '';
       return `${prefix}${formatRowShort(seg.row)}`;
     }
     return `${seg.repeat}×(${seg.rows.map(formatRowShort).join(' / ')})`;
@@ -848,30 +867,42 @@ export function buildCheatCardSummary(workout: Workout, ftp: number): CheatCardS
   const estimatedTss = Math.round((durationSec * ifVal * ifVal) / 36);
   const oneLiner = parts.join(' · ');
 
-  const textLines: string[] = [
-    `【${workout.name}｜FTP ${safeFtp}W】`,
-    `总时长 ${formatDuration(durationSec)} · NP ${npPct}% (${npWatts}W) · 约 ${estimatedTss} TSS`,
-    `速记：${oneLiner}`,
-    '---',
-  ];
+  const freeRideLabel = isEn ? 'Free Ride' : '自由骑';
+  const textLines: string[] = isEn
+    ? [
+        `[${workout.name} | FTP ${safeFtp}W]`,
+        `Duration ${formatDuration(durationSec, loc)} · NP ${npPct}% (${npWatts}W) · ~${estimatedTss} TSS`,
+        `Cheat Card: ${oneLiner}`,
+        '---',
+      ]
+    : [
+        `【${workout.name}｜FTP ${safeFtp}W】`,
+        `总时长 ${formatDuration(durationSec, loc)} · NP ${npPct}% (${npWatts}W) · 约 ${estimatedTss} TSS`,
+        `速记：${oneLiner}`,
+        '---',
+      ];
   segments.forEach((seg, idx) => {
     if (seg.kind === 'single') {
       const r = seg.row;
       const pTxt = r.isFreeRide
-        ? '自由骑'
+        ? freeRideLabel
         : r.isRamp
           ? `${r.pctLow}→${r.pctHigh}% (${r.wattsLow}→${r.wattsHigh}W)`
           : `${r.pctLow}% (${r.wattsLow}–${r.wattsHigh}W)`;
-      textLines.push(`${idx + 1}. ${r.label} ${formatDuration(r.durationSec)} @ ${pTxt}${r.cadenceLabel ? ` · ${r.cadenceLabel}` : ''}`);
+      textLines.push(`${idx + 1}. ${r.label} ${formatDuration(r.durationSec, loc)} @ ${pTxt}${r.cadenceLabel ? ` · ${r.cadenceLabel}` : ''}`);
     } else {
-      textLines.push(`${idx + 1}. 循环 ×${seg.repeat} 组（共 ${formatDuration(seg.totalDurationSec)}）：`);
+      textLines.push(
+        isEn
+          ? `${idx + 1}. Repeat ×${seg.repeat} (${formatDuration(seg.totalDurationSec, loc)} total):`
+          : `${idx + 1}. 循环 ×${seg.repeat} 组（共 ${formatDuration(seg.totalDurationSec, loc)}）：`
+      );
       seg.rows.forEach((r) => {
         const pTxt = r.isFreeRide
-          ? '自由骑'
+          ? freeRideLabel
           : r.isRamp
             ? `${r.pctLow}→${r.pctHigh}% (${r.wattsLow}→${r.wattsHigh}W)`
             : `${r.pctLow}% (${r.wattsLow}–${r.wattsHigh}W)`;
-        textLines.push(`   - ${r.label} ${formatDuration(r.durationSec)} @ ${pTxt}${r.cadenceLabel ? ` · ${r.cadenceLabel}` : ''}`);
+        textLines.push(`   - ${r.label} ${formatDuration(r.durationSec, loc)} @ ${pTxt}${r.cadenceLabel ? ` · ${r.cadenceLabel}` : ''}`);
       });
     }
   });
@@ -934,7 +965,10 @@ export async function shareOrDownloadWorkoutFile(
         await navigator.share({
           files: [file],
           title: filename,
-          text: 'CyclingHub 结构化功率课表文件',
+          text:
+            getCurrentLocale() === 'en'
+              ? 'CyclingHub structured power workout'
+              : 'CyclingHub 结构化功率课表文件',
         });
         return 'share';
       }

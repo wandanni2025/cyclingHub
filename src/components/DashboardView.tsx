@@ -20,6 +20,7 @@ import { WorkoutBarChart } from './WorkoutBarChart';
 import { TodayCoachCard } from './TodayCoachCard';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
 import { StravaStubNoticeCard } from './StravaStubNoticeCard';
+import { useI18n, type Locale } from '../i18n';
 
 function getTodayYmdLocal(): string {
   const now = new Date();
@@ -56,16 +57,119 @@ interface DashboardViewProps {
   onDismissSyncFeedback?: () => void;
 }
 
-const ORIGIN_LABEL: Record<ActivityRecord['originProvider'], string> = {
-  icu_garmin: 'Garmin',
-  icu_coros: 'COROS',
-  icu_wahoo: 'Wahoo',
-  icu_zwift: 'Zwift',
-  fit_upload: '.FIT',
-  direct_api: '直连',
-  strava: 'Strava',
-  demo_seed: '示例',
-};
+function getOriginLabel(provider: ActivityRecord['originProvider'], locale: Locale): string {
+  const map: Record<ActivityRecord['originProvider'], { zh: string; en: string }> = {
+    icu_garmin: { zh: 'Garmin', en: 'Garmin' },
+    icu_coros: { zh: 'COROS', en: 'COROS' },
+    icu_wahoo: { zh: 'Wahoo', en: 'Wahoo' },
+    icu_zwift: { zh: 'Zwift', en: 'Zwift' },
+    fit_upload: { zh: '.FIT', en: '.FIT' },
+    direct_api: { zh: '直连', en: 'Direct' },
+    strava: { zh: 'Strava', en: 'Strava' },
+    demo_seed: { zh: '示例', en: 'Sample' },
+  };
+  return map[provider]?.[locale] || (locale === 'en' ? 'Ride' : '骑行');
+}
+
+function translateSlotWeekdayEn(label: string): string {
+  const map: Record<string, string> = {
+    周一: 'Mon',
+    周二: 'Tue',
+    周三: 'Wed',
+    周四: 'Thu',
+    周五: 'Fri',
+    周六: 'Sat',
+    周日: 'Sun',
+  };
+  return map[label] || label;
+}
+
+function translateSlotSourceEn(label: string): string {
+  const exact: Record<string, string> = {
+    手动排课: 'Scheduled',
+    自建课表: 'Custom',
+    今日私教: 'Today Coach',
+    动态调课: 'Adjusted',
+    'ICU 日历': 'ICU Calendar',
+    已排课表: 'Scheduled',
+  };
+  if (exact[label]) return exact[label];
+  const wk = label.match(/AI\s*教练\s*·\s*第\s*(\d+)\s*周/);
+  if (wk) return `AI Coach · Wk ${wk[1]}`;
+  return label;
+}
+
+function translateSlotFocusEn(badge: string): string {
+  const exact: Record<string, string> = {
+    主动恢复排酸: 'Active Recovery',
+    稳态有氧底座: 'Steady Aerobic Base',
+    核心阈值建构: 'Core Threshold Build',
+  };
+  if (exact[badge]) return exact[badge];
+  const lim = badge.replace(/^短板补强\s*·\s*/, '');
+  const limMap: Record<string, string> = {
+    冲刺爆发: 'Sprint',
+    无氧能力: 'Anaerobic',
+    VO2max: 'VO2max',
+    乳酸阈值: 'Threshold',
+    有氧耐久: 'Durability',
+    爬坡能力: 'Climbing',
+  };
+  return limMap[lim] ? `Limiter Focus · ${limMap[lim]}` : badge;
+}
+
+function translateSlotCompletedNoteEn(note: string): string {
+  const m1 = note.match(/^✓\s*今日「(.+)」已完成$/);
+  if (m1) return `✓ Completed today: "${m1[1]}"`;
+  const m2 = note.match(/^✓\s*今日已完成\s*(.+)\s*骑行$/);
+  if (m2) return `✓ Completed ${m2[1]} ride today`;
+  return note;
+}
+
+function translateSlotRationaleEn(text: string): string {
+  if (!/[\u4e00-\u9fa5]/.test(text)) return text;
+  let m = text.match(/今日已完成\s*([^\s（]+)（(\d+)\s*TSS），近\s*4\s*天累计\s*(\d+)\s*TSS/);
+  if (m) {
+    return `You logged ${m[1]} (${m[2]} TSS) today, bringing your 4-day load to ${m[3]} TSS. Tomorrow calls for an easy 45–60m Z1–Z2 spin to absorb the work without piling on fatigue.`;
+  }
+  m = text.match(/常规力量日（近\s*3\s*天已累积\s*(\d+)\s*TSS）/);
+  if (m) {
+    return `Scheduled strength day (${m[1]} TSS over the last 3 days). Keep it to 40–50m of easy high-cadence active recovery.`;
+  }
+  m = text.match(/近\s*3\s*天累计负荷达\s*(\d+)\s*TSS，按\s*(\d+)h/);
+  if (m) {
+    return `Acute 3-day load is ${m[1]} TSS. Respecting your ${m[2]}h hard-session spacing rule, prioritize easy aerobic recovery today to consolidate fitness.`;
+  }
+  m = text.match(/近\s*7\s*天已完成\s*(\d+)\s*次质量刺激（累计\s*(\d+)\s*TSS）/);
+  if (m) {
+    const dayWord = text.includes('明日') ? 'tomorrow' : 'today';
+    return `${m[1]} quality sessions completed in the last 7 days (${m[2]} TSS). Staying within the 2-hard-days/week guardrails — steady Z2 endurance ${dayWord} builds your aerobic base.`;
+  }
+  m = text.match(/周末长有氧节奏与近\s*3\s*天\s*(\d+)\s*TSS/);
+  if (m) {
+    const dayWord = text.includes('明日') ? 'tomorrow' : 'today';
+    return `Matching your weekend endurance rhythm (${m[1]} TSS over 3 days), steady Z2/tempo ${dayWord} boosts fat oxidation and durability.`;
+  }
+  m = text.match(/近\s*90\s*天周均\s*([\d.]+)h\s*底盘与第一短板「([^」]+)」/);
+  if (m) {
+    const limEnMap: Record<string, string> = {
+      '冲刺爆发 (≤15s)': 'Sprint (≤15s)',
+      '无氧能力 (30s–1m)': 'Anaerobic (30s–1m)',
+      '最大摄氧 (5m VO2max)': '5m VO2max',
+      '乳酸阈值 (FTP)': 'Threshold (FTP)',
+      '有氧耐久 (抗衰减)': 'Durability',
+      爬坡功重比: 'Climbing W/kg',
+    };
+    const limEn = limEnMap[m[2]] || m[2];
+    const dayWord = text.includes('明日') ? 'tomorrow' : 'today';
+    return `Based on your ${m[1]}h/wk 90-day base and #1 limiter (${limEn}), ${dayWord} is a great window for a targeted quality session.`;
+  }
+  m = text.match(/FTP\s*(\d+)W（([\d.]+)\s*W\/kg）/);
+  if (m) {
+    return `Matched to your current FTP ${m[1]}W (${m[2]} W/kg). Sync ride history to unlock dynamic 90-day limiter prescriptions.`;
+  }
+  return text;
+}
 
 export function DashboardView({
   authenticated,
@@ -96,6 +200,7 @@ export function DashboardView({
   syncFeedback = null,
   onDismissSyncFeedback,
 }: DashboardViewProps) {
+  const { locale, isEn, pick } = useI18n();
   const [showAllActivities, setShowAllActivities] = useState(false);
   const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(null);
   const [candidateIdx, setCandidateIdx] = useState(0);
@@ -215,16 +320,24 @@ export function DashboardView({
       if (icuConnected) {
         try {
           await syncToIntervals(workout, profile.ftp, dateYmd, true);
-          setScheduleToast(`已排入 ${dateYmd.slice(5)} 日历并同步 ICU ✓`);
+          setScheduleToast(
+            isEn
+              ? `Scheduled for ${dateYmd.slice(5)} & synced to ICU ✓`
+              : `已排入 ${dateYmd.slice(5)} 日历并同步 ICU ✓`
+          );
         } catch {
-          setScheduleToast(`已排入 ${dateYmd.slice(5)} 日历`);
+          setScheduleToast(
+            isEn ? `Scheduled for ${dateYmd.slice(5)}` : `已排入 ${dateYmd.slice(5)} 日历`
+          );
         }
       } else {
-        setScheduleToast(`已排入 ${dateYmd.slice(5)} 日历 ✓`);
+        setScheduleToast(
+          isEn ? `Scheduled for ${dateYmd.slice(5)} ✓` : `已排入 ${dateYmd.slice(5)} 日历 ✓`
+        );
       }
       onCalendarChanged?.();
     } catch (err: any) {
-      setScheduleToast(err?.message || '排入日历失败');
+      setScheduleToast(err?.message || pick('排入日历失败', 'Failed to schedule workout.'));
     } finally {
       setSchedulingPersonalized(false);
     }
@@ -259,10 +372,12 @@ export function DashboardView({
           <div className="lg:col-span-7 bg-white rounded-[20px] p-7 sm:p-10 flex flex-col justify-between gap-7">
             <div className="space-y-3">
               <h1 className="font-editorial text-2xl sm:text-4xl font-bold text-[#18181B] leading-tight">
-                个人骑行功率实验室
+                {pick('个人骑行功率实验室', 'Personal Power Lab')}
               </h1>
               <p className="text-sm text-[#71717A] leading-relaxed max-w-lg">
-                {totalCatalogCount.toLocaleString()} 节结构化功率课表免费浏览与码表导出；连接 Intervals.icu / Strava 或导入 .fit 查看能力雷达、训练日历与 AI 教练定制计划。
+                {isEn
+                  ? `${totalCatalogCount.toLocaleString()} structured power workouts free to browse and export to your head unit. Connect Intervals.icu / Strava or drop .FIT files for your 6-dimension Power Radar, training calendar, and AI Coach plans.`
+                  : `${totalCatalogCount.toLocaleString()} 节结构化功率课表免费浏览与码表导出；连接 Intervals.icu / Strava 或导入 .fit 查看能力雷达、训练日历与 AI 教练定制计划。`}
               </p>
             </div>
 
@@ -272,14 +387,16 @@ export function DashboardView({
                 onClick={onOpenAuth}
                 className="btn-primary px-5 py-2.5 rounded-[10px] text-[13px] font-medium"
               >
-                登录同步骑行数据
+                {pick('登录同步骑行数据', 'Sign in & Sync Rides')}
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('library')}
                 className="btn-surface px-4 py-2.5 rounded-[10px] text-[13px] font-medium num-tabular"
               >
-                浏览 {totalCatalogCount.toLocaleString()} 节课表 →
+                {isEn
+                  ? `Browse ${totalCatalogCount.toLocaleString()} Workouts →`
+                  : `浏览 ${totalCatalogCount.toLocaleString()} 节课表 →`}
               </button>
             </div>
           </div>
@@ -292,9 +409,9 @@ export function DashboardView({
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between text-xs text-[#A1A1AA]">
-                    <span>精选课表</span>
+                    <span>{pick('精选课表', 'Featured Workout')}</span>
                     <span className="text-[#71717A] num-tabular">
-                      {formatDuration(featuredWorkout.duration_seconds)} · {Math.round(featuredWorkout.normalized_power_pct * 100)}% FTP
+                      {formatDuration(featuredWorkout.duration_seconds, locale)} · {Math.round(featuredWorkout.normalized_power_pct * 100)}% FTP
                     </span>
                   </div>
                   <h3 className="text-base font-semibold text-[#18181B] group-hover:text-[#D94E1F] transition-colors truncate">
@@ -304,8 +421,8 @@ export function DashboardView({
                 </div>
 
                 <div className="flex items-center justify-between text-xs text-[#71717A]">
-                  <span>点击查看分段功率与导出</span>
-                  <span className="text-[#18181B] font-medium">详情 →</span>
+                  <span>{pick('点击查看分段功率与导出', 'Click to view intervals & export')}</span>
+                  <span className="text-[#18181B] font-medium">{pick('详情 →', 'Details →')}</span>
                 </div>
               </div>
             )}
@@ -330,7 +447,9 @@ export function DashboardView({
       {/* Editorial Welcome Greeting */}
       <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-0.5">
         <h1 className="font-editorial text-xl sm:text-2xl md:text-[28px] font-bold text-[#18181B] leading-snug">
-          {profile.nickname}，欢迎来到骑行实验室
+          {isEn
+            ? `Welcome back, ${profile.nickname}`
+            : `${profile.nickname}，欢迎来到骑行实验室`}
         </h1>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -339,14 +458,14 @@ export function DashboardView({
             onClick={() => onNavigate('radar')}
             className="btn-surface h-8 px-3.5 rounded-[10px] text-xs font-medium"
           >
-            六边形能力图
+            {pick('六边形能力图', 'Power Radar')}
           </button>
           <button
             type="button"
             onClick={() => onNavigate('calendar')}
             className="btn-surface h-8 px-3.5 rounded-[10px] text-xs font-medium"
           >
-            训练日历与 AI 教练
+            {pick('训练日历与 AI 教练', 'Calendar & AI Coach')}
           </button>
         </div>
       </section>
@@ -359,10 +478,10 @@ export function DashboardView({
           className="text-left bg-white hover:bg-[#FCFCFA] rounded-[20px] p-5 sm:p-6 flex flex-col justify-between transition-colors group"
         >
           <div className="flex items-center justify-between gap-1 w-full">
-            <span className="text-xs text-[#A1A1AA]">功体比 · FTP</span>
+            <span className="text-xs text-[#A1A1AA]">{pick('功体比 · FTP', 'W/kg · FTP')}</span>
             {onOpenFtpEstimator && (
               <span className="text-[11px] text-[#A1A1AA] group-hover:text-[#18181B] transition-colors">
-                估算 ↗
+                {pick('估算 ↗', 'eFTP ↗')}
               </span>
             )}
           </div>
@@ -377,8 +496,10 @@ export function DashboardView({
 
         <div className="bg-white rounded-[20px] p-5 sm:p-6 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1">
-            <span className="text-xs text-[#A1A1AA]">训练量</span>
-            <span className="text-[11px] text-[#A1A1AA] num-tabular">{safeActivities.length} 场</span>
+            <span className="text-xs text-[#A1A1AA]">{pick('训练量', 'Volume')}</span>
+            <span className="text-[11px] text-[#A1A1AA] num-tabular">
+              {isEn ? `${safeActivities.length} rides` : `${safeActivities.length} 场`}
+            </span>
           </div>
           <div className="mt-3 flex items-baseline gap-1">
             <span className="text-2xl sm:text-[28px] font-bold text-[#18181B] num-tabular leading-none">
@@ -407,9 +528,9 @@ export function DashboardView({
           className="text-left bg-white hover:bg-[#FCFCFA] rounded-[20px] p-5 sm:p-6 flex flex-col justify-between transition-colors group"
         >
           <div className="flex items-center justify-between gap-1 w-full">
-            <span className="text-xs text-[#A1A1AA]">今日热量</span>
+            <span className="text-xs text-[#A1A1AA]">{pick('今日热量', 'Calories Today')}</span>
             <span className="text-[11px] text-[#A1A1AA] group-hover:text-[#18181B] transition-colors">
-              记餐 ↗
+              {pick('记餐 ↗', 'Log ↗')}
             </span>
           </div>
           {nutritionToday ? (
@@ -425,22 +546,28 @@ export function DashboardView({
                     : `+${Math.abs(nutritionToday.remaining.kcal).toLocaleString()}`}
                 </span>
                 <span className="text-xs text-[#8A8A93]">
-                  {nutritionToday.remaining.kcal >= 0 ? '余' : '超'}
+                  {nutritionToday.remaining.kcal >= 0
+                    ? pick('余', 'left')
+                    : pick('超', 'over')}
                 </span>
               </div>
               <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
-                已吃 {nutritionToday.consumed.kcal} / {nutritionToday.budget.targetKcal} kcal
+                {isEn
+                  ? `${nutritionToday.consumed.kcal} / ${nutritionToday.budget.targetKcal} kcal`
+                  : `已吃 ${nutritionToday.consumed.kcal} / ${nutritionToday.budget.targetKcal} kcal`}
                 {nutritionToday.dayActivities.length === 0 &&
                 nutritionToday.plannedRideEstimate &&
                 !nutritionToday.plannedRideEstimate.included
-                  ? ' · 待骑未计入'
+                  ? pick(' · 待骑未计入', ' · Ride pending')
                   : ''}
               </div>
             </>
           ) : (
             <>
               <div className="mt-3 text-xl font-bold text-[#18181B] num-tabular">— kcal</div>
-              <div className="text-xs text-[#A1A1AA] mt-2">点击记录饮食</div>
+              <div className="text-xs text-[#A1A1AA] mt-2">
+                {pick('点击记录饮食', 'Tap to log meals')}
+              </div>
             </>
           )}
         </button>
@@ -451,24 +578,34 @@ export function DashboardView({
           className="text-left bg-white hover:bg-[#FCFCFA] rounded-[20px] p-5 sm:p-6 flex flex-col justify-between transition-colors group"
         >
           <div className="flex items-center justify-between gap-1 w-full">
-            <span className="text-xs text-[#A1A1AA]">{hasSourceOrRides ? '能力雷达' : '平台同步'}</span>
+            <span className="text-xs text-[#A1A1AA]">
+              {hasSourceOrRides
+                ? pick('能力雷达', 'Power Radar')
+                : pick('平台同步', 'Data Sync')}
+            </span>
             <span className="text-[11px] text-[#A1A1AA] group-hover:text-[#18181B] transition-colors">
-              {hasSourceOrRides ? '查看 ↗' : '连接 ↗'}
+              {hasSourceOrRides ? pick('查看 ↗', 'View ↗') : pick('连接 ↗', 'Connect ↗')}
             </span>
           </div>
           {hasSourceOrRides ? (
             <>
               <div className="mt-3 text-2xl sm:text-[28px] font-bold text-[#18181B] num-tabular leading-none">
                 {qualityCount}
-                <span className="text-xs font-normal text-[#8A8A93] ml-1">次质量课</span>
+                <span className="text-xs font-normal text-[#8A8A93] ml-1">
+                  {pick('次质量课', 'key rides')}
+                </span>
               </div>
               <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
-                累计 {totalKj.toLocaleString()} kJ
+                {isEn
+                  ? `${totalKj.toLocaleString()} kJ total`
+                  : `累计 ${totalKj.toLocaleString()} kJ`}
               </div>
             </>
           ) : (
             <>
-              <div className="mt-3 text-base font-semibold text-[#18181B]">未绑数据源</div>
+              <div className="mt-3 text-base font-semibold text-[#18181B]">
+                {pick('未绑数据源', 'No Source')}
+              </div>
               <div className="text-xs text-[#A1A1AA] mt-2 truncate">ICU / Strava / .FIT</div>
             </>
           )}
@@ -493,7 +630,9 @@ export function DashboardView({
         <div className="lg:col-span-8 bg-white rounded-[20px] p-6 sm:p-7">
           <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#F2F2EE]">
             <div className="flex items-center gap-3 flex-wrap">
-              <h2 className="text-base font-semibold text-[#18181B] tracking-tight">最近骑行</h2>
+              <h2 className="text-base font-semibold text-[#18181B] tracking-tight">
+                {pick('最近骑行', 'Recent Rides')}
+              </h2>
               {(stravaConnected || safeActivities.some((a) => a.isStravaDerived || a.stravaActivityId)) && (
                 <PoweredByStravaBadge compact />
               )}
@@ -506,7 +645,7 @@ export function DashboardView({
                   onClick={onQuickSyncConnected}
                   className="btn-surface h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
                 >
-                  {syncingReal ? '同步中…' : '同步'}
+                  {syncingReal ? pick('同步中…', 'Syncing…') : pick('同步', 'Sync')}
                 </button>
               )}
               <button
@@ -556,7 +695,7 @@ export function DashboardView({
                 <button
                   type="button"
                   onClick={onDismissSyncFeedback}
-                  aria-label="关闭同步提示"
+                  aria-label={pick('关闭同步提示', 'Dismiss sync notice')}
                   className="text-[#A1A1AA] hover:text-[#52525B] shrink-0 px-1"
                 >
                   ×
@@ -576,7 +715,9 @@ export function DashboardView({
               </div>
             ) : (
               <div className="py-12 text-center space-y-4">
-                <div className="text-sm font-medium text-[#71717A]">尚未同步骑行记录</div>
+                <div className="text-sm font-medium text-[#71717A]">
+                  {pick('尚未同步骑行记录', 'No rides synced yet')}
+                </div>
                 <div className="flex items-center justify-center gap-2.5 flex-wrap">
                   {localDevAvailable && onQuickSyncLocalDev && (
                     <button
@@ -585,7 +726,9 @@ export function DashboardView({
                       onClick={onQuickSyncLocalDev}
                       className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium disabled:opacity-50"
                     >
-                      {syncingReal ? '同步中…' : '一键同步真实数据'}
+                      {syncingReal
+                        ? pick('同步中…', 'Syncing…')
+                        : pick('一键同步真实数据', 'Quick Sync Data')}
                     </button>
                   )}
                   <button
@@ -593,7 +736,7 @@ export function DashboardView({
                     onClick={() => onNavigate('connections')}
                     className="btn-surface px-4 py-2 rounded-[10px] text-xs font-medium"
                   >
-                    连接数据源 / 导入 .FIT
+                    {pick('连接数据源 / 导入 .FIT', 'Connect Source / Import .FIT')}
                   </button>
                 </div>
               </div>
@@ -610,7 +753,10 @@ export function DashboardView({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-2 min-w-0">
                         {act.countsAsQuality && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" title="质量课" />
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0"
+                            title={pick('质量课', 'Quality session')}
+                          />
                         )}
                         <span className="text-sm font-semibold text-[#18181B] group-hover:text-[#D94E1F] transition-colors truncate">
                           {act.name}
@@ -618,7 +764,7 @@ export function DashboardView({
                       </div>
                       <div className="text-xs text-[#71717A] flex items-center gap-x-2.5 gap-y-0.5 flex-wrap num-tabular">
                         <span className="text-[#A1A1AA]">{(act.date || '').slice(5)}</span>
-                        <span>{formatDuration(act.movingSec || 0)}</span>
+                        <span>{formatDuration(act.movingSec || 0, locale)}</span>
                         <span>{act.distanceKm ?? 0}km</span>
                         <span>↗{act.elevationM ?? 0}m</span>
                         {act.npWatts > 0 ? (
@@ -629,7 +775,7 @@ export function DashboardView({
                         ) : act.avgHr ? (
                           <span>{act.avgHr} bpm</span>
                         ) : null}
-                        <span className="text-[#A1A1AA]">· {ORIGIN_LABEL[act.originProvider] || '骑行'}</span>
+                        <span className="text-[#A1A1AA]">· {getOriginLabel(act.originProvider, locale)}</span>
                       </div>
                     </div>
 
@@ -658,7 +804,11 @@ export function DashboardView({
                     onClick={() => setShowAllActivities((v) => !v)}
                     className="btn-surface px-4 py-1.5 rounded-[9px] text-xs font-medium num-tabular"
                   >
-                    {showAllActivities ? '收起' : `查看全部 ${safeActivities.length} 场`}
+                    {showAllActivities
+                      ? pick('收起', 'Show less')
+                      : isEn
+                        ? `View all ${safeActivities.length} rides`
+                        : `查看全部 ${safeActivities.length} 场`}
                   </button>
                 </div>
               )}
@@ -672,7 +822,9 @@ export function DashboardView({
             <div className="bg-white rounded-[20px] p-6 space-y-3.5">
               {workoutSlot.todayCompletedNote && (
                 <div className="text-[11px] font-medium text-[#15803D]">
-                  {workoutSlot.todayCompletedNote}
+                  {isEn
+                    ? translateSlotCompletedNoteEn(workoutSlot.todayCompletedNote)
+                    : workoutSlot.todayCompletedNote}
                 </div>
               )}
 
@@ -680,17 +832,23 @@ export function DashboardView({
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="font-semibold text-[#18181B]">
                     {workoutSlot.isToday
-                      ? '今日已排课表'
+                      ? pick('今日已排课表', 'Scheduled Today')
                       : workoutSlot.isTomorrow
-                        ? '明日已排课表'
-                        : `已排课表 · ${workoutSlot.date.slice(5)} ${workoutSlot.weekdayLabel}`}
+                        ? pick('明日已排课表', 'Scheduled Tomorrow')
+                        : isEn
+                          ? `Scheduled · ${workoutSlot.date.slice(5)} ${translateSlotWeekdayEn(workoutSlot.weekdayLabel)}`
+                          : `已排课表 · ${workoutSlot.date.slice(5)} ${workoutSlot.weekdayLabel}`}
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-[#F4F4F0] text-[#52525B] text-[10.5px] truncate">
-                    {workoutSlot.status === 'completed' ? '✓ 已完成' : workoutSlot.sourceLabel}
+                    {workoutSlot.status === 'completed'
+                      ? pick('✓ 已完成', '✓ Completed')
+                      : isEn
+                        ? translateSlotSourceEn(workoutSlot.sourceLabel)
+                        : workoutSlot.sourceLabel}
                   </span>
                 </div>
                 <span className="text-[#71717A] num-tabular shrink-0">
-                  {formatDuration(workoutSlot.workout.duration_seconds)} ·{' '}
+                  {formatDuration(workoutSlot.workout.duration_seconds, locale)} ·{' '}
                   {Math.round(workoutSlot.workout.normalized_power_pct * 100)}% FTP
                 </span>
               </div>
@@ -727,14 +885,14 @@ export function DashboardView({
                   }
                   className="btn-surface flex-1 py-2 rounded-[10px] text-xs font-medium"
                 >
-                  查看 / 同步码表
+                  {pick('查看 / 同步码表', 'View / Send to Device')}
                 </button>
                 <button
                   type="button"
                   onClick={() => onNavigate('calendar')}
                   className="px-3 py-2 text-xs text-[#71717A] hover:text-[#18181B] shrink-0"
                 >
-                  打开日历 →
+                  {pick('打开日历 →', 'Calendar →')}
                 </button>
               </div>
             </div>
@@ -747,23 +905,27 @@ export function DashboardView({
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                       <span className="font-semibold text-[#18181B]">
-                        {workoutSlot.isTomorrow ? '明日个性化课表' : '今日个性化课表'}
+                        {workoutSlot.isTomorrow
+                          ? pick('明日个性化课表', 'Tomorrow’s Pick')
+                          : pick('今日个性化课表', 'Today’s Pick')}
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-[#FFF4F0] text-[#D94E1F] text-[10.5px] font-medium truncate">
-                        {workoutSlot.focusBadge}
+                        {isEn
+                          ? translateSlotFocusEn(workoutSlot.focusBadge)
+                          : workoutSlot.focusBadge}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="text-[#71717A] num-tabular">
-                        {formatDuration(activeWorkout.duration_seconds)} ·{' '}
+                        {formatDuration(activeWorkout.duration_seconds, locale)} ·{' '}
                         {Math.round(activeWorkout.normalized_power_pct * 100)}% FTP
                       </span>
                       {workoutSlot.candidates.length > 1 && (
                         <button
                           type="button"
                           onClick={() => setCandidateIdx((i) => i + 1)}
-                          title="切换备选个性化课表"
-                          aria-label="切换备选个性化课表"
+                          title={pick('切换备选个性化课表', 'Next recommended workout')}
+                          aria-label={pick('切换备选个性化课表', 'Next recommended workout')}
                           className="w-6 h-6 rounded-md hover:bg-[#F4F4F0] text-[#71717A] hover:text-[#18181B] flex items-center justify-center"
                         >
                           ↻
@@ -777,7 +939,9 @@ export function DashboardView({
                   </h3>
 
                   <p className="text-xs text-[#71717A] leading-relaxed">
-                    {workoutSlot.rationale}
+                    {isEn
+                      ? translateSlotRationaleEn(workoutSlot.rationale)
+                      : workoutSlot.rationale}
                   </p>
 
                   <button
@@ -810,10 +974,10 @@ export function DashboardView({
                       className="btn-primary flex-1 py-2 rounded-[10px] text-xs font-medium disabled:opacity-50"
                     >
                       {schedulingPersonalized
-                        ? '排课中…'
+                        ? pick('排课中…', 'Scheduling…')
                         : workoutSlot.isTomorrow
-                          ? '排入明日日历'
-                          : '排入今日日历'}
+                          ? pick('排入明日日历', 'Add to Tomorrow')
+                          : pick('排入今日日历', 'Add to Today')}
                     </button>
                     <button
                       type="button"
@@ -824,7 +988,7 @@ export function DashboardView({
                       }
                       className="btn-surface px-3.5 py-2 rounded-[10px] text-xs font-medium shrink-0"
                     >
-                      查看 / 导出
+                      {pick('查看 / 导出', 'View / Export')}
                     </button>
                   </div>
                 </div>
@@ -833,20 +997,27 @@ export function DashboardView({
           ) : workoutSlot?.kind === 'pro_locked' ? (
             <div className="bg-white rounded-[20px] p-6 space-y-3.5">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-[#18181B]">个性化每日课表</span>
+                <span className="font-semibold text-[#18181B]">
+                  {pick('个性化每日课表', 'Daily Adaptive Workout')}
+                </span>
                 <span className="px-2 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] text-[10.5px] font-semibold">
                   PRO
                 </span>
               </div>
 
               <h3 className="text-base font-semibold text-[#18181B] leading-snug">
-                按近期疲劳与 90 天短板智能排课
+                {pick('按近期疲劳与 90 天短板智能排课', 'Matched to Acute Fatigue & 90d Limiters')}
               </h3>
 
               <p className="text-xs text-[#71717A] leading-relaxed">
                 {workoutSlot.syncedRideCount > 0
-                  ? `已读取你 ${workoutSlot.syncedRideCount} 场骑行记录；升级 Pro 后每日自动结合近 7 天恢复度与 90 天六维短板推荐最合适的训练课。若你已在日历排课或导入 ICU 日历，此处会直接展示已安排课程。`
-                  : '升级 Pro 解锁基于近 90 天训练量、恢复状态与六维短板的每日个性化推课；你也可以从免费课表库自选排入日历，已排课程会直接在此展示。'}
+                  ? isEn
+                    ? `${workoutSlot.syncedRideCount} rides synced. Upgrade to Pro for daily workouts tailored to your 7-day recovery and 90-day 6-dimension limiter. Workouts scheduled on your calendar or imported from ICU always appear here.`
+                    : `已读取你 ${workoutSlot.syncedRideCount} 场骑行记录；升级 Pro 后每日自动结合近 7 天恢复度与 90 天六维短板推荐最合适的训练课。若你已在日历排课或导入 ICU 日历，此处会直接展示已安排课程。`
+                  : pick(
+                      '升级 Pro 解锁基于近 90 天训练量、恢复状态与六维短板的每日个性化推课；你也可以从免费课表库自选排入日历，已排课程会直接在此展示。',
+                      'Upgrade to Pro for daily workout picks built from your 90-day load, recovery, and 6-dimension limiters — or schedule any free library workout onto your calendar to see it here.'
+                    )}
               </p>
 
               <div className="flex items-center gap-2 pt-1">
@@ -855,14 +1026,14 @@ export function DashboardView({
                   onClick={() => onOpenPro('dashboard_personalized_workout')}
                   className="btn-primary flex-1 py-2 rounded-[10px] text-xs font-medium"
                 >
-                  Pro 解锁个性化课表
+                  {pick('Pro 解锁个性化课表', 'Unlock Daily Picks (Pro)')}
                 </button>
                 <button
                   type="button"
                   onClick={() => onNavigate('library')}
                   className="btn-surface px-3.5 py-2 rounded-[10px] text-xs font-medium num-tabular shrink-0"
                 >
-                  课表库 ({totalCatalogCount}) →
+                  {isEn ? `Library (${totalCatalogCount}) →` : `课表库 (${totalCatalogCount}) →`}
                 </button>
               </div>
             </div>

@@ -1,5 +1,15 @@
 import { useState, useCallback, memo, useMemo } from 'react';
-import { Workout, Zone, getZone, ZONE_COLORS, getBlockPower, expandBlocks, previewBarsToBlocks } from '../types';
+import {
+  Workout,
+  Zone,
+  getZone,
+  getZoneLabel,
+  ZONE_COLORS,
+  getBlockPower,
+  expandBlocks,
+  previewBarsToBlocks,
+} from '../types';
+import { useI18n } from '../i18n';
 
 interface WorkoutBarChartProps {
   workout: Workout;
@@ -225,29 +235,32 @@ function formatMin(seconds: number): string {
 
 /* Zone distribution stats */
 export function ZoneDistribution({ workout }: { workout: Workout; ftp?: number }) {
+  const { locale, isEn, pick } = useI18n();
   const dist = computeZoneDistribution(workout);
   const total = Object.values(dist).reduce((a, b) => a + b, 0);
 
   return (
     <div className="space-y-2">
-      <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5E626B]">Zone 分布</h4>
+      <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5E626B]">
+        {pick('Zone 分布', 'Zone Distribution')}
+      </h4>
       <div className="space-y-1.5">
         {(Object.entries(dist) as [Zone, number][])
           .filter(([, v]) => v > 0)
           .sort(([, a], [, b]) => b - a)
           .map(([zone, seconds]) => {
             const pct = total > 0 ? (seconds / total) * 100 : 0;
-            const label = zone === 'Z1' ? 'Z1 恢复' : zone === 'Z2' ? 'Z2 耐力' : zone === 'Z3' ? 'Z3 节奏' : zone === 'Z4' ? 'Z4 阈值' : zone === 'Z5' ? 'Z5 VO2max' : zone === 'Z6' ? 'Z6 无氧' : 'Z7 神经肌肉';
+            const label = `${zone} ${getZoneLabel(zone, locale)}`;
             return (
               <div key={zone} className="flex items-center gap-2.5 text-xs">
-                <div className="w-16 text-[#5E626B] font-medium">{label}</div>
+                <div className={`${isEn ? 'w-32' : 'w-16'} text-[#5E626B] font-medium shrink-0`}>{label}</div>
                 <div className="flex-1 h-2.5 bg-[#F1F0EB] rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full"
                     style={{ width: `${pct}%`, backgroundColor: ZONE_COLORS[zone] }}
                   />
                 </div>
-                <div className="w-20 text-right text-[#5E626B] num-tabular">
+                <div className="w-20 text-right text-[#5E626B] num-tabular shrink-0">
                   {formatMin(seconds)} ({pct.toFixed(0)}%)
                 </div>
               </div>

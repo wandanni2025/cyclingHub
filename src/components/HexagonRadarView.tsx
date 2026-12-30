@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
+import {
+  formatCohortLabelEn,
+  getDimensionLabel,
+  translateCohortProvince,
+  translateRiderType,
+  useI18n,
+} from '../i18n';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { offlineCache } from '../services/offlineCache';
-import type { AthleteProfile, HexagonDimensionKey, HexagonReport } from '../types';
+import type { AthleteProfile, HexagonDimensionKey, HexagonDimensionScore, HexagonReport } from '../types';
 import { ProgressCompareSection } from './ProgressCompareSection';
 import { SwissFilterDropdown } from './SwissFilterDropdown';
 
@@ -180,17 +187,107 @@ const ARCHETYPE_QUOTES: Record<string, string[]> = {
   ],
 };
 
-function getQuotesForReport(report: HexagonReport): string[] {
-  const direct = ARCHETYPE_QUOTES[report.riderTypeEn];
+const RADAR_AXIS_EN_FULL: Record<HexagonDimensionKey, string> = {
+  sprint: 'Sprint (5s)',
+  anaerobic: 'Anaerobic (1m)',
+  vo2max: 'VO2max (5m)',
+  threshold: 'Threshold (20m)',
+  climbing: 'Climbing (W/kg)',
+  durability: 'Durability',
+};
+
+function getRadarAxisLabel(dim: HexagonDimensionScore, isEn: boolean, compactLabels: boolean): string {
+  if (!isEn) return dim.shortLabel;
+  return compactLabels ? getDimensionLabel(dim.key, 'en', true) : RADAR_AXIS_EN_FULL[dim.key];
+}
+
+const ARCHETYPE_QUOTES_EN: Record<string, string[]> = {
+  Sprinter: [
+    'Last 200 meters: the wind is yours, the line is mine.',
+    'Let the break burn matches — I own the final kick.',
+    'The moment the hands drop and the bike rocks, it is over.',
+    'Patience in the bunch, thunder in the final ten seconds.',
+    'Quiet all day, loud where the payout is.',
+    'High cadence, head down, pure closing speed.',
+  ],
+  Puncheur: [
+    'Steep kickers and sudden surges are where calm breaks.',
+    'Red zone heart rate is just another gear.',
+    'Right when they finally catch their breath, go again.',
+    'Rolling terrain is not chaos — it is your hunting ground.',
+    'Three minutes uphill is enough to rewrite the script.',
+    'Anyone can follow attack one; winning takes attack three.',
+  ],
+  'Pure Climber': [
+    'The steeper the pitch, the quieter the world gets.',
+    'Every meter of elevation quietly keeps the score.',
+    'Gravity is fair to everyone except a light climber.',
+    'Hide in the wheels on the flat; take roll call on the mountain.',
+    'Double-digit gradients are where your legs finally wake up.',
+    'Leave the weight on the valley floor and breathe at the summit.',
+  ],
+  'GC Contender': [
+    'Flat crosswinds to summit finishes — everything stays in control.',
+    'You do not win on one climb; you win every kilometer.',
+    'Steady diesel output when needed, sharp attacks when it counts.',
+    'Endurance, patience, and timing converge on the hardest stage.',
+    'No single gamble required when the engine never cracks.',
+    'Grand-tour composure built one consistent block at a time.',
+  ],
+  'TT Specialist': [
+    'Pace like a metronome; headwind is just background noise.',
+    'No drafting, no excuses — every watt meets the air head-on.',
+    'Hold the rhythm and watch the clock bend to your side.',
+    'Lower the shoulders, smooth the torque, turn the road into a line.',
+    'One rider, one aero tuck, one relentless train.',
+    'Everyone else makes chaos; you erase it with even splits.',
+  ],
+  'Rouleur / Diesel': [
+    'Heavy wind makes big engines shine.',
+    'Ten kilometers on the front and the breathing stays calm.',
+    'They chase highlights; you quietly grind the peloton down.',
+    'Hundred-kilometer cruise — stronger the deeper the ride goes.',
+    'The wheel every teammate looks for when the echelons form.',
+    'No flash needed when relentless tempo breaks the field.',
+  ],
+  'Endurance Randonneur': [
+    'Hour three, when everyone else fades, is your opening act.',
+    'The deeper the ride goes, the clearer the legs feel.',
+    'Durability is the quietest weapon — and the last one standing.',
+    'A hundred kilometers is just the warm-up.',
+    'When others hunt the café stop, your heart rate barely drifts.',
+    'Still turning smooth circles when the finish finally appears.',
+  ],
+  'All-Rounder': [
+    'Six balanced axes — no terrain left off the table.',
+    'Sprint, climb, or cruise: the pace stays on your terms.',
+    'Hardest rider to read because every playbook works.',
+    'Follow the climbers uphill, answer the sprinters into town.',
+    'Balance is not average — it is having an answer for every road.',
+    'Pick the road; the legs are ready.',
+  ],
+  'All-Terrain Attack': [
+    'Flat gutters or decisive climbs — always ready to launch.',
+    'Push the pace into the red where the race splits wide open.',
+    'The messier the profile, the clearer your edge becomes.',
+    'Aerobic base underneath, sharp five-minute knife on top.',
+    'Stop reacting to surges; become the one who forces them.',
+    'Up, down, punch, repeat — the initiative stays yours.',
+  ],
+};
+
+function getQuotesForReport(report: HexagonReport, isEn: boolean): string[] {
+  const bank = isEn ? ARCHETYPE_QUOTES_EN : ARCHETYPE_QUOTES;
+  const direct = bank[report.riderTypeEn];
   if (direct && direct.length > 0) return direct;
   const key = report.strength?.key;
-  if (key === 'sprint') return ARCHETYPE_QUOTES.Sprinter;
-  if (key === 'anaerobic') return ARCHETYPE_QUOTES.Puncheur;
-  if (key === 'climbing') return ARCHETYPE_QUOTES['Pure Climber'];
-  if (key === 'durability') return ARCHETYPE_QUOTES['Endurance Randonneur'];
-  if (key === 'threshold') return ARCHETYPE_QUOTES['TT Specialist'];
-  if (key === 'vo2max') return ARCHETYPE_QUOTES['All-Terrain Attack'];
-  return ARCHETYPE_QUOTES['All-Rounder'];
+  if (key === 'sprint') return bank.Sprinter;
+  if (key === 'anaerobic') return bank.Puncheur;
+  if (key === 'climbing') return bank['Pure Climber'];
+  if (key === 'durability') return bank['Endurance Randonneur'];
+  if (key === 'threshold') return bank['TT Specialist'];
+  if (key === 'vo2max') return bank['All-Terrain Attack'];
+  return bank['All-Rounder'];
 }
 
 function scoreToGrade(score: number): string {
@@ -202,19 +299,64 @@ function scoreToGrade(score: number): string {
   return 'B';
 }
 
-function getCardAchievements(report: HexagonReport, locked: boolean): string[] {
+function getCardAchievements(report: HexagonReport, locked: boolean, isEn: boolean): string[] {
   const badges: string[] = [];
   const sorted = [...report.dimensions].sort((a, b) => b.percentile - a.percentile);
   for (const d of sorted.slice(0, 2)) {
     const topPct = Math.max(1, Math.round(100 - d.percentile));
-    if (d.key === 'threshold') badges.push(!locked && topPct <= 10 ? `铁肺阈值 · Top ${topPct}%` : '铁肺阈值');
-    else if (d.key === 'durability') badges.push(topPct <= 15 ? '持久耐力' : '稳态续航');
-    else if (d.key === 'climbing') badges.push(topPct <= 12 ? '山岳巡航' : '爬坡引擎');
-    else if (d.key === 'vo2max') badges.push(topPct <= 12 ? '高氧上限' : '拉扯节奏');
-    else if (d.key === 'sprint') badges.push('终点终结者');
-    else if (d.key === 'anaerobic') badges.push('突围爆破手');
+    if (d.key === 'threshold') {
+      badges.push(
+        isEn
+          ? !locked && topPct <= 10
+            ? `Iron Threshold · Top ${topPct}%`
+            : 'Iron Threshold'
+          : !locked && topPct <= 10
+            ? `铁肺阈值 · Top ${topPct}%`
+            : '铁肺阈值'
+      );
+    } else if (d.key === 'durability') {
+      badges.push(isEn ? (topPct <= 15 ? 'Deep Engine' : 'Steady Stamina') : topPct <= 15 ? '持久耐力' : '稳态续航');
+    } else if (d.key === 'climbing') {
+      badges.push(isEn ? (topPct <= 12 ? 'Mountain Goat' : 'Climbing Engine') : topPct <= 12 ? '山岳巡航' : '爬坡引擎');
+    } else if (d.key === 'vo2max') {
+      badges.push(isEn ? (topPct <= 12 ? 'VO2 Ceiling' : 'Breakaway Engine') : topPct <= 12 ? '高氧上限' : '拉扯节奏');
+    } else if (d.key === 'sprint') {
+      badges.push(isEn ? 'Finish-Line Closer' : '终点终结者');
+    } else if (d.key === 'anaerobic') {
+      badges.push(isEn ? 'Attack Punch' : '突围爆破手');
+    }
   }
-  return badges.length >= 2 ? badges.slice(0, 2) : ['稳态节奏', '持续进化'];
+  return badges.length >= 2 ? badges.slice(0, 2) : isEn ? ['Steady Tempo', 'Always Building'] : ['稳态节奏', '持续进化'];
+}
+
+function getConfidenceBadge(confidence: HexagonDimensionScore['confidence'], isEn: boolean) {
+  if (confidence === 'high') {
+    return {
+      label: isEn ? 'High conf.' : '高置信',
+      cls: 'bg-[#F0FDF4] text-[#15803D]',
+    };
+  }
+  if (confidence === 'medium') {
+    return {
+      label: isEn ? 'Med conf.' : '中置信',
+      cls: 'bg-[#F4F4F1] text-[#71717A]',
+    };
+  }
+  return {
+    label: isEn ? 'Low conf.' : '低置信',
+    cls: 'bg-[#FFF7ED] text-[#C2410C]',
+  };
+}
+
+function getLocalizedRiderSummary(
+  report: HexagonReport,
+  displayRiderType: string,
+  isEn: boolean
+): string {
+  if (!isEn) return report.riderSummary;
+  const strengthLabel = getDimensionLabel(report.strength.key, 'en', false);
+  const limiterLabel = getDimensionLabel(report.limiter.key, 'en', false);
+  return `Your power profile points to a ${displayRiderType}. Lead strength: ${strengthLabel}. Highest upside for free speed comes from developing ${limiterLabel}.`;
 }
 
 /**
@@ -224,12 +366,12 @@ function getCardAchievements(report: HexagonReport, locked: boolean): string[] {
 const HUB_QR_SVG_PATH =
   'M2 2h7v1h-7zM11 2h5v1h-5zM18 2h1v1h-1zM20 2h7v1h-7zM2 3h1v1h-1zM8 3h1v1h-1zM11 3h1v1h-1zM15 3h4v1h-4zM20 3h1v1h-1zM26 3h1v1h-1zM2 4h1v1h-1zM4 4h3v1h-3zM8 4h1v1h-1zM10 4h3v1h-3zM17 4h1v1h-1zM20 4h1v1h-1zM22 4h3v1h-3zM26 4h1v1h-1zM2 5h1v1h-1zM4 5h3v1h-3zM8 5h1v1h-1zM10 5h1v1h-1zM15 5h2v1h-2zM20 5h1v1h-1zM22 5h3v1h-3zM26 5h1v1h-1zM2 6h1v1h-1zM4 6h3v1h-3zM8 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM18 6h1v1h-1zM20 6h1v1h-1zM22 6h3v1h-3zM26 6h1v1h-1zM2 7h1v1h-1zM8 7h1v1h-1zM10 7h1v1h-1zM12 7h2v1h-2zM16 7h2v1h-2zM20 7h1v1h-1zM26 7h1v1h-1zM2 8h7v1h-7zM10 8h1v1h-1zM12 8h1v1h-1zM14 8h1v1h-1zM16 8h1v1h-1zM18 8h1v1h-1zM20 8h7v1h-7zM10 9h1v1h-1zM12 9h1v1h-1zM16 9h3v1h-3zM2 10h1v1h-1zM4 10h5v1h-5zM11 10h2v1h-2zM14 10h2v1h-2zM20 10h5v1h-5zM3 11h3v1h-3zM9 11h1v1h-1zM11 11h2v1h-2zM15 11h1v1h-1zM18 11h2v1h-2zM21 11h1v1h-1zM25 11h1v1h-1zM5 12h1v1h-1zM7 12h3v1h-3zM11 12h1v1h-1zM13 12h8v1h-8zM23 12h1v1h-1zM25 12h2v1h-2zM3 13h1v1h-1zM5 13h3v1h-3zM9 13h2v1h-2zM12 13h1v1h-1zM14 13h1v1h-1zM19 13h2v1h-2zM22 13h1v1h-1zM26 13h1v1h-1zM2 14h7v1h-7zM12 14h1v1h-1zM14 14h4v1h-4zM19 14h2v1h-2zM22 14h1v1h-1zM24 14h3v1h-3zM2 15h1v1h-1zM4 15h3v1h-3zM9 15h2v1h-2zM16 15h1v1h-1zM18 15h1v1h-1zM21 15h1v1h-1zM23 15h1v1h-1zM25 15h1v1h-1zM2 16h1v1h-1zM6 16h1v1h-1zM8 16h2v1h-2zM11 16h4v1h-4zM16 16h3v1h-3zM20 16h4v1h-4zM25 16h2v1h-2zM2 17h1v1h-1zM4 17h2v1h-2zM7 17h1v1h-1zM10 17h1v1h-1zM13 17h1v1h-1zM17 17h1v1h-1zM21 17h2v1h-2zM26 17h1v1h-1zM2 18h1v1h-1zM6 18h3v1h-3zM11 18h3v1h-3zM15 18h2v1h-2zM18 18h5v1h-5zM24 18h1v1h-1zM10 19h1v1h-1zM12 19h1v1h-1zM14 19h2v1h-2zM18 19h1v1h-1zM22 19h2v1h-2zM2 20h7v1h-7zM12 20h1v1h-1zM15 20h2v1h-2zM18 20h1v1h-1zM20 20h1v1h-1zM22 20h1v1h-1zM24 20h3v1h-3zM2 21h1v1h-1zM8 21h1v1h-1zM10 21h1v1h-1zM14 21h1v1h-1zM16 21h1v1h-1zM18 21h1v1h-1zM22 21h2v1h-2zM25 21h1v1h-1zM2 22h1v1h-1zM4 22h3v1h-3zM8 22h1v1h-1zM10 22h1v1h-1zM12 22h1v1h-1zM14 22h9v1h-9zM24 22h3v1h-3zM2 23h1v1h-1zM4 23h3v1h-3zM8 23h1v1h-1zM10 23h2v1h-2zM16 23h1v1h-1zM18 23h1v1h-1zM20 23h1v1h-1zM22 23h5v1h-5zM2 24h1v1h-1zM4 24h3v1h-3zM8 24h1v1h-1zM10 24h2v1h-2zM13 24h2v1h-2zM17 24h1v1h-1zM23 24h2v1h-2zM26 24h1v1h-1zM2 25h1v1h-1zM8 25h1v1h-1zM11 25h3v1h-3zM17 25h3v1h-3zM21 25h3v1h-3zM26 25h1v1h-1zM2 26h7v1h-7zM10 26h1v1h-1zM12 26h3v1h-3zM21 26h6v1h-6z';
 
-function HubQrCodeSvg({ className = 'w-full h-full' }: { className?: string }) {
+function HubQrCodeSvg({ className = 'w-full h-full', ariaLabel = 'hub.cycline.top 二维码' }: { className?: string; ariaLabel?: string }) {
   return (
     <svg
       viewBox="0 0 29 29"
       shapeRendering="crispEdges"
-      aria-label="hub.cycline.top 二维码"
+      aria-label={ariaLabel}
       className={`${className} block select-none`}
     >
       <rect width="29" height="29" fill="#FFFFFF" />
@@ -243,11 +385,13 @@ function EditorialRadarSvg({
   lockedForFree,
   darkPoster = false,
   compactLabels = false,
+  isEn = false,
 }: {
   report: HexagonReport;
   lockedForFree: boolean;
   darkPoster?: boolean;
   compactLabels?: boolean;
+  isEn?: boolean;
 }) {
   const cx = 160;
   const cy = 158;
@@ -278,8 +422,14 @@ function EditorialRadarSvg({
   const subLabelFill = darkPoster ? '#E85A2A' : '#D94E1F';
   const mutedSubFill = darkPoster ? '#7C818C' : '#8C9099';
 
+  const svgViewBox = isEn
+    ? compactLabels
+      ? '-46 0 412 318'
+      : '-60 0 440 318'
+    : '-26 0 372 318';
+
   return (
-    <svg viewBox="-26 0 372 318" className="w-full max-w-[356px] mx-auto select-none">
+    <svg viewBox={svgViewBox} className={`w-full ${isEn && !compactLabels ? 'max-w-[392px]' : 'max-w-[356px]'} mx-auto select-none`}>
       {ringPolygons.map((points, idx) => (
         <polygon
           key={idx}
@@ -346,8 +496,8 @@ function EditorialRadarSvg({
               stroke={vertexStroke}
               strokeWidth={1.4}
             />
-            <text x={lx} y={ly - 2} textAnchor={anchor} fill={labelFill} fontSize="11.5" fontWeight="600">
-              {d.shortLabel}
+            <text x={lx} y={ly - 2} textAnchor={anchor} fill={labelFill} fontSize={isEn && !compactLabels ? '10.8' : '11.5'} fontWeight="600">
+              {getRadarAxisLabel(d, isEn, compactLabels)}
             </text>
             <text
               x={lx}
@@ -379,10 +529,51 @@ export function HexagonRadarView({
   onOpenAiCoach,
   onOpenPro,
 }: HexagonRadarViewProps) {
+  const { locale, isEn, pick } = useI18n();
   const [gender, setGender] = useState<'ALL' | 'M' | 'F'>(profile.gender);
   const [weightBand, setWeightBand] = useState<'ALL' | '<55' | '55-65' | '65-75' | '75+'>('ALL');
   const [ageGroup, setAgeGroup] = useState<'ALL' | '18-29' | '30-39' | '40-49' | '50+'>('ALL');
   const province = '全国';
+
+  const genderFilterOptions = useMemo(
+    () =>
+      isEn
+        ? ([
+            { value: 'ALL', label: 'All Genders', shortLabel: 'All' },
+            { value: 'F', label: 'Women' },
+            { value: 'M', label: 'Men' },
+          ] as const)
+        : GENDER_FILTER_OPTIONS,
+    [isEn]
+  );
+
+  const weightFilterOptions = useMemo(
+    () =>
+      isEn
+        ? ([
+            { value: 'ALL', label: 'All Weights', shortLabel: 'All' },
+            { value: '<55', label: '<55 kg' },
+            { value: '55-65', label: '55–65 kg' },
+            { value: '65-75', label: '65–75 kg' },
+            { value: '75+', label: '75+ kg' },
+          ] as const)
+        : WEIGHT_FILTER_OPTIONS,
+    [isEn]
+  );
+
+  const ageFilterOptions = useMemo(
+    () =>
+      isEn
+        ? ([
+            { value: 'ALL', label: 'All Ages', shortLabel: 'All' },
+            { value: '18-29', label: '18–29' },
+            { value: '30-39', label: '30–39' },
+            { value: '40-49', label: '40–49' },
+            { value: '50+', label: '50+' },
+          ] as const)
+        : AGE_FILTER_OPTIONS,
+    [isEn]
+  );
   const initialCached = useMemo(
     () =>
       offlineCache.readRadarSync(profile.id, {
@@ -557,8 +748,8 @@ export function HexagonRadarView({
     if (!report) return '';
     const dimsSig = report.dimensions.map((d) => `${d.key}:${d.score}:${d.percentile}`).join('|');
     const modeTag = report.lockedForFree ? 'free_qr_v5' : proIncludeQr ? 'pro_qr_v5' : 'pro_clean_v5';
-    return `${modeTag}_${posterFormat}_${posterTheme}_${quoteIdx ?? 0}_${province}_${profile.nickname}_${report.overallScore}_${report.overallPercentile}_${report.riderTypeEn}_${dimsSig}`;
-  }, [report, proIncludeQr, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
+    return `${modeTag}_${locale}_${posterFormat}_${posterTheme}_${quoteIdx ?? 0}_${province}_${profile.nickname}_${report.overallScore}_${report.overallPercentile}_${report.riderTypeEn}_${dimsSig}`;
+  }, [report, proIncludeQr, locale, posterFormat, posterTheme, quoteIdx, province, profile.nickname]);
 
   const posterDataUrl = posterRender?.sig === posterSignature ? posterRender.url : null;
 
@@ -607,7 +798,7 @@ export function HexagonRadarView({
     try {
       const getPngBlob = async (): Promise<Blob> => {
         const url = posterDataUrl || (await renderPosterDataUrl());
-        if (!url) throw new Error('无法生成卡片图片');
+        if (!url) throw new Error(pick('无法生成卡片图片', 'Unable to generate card image'));
         if (!posterDataUrl) setPosterRender({ sig: posterSignature, url });
         const resp = await fetch(url);
         return resp.blob();
@@ -659,7 +850,9 @@ export function HexagonRadarView({
       if (!posterDataUrl) setPosterRender({ sig: posterSignature, url: dataUrl });
       const a = document.createElement('a');
       a.href = dataUrl;
-      a.download = `CyclingHub_战力成就卡_${posterFormat}_${posterTheme}${showQrWatermark ? '_qr' : ''}.png`;
+      a.download = isEn
+        ? `CyclingHub_PowerCard_${posterFormat}_${posterTheme}${showQrWatermark ? '_qr' : ''}.png`
+        : `CyclingHub_战力成就卡_${posterFormat}_${posterTheme}${showQrWatermark ? '_qr' : ''}.png`;
       a.click();
     } finally {
       setExporting(false);
@@ -702,10 +895,43 @@ export function HexagonRadarView({
     95,
     Math.ceil(report.overallPercentile / 10) * 10
   )}%`;
-  const achievements = getCardAchievements(report, isLocked);
-  const archetypeQuotes = getQuotesForReport(report);
+  const displayRiderType = translateRiderType(report.riderType, report.riderTypeEn, locale);
+  const displayStrengthLabel = isEn
+    ? getDimensionLabel(report.strength.key, 'en', false)
+    : report.strength.label;
+  const displayLimiterLabel = isEn
+    ? getDimensionLabel(report.limiter.key, 'en', false)
+    : report.limiter.label;
+  const hasCohortFilter = gender !== 'ALL' || weightBand !== 'ALL' || ageGroup !== 'ALL';
+  const cohortLabelEn = formatCohortLabelEn({ gender, weightBand, ageGroup, province });
+  const comparePrefix = isEn
+    ? hasCohortFilter
+      ? `Ahead of ${cohortLabelEn}`
+      : `Ahead of ${translateCohortProvince(province, 'en')}`
+    : `超越${province}`;
+  const posterComparePrefix = isEn
+    ? hasCohortFilter
+      ? `Ahead of ${cohortLabelEn}`
+      : 'Ahead of All'
+    : `超越${province}`;
+  const achievements = getCardAchievements(report, isLocked, isEn);
+  const archetypeQuotes = getQuotesForReport(report, isEn);
   const activeQuoteIdx = quoteIdx ?? 0;
   const activeQuote = archetypeQuotes[activeQuoteIdx % archetypeQuotes.length];
+  const stravaExcludedCount = report.benchmarkMeta?.stravaExcludedCount ?? 0;
+  const empiricalSampleN = report.benchmarkMeta?.empiricalSampleN ?? 0;
+  const transparencyText = isEn
+    ? `Strava-derived rides are strictly excluded from all anonymous cohort benchmarks${
+        empiricalSampleN > 0
+          ? ` (${empiricalSampleN.toLocaleString()} peer samples${
+              stravaExcludedCount > 0
+                ? ` · ${stravaExcludedCount} Strava ${stravaExcludedCount === 1 ? 'ride' : 'rides'} excluded`
+                : ''
+            }).`
+          : '.'
+      }`
+    : report.benchmarkMeta?.transparencyNote ||
+      '匿名人群基准已严格排除所有 Strava 来源骑行数据，仅使用直连与本地 .FIT 样本。';
   const isDarkPoster = posterTheme === 'dark';
   const posterSpec = POSTER_SPECS[posterFormat];
   const posterScale =
@@ -730,7 +956,9 @@ export function HexagonRadarView({
           <div key={d.key} className="space-y-1">
             <div className="flex items-center justify-between text-[11px] leading-none gap-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="font-semibold truncate">{d.shortLabel}</span>
+                <span className="font-semibold truncate">
+                  {isEn ? getDimensionLabel(d.key, 'en', true) : d.shortLabel}
+                </span>
                 {!dimLocked && (
                   <span
                     className={`px-1 py-[1px] text-[9px] font-semibold leading-none rounded-xs border num-tabular ${
@@ -816,37 +1044,37 @@ export function HexagonRadarView({
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 flex-wrap text-xs">
           <SwissFilterDropdown
-            label="性别"
+            label={pick('性别', 'Gender')}
             value={gender}
             defaultValue="ALL"
-            options={GENDER_FILTER_OPTIONS}
+            options={genderFilterOptions}
             onChange={(next) => {
               analytics.track('radar_cohort_change', { dimension: 'gender', value: next });
               setGender(next);
             }}
           />
           <SwissFilterDropdown
-            label="体重"
+            label={pick('体重', 'Weight')}
             value={weightBand}
             defaultValue="ALL"
-            options={WEIGHT_FILTER_OPTIONS}
+            options={weightFilterOptions}
             onChange={(next) => {
               analytics.track('radar_cohort_change', { dimension: 'weightBand', value: next });
               setWeightBand(next);
             }}
           />
           <SwissFilterDropdown
-            label="年龄"
+            label={pick('年龄', 'Age')}
             value={ageGroup}
             defaultValue="ALL"
-            options={AGE_FILTER_OPTIONS}
+            options={ageFilterOptions}
             align="right"
             onChange={(next) => {
               analytics.track('radar_cohort_change', { dimension: 'ageGroup', value: next });
               setAgeGroup(next);
             }}
           />
-          {(gender !== 'ALL' || weightBand !== 'ALL' || ageGroup !== 'ALL') && (
+          {hasCohortFilter && (
             <button
               type="button"
               onClick={() => {
@@ -857,14 +1085,14 @@ export function HexagonRadarView({
               }}
               className="h-9 px-2.5 rounded-[9px] text-xs text-[#71717A] hover:text-[#18181B] transition-colors"
             >
-              重置全人群
+              {pick('重置全人群', 'Reset Filters')}
             </button>
           )}
         </div>
 
         <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
           {refreshingBg && !syncingReal && (
-            <span className="text-[11px] text-[#A1A1AA]">校验中…</span>
+            <span className="text-[11px] text-[#A1A1AA]">{pick('校验中…', 'Checking…')}</span>
           )}
           <button
             type="button"
@@ -875,7 +1103,7 @@ export function HexagonRadarView({
               <rect x="2.75" y="1.75" width="10.5" height="12.5" rx="2.25" stroke="currentColor" strokeWidth="1.45" />
               <path d="M8 5L10.35 6.35V9.05L8 10.4L5.65 9.05V6.35L8 5Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
             </svg>
-            <span>生成战力卡</span>
+            <span>{pick('生成战力卡', 'Share Card')}</span>
           </button>
           {hasConnectedSource && onSyncYearData && (
             <button
@@ -884,7 +1112,7 @@ export function HexagonRadarView({
               onClick={onSyncYearData}
               className="h-9 px-3.5 rounded-[10px] bg-white hover:bg-[#FAF9F6] border border-[#E7E5DF] text-xs font-medium text-[#52525B] hover:text-[#18181B] shadow-[0_1px_2px_rgba(17,18,20,0.03)] active:scale-[0.98] transition-all disabled:opacity-50 touch-manipulation"
             >
-              {syncingReal ? '同步中…' : '刷新峰值'}
+              {syncingReal ? pick('同步中…', 'Syncing…') : pick('刷新峰值', 'Refresh Peaks')}
             </button>
           )}
           {isLocked && (
@@ -893,7 +1121,7 @@ export function HexagonRadarView({
               onClick={() => onOpenPro('radar_banner')}
               className="btn-primary h-9 px-3.5 rounded-[10px] text-xs font-medium touch-manipulation"
             >
-              Pro 6 维分位
+              {pick('Pro 6 维分位', 'Unlock 6-Axis Pro')}
             </button>
           )}
         </div>
@@ -936,7 +1164,7 @@ export function HexagonRadarView({
             <button
               type="button"
               onClick={onDismissSyncFeedback}
-              aria-label="关闭同步提示"
+              aria-label={pick('关闭同步提示', 'Dismiss sync notice')}
               className="text-[#A1A1AA] hover:text-[#52525B] shrink-0 px-1"
             >
               ×
@@ -952,25 +1180,28 @@ export function HexagonRadarView({
           <div className="flex items-baseline justify-between gap-3 flex-wrap">
             <div className="flex items-baseline gap-2.5">
               <h1 className="font-editorial text-2xl sm:text-[26px] font-bold text-[#18181B]">
-                {report.riderType}
+                {displayRiderType}
               </h1>
               <span className="text-xs font-semibold text-[#A1A1AA] num-tabular">
                 RANK {overallGrade} · {Math.round(report.overallScore)}
               </span>
             </div>
-            <div className="flex items-baseline gap-1.5 text-right">
-              <span className="text-xs text-[#71717A]">超越{province}</span>
+            <div className="flex items-baseline gap-1.5 text-right flex-wrap justify-end">
+              <span className="text-xs text-[#71717A]">{comparePrefix}</span>
               <span className="text-2xl sm:text-4xl font-bold text-[#18181B] num-tabular leading-none">
                 {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
               </span>
             </div>
           </div>
 
-          <EditorialRadarSvg report={report} lockedForFree={isLocked} />
+          <EditorialRadarSvg report={report} lockedForFree={isLocked} isEn={isEn} />
 
-          <div className="pt-4 border-t border-[#F2F2EE]">
+          <div className="pt-4 border-t border-[#F2F2EE] space-y-2.5">
             <p className="text-[13px] text-[#71717A] leading-relaxed">
-              {report.riderSummary}
+              {getLocalizedRiderSummary(report, displayRiderType, isEn)}
+            </p>
+            <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
+              {transparencyText}
             </p>
           </div>
         </div>
@@ -979,7 +1210,7 @@ export function HexagonRadarView({
         <div className="lg:col-span-6 space-y-6">
           <div className="bg-white rounded-[20px] p-6 sm:p-8 space-y-5">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[#18181B]">六维分项</h2>
+              <h2 className="text-base font-semibold text-[#18181B]">{pick('六维分项', 'Power Profile Axes')}</h2>
               <span className="text-xs text-[#A1A1AA] num-tabular">CP5s – CP60m</span>
             </div>
 
@@ -987,16 +1218,35 @@ export function HexagonRadarView({
               {report.dimensions.map((d) => {
                 const dimLocked = isLocked && !FREE_VISIBLE_KEYS.has(d.key);
                 const isLimiter = d.key === report.limiter.key;
+                const isStrength = !dimLocked && d.key === report.strength.key && !isLimiter;
+                const confBadge = getConfidenceBadge(d.confidence, isEn);
                 return (
                   <div key={d.key} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-medium text-[#18181B]">{d.shortLabel}</span>
-                        <span className="text-[#A1A1AA] truncate hidden sm:inline">{d.label}</span>
+                        <span className="font-medium text-[#18181B]">
+                          {isEn ? getDimensionLabel(d.key, 'en', true) : d.shortLabel}
+                        </span>
+                        <span className="text-[#A1A1AA] truncate hidden sm:inline">
+                          {isEn ? getDimensionLabel(d.key, 'en', false) : d.label}
+                        </span>
                         {isLimiter && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[#D94E1F] font-medium">
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#D94E1F] font-medium shrink-0">
                             <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
-                            短板
+                            {pick('短板', 'Limiter')}
+                          </span>
+                        )}
+                        {isStrength && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#15803D] font-medium shrink-0">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                            {pick('优势', 'Strength')}
+                          </span>
+                        )}
+                        {!dimLocked && d.confidence && (
+                          <span
+                            className={`px-1.5 py-[1px] rounded text-[10px] font-medium shrink-0 hidden sm:inline-flex ${confBadge.cls}`}
+                          >
+                            {confBadge.label}
                           </span>
                         )}
                       </div>
@@ -1007,11 +1257,13 @@ export function HexagonRadarView({
                           onClick={() => onOpenPro('radar_dim_lock')}
                           className="text-[11px] text-[#D94E1F] hover:underline font-medium shrink-0"
                         >
-                          Pro 解锁分位
+                          {pick('Pro 解锁分位', 'Unlock with Pro')}
                         </button>
                       ) : (
                         <div className="flex items-center gap-3 shrink-0 num-tabular">
-                          <span className="text-[#A1A1AA]">高于 {d.percentile}%</span>
+                          <span className="text-[#A1A1AA]">
+                            {isEn ? `Beats ${d.percentile}%` : `高于 ${d.percentile}%`}
+                          </span>
                           <span className="font-semibold text-[#18181B] w-20 text-right">
                             {d.rawValue} <span className="font-normal text-[#A1A1AA]">{d.rawUnit}</span>
                           </span>
@@ -1036,20 +1288,30 @@ export function HexagonRadarView({
               })}
             </div>
 
-            {/* Single Terracotta Limiter Action Row */}
+            {/* Strength & Limiter Action Row */}
             <div className="pt-5 border-t border-[#F2F2EE] flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-2 text-xs text-[#71717A]">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
-                <span>
-                  第一短板：<strong className="text-[#18181B] font-semibold">{report.limiter.label}</strong>
-                </span>
+              <div className="flex items-center gap-x-4 gap-y-1.5 flex-wrap text-xs text-[#71717A]">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                  <span>
+                    {pick('核心优势：', 'Strength: ')}
+                    <strong className="text-[#18181B] font-semibold">{displayStrengthLabel}</strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
+                  <span>
+                    {pick('第一短板：', 'Limiter: ')}
+                    <strong className="text-[#18181B] font-semibold">{displayLimiterLabel}</strong>
+                  </span>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => onJumpToWorkoutsByTags(report.limiter.recommendedTags)}
-                className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium"
+                className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium shrink-0"
               >
-                去练补强课表 →
+                {pick('去练补强课表 →', 'Train Limiter →')}
               </button>
             </div>
           </div>
@@ -1058,9 +1320,12 @@ export function HexagonRadarView({
           <div className="bg-white rounded-[20px] p-6 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="space-y-0.5 min-w-0">
-                <span className="text-sm font-semibold text-[#18181B]">AI 4 周补强方案</span>
+                <span className="text-sm font-semibold text-[#18181B]">{pick('AI 4 周补强方案', 'AI 4-Week Limiter Block')}</span>
                 <p className="text-xs text-[#71717A] leading-relaxed">
-                  已定位第一短板「{report.limiter.label}」，前往 AI 教练结合近 90 天训练量定制 4 周结构化补强课表并一键排入日历
+                  {pick(
+                    `已定位第一短板「${displayLimiterLabel}」，前往 AI 教练结合近 90 天训练量定制 4 周结构化补强课表并一键排入日历`,
+                    `Primary limiter detected: ${displayLimiterLabel}. Open AI Coach to build a 4-week structured block matched to your last 90 days and add it to your calendar.`
+                  )}
                 </p>
               </div>
               <button
@@ -1068,7 +1333,7 @@ export function HexagonRadarView({
                 onClick={handleJumpToAiCoach}
                 className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 touch-manipulation"
               >
-                去 AI 教练 →
+                {pick('去 AI 教练 →', 'Open AI Coach →')}
               </button>
             </div>
           </div>
@@ -1103,7 +1368,7 @@ export function HexagonRadarView({
             <div className="flex items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
                 <h1 id={posterDialogTitleId} className="text-base font-semibold text-[#18181B] tracking-tight shrink-0">
-                  战力成就卡
+                  {pick('战力成就卡', 'Power Profile Card')}
                 </h1>
                 {isLocked ? (
                   <button
@@ -1119,7 +1384,7 @@ export function HexagonRadarView({
                     }}
                     className="text-xs text-[#D94E1F] hover:underline font-medium truncate"
                   >
-                    解锁 6 维数值 & 去水印 · Pro
+                    {pick('解锁 6 维数值 & 去水印 · Pro', 'Unlock 6-Axis & No Watermark · Pro')}
                   </button>
                 ) : (
                   <button
@@ -1138,7 +1403,7 @@ export function HexagonRadarView({
                       proIncludeQr ? 'chip-selected' : 'chip-selectable'
                     }`}
                   >
-                    {proIncludeQr ? '已附分享码' : '纯净无水印'}
+                    {proIncludeQr ? pick('已附分享码', 'QR Code On') : pick('纯净无水印', 'Clean · No Watermark')}
                   </button>
                 )}
               </div>
@@ -1146,7 +1411,7 @@ export function HexagonRadarView({
               <button
                 type="button"
                 onClick={closePosterModal}
-                aria-label="关闭战力卡弹窗"
+                aria-label={pick('关闭战力卡弹窗', 'Close power card modal')}
                 className="sm:hidden w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors shrink-0"
               >
                 ✕
@@ -1192,7 +1457,7 @@ export function HexagonRadarView({
                       !isDarkPoster ? 'segmented-btn-active' : 'text-[#71717A]'
                     }`}
                   >
-                    纸白
+                    {pick('纸白', 'Paper')}
                   </button>
                   <button
                     type="button"
@@ -1204,7 +1469,7 @@ export function HexagonRadarView({
                       isDarkPoster ? 'segmented-btn-active' : 'text-[#71717A]'
                     }`}
                   >
-                    暗夜
+                    {pick('暗夜', 'Dark')}
                   </button>
                 </div>
 
@@ -1219,16 +1484,16 @@ export function HexagonRadarView({
                     setQuoteIdx(nextIdx);
                   }}
                   className="btn-surface h-8 px-2.5 rounded-[9px] text-xs"
-                  title="切换金句"
+                  title={pick('切换金句', 'Shuffle quote')}
                 >
-                  ↻ 金句
+                  {pick('↻ 金句', '↻ Quote')}
                 </button>
               </div>
 
               <button
                 type="button"
                 onClick={closePosterModal}
-                aria-label="关闭战力卡弹窗"
+                aria-label={pick('关闭战力卡弹窗', 'Close power card modal')}
                 className="hidden sm:inline-flex w-8 h-8 rounded-lg items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors shrink-0"
               >
                 ✕
@@ -1315,21 +1580,23 @@ export function HexagonRadarView({
                             </div>
                             <div className="flex items-baseline gap-2 min-w-0 mt-0.5">
                               <span className="font-editorial text-[15px] font-bold tracking-tight leading-tight truncate">
-                                {report.riderType}
+                                {displayRiderType}
                               </span>
-                              <span
-                                className={`text-[9.5px] tracking-wider uppercase shrink-0 ${
-                                  isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
-                                }`}
-                              >
-                                {report.riderTypeEn}
-                              </span>
+                              {!isEn && (
+                                <span
+                                  className={`text-[9.5px] tracking-wider uppercase shrink-0 ${
+                                    isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
+                                  }`}
+                                >
+                                  {report.riderTypeEn}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
 
                         <div className={`text-xs num-tabular shrink-0 ${isDarkPoster ? 'text-[#9CA3AF]' : 'text-[#5E626B]'}`}>
-                          超越{province}{' '}
+                          {posterComparePrefix}{' '}
                           <strong className={isDarkPoster ? 'text-white font-semibold' : 'text-[#111214] font-semibold'}>
                             {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
                           </strong>
@@ -1358,8 +1625,8 @@ export function HexagonRadarView({
                               {Math.round(report.overallScore)}
                             </span>
                           </div>
-                          <div className={`text-xs num-tabular ${isDarkPoster ? 'text-[#9CA3AF]' : 'text-[#5E626B]'}`}>
-                            超越{province}{' '}
+                          <div className={`text-xs num-tabular truncate max-w-[52%] text-right ${isDarkPoster ? 'text-[#9CA3AF]' : 'text-[#5E626B]'}`}>
+                            {posterComparePrefix}{' '}
                             <strong className={isDarkPoster ? 'text-white font-semibold' : 'text-[#111214] font-semibold'}>
                               {isLocked ? coarsePctBand : `${report.overallPercentile}%`}
                             </strong>
@@ -1376,15 +1643,17 @@ export function HexagonRadarView({
                           </div>
                           <div className="flex items-baseline justify-between gap-2">
                             <div className="font-editorial text-[16px] font-bold tracking-tight leading-snug truncate">
-                              {report.riderType}
+                              {displayRiderType}
                             </div>
-                            <span
-                              className={`text-[10px] tracking-wider uppercase shrink-0 ${
-                                isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
-                              }`}
-                            >
-                              {report.riderTypeEn}
-                            </span>
+                            {!isEn && (
+                              <span
+                                className={`text-[10px] tracking-wider uppercase shrink-0 ${
+                                  isDarkPoster ? 'text-[#6B7280]' : 'text-[#9A978D]'
+                                }`}
+                              >
+                                {report.riderTypeEn}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1400,6 +1669,7 @@ export function HexagonRadarView({
                               lockedForFree={isLocked}
                               darkPoster={isDarkPoster}
                               compactLabels
+                              isEn={isEn}
                             />
                           </div>
                           {renderPosterAchievements('center')}
@@ -1417,6 +1687,7 @@ export function HexagonRadarView({
                               lockedForFree={isLocked}
                               darkPoster={isDarkPoster}
                               compactLabels
+                              isEn={isEn}
                             />
                           </div>
                         </div>
@@ -1440,6 +1711,7 @@ export function HexagonRadarView({
                             lockedForFree={isLocked}
                             darkPoster={isDarkPoster}
                             compactLabels
+                            isEn={isEn}
                           />
                         </div>
                         {renderPosterAttributeBars('grid2x3')}
@@ -1461,11 +1733,11 @@ export function HexagonRadarView({
                                 isDarkPoster ? 'text-[#ECEEF2]' : 'text-[#111214]'
                               }`}
                             >
-                              CYCLINGHUB · 六边形战力实验室
+                              {pick('CYCLINGHUB · 六边形战力实验室', 'CYCLINGHUB · POWER PROFILE LAB')}
                             </span>
                             <span className={isDarkPoster ? 'text-[#4B505C]' : 'text-[#C5C2B8]'}>·</span>
                             <span className={`truncate ${isDarkPoster ? 'text-[#8C929E]' : 'text-[#5E626B]'}`}>
-                              扫码免费测你的骑行战力与车手画像
+                              {pick('扫码免费测你的骑行战力与车手画像', 'Scan to test your power profile free')}
                             </span>
                             <span className={isDarkPoster ? 'text-[#4B505C]' : 'text-[#C5C2B8]'}>·</span>
                             <span
@@ -1481,7 +1753,7 @@ export function HexagonRadarView({
                               isDarkPoster ? 'border-[#323640]' : 'border-[#DCD9D0]'
                             }`}
                           >
-                            <HubQrCodeSvg />
+                            <HubQrCodeSvg ariaLabel={pick('hub.cycline.top 二维码', 'hub.cycline.top QR code')} />
                           </div>
                         </div>
                       ) : (
@@ -1505,14 +1777,14 @@ export function HexagonRadarView({
                                   isDarkPoster ? 'text-[#ECEEF2]' : 'text-[#111214]'
                                 }`}
                               >
-                                CYCLINGHUB · 六边形战力实验室
+                                {pick('CYCLINGHUB · 六边形战力实验室', 'CYCLINGHUB · POWER PROFILE LAB')}
                               </div>
                               <div
                                 className={`text-[10px] leading-tight ${
                                   isDarkPoster ? 'text-[#8C929E]' : 'text-[#5E626B]'
                                 }`}
                               >
-                                扫码免费测你的骑行战力与车手画像
+                                {pick('扫码免费测你的骑行战力与车手画像', 'Scan to test your cycling power profile & rider type free')}
                               </div>
                               <div
                                 className={`text-[10.5px] font-semibold num-tabular tracking-wide ${
@@ -1530,7 +1802,7 @@ export function HexagonRadarView({
                                 isDarkPoster ? 'border-[#323640]' : 'border-[#DCD9D0]'
                               }`}
                             >
-                              <HubQrCodeSvg />
+                              <HubQrCodeSvg ariaLabel={pick('hub.cycline.top 二维码', 'hub.cycline.top QR code')} />
                             </div>
                           </div>
                         </div>
@@ -1575,7 +1847,7 @@ export function HexagonRadarView({
                 {posterDataUrl && (
                   <img
                     src={posterDataUrl}
-                    alt={`${profile.nickname} 骑行成就卡`}
+                    alt={isEn ? `${profile.nickname} Power Profile Card` : `${profile.nickname} 骑行成就卡`}
                     draggable={false}
                     onContextMenu={handlePosterLongPressSave}
                     style={{ WebkitTouchCallout: 'default', WebkitUserSelect: 'none' }}
@@ -1594,7 +1866,7 @@ export function HexagonRadarView({
                 onClick={handleExportPoster}
                 className="flex-1 h-10 px-4 rounded-xl bg-[#D94E1F] hover:bg-[#BF4117] text-white text-xs font-semibold disabled:opacity-50 transition-colors touch-manipulation"
               >
-                {exporting ? '正在导出高清 PNG…' : '保存高清战力卡 PNG'}
+                {exporting ? pick('正在导出高清 PNG…', 'Exporting High-Res PNG…') : pick('保存高清战力卡 PNG', 'Save High-Res PNG')}
               </button>
               {!isTouchDevice && (
                 <button
@@ -1604,12 +1876,12 @@ export function HexagonRadarView({
                   className="btn-surface h-10 px-4 rounded-xl text-xs font-semibold disabled:opacity-50 shrink-0 touch-manipulation"
                 >
                   {copyState === 'copying'
-                    ? '复制中…'
+                    ? pick('复制中…', 'Copying…')
                     : copyState === 'copied'
-                      ? '已复制 ✓'
+                      ? pick('已复制 ✓', 'Copied ✓')
                       : copyState === 'fallback'
-                        ? '已下载'
-                        : '复制图片'}
+                        ? pick('已下载', 'Downloaded')
+                        : pick('复制图片', 'Copy Image')}
                 </button>
               )}
             </div>

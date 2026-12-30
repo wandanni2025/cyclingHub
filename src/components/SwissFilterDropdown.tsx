@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { useI18n } from '../i18n';
 
 export interface SwissFilterOption<T extends string> {
   value: T;
@@ -27,6 +28,7 @@ export function SwissFilterDropdown<T extends string>({
   onChange,
   align = 'left',
 }: SwissFilterDropdownProps<T>) {
+  const { pick } = useI18n();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -75,7 +77,7 @@ export function SwissFilterDropdown<T extends string>({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
-        aria-label={`对标${label}：${selected?.label || ''}`}
+        aria-label={pick(`对标${label}：${selected?.label || ''}`, `${label}: ${selected?.label || ''}`)}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
@@ -129,7 +131,7 @@ export function SwissFilterDropdown<T extends string>({
         <div
           id={listboxId}
           role="listbox"
-          aria-label={`选择对标${label}`}
+          aria-label={pick(`选择对标${label}`, `Select ${label}`)}
           className={`view-enter absolute top-[calc(100%+6px)] ${
             align === 'right' ? 'right-0' : 'left-0'
           } z-50 min-w-[144px] rounded-[14px] bg-white p-1.5 border border-[#EFEFED] shadow-[0_14px_34px_rgba(17,18,20,0.10),0_1px_3px_rgba(17,18,20,0.05)]`}

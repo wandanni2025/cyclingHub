@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useIntervalsOAuth } from '../hooks/useIntervalsOAuth';
+import { useI18n } from '../i18n';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 
@@ -26,6 +27,7 @@ function clearReturnPath() {
  * Unified OAuth callback page for Intervals.icu (/oauth/callback) & Strava (/oauth/strava/callback).
  */
 export function OAuthCallback() {
+  const { pick } = useI18n();
   const isStrava = window.location.pathname === '/oauth/strava/callback';
   const { handleCallback, error: icuError } = useIntervalsOAuth();
   const [status, setStatus] = useState<'processing' | 'success' | 'error'>('processing');
@@ -58,7 +60,10 @@ export function OAuthCallback() {
     });
 
     if (oauthError || !code) {
-      const msg = params.get('error_description') || oauthError || '授权被取消或缺少授权码';
+      const msg =
+        params.get('error_description') ||
+        oauthError ||
+        pick('授权被取消或缺少授权码', 'Authorization was cancelled or missing an authorization code.');
       analytics.trackImmediate(
         'oauth_callback_error',
         { provider, errorCategory: analytics.classifyError(msg) },
@@ -91,8 +96,8 @@ export function OAuthCallback() {
             throw new Error(
               data.error ||
                 (resp.status === 502 || resp.status === 504
-                  ? '服务端连接 Strava 暂时超时，请返回重新点击登录'
-                  : `Strava 授权失败 (${resp.status})`)
+                  ? pick('服务端连接 Strava 暂时超时，请返回重新点击登录', 'Strava timed out while connecting. Please go back and try again.')
+                  : pick(`Strava 授权失败 (${resp.status})`, `Strava authorization failed (${resp.status})`))
             );
           }
           analytics.trackImmediate('oauth_callback_success', { provider: 'strava' }, Date.now() - startedAt);
@@ -101,8 +106,8 @@ export function OAuthCallback() {
         .catch((err: any) => {
           const msg =
             err?.name === 'AbortError'
-              ? '连接 Strava 超时（跨境网络偶发波动），请点击下方重试'
-              : err?.message || 'Strava 授权交换失败';
+              ? pick('连接 Strava 超时（跨境网络偶发波动），请点击下方重试', 'Connection to Strava timed out. Please retry below.')
+              : err?.message || pick('Strava 授权交换失败', 'Failed to exchange Strava authorization code.');
           analytics.trackImmediate(
             'oauth_callback_error',
             { provider: 'strava', errorCategory: analytics.classifyError(msg) },
@@ -121,7 +126,7 @@ export function OAuthCallback() {
         { provider: 'icu', errorCategory: 'oauth_state' },
         Date.now() - startedAt
       );
-      setErrorMsg('缺少 OAuth state 参数');
+      setErrorMsg(pick('缺少 OAuth state 参数', 'Missing OAuth state parameter.'));
       setStatus('error');
       return;
     }
@@ -160,9 +165,14 @@ export function OAuthCallback() {
             <div className="w-10 h-10 mx-auto rounded-full bg-[#F0FDF4] text-[#15803D] flex items-center justify-center text-base font-bold">
               ✓
             </div>
-            <h1 className="text-lg font-semibold text-[#18181B]">{providerLabel} 登录成功</h1>
+            <h1 className="text-lg font-semibold text-[#18181B]">
+              {pick(`${providerLabel} 登录成功`, `${providerLabel} Connected`)}
+            </h1>
             <p className="text-xs text-[#71717A]">
-              授权已完成，近 1 年骑行与功率数据将在后台自动加速同步，马上进入…
+              {pick(
+                '授权已完成，近 1 年骑行与功率数据将在后台自动加速同步，马上进入…',
+                'Authorization complete. Your past 12 months of rides and power data are syncing in the background — redirecting now…'
+              )}
             </p>
           </>
         ) : status === 'error' ? (
@@ -170,9 +180,11 @@ export function OAuthCallback() {
             <div className="w-10 h-10 mx-auto rounded-full bg-[#FEF2F0] text-[#D94E1F] flex items-center justify-center text-base font-bold">
               !
             </div>
-            <h1 className="text-lg font-semibold text-[#18181B]">{providerLabel} 连接失败</h1>
+            <h1 className="text-lg font-semibold text-[#18181B]">
+              {pick(`${providerLabel} 连接失败`, `${providerLabel} Connection Failed`)}
+            </h1>
             <p className="text-xs text-[#71717A] leading-relaxed">
-              {errorMsg || icuError || '授权过程中出现错误'}
+              {errorMsg || icuError || pick('授权过程中出现错误', 'An error occurred during authorization.')}
             </p>
             <button
               type="button"
@@ -183,17 +195,25 @@ export function OAuthCallback() {
               }}
               className="btn-primary mt-2 px-4 py-2 text-xs font-medium rounded-lg"
             >
-              返回重新登录
+              {pick('返回重新登录', 'Back to Sign In')}
             </button>
           </>
         ) : (
           <>
             <span className="inline-block w-7 h-7 border-2 border-[#E5E4DF] border-t-[#18181B] rounded-full animate-spin" />
-            <h1 className="text-base font-semibold text-[#18181B]">正在验证 {providerLabel} 授权…</h1>
+            <h1 className="text-base font-semibold text-[#18181B]">
+              {pick(`正在验证 ${providerLabel} 授权…`, `Verifying ${providerLabel} authorization…`)}
+            </h1>
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
               {slowWait
-                ? '正在等待海外接口响应，最多 20 秒自动超时；验证通过后将秒进主页并在后台同步历史骑行。'
-                : '验证身份通常仅需 2–4 秒，历史骑行数据会在进入后后台自动同步'}
+                ? pick(
+                    '正在等待海外接口响应，最多 20 秒自动超时；验证通过后将秒进主页并在后台同步历史骑行。',
+                    'Waiting for upstream response (times out automatically after 20s). Once verified, we will redirect you immediately while history syncs in the background.'
+                  )
+                : pick(
+                    '验证身份通常仅需 2–4 秒，历史骑行数据会在进入后后台自动同步',
+                    'Verification usually takes 2–4 seconds. Ride history will sync automatically in the background.'
+                  )}
             </p>
             {slowWait && (
               <button
@@ -205,7 +225,7 @@ export function OAuthCallback() {
                 }}
                 className="btn-surface mt-2 px-3.5 py-1.5 rounded-lg text-[11px]"
               >
-                取消并返回主页
+                {pick('取消并返回主页', 'Cancel & Return Home')}
               </button>
             )}
           </>

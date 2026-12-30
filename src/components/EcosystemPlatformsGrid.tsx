@@ -1,6 +1,8 @@
 import { type RefObject, useState } from 'react';
+import { useI18n } from '../i18n';
 import {
   DEVICE_ECOSYSTEMS,
+  getLocalizedEcosystem,
   readPreferredEcosystem,
   savePreferredEcosystem,
   type EcosystemId,
@@ -43,11 +45,13 @@ export function EcosystemPlatformsGrid({
   onGoLibrary,
   fileInputRef,
 }: EcosystemPlatformsGridProps) {
+  const { locale, isEn, pick } = useI18n();
   const [selectedId, setSelectedId] = useState<EcosystemId | null>(() => readPreferredEcosystem());
   const [dragging, setDragging] = useState(false);
   const [showBatchDetails, setShowBatchDetails] = useState(false);
 
-  const selected = DEVICE_ECOSYSTEMS.find((e) => e.id === selectedId) || null;
+  const selectedRaw = DEVICE_ECOSYSTEMS.find((e) => e.id === selectedId) || null;
+  const selected = selectedRaw ? getLocalizedEcosystem(selectedRaw, locale) : null;
   const pct =
     batchProgress && batchProgress.total > 0
       ? Math.min(100, Math.round((batchProgress.done / batchProgress.total) * 100))
@@ -75,19 +79,22 @@ export function EcosystemPlatformsGrid({
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div>
           <h3 className="text-[15px] sm:text-base font-semibold text-[#18181B] tracking-tight">
-            .FIT / .ZIP 批量原文件直传
+            {pick('.FIT / .ZIP 批量原文件直传', 'Batch .FIT / .ZIP File Upload')}
           </h3>
           <p className="text-xs sm:text-[13px] text-[#8A8A93] mt-1.5 leading-relaxed">
-            多选 .fit / .fit.gz 或拖入 .zip 历史压缩包 · 支持功率流与纯心率/GPS骑行 · UTC+8 校准去重
+            {pick(
+              '多选 .fit / .fit.gz 或拖入 .zip 历史压缩包 · 支持功率流与纯心率/GPS骑行 · UTC+8 校准去重',
+              'Select multiple .fit / .fit.gz files or drop a .zip archive · Supports power streams & HR/GPS rides · Auto deduplication'
+            )}
           </p>
         </div>
 
         <label className="btn-primary h-9 px-4.5 rounded-[10px] text-[13px] font-medium cursor-pointer shrink-0 inline-flex items-center justify-center">
           {uploadingFit
             ? batchProgress && batchProgress.total > 1
-              ? `批量解析中 (${batchProgress.done}/${batchProgress.total})…`
-              : '正在解析记录…'
-            : '导入 .FIT / .ZIP'}
+              ? pick(`批量解析中 (${batchProgress.done}/${batchProgress.total})…`, `Parsing (${batchProgress.done}/${batchProgress.total})…`)
+              : pick('正在解析记录…', 'Parsing rides…')
+            : pick('导入 .FIT / .ZIP', 'Import .FIT / .ZIP')}
           <input
             ref={fileInputRef}
             type="file"
@@ -117,26 +124,32 @@ export function EcosystemPlatformsGrid({
               />
               <span className="font-semibold text-[#18181B]">
                 {batchProgress.running
-                  ? `正在并发解析历史记录（${batchProgress.done} / ${batchProgress.total}）…`
-                  : `批量导入完成（共处理 ${batchProgress.total} 个 .FIT）`}
+                  ? pick(
+                      `正在并发解析历史记录（${batchProgress.done} / ${batchProgress.total}）…`,
+                      `Parsing ride files (${batchProgress.done} / ${batchProgress.total})…`
+                    )
+                  : pick(
+                      `批量导入完成（共处理 ${batchProgress.total} 个 .FIT）`,
+                      `Batch import complete (${batchProgress.total} .FIT files)`
+                    )}
               </span>
             </div>
             <span className="text-[11px] text-[#71717A] num-tabular">
-              新增 <strong className="text-[#18181B]">{batchProgress.added}</strong>
+              {pick('新增', 'Added')} <strong className="text-[#18181B]">{batchProgress.added}</strong>
               {batchProgress.updated > 0 ? (
                 <>
-                  {' '}· 更新 <strong className="text-[#18181B]">{batchProgress.updated}</strong>
+                  {' '}· {pick('更新', 'Updated')} <strong className="text-[#18181B]">{batchProgress.updated}</strong>
                 </>
               ) : null}
-              {' '}· 去重跳过 <strong className="text-[#18181B]">{batchProgress.duplicates}</strong>
+              {' '}· {pick('去重跳过', 'Dupes skipped')} <strong className="text-[#18181B]">{batchProgress.duplicates}</strong>
               {batchProgress.skipped > 0 ? (
                 <>
-                  {' '}· 过滤碎片/非骑行 <strong className="text-[#71717A]">{batchProgress.skipped}</strong>
+                  {' '}· {pick('过滤碎片/非骑行', 'Filtered')} <strong className="text-[#71717A]">{batchProgress.skipped}</strong>
                 </>
               ) : null}
               {batchProgress.errors > 0 ? (
                 <>
-                  {' '}· 损坏 <strong className="text-[#D94E1F]">{batchProgress.errors}</strong>
+                  {' '}· {pick('损坏', 'Errors')} <strong className="text-[#D94E1F]">{batchProgress.errors}</strong>
                 </>
               ) : null}
             </span>
@@ -162,7 +175,9 @@ export function EcosystemPlatformsGrid({
                 onClick={() => setShowBatchDetails((v) => !v)}
                 className="text-[11px] text-[#71717A] hover:text-[#18181B] underline underline-offset-2"
               >
-                {showBatchDetails ? '收起文件明细' : `查看 ${batchProgress.items.length} 条文件处理明细`}
+                {showBatchDetails
+                  ? pick('收起文件明细', 'Hide file details')
+                  : pick(`查看 ${batchProgress.items.length} 条文件处理明细`, `Show details for ${batchProgress.items.length} files`)}
               </button>
               {showBatchDetails && (
                 <div className="mt-2.5 max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -194,7 +209,8 @@ export function EcosystemPlatformsGrid({
 
       {/* Spacious Naked Brand Icon Dock — ZERO boxes around icons, generous breathing room */}
       <div className="mt-6 sm:mt-7 pb-5 sm:pb-6 border-b border-[#F2F2EE] flex items-start gap-5 sm:gap-7 overflow-x-auto no-scrollbar sm:flex-wrap pt-1">
-        {DEVICE_ECOSYSTEMS.map((item) => {
+        {DEVICE_ECOSYSTEMS.map((rawItem) => {
+          const item = getLocalizedEcosystem(rawItem, locale);
           const isSelected = selectedId === item.id;
           return (
             <button
@@ -245,12 +261,16 @@ export function EcosystemPlatformsGrid({
       {selected && (
         <div className="pt-5 sm:pt-6 grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-12 text-[13px]">
           <div className="space-y-2">
-            <h4 className="font-semibold text-[#18181B]">历史骑行导入 · {selected.name}</h4>
+            <h4 className="font-semibold text-[#18181B]">
+              {isEn ? `Ride Import · ${selected.name}` : `历史骑行导入 · ${selected.name}`}
+            </h4>
             <p className="text-[#71717A] leading-[1.7]">{selected.inboundGuide}</p>
           </div>
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <h4 className="font-semibold text-[#18181B]">结构化课表下发</h4>
+              <h4 className="font-semibold text-[#18181B]">
+                {pick('结构化课表下发', 'Structured Workout Export')}
+              </h4>
               <span className="text-[11px] font-medium text-[#A1A1AA]">{selected.shortBadge}</span>
             </div>
             <p className="text-[#71717A] leading-[1.7]">{selected.outboundGuide}</p>
@@ -260,7 +280,7 @@ export function EcosystemPlatformsGrid({
                 onClick={onGoLibrary}
                 className="pt-1 text-xs font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
               >
-                前往课表库导出 .ZWO / .FIT →
+                {pick('前往课表库导出 .ZWO / .FIT →', 'Open Workout Library to export .ZWO / .FIT →')}
               </button>
             )}
           </div>

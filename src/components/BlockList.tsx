@@ -1,4 +1,5 @@
 import { Workout, WorkoutBlock, getBlockPower, formatDuration, getZone, ZONE_COLORS, expandBlocks } from '../types';
+import { useI18n } from '../i18n';
 
 interface BlockListProps {
   workout: Workout;
@@ -6,6 +7,7 @@ interface BlockListProps {
 }
 
 export function BlockList({ workout, ftp }: BlockListProps) {
+  const { locale, pick } = useI18n();
   const displayBlocks = expandBlocks(workout.blocks).filter((b) => b.type !== 'FreeRide');
 
   type Segment =
@@ -41,7 +43,9 @@ export function BlockList({ workout, ftp }: BlockListProps) {
 
   return (
     <div className="space-y-1.5">
-      <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5E626B] mb-2">训练段详情</h4>
+      <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5E626B] mb-2">
+        {pick('训练段详情', 'Block Breakdown')}
+      </h4>
       <div className="max-h-64 overflow-y-auto pr-1 space-y-1">
         {segments.map((seg, si) => {
           if (seg.type === 'single') {
@@ -52,11 +56,16 @@ export function BlockList({ workout, ftp }: BlockListProps) {
             return (
               <div key={si} className="rounded-xl overflow-hidden bg-[#F7F7F5]">
                 <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-[#71717A] border-b border-[#EFEFED]">
-                  <span className="font-semibold text-[#18181B]">重复组 {displayIndex}</span>
-                  <span>
-                    {groupBlocks.length} 段 × {repeat} 次
+                  <span className="font-semibold text-[#18181B]">
+                    {pick(`重复组 ${displayIndex}`, `Repeat Group ${displayIndex}`)}
                   </span>
-                  <span className="text-[#A1A1AA] ml-auto num-tabular">{formatDuration(totalGroupDuration)}</span>
+                  <span>
+                    {pick(
+                      `${groupBlocks.length} 段 × ${repeat} 次`,
+                      `${groupBlocks.length} ${groupBlocks.length === 1 ? 'block' : 'blocks'} × ${repeat} reps`
+                    )}
+                  </span>
+                  <span className="text-[#A1A1AA] ml-auto num-tabular">{formatDuration(totalGroupDuration, locale)}</span>
                 </div>
                 <div className="divide-y divide-[#EFEFED]">
                   {groupBlocks.map((block, bi) => (
@@ -83,12 +92,13 @@ function BlockRow({
   index: number;
   subIndex?: string;
 }) {
+  const { locale } = useI18n();
   const avgPower = getBlockPower(block);
   const zone = getZone(avgPower);
   const color = ZONE_COLORS[zone];
   const pctFtp = Math.round(avgPower * 100);
   const watts = Math.round(avgPower * ftp);
-  const duration = formatDuration(block.duration);
+  const duration = formatDuration(block.duration, locale);
 
   const powerLow = block.powerLow ?? block.power ?? 0;
   const powerHigh = block.powerHigh ?? block.power ?? 0;

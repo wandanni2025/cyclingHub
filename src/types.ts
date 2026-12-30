@@ -77,6 +77,20 @@ export const ZONE_LABELS: Record<Zone, string> = {
   Z7: '神经肌肉',
 };
 
+export const ZONE_LABELS_EN: Record<Zone, string> = {
+  Z1: 'Recovery',
+  Z2: 'Endurance',
+  Z3: 'Tempo',
+  Z4: 'Threshold',
+  Z5: 'VO2max',
+  Z6: 'Anaerobic',
+  Z7: 'Neuromuscular',
+};
+
+export function getZoneLabel(zone: Zone, locale: 'zh' | 'en' = 'zh'): string {
+  return locale === 'en' ? ZONE_LABELS_EN[zone] : ZONE_LABELS[zone];
+}
+
 export type IntensityLevel = 'easy' | 'medium' | 'hard';
 
 export function getIntensityLevel(np: number): IntensityLevel {
@@ -85,8 +99,14 @@ export function getIntensityLevel(np: number): IntensityLevel {
   return 'hard';
 }
 
-export function formatDuration(seconds: number): string {
-  if (seconds < 60) return `${seconds}秒`;
+export function formatDuration(seconds: number, locale?: 'zh' | 'en'): string {
+  const isEn =
+    locale !== undefined
+      ? locale === 'en'
+      : typeof window !== 'undefined' &&
+        (window.localStorage?.getItem('chub_locale') === 'en' ||
+          document.documentElement?.lang === 'en');
+  if (seconds < 60) return isEn ? `${seconds}s` : `${seconds}秒`;
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const s = seconds % 60;
