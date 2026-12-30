@@ -282,9 +282,15 @@ export function trackPageView(route: AppRoute | 'oauth_callback', path?: string,
   activePath = resolvedPath;
   activeRouteEnteredAt = now;
 
+  const isPwaStandalone =
+    (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) ||
+    Boolean((window.navigator as any)?.standalone) ||
+    window.location.search.includes('source=pwa');
+
   const rec = buildRecord('page_view', {
     route,
     firstView: isFirstPageView,
+    ...(isPwaStandalone && isFirstPageView ? { source: 'pwa' } : {}),
     ...(extra || {}),
   });
   if (isFirstPageView) {

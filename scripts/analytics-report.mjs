@@ -88,15 +88,56 @@ const coachChatStats = {
   mealAutoLogs: 0,
   mealAutoLogActors: new Set(),
   mealUndos: 0,
+  strengthAutoLogs: 0,
+  strengthAutoLogActors: new Set(),
+  microAutoLogs: 0,
+  microAutoLogActors: new Set(),
   proLocks: 0,
   proLockActors: new Set(),
   proDialogFromLock: 0,
 };
+const retentionFeatureStats = {
+  feelCheckins: 0,
+  feelActors: new Set(),
+  feelBreakdown: { fresh: 0, normal: 0, heavy: 0 },
+  microToggles: 0,
+  microActors: new Set(),
+  microCopyYesterday: 0,
+  fatLossSettingChanges: 0,
+  strengthCalendarAdds: 0,
+  strengthCalendarActors: new Set(),
+  impressionAdds: 0,
+  impressionActors: new Set(),
+  nutrPrefAdds: 0,
+  nutrPrefActors: new Set(),
+  aiNutrAdviceCalls: 0,
+  aiNutrAdviceActors: new Set(),
+  aiNutrMemoryCaptures: 0,
+  stravaWritebacks: 0,
+  stravaWritebackActors: new Set(),
+  stravaWritebackFromModal: 0,
+  pwaLaunches: 0,
+  pwaActors: new Set(),
+};
+const userActiveDates = new Map(); // userId -> Set<YYYY-MM-DD>
 
 for (const e of events) {
   const isClient = e.source === 'client';
   if (e.anonId) uniqueAnons.add(e.anonId);
-  if (e.userId) uniqueUsers.add(e.userId);
+  if (e.userId) {
+    uniqueUsers.add(e.userId);
+    let uDates = userActiveDates.get(e.userId);
+    if (!uDates) {
+      uDates = new Set();
+      userActiveDates.set(e.userId, uDates);
+    }
+    uDates.add(e.date);
+  }
+  if (e.event === 'page_view' && (e.props?.source === 'pwa' || String(e.path || '').includes('source=pwa'))) {
+    retentionFeatureStats.pwaLaunches++;
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.pwaActors.add(ak);
+  }
   if (e.date === todayDate) {
     if (e.anonId) todayAnons.add(e.anonId);
     if (e.userId) todayUsers.add(e.userId);
@@ -156,6 +197,73 @@ for (const e of events) {
       const ak = actorKey(e);
       if (ak) coachChatStats.mealAutoLogActors.add(ak);
     }
+  }
+  if (e.event === 'coach_chat_strength_autolog' && e.props?.action !== 'undo') {
+    coachChatStats.strengthAutoLogs++;
+    const ak = actorKey(e);
+    if (ak) coachChatStats.strengthAutoLogActors.add(ak);
+  }
+  if (e.event === 'coach_chat_micronutrient_autolog' && e.props?.action !== 'undo') {
+    coachChatStats.microAutoLogs++;
+    const ak = actorKey(e);
+    if (ak) coachChatStats.microAutoLogActors.add(ak);
+  }
+  if (e.event === 'activity_feel_checkin' || e.event === 'server_activity_feel_checkin') {
+    if (e.event === 'server_activity_feel_checkin') {
+      retentionFeatureStats.feelCheckins++;
+      const sf = String(e.props?.subjectiveFeel || '');
+      if (sf === 'fresh' || sf === 'normal' || sf === 'heavy') {
+        retentionFeatureStats.feelBreakdown[sf]++;
+      }
+    }
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.feelActors.add(ak);
+  }
+  if (e.event === 'nutrition_micronutrient_toggle') {
+    retentionFeatureStats.microToggles++;
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.microActors.add(ak);
+  }
+  if (e.event === 'nutrition_micronutrient_copy_yesterday') {
+    retentionFeatureStats.microCopyYesterday++;
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.microActors.add(ak);
+  }
+  if (e.event === 'nutrition_fatloss_setting_change') {
+    retentionFeatureStats.fatLossSettingChanges++;
+  }
+  if (e.event === 'server_calendar_strength_add') {
+    retentionFeatureStats.strengthCalendarAdds++;
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.strengthCalendarActors.add(ak);
+  }
+  if (e.event === 'coach_impression_add') {
+    retentionFeatureStats.impressionAdds++;
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.impressionActors.add(ak);
+  }
+  if (e.event === 'nutrition_preference_add') {
+    retentionFeatureStats.nutrPrefAdds++;
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.nutrPrefActors.add(ak);
+  }
+  if (e.event === 'server_ai_nutrition_advice') {
+    retentionFeatureStats.aiNutrAdviceCalls++;
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.aiNutrAdviceActors.add(ak);
+    if (Number(e.props?.memorySavedCount || 0) > 0) {
+      retentionFeatureStats.aiNutrMemoryCaptures++;
+    }
+  }
+  if (e.event === 'strava_writeback_execute' || e.event === 'server_strava_writeback_execute') {
+    if (e.event === 'server_strava_writeback_execute') {
+      retentionFeatureStats.stravaWritebacks++;
+    }
+    if (e.event === 'strava_writeback_execute' && e.props?.surface === 'activity_modal') {
+      retentionFeatureStats.stravaWritebackFromModal++;
+    }
+    const ak = actorKey(e);
+    if (ak) retentionFeatureStats.stravaWritebackActors.add(ak);
   }
   if (e.event === 'coach_chat_pro_lock' || e.event === 'server_coach_chat_pro_lock') {
     coachChatStats.proLocks++;
@@ -245,9 +353,27 @@ const funnelSteps = [
     ),
   },
   {
-    label: '打卡营养板块 (记录/目标)',
+    label: '打卡营养 / 微量元素 / 体感 / 力量',
     count: actorsMatching((e) =>
-      ['nutrition_meal_log', 'nutrition_goal_change', 'server_nutrition_meal_log', 'dashboard_nutrition_card_click'].includes(e.event)
+      [
+        'nutrition_meal_log',
+        'nutrition_goal_change',
+        'nutrition_micronutrient_toggle',
+        'nutrition_fatloss_setting_change',
+        'server_nutrition_meal_log',
+        'coach_chat_nutrition_autolog',
+        'dashboard_nutrition_card_click',
+        'activity_feel_checkin',
+        'server_activity_feel_checkin',
+        'server_calendar_strength_add',
+        'coach_chat_strength_autolog',
+      ].includes(e.event)
+    ),
+  },
+  {
+    label: '深度使用 AI 私教 / AI 灵活营养师',
+    count: actorsMatching((e) =>
+      ['coach_chat_chip_click', 'coach_chat_send', 'server_ai_nutrition_advice', 'nutrition_ai_advice'].includes(e.event)
     ),
   },
   { label: '打开 Pro 弹窗 (pro_dialog_open)', count: actorsMatching((e) => e.event === 'pro_dialog_open') },
@@ -275,6 +401,62 @@ const clientEventsTotal = events.filter((e) => e.source === 'client').length;
 const serverEventsTotal = events.length - clientEventsTotal;
 const totalErrors = Array.from(errorCounts.values()).reduce((s, n) => s + n, 0);
 const errorRatePct = events.length > 0 ? Math.round((totalErrors / events.length) * 1000) / 10 : 0;
+
+// Retention & L7 Stickiness (logged-in users)
+const addDaysStr = (ymd, delta) => {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + delta)).toISOString().slice(0, 10);
+};
+const last7Cutoff = addDaysStr(todayDate, -6);
+let wau7Count = 0;
+let l7TotalDays = 0;
+const l7Buckets = { d1: 0, d2_3: 0, d4_plus: 0 };
+let d1Eligible = 0;
+let d1Retained = 0;
+let d3Eligible = 0;
+let d3Retained = 0;
+let d7Eligible = 0;
+let d7Retained = 0;
+for (const datesSet of userActiveDates.values()) {
+  const sortedDates = Array.from(datesSet).sort();
+  if (sortedDates.length === 0) continue;
+  const first = sortedDates[0];
+  const recent7 = sortedDates.filter((d) => d >= last7Cutoff && d <= todayDate).length;
+  if (recent7 > 0) {
+    wau7Count++;
+    l7TotalDays += recent7;
+    if (recent7 === 1) l7Buckets.d1++;
+    else if (recent7 <= 3) l7Buckets.d2_3++;
+    else l7Buckets.d4_plus++;
+  }
+  const d1 = addDaysStr(first, 1);
+  if (d1 <= todayDate) {
+    d1Eligible++;
+    if (datesSet.has(d1)) d1Retained++;
+  }
+  const d3 = addDaysStr(first, 3);
+  if (d3 <= todayDate) {
+    d3Eligible++;
+    if (sortedDates.some((d) => d > first && d <= d3)) d3Retained++;
+  }
+  const d7 = addDaysStr(first, 7);
+  if (d7 <= todayDate) {
+    d7Eligible++;
+    if (sortedDates.some((d) => d >= addDaysStr(first, 5) && d <= d7)) d7Retained++;
+  }
+}
+const retentionSummary = {
+  wau7: wau7Count,
+  dauOverWauPct: wau7Count > 0 ? Math.round((todayUsers.size / wau7Count) * 1000) / 10 : 0,
+  avgActiveDaysL7: wau7Count > 0 ? Math.round((l7TotalDays / wau7Count) * 100) / 100 : 0,
+  l7Buckets,
+  d1Eligible,
+  d1Retained,
+  d3Eligible,
+  d3Retained,
+  d7Eligible,
+  d7Retained,
+};
 
 const summary = {
   filePath,
@@ -312,9 +494,37 @@ const summary = {
     mealAutoLogs: coachChatStats.mealAutoLogs,
     mealAutoLogActors: coachChatStats.mealAutoLogActors.size,
     mealUndos: coachChatStats.mealUndos,
+    strengthAutoLogs: coachChatStats.strengthAutoLogs,
+    strengthAutoLogActors: coachChatStats.strengthAutoLogActors.size,
+    microAutoLogs: coachChatStats.microAutoLogs,
+    microAutoLogActors: coachChatStats.microAutoLogActors.size,
     proLocks: coachChatStats.proLocks,
     proLockActors: coachChatStats.proLockActors.size,
     proDialogFromLock: coachChatStats.proDialogFromLock,
+  },
+  retention: retentionSummary,
+  retentionFeatures: {
+    feelCheckins: retentionFeatureStats.feelCheckins,
+    feelActors: retentionFeatureStats.feelActors.size,
+    feelBreakdown: retentionFeatureStats.feelBreakdown,
+    microToggles: retentionFeatureStats.microToggles,
+    microActors: retentionFeatureStats.microActors.size,
+    microCopyYesterday: retentionFeatureStats.microCopyYesterday,
+    fatLossSettingChanges: retentionFeatureStats.fatLossSettingChanges,
+    strengthCalendarAdds: retentionFeatureStats.strengthCalendarAdds,
+    strengthCalendarActors: retentionFeatureStats.strengthCalendarActors.size,
+    impressionAdds: retentionFeatureStats.impressionAdds,
+    impressionActors: retentionFeatureStats.impressionActors.size,
+    nutrPrefAdds: retentionFeatureStats.nutrPrefAdds,
+    nutrPrefActors: retentionFeatureStats.nutrPrefActors.size,
+    aiNutrAdviceCalls: retentionFeatureStats.aiNutrAdviceCalls,
+    aiNutrAdviceActors: retentionFeatureStats.aiNutrAdviceActors.size,
+    aiNutrMemoryCaptures: retentionFeatureStats.aiNutrMemoryCaptures,
+    stravaWritebacks: retentionFeatureStats.stravaWritebacks,
+    stravaWritebackActors: retentionFeatureStats.stravaWritebackActors.size,
+    stravaWritebackFromModal: retentionFeatureStats.stravaWritebackFromModal,
+    pwaLaunches: retentionFeatureStats.pwaLaunches,
+    pwaActors: retentionFeatureStats.pwaActors.size,
   },
   pageStaySec: Array.from(pageDurations.entries()).map(([route, arr]) => {
     const sorted = [...arr].sort((a, b) => a - b);
@@ -456,12 +666,39 @@ if (
   summary.coachChat.proLocks > 0
 ) {
   const c = summary.coachChat;
-  console.log('【9. 首页 AI 私教对话 & 一句话记餐】');
+  const undoRate = c.mealAutoLogs > 0 ? `${((c.mealUndos / c.mealAutoLogs) * 100).toFixed(1)}%` : '0%';
+  console.log('【9. 首页 AI 私教对话 & 一句话自动记账】');
   console.log(`  快捷建议点击 (coach_chat_chip_click): ${c.chipClicks} 次 (${c.chipActors} 人)`);
   for (const [k, v] of c.chipBreakdown) {
     console.log(`    ${String(v).padStart(4)}  ${k}`);
   }
   console.log(`  发送私教对话 (coach_chat_send): ${c.sends} 次 (${c.sendActors} 人)`);
-  console.log(`  一句话记餐成功 (coach_chat_nutrition_autolog): ${c.mealAutoLogs} 次 (${c.mealAutoLogActors} 人) | 撤销 ${c.mealUndos} 次`);
-  console.log(`  触达每日免费上限 (coach_chat_pro_lock): ${c.proLocks} 次 (${c.proLockActors} 人) -> 打开 Pro 弹窗 ${c.proDialogFromLock} 次\n`);
+  console.log(`  一句话记餐成功: ${c.mealAutoLogs} 次 (${c.mealAutoLogActors} 人) | 撤销 ${c.mealUndos} 次 (误触率 ${undoRate})`);
+  console.log(`  一句话记力量: ${c.strengthAutoLogs} 次 (${c.strengthAutoLogActors} 人) | 一句话记微量元素: ${c.microAutoLogs} 次 (${c.microAutoLogActors} 人)`);
+  console.log(`  触达每日免费上限 (pro_lock): ${c.proLocks} 次 (${c.proLockActors} 人) -> 打开 Pro 弹窗 ${c.proDialogFromLock} 次\n`);
+}
+
+{
+  const r = summary.retention;
+  const f = summary.retentionFeatures;
+  console.log('【10. 留存队列 (登录用户) & 专项改造成效看板】');
+  console.log(
+    `  近7天 WAU: ${r.wau7} 人 | 今日 DAU/WAU 粘性: ${r.dauOverWauPct}% | 周均活跃天数 L7: ${r.avgActiveDaysL7} 天 (1天:${r.l7Buckets.d1} / 2-3天:${r.l7Buckets.d2_3} / 4+天:${r.l7Buckets.d4_plus})`
+  );
+  console.log(
+    `  区间新出现用户留存: 次日 D1 ${r.d1Retained}/${r.d1Eligible} (${pct(r.d1Retained, r.d1Eligible)}) | 3日回访 ${r.d3Retained}/${r.d3Eligible} (${pct(r.d3Retained, r.d3Eligible)}) | 7日回访 ${r.d7Retained}/${r.d7Eligible} (${pct(r.d7Retained, r.d7Eligible)})`
+  );
+  console.log(`  PWA 桌面直开 (?source=pwa): ${f.pwaLaunches} 次 (${f.pwaActors} 人)`);
+  console.log(
+    `  1秒主观体感打卡: ${f.feelCheckins} 次 (${f.feelActors} 人) [轻松 ${f.feelBreakdown.fresh} / 刚好 ${f.feelBreakdown.normal} / 偏沉 ${f.feelBreakdown.heavy}]`
+  );
+  console.log(
+    `  微量元素1秒打卡: ${f.microToggles} 次 (${f.microActors} 人) | 复刻昨日 ${f.microCopyYesterday} 次 | 动态减脂设置调整 ${f.fatLossSettingChanges} 次`
+  );
+  console.log(
+    `  力量日历登记: ${f.strengthCalendarAdds} 次 (${f.strengthCalendarActors} 人) | 记忆沉淀: +印象 ${f.impressionAdds} / +饮食偏好 ${f.nutrPrefAdds} / AI自动捕获偏好 ${f.aiNutrMemoryCaptures} 次`
+  );
+  console.log(
+    `  AI 灵活营养师调用: ${f.aiNutrAdviceCalls} 次 (${f.aiNutrAdviceActors} 人) | Strava 回写执行: ${f.stravaWritebacks} 次 (${f.stravaWritebackActors} 人，其中单场弹窗直推 ${f.stravaWritebackFromModal} 次)\n`
+  );
 }

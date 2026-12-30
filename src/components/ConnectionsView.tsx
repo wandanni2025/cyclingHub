@@ -12,6 +12,7 @@ import {
   shouldShowPartialStravaStubNotice,
 } from './StravaStubNoticeCard';
 import { SyncFaqCard } from './SyncFaqCard';
+import { SwissFilterDropdown } from './SwissFilterDropdown';
 
 interface ConnectionsViewProps {
   appState: ClientAppState;
@@ -1571,23 +1572,25 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             </div>
 
             <div className="flex items-center gap-2">
-              <select
+              <SwissFilterDropdown<string>
+                ariaLabel={pick('选择预览的骑行活动', 'Select ride to preview')}
                 value={selectedActivityId}
-                onChange={(e) => {
-                  analytics.track('strava_preview_ride_change', { activityId: e.target.value });
-                  setSelectedActivityId(e.target.value);
+                onChange={(nextId) => {
+                  analytics.track('strava_preview_ride_change', { activityId: nextId });
+                  setSelectedActivityId(nextId);
                   setWritebackToast(null);
                 }}
-                className="field flex-1 min-w-0 h-9 pl-3 pr-8.5 rounded-[10px] text-xs"
-              >
-                {appState.activities
+                variant="tinted"
+                fullWidth
+                className="flex-1 min-w-0"
+                placeholder={pick('暂无已同步骑行', 'No synced rides yet')}
+                options={appState.activities
                   .filter((a) => a && typeof a.id === 'string' && typeof a.date === 'string')
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.date} · {(a.name || pick('骑行记录', 'Cycling Ride')).slice(0, 22)}
-                    </option>
-                  ))}
-              </select>
+                  .map((a) => ({
+                    value: a.id,
+                    label: `${a.date} · ${(a.name || pick('骑行记录', 'Cycling Ride')).slice(0, 26)}`,
+                  }))}
+              />
               {appState.connections.strava.connected && selectedActivity?.stravaActivityId && (
                 <button
                   type="button"

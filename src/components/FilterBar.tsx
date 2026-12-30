@@ -2,6 +2,7 @@ import { memo, useState } from 'react';
 import { DurationFilter, IntensityLevel, SortMode, TagFilter } from '../hooks/useFilters';
 import { useI18n } from '../i18n';
 import { analytics } from '../services/analytics';
+import { SwissFilterDropdown } from './SwissFilterDropdown';
 
 interface FilterBarProps {
   selectedDurations: Set<DurationFilter>;
@@ -324,17 +325,19 @@ export const FilterBar = memo(function FilterBar({
               {pick(`重置 (${activeFilterCount})`, `Reset (${activeFilterCount})`)}
             </button>
           )}
-          <select
-            aria-label={pick('排序方式', 'Sort workouts')}
+          <SwissFilterDropdown<SortMode>
+            ariaLabel={pick('排序方式', 'Sort workouts')}
             value={sortMode}
-            onChange={(e) => onSetSortMode(e.target.value as SortMode)}
-            className="min-h-9 pl-3 pr-8.5 py-1.5 text-xs rounded-lg bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214]"
-          >
-            <option value="default">{pick(`推荐 (${totalFiltered})`, `Recommended (${totalFiltered})`)}</option>
-            <option value="intensity">{pick('强度 ↓', 'Intensity ↓')}</option>
-            <option value="duration">{pick('时长 ↑', 'Duration ↑')}</option>
-            <option value="favorite">{pick('收藏 ↓', 'Favorites ↓')}</option>
-          </select>
+            onChange={onSetSortMode}
+            align="right"
+            variant="tinted"
+            options={[
+              { value: 'default', label: pick(`推荐 (${totalFiltered})`, `Recommended (${totalFiltered})`) },
+              { value: 'intensity', label: pick('强度 ↓', 'Intensity ↓') },
+              { value: 'duration', label: pick('时长 ↑', 'Duration ↑') },
+              { value: 'favorite', label: pick('收藏 ↓', 'Favorites ↓') },
+            ]}
+          />
           <button
             type="button"
             aria-expanded={showAdvanced}
@@ -401,17 +404,20 @@ export const FilterBar = memo(function FilterBar({
       {/* Row 3 (Mobile-only Bottom Action Bar): Sort + %FTP + Thumb-Friendly Collapse CTA */}
       <div className="flex sm:hidden items-center justify-between gap-2 pt-2.5 border-t border-[#F1F0EB]">
         <div className="flex items-center gap-1.5 min-w-0">
-          <select
-            aria-label={pick('排序方式', 'Sort workouts')}
+          <SwissFilterDropdown<SortMode>
+            ariaLabel={pick('排序方式', 'Sort workouts')}
             value={sortMode}
-            onChange={(e) => onSetSortMode(e.target.value as SortMode)}
-            className="min-h-10 pl-3 pr-8.5 py-1.5 text-xs rounded-xl bg-[#FAF9F6] border border-[#E5E4DF] text-[#111214] focus:outline-none focus:border-[#111214] touch-manipulation"
-          >
-            <option value="default">{pick('推荐排序', 'Recommended')}</option>
-            <option value="intensity">{pick('按强度 ↓', 'Intensity ↓')}</option>
-            <option value="duration">{pick('按时长 ↑', 'Duration ↑')}</option>
-            <option value="favorite">{pick('按收藏 ↓', 'Favorites ↓')}</option>
-          </select>
+            onChange={onSetSortMode}
+            align="left"
+            variant="tinted"
+            size="md"
+            options={[
+              { value: 'default', label: pick('推荐排序', 'Recommended') },
+              { value: 'intensity', label: pick('按强度 ↓', 'Intensity ↓') },
+              { value: 'duration', label: pick('按时长 ↑', 'Duration ↑') },
+              { value: 'favorite', label: pick('按收藏 ↓', 'Favorites ↓') },
+            ]}
+          />
           <button
             type="button"
             aria-expanded={showAdvanced}
