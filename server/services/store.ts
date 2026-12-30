@@ -967,7 +967,21 @@ export function upsertRealActivities(
     const byId = existingReal.findIndex((e) => e.id === act.id);
     if (byId >= 0) {
       const prev = existingReal[byId];
-      if (act.originProvider === 'fit_upload' && prev.originProvider === 'fit_upload') {
+      const prevCpCount = Object.values(prev.cpWindows || {}).filter((v) => v && v.watts > 0).length;
+      const incomingCpCount = Object.values(act.cpWindows || {}).filter((v) => v && v.watts > 0).length;
+      const incomingHasRicherStreams =
+        incomingCpCount > prevCpCount ||
+        (Boolean(act.streamPreview?.length) && !prev.streamPreview?.length) ||
+        (act.workBlocks.length > 0 && prev.workBlocks.length === 0) ||
+        (Boolean(act.zoneSeconds) && !prev.zoneSeconds);
+      // Only skip identical re-upload of a local .FIT file; NEVER discard Phase-2 ICU/Strava stream enrichment!
+      if (
+        act.originProvider === 'fit_upload' &&
+        prev.originProvider === 'fit_upload' &&
+        !act.id.startsWith('icu_') &&
+        !act.id.startsWith('strava_') &&
+        !incomingHasRicherStreams
+      ) {
         skippedDuplicates++;
         continue;
       }
@@ -976,6 +990,8 @@ export function upsertRealActivities(
         ...act,
         fitSha256: prev.fitSha256 || act.fitSha256,
         startEpochSec: prev.startEpochSec || act.startEpochSec,
+        cpWindows: incomingCpCount >= prevCpCount ? act.cpWindows : prev.cpWindows,
+        workBlocks: act.workBlocks.length > 0 ? act.workBlocks : prev.workBlocks,
         streamPreview: act.streamPreview?.length ? act.streamPreview : prev.streamPreview,
         zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
         aiReview: act.aiReview || prev.aiReview,

@@ -550,8 +550,31 @@ function selectPriorityStreamIds<T>(
   };
 
   // 1) Most recent power rides (already sorted newest-first)
-  addFrom(uncached, 6);
-  // 2) Quarterly coverage so "上个月 / 上3个月 / 半年前" all get real 1Hz CP peaks!
+  addFrom(uncached, 4);
+  // 2) Peak sprint / anaerobic rides of the year (MUST reserve before quarterly buckets so 6D peaks never starve)
+  addFrom([...uncached].sort((a, b) => opts.getPeakWatts(b) - opts.getPeakWatts(a)), 4);
+  // 3) Peak sustained NP rides (>= 20m) for true VO2max & Threshold PRs
+  addFrom(
+    uncached
+      .filter((r) => opts.getMovingSec(r) >= 1200)
+      .sort((a, b) => opts.getNpWatts(b) - opts.getNpWatts(a)),
+    4
+  );
+  // 4) Biggest climbing rides of the year
+  addFrom(
+    uncached
+      .filter((r) => opts.getElevationM(r) >= 200)
+      .sort((a, b) => opts.getElevationM(b) - opts.getElevationM(a)),
+    3
+  );
+  // 5) Longest endurance rides (>= 75m) for CP60 & aerobic durability
+  addFrom(
+    uncached
+      .filter((r) => opts.getMovingSec(r) >= 4500)
+      .sort((a, b) => opts.getMovingSec(b) - opts.getMovingSec(a)),
+    3
+  );
+  // 6) Quarterly coverage so "上个月 / 上3个月 / 半年前" all get real 1Hz CP & steady-long HR/EF samples
   const nowChinaMs = Date.now() + 8 * 3600_000;
   const bucketBounds: Array<[number, number]> = [
     [30, 60],   // last month (上个月)
@@ -580,33 +603,10 @@ function selectPriorityStreamIds<T>(
             return opts.getMovingSec(r) >= 4500 && avgW >= 50 && npW >= 50 && npW / avgW <= 1.12;
           })
           .sort((a, b) => opts.getMovingSec(b) - opts.getMovingSec(a));
-        addFrom(steadyLong, 3);
+        addFrom(steadyLong, 2);
       }
     }
   }
-  // 3) Peak sprint / anaerobic rides of the year
-  addFrom([...uncached].sort((a, b) => opts.getPeakWatts(b) - opts.getPeakWatts(a)), 4);
-  // 4) Peak sustained NP rides (>= 20m) for VO2 & Threshold
-  addFrom(
-    uncached
-      .filter((r) => opts.getMovingSec(r) >= 1200)
-      .sort((a, b) => opts.getNpWatts(b) - opts.getNpWatts(a)),
-    4
-  );
-  // 5) Biggest climbing rides of the year
-  addFrom(
-    uncached
-      .filter((r) => opts.getElevationM(r) >= 200)
-      .sort((a, b) => opts.getElevationM(b) - opts.getElevationM(a)),
-    3
-  );
-  // 6) Longest endurance rides (>= 75m) for CP60 & aerobic durability
-  addFrom(
-    uncached
-      .filter((r) => opts.getMovingSec(r) >= 4500)
-      .sort((a, b) => opts.getMovingSec(b) - opts.getMovingSec(a)),
-    3
-  );
   // Fill any remaining budget with next most recent rides
   addFrom(uncached, opts.maxToFetch - chosen.size);
   return chosen;

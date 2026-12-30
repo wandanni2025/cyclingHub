@@ -851,6 +851,29 @@ const server = http.createServer(async (req, res) => {
           path: pathname,
         });
         triggerBackgroundSync(user.id, 'icu', 365);
+      } else if (
+        st.connections.icu.connected &&
+        !syncStatus.providers.includes('icu') &&
+        !legacyIcuBackfillAttempted.has(user.id)
+      ) {
+        // Auto-backfill ICU users whose fit_upload Phase-2 1Hz streams were previously discarded
+        const icuPowerActs = st.activities.filter(
+          (a) => a.id.startsWith('icu_') && a.avgWatts > 20
+        );
+        const icuStreamedActs = icuPowerActs.filter((a) =>
+          Object.values(a.cpWindows || {}).some((v) => v && v.watts > 0)
+        );
+        const needsPeakStreamBackfill =
+          icuPowerActs.length >= 3 && icuStreamedActs.length < Math.min(12, icuPowerActs.length);
+        if (needsPeakStreamBackfill) {
+          legacyIcuBackfillAttempted.add(user.id);
+          trackServerEvent('server_icu_stream_backfill_trigger', {
+            userId: user.id,
+            path: pathname,
+            props: { powerCount: icuPowerActs.length, streamedCount: icuStreamedActs.length },
+          });
+          triggerBackgroundSync(user.id, 'icu', 365);
+        }
       }
       return sendJson(
         res,

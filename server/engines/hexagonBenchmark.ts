@@ -256,12 +256,30 @@ export function extractRawHexMetrics(
     Object.values(a.cpWindows || {}).some((v) => v && v.watts > 0)
   ).length;
 
+  // Detect incomplete-stream distortion: e.g., only 1 easy recovery ride has 1Hz cpWindows (147W)
+  // while unstreamed 20m+ rides in the same year recorded much higher sustained NP (e.g. 228W).
+  // In that case, NEVER collapse Sprint/Anaerobic/VO2 below sustained physiological floors!
+  const unstreamedTop20mNp = annual
+    .filter(
+      (a) =>
+        a.movingSec >= 1200 &&
+        a.npWatts > 40 &&
+        !Object.values(a.cpWindows || {}).some((v) => v && v.watts > 0)
+    )
+    .reduce((m, a) => Math.max(m, a.npWatts), 0);
+  const streamsIncompleteForPeaks =
+    unstreamedTop20mNp > 0 &&
+    unstreamedTop20mNp > Math.max(p1200 ?? 0, (p300 ?? 0) * 0.92) * 1.05;
+  const inferredPeakBaseWatts = streamsIncompleteForPeaks
+    ? Math.max(p1200 ? p1200 * 0.95 : 0, Math.min(safeFtp, unstreamedTop20mNp * 0.95))
+    : 0;
+
   // Aerodynamic BSA allometric sprint scaling (frontal area CdA scales ~m^0.45):
   // Empirically verified on 215 GoldenCheetah OpenData cyclists to stay within +/-3% across <65 to 85+ kg,
   // eliminating lightweight W/kg sprint inflation while rewarding true raw sprint watts fairly.
   const refWeight = gender === 'F' ? 60 : 72;
   const sprintDenom = Math.pow(w, 0.45) * Math.pow(refWeight, 0.55);
-  const sprintVal =
+  const rawSprintVal =
     p5 && p15
       ? (0.6 * p5 + 0.4 * p15) / sprintDenom
       : p5
@@ -269,8 +287,11 @@ export function extractRawHexMetrics(
         : p15
           ? (p15 * 1.07) / sprintDenom
           : (safeFtp * 3.21) / w;
+  const sprintVal = streamsIncompleteForPeaks
+    ? Math.max(rawSprintVal, (inferredPeakBaseWatts * 2.95) / sprintDenom)
+    : rawSprintVal;
 
-  const anaerobicVal =
+  const rawAnaerobicVal =
     p60 && p30
       ? (0.6 * p60 + 0.4 * p30) / w
       : p60
@@ -278,12 +299,18 @@ export function extractRawHexMetrics(
         : p30
           ? (p30 * 0.86) / w
           : (safeFtp * 1.92) / w;
+  const anaerobicVal = streamsIncompleteForPeaks
+    ? Math.max(rawAnaerobicVal, (inferredPeakBaseWatts * 1.75) / w)
+    : rawAnaerobicVal;
 
-  const vo2Val = p300
+  const rawVo2Val = p300
     ? p300 / w
     : p180
       ? (p180 * 0.91) / w
       : (safeFtp * 1.23) / w;
+  const vo2Val = streamsIncompleteForPeaks
+    ? Math.max(rawVo2Val, (inferredPeakBaseWatts * 1.2) / w)
+    : rawVo2Val;
 
   const thresholdVal = Math.max(safeFtp, p1200 ? p1200 * 0.95 : 0, p3600 ?? 0) / w;
 
@@ -447,17 +474,26 @@ export function extractRawHexMetrics(
   }
   displayDurabilityWkg = Math.min(thresholdVal, displayDurabilityWkg);
 
-  const rawClimbPhysicalWkg = p1200
-    ? p1200 / w
-    : p720
-      ? (p720 * 0.96) / w
-      : thresholdVal;
+  const rawClimbPhysicalWkg = streamsIncompleteForPeaks
+    ? Math.max(p1200 ? p1200 / w : 0, (unstreamedTop20mNp * 0.95) / w)
+    : p1200
+      ? p1200 / w
+      : p720
+        ? (p720 * 0.96) / w
+        : thresholdVal;
   const displayClimbingWkg = Math.min(vo2Val, Math.max(displayDurabilityWkg, rawClimbPhysicalWkg));
 
   const notes: Partial<Record<HexagonDimensionKey, string>> = {};
-  if (!p5) notes.sprint = '近 1 年缺少全力 5–15s 冲刺流，当前按 FTP 中性基准估算';
-  if (!p60) notes.anaerobic = '近 1 年缺少 30s–1m 全力无氧流，当前按 FTP 中性基准估算';
-  if (!p300) notes.vo2max = '缺少 5 分钟连续全力窗，当前由短窗/FTP 估算';
+  if (streamsIncompleteForPeaks) {
+    const syncHint = '部分高功率场次的 1Hz 功率流尚未拉取完毕，当前结合峰值功率保守估算，重新同步即可补齐';
+    notes.sprint = syncHint;
+    notes.anaerobic = syncHint;
+    notes.vo2max = syncHint;
+  } else {
+    if (!p5) notes.sprint = '近 1 年缺少全力 5–15s 冲刺流，当前按 FTP 中性基准估算';
+    if (!p60) notes.anaerobic = '近 1 年缺少 30s–1m 全力无氧流，当前按 FTP 中性基准估算';
+    if (!p300) notes.vo2max = '缺少 5 分钟连续全力窗，当前由短窗/FTP 估算';
+  }
   if (durNote) notes.durability = durNote;
   if (annual.length >= 3 && elevPer100km < 350 && climbBlocks.length === 0) {
     notes.climbing = `近 1 年以平路骑行为主（每百公里爬升 ${elevPer100km}m），爬坡专项加成保守`;
@@ -481,12 +517,12 @@ export function extractRawHexMetrics(
       climbing: Math.round(Math.max(0.9, Math.min(7.2, displayClimbingWkg)) * 100) / 100,
     },
     confidence: {
-      sprint: p5 && p15 ? 'high' : p5 || p15 ? 'medium' : 'low',
-      anaerobic: p60 && p30 ? 'high' : p60 || p30 ? 'medium' : 'low',
-      vo2max: p300 ? 'high' : p180 ? 'medium' : 'low',
-      threshold: p1200 ? 'high' : 'medium',
+      sprint: streamsIncompleteForPeaks ? 'low' : p5 && p15 ? 'high' : p5 || p15 ? 'medium' : 'low',
+      anaerobic: streamsIncompleteForPeaks ? 'low' : p60 && p30 ? 'high' : p60 || p30 ? 'medium' : 'low',
+      vo2max: streamsIncompleteForPeaks ? 'low' : p300 ? 'high' : p180 ? 'medium' : 'low',
+      threshold: p1200 && !streamsIncompleteForPeaks ? 'high' : 'medium',
       durability: durConf,
-      climbing: p1200 && p300 ? 'high' : 'medium',
+      climbing: p1200 && p300 && !streamsIncompleteForPeaks ? 'high' : 'medium',
     },
     notes,
     terrainContext: {

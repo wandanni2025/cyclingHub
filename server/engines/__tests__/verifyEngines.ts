@@ -3697,5 +3697,88 @@ await (async () => {
   assert.ok(weekOverflow !== null && weekOverflow.reasonType === 'weekly_quota', `Expected weekly_quota, got ${JSON.stringify(weekOverflow)}`);
 }
 
+// 45. P0 ICU Phase-2 Stream Enrichment Must NEVER Be Discarded for originProvider='fit_upload' + Incomplete-Stream Radar Guard
+{
+  const prevDir = process.env.DATA_DIR;
+  const icuStreamDir = path.join(tmpDir, 'icu-fit-stream-store');
+  process.env.DATA_DIR = icuStreamDir;
+  resetMultiUserDbCache();
+  try {
+    const u = createUserAccount({ account: 'hua@example.com', accountKind: 'email', nickname: '花无缺测试' });
+    // Phase 1: ICU summary saved with originProvider='fit_upload' (e.g. UPLOAD / IGPSPORT / MAGENE source in ICU) and empty cpWindows
+    const phase1Summary: ActivityRecord = {
+      ...sampleActivity,
+      id: 'icu_i201455867',
+      name: 'Afternoon 虚拟骑行',
+      date: '2026-10-23',
+      originProvider: 'fit_upload',
+      movingSec: 5385,
+      avgWatts: 166,
+      npWatts: 228,
+      cpWindows: {},
+      workBlocks: [],
+      streamPreview: undefined,
+      zoneSeconds: undefined,
+    };
+    const rPhase1 = upsertRealActivities(u.id, [phase1Summary]);
+    assert.equal(rPhase1.added, 1);
+
+    // Phase 2: Same icu_ ID arrives with full 1Hz cpWindows + workBlocks + streamPreview
+    const phase2Enriched: ActivityRecord = {
+      ...phase1Summary,
+      cpWindows: sampleActivity.cpWindows,
+      workBlocks: sampleActivity.workBlocks,
+      streamPreview: [{ t: 0, w: 180 }, { t: 60, w: 220 }],
+      zoneSeconds: { Z1: 300, Z2: 2000, Z3: 1500, Z4: 1200, Z5: 385, Z6: 0, Z7: 0 },
+    };
+    const rPhase2 = upsertRealActivities(u.id, [phase2Enriched]);
+    assert.equal(rPhase2.updated, 1, 'Phase-2 ICU stream enrichment MUST update existing fit_upload summary (never skip!)');
+    assert.equal(rPhase2.skippedDuplicates, 0);
+
+    const savedAct = getUserState(u.id).activities.find((a) => a.id === 'icu_i201455867')!;
+    assert.ok(Object.keys(savedAct.cpWindows).length >= 5, 'Enriched cpWindows must be persisted');
+    assert.ok((savedAct.streamPreview?.length || 0) >= 2, 'Enriched streamPreview must be persisted');
+
+    // Re-running Phase 1 summary later MUST NOT wipe already-cached cpWindows or streamPreview
+    const rPhase1Again = upsertRealActivities(u.id, [phase1Summary]);
+    assert.equal(rPhase1Again.updated, 1);
+    const afterResyncSummary = getUserState(u.id).activities.find((a) => a.id === 'icu_i201455867')!;
+    assert.ok(Object.keys(afterResyncSummary.cpWindows).length >= 5, 'Summary resync must never clobber cached cpWindows');
+
+    // Incomplete-stream radar guard: 1 easy 109W spin has cpWindows while unstreamed 20m+ rides have npWatts=228W
+    const easyStreamedSpin: ActivityRecord = {
+      ...phase1Summary,
+      id: 'icu_easy_spin',
+      date: '2026-10-24',
+      movingSec: 2188,
+      avgWatts: 109,
+      npWatts: 132,
+      cpWindows: {
+        '5': { durationSec: 5, watts: 181, startSec: 0, endSec: 5, activityId: 'icu_easy_spin', activityDate: '2026-10-24', activityName: 'Easy' },
+        '15': { durationSec: 15, watts: 175, startSec: 0, endSec: 15, activityId: 'icu_easy_spin', activityDate: '2026-10-24', activityName: 'Easy' },
+        '30': { durationSec: 30, watts: 171, startSec: 0, endSec: 30, activityId: 'icu_easy_spin', activityDate: '2026-10-24', activityName: 'Easy' },
+        '60': { durationSec: 60, watts: 166, startSec: 0, endSec: 60, activityId: 'icu_easy_spin', activityDate: '2026-10-24', activityName: 'Easy' },
+        '300': { durationSec: 300, watts: 155, startSec: 0, endSec: 300, activityId: 'icu_easy_spin', activityDate: '2026-10-24', activityName: 'Easy' },
+        '1200': { durationSec: 1200, watts: 147, startSec: 0, endSec: 1200, activityId: 'icu_easy_spin', activityDate: '2026-10-24', activityName: 'Easy' },
+      },
+    };
+    const hexIncomplete = buildHexagonReport({
+      profile: { ...profile, ftp: 220, weightKg: 55, gender: 'M' },
+      activities: [easyStreamedSpin, phase1Summary],
+      cohort: { gender: 'M', weightBand: '55-65', ageGroup: 'ALL', province: '全国' },
+      empiricalPool: [],
+      isPro: true,
+    });
+    const byKey = Object.fromEntries(hexIncomplete.dimensions.map((d) => [d.key, d]));
+    assert.ok(byKey.vo2max.rawValue >= byKey.threshold.rawValue, `Incomplete streams must not produce VO2 (${byKey.vo2max.rawValue}) < Threshold (${byKey.threshold.rawValue})`);
+    assert.ok(byKey.sprint.rawValue > byKey.anaerobic.rawValue, `Incomplete streams must not invert Sprint (${byKey.sprint.rawValue}) < Anaerobic (${byKey.anaerobic.rawValue})`);
+    assert.equal(byKey.vo2max.confidence, 'low');
+  } finally {
+    if (prevDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir;
+    resetMultiUserDbCache();
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 44 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, STRAVA CAPACITY GUARD, PRO CHECKOUT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 45 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, STRAVA CAPACITY GUARD & DYNAMIC RECOVERY ASSERTIONS PASSED!');
