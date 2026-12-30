@@ -4402,5 +4402,104 @@ await (async () => {
   }
 }
 
+// 51. Scientific Fat-Loss Full C/P/F Day-Type Periodization (Rest vs Easy vs Quality vs Long vs Strength vs Scheduled Quality)
+{
+  const restFL = calculateGoalAwareDailyBudget({
+    date: '2026-12-30',
+    weightKg: 75,
+    gender: 'M',
+    goal: 'fat_loss',
+    dayActivities: [],
+  });
+  const easyFL = calculateGoalAwareDailyBudget({
+    date: '2026-12-30',
+    weightKg: 75,
+    gender: 'M',
+    goal: 'fat_loss',
+    dayActivities: [
+      { ...sampleActivity, id: 'fl_easy', date: '2026-12-30', movingSec: 3600, workKj: 660, countsAsQuality: false, intensityFactor: 0.65 },
+    ],
+  });
+  const qualityFL = calculateGoalAwareDailyBudget({
+    date: '2026-12-30',
+    weightKg: 75,
+    gender: 'M',
+    goal: 'fat_loss',
+    dayActivities: [
+      { ...sampleActivity, id: 'fl_qual', date: '2026-12-30', movingSec: 5400, workKj: 1200, countsAsQuality: true, intensityFactor: 0.89 },
+    ],
+  });
+  const longFL = calculateGoalAwareDailyBudget({
+    date: '2026-12-30',
+    weightKg: 75,
+    gender: 'M',
+    goal: 'fat_loss',
+    dayActivities: [
+      { ...sampleActivity, id: 'fl_long', date: '2026-12-30', movingSec: 12600, workKj: 1960, countsAsQuality: false, intensityFactor: 0.68 },
+    ],
+  });
+  const restStrengthFL = calculateGoalAwareDailyBudget({
+    date: '2026-12-30',
+    weightKg: 75,
+    gender: 'M',
+    goal: 'fat_loss',
+    hasStrengthToday: true,
+    strengthFocus: 'lower_body',
+    dayActivities: [],
+  });
+  const scheduledQualityFL = calculateGoalAwareDailyBudget({
+    date: '2026-12-30',
+    weightKg: 75,
+    gender: 'M',
+    goal: 'fat_loss',
+    dayActivities: [],
+    extraRideKj: 1150,
+    extraRideMin: 80,
+    extraIsQuality: true,
+    extraWorkLabel: '今日课表「持续阈值 2x20m」',
+  });
+  const forcedDeficitQualityFL = calculateGoalAwareDailyBudget({
+    date: '2026-12-30',
+    weightKg: 75,
+    gender: 'M',
+    goal: 'fat_loss',
+    customDeltaKcal: -400,
+    dynamicDeficitProtectQuality: false,
+    dayActivities: [
+      { ...sampleActivity, id: 'fl_q_fix', date: '2026-12-30', movingSec: 5400, workKj: 1200, countsAsQuality: true, intensityFactor: 0.89 },
+    ],
+  });
+
+  // Carbs surge from Rest -> Easy -> Quality -> Long
+  assert.ok(
+    longFL.carbTargetG > qualityFL.carbTargetG &&
+      qualityFL.carbTargetG > easyFL.carbTargetG &&
+      easyFL.carbTargetG > restFL.carbTargetG,
+    `Fat-loss carbs must scale strictly Rest < Easy < Quality < Long: ${restFL.carbTargetG} < ${easyFL.carbTargetG} < ${qualityFL.carbTargetG} < ${longFL.carbTargetG}`
+  );
+  // Protein is highest on Rest / Lower-Body Strength (satiety + FFM) and moderated on 0-deficit high-carb Quality day
+  assert.ok(
+    restStrengthFL.proteinTargetG > restFL.proteinTargetG &&
+      restFL.proteinTargetG >= easyFL.proteinTargetG &&
+      easyFL.proteinTargetG > qualityFL.proteinTargetG,
+    `Fat-loss protein must periodize Strength > Rest >= Easy > Quality: ${restStrengthFL.proteinTargetG}, ${restFL.proteinTargetG}, ${easyFL.proteinTargetG}, ${qualityFL.proteinTargetG}`
+  );
+  // Fat is highest on Rest (hormone stability & satiety) and lowest on Quality day (freeing glycogen budget & faster digestion)
+  assert.ok(
+    restFL.fatTargetG > easyFL.fatTargetG && easyFL.fatTargetG > qualityFL.fatTargetG,
+    `Fat-loss fat must periodize Rest > Easy > Quality: ${restFL.fatTargetG} > ${easyFL.fatTargetG} > ${qualityFL.fatTargetG}`
+  );
+  // Forced-deficit Quality day raises protein back up vs 0-deficit Quality day to protect lean mass
+  assert.ok(
+    forcedDeficitQualityFL.proteinTargetG > qualityFL.proteinTargetG && forcedDeficitQualityFL.deltaKcal === -400,
+    `Forced-deficit quality day must protect protein (${forcedDeficitQualityFL.proteinTargetG} > ${qualityFL.proteinTargetG}) and keep -400 delta`
+  );
+  // Scheduled (unridden) quality workout via extraIsQuality triggers quality dayType + 0 deficit + high-carb low-fat BEFORE riding
+  assert.equal(scheduledQualityFL.dayType, 'quality', 'extraIsQuality=true must classify scheduled workout as quality');
+  assert.equal(scheduledQualityFL.deltaKcal, 0, 'Scheduled quality workout in dynamic fat_loss must set 0 deficit');
+  assert.equal(scheduledQualityFL.fatTargetG, qualityFL.fatTargetG, 'Scheduled quality workout must apply low-fat quality target');
+  assert.ok((scheduledQualityFL.proteinGPerKg || 0) > 0 && (scheduledQualityFL.fatGPerKg || 0) > 0);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 50 TRAINING SCIENCE, RECOVERY CALIBRATION, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 51 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');

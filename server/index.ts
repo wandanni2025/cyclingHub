@@ -1729,10 +1729,11 @@ const server = http.createServer(async (req, res) => {
       );
 
       // Compute pending uncompleted ride estimate for today & future dates ONLY.
-      // Past missed rides count strictly as NOT ridden (rest); today never pre-credits unless user opts into preview.
+      // Past missed rides count strictly as NOT ridden (rest); today & future can auto-align macros to planned/scheduled workouts.
       const todayYmdCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       const isPastDate = dateYmd < todayYmdCn;
       let plannedRideEstimate: DailyNutritionDashboard['plannedRideEstimate'] = undefined;
+      let scheduledIsQuality = false;
       if (dayActivities.length === 0 && !isPastDate) {
         if (plannedDay && plannedDay.dayType !== 'rest' && (plannedDay.nutrition?.trainingKj || 0) > 0) {
           const durSec = plannedDay.workout?.duration_seconds || (plannedDay.dayType === 'long' ? 10800 : 3600);
@@ -1741,6 +1742,7 @@ const server = http.createServer(async (req, res) => {
             kj: Math.round(plannedDay.nutrition.trainingKj || 0),
             durationMin: Math.round(durSec / 60),
             included: Boolean(includePlanned),
+            isQuality: plannedDay.dayType === 'quality',
           };
         } else if (scheduledToday.length > 0) {
           const estTotal = scheduledToday.reduce(
@@ -1749,16 +1751,19 @@ const server = http.createServer(async (req, res) => {
               return {
                 kj: acc.kj + est.kj,
                 min: acc.min + Math.round(est.durationSec / 60),
+                isQuality: acc.isQuality || est.isQuality,
               };
             },
-            { kj: 0, min: 0 }
+            { kj: 0, min: 0, isQuality: false }
           );
+          scheduledIsQuality = estTotal.isQuality;
           if (estTotal.kj > 0) {
             plannedRideEstimate = {
               title: scheduledToday[0].title,
               kj: Math.round(estTotal.kj),
               durationMin: estTotal.min,
               included: Boolean(includePlanned),
+              isQuality: estTotal.isQuality,
             };
           }
         }
@@ -1774,6 +1779,7 @@ const server = http.createServer(async (req, res) => {
         useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.kj + extraKj : extraKj;
       const effectiveExtraMin =
         useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.durationMin + extraMin : extraMin;
+      const effectiveExtraIsQuality = Boolean(useScheduledEstimate && scheduledIsQuality);
 
       const prevDateYmd = addDaysYmd(dateYmd, -1);
       const nextDateYmd = addDaysYmd(dateYmd, 1);
@@ -1803,8 +1809,9 @@ const server = http.createServer(async (req, res) => {
         plannedDay: usePlannedPlanDay ? plannedDay : null,
         extraRideKj: effectiveExtraKj,
         extraRideMin: effectiveExtraMin,
+        extraIsQuality: effectiveExtraIsQuality,
         extraWorkLabel: useScheduledEstimate && plannedRideEstimate
-          ? `待骑课表预演「${plannedRideEstimate.title}」`
+          ? `今日课表「${plannedRideEstimate.title}」`
           : undefined,
       });
       const meals = st.nutritionLogs?.[dateYmd] || [];
@@ -2694,7 +2701,7 @@ const server = http.createServer(async (req, res) => {
           bonusKcal,
           bonusProteinG,
           strengthActivities: st.strengthActivities || [],
-          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
           coachBrain: st.coachBrain,
         },
         allowOrigin
@@ -3465,7 +3472,7 @@ const server = http.createServer(async (req, res) => {
           })()
         : null;
 
-      const nutritionBefore = buildNutritionDashboardForDate(dateYmd, 0, 0, false);
+      const nutritionBefore = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
       const history = getActiveDayCoachMessages(st.coachChat, dateYmd);
 
       // Compact varied candidate workouts pool for inline workout recommendations
@@ -3590,7 +3597,7 @@ const server = http.createServer(async (req, res) => {
           if (!st.nutritionLogs[dateYmd]) st.nutritionLogs[dateYmd] = [];
           st.nutritionLogs[dateYmd].unshift(entry);
           saveUserState(uid, st);
-          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, false);
+          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
 
           loggedMealPayload = {
             mealId: entry.id,
@@ -3673,7 +3680,7 @@ const server = http.createServer(async (req, res) => {
         const freshMicroSt = getUserState(uid);
         st.micronutrientLogs = freshMicroSt.micronutrientLogs;
         if (parsedMicro.date === dateYmd) {
-          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, false);
+          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
         }
         loggedMicronutrientsPayload = {
           date: parsedMicro.date,
@@ -3709,7 +3716,7 @@ const server = http.createServer(async (req, res) => {
           const freshSt = getUserState(uid);
           st.strengthActivities = freshSt.strengthActivities;
           if (parsedStrength.record.date === dateYmd) {
-            updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, false);
+            updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
           }
           loggedStrengthPayload = {
             strengthId: parsedStrength.record.id,
@@ -3911,7 +3918,7 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
           quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
-          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
         },
         allowOrigin
       );
@@ -3954,7 +3961,7 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
           quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
-          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
           strengthActivities: st.strengthActivities || [],
         },
         allowOrigin
@@ -3995,7 +4002,7 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
           quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
-          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, false),
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
         },
         allowOrigin
       );

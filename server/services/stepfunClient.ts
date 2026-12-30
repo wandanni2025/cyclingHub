@@ -878,7 +878,7 @@ export async function generateNutritionAiAdvice(params: {
     tomorrowWorkoutSummary
       ? `明日排课：${tomorrowWorkoutSummary}`
       : '明日排课：暂无高强度排课（常规恢复/自由安排）',
-    `账面汇总（仅供参考，切勿原样复读）：目标 ${b.targetKcal} kcal（碳${b.carbTargetG}g/蛋${b.proteinTargetG}g/脂${b.fatTargetG}g），已录入 ${dashboard.consumed.kcal} kcal（碳${dashboard.consumed.carbG}g/蛋${dashboard.consumed.proteinG}g/脂${dashboard.consumed.fatG}g），账面差值 ${dashboard.remaining.kcal} kcal（碳${dashboard.remaining.carbG}g/蛋${dashboard.remaining.proteinG}g）`,
+    `账面汇总（仅供参考，切勿原样复读）：目标 ${b.targetKcal} kcal（碳${b.carbTargetG}g[${b.carbGPerKg}g/kg]/蛋${b.proteinTargetG}g[${b.proteinGPerKg ?? (b.proteinTargetG / safeW).toFixed(1)}g/kg]/脂${b.fatTargetG}g[${b.fatGPerKg ?? (b.fatTargetG / safeW).toFixed(1)}g/kg]${b.macroStrategyZh ? `｜${b.macroStrategyZh}` : ''}），已录入 ${dashboard.consumed.kcal} kcal（碳${dashboard.consumed.carbG}g/蛋${dashboard.consumed.proteinG}g/脂${dashboard.consumed.fatG}g），账面差值 ${dashboard.remaining.kcal} kcal（碳${dashboard.remaining.carbG}g/蛋${dashboard.remaining.proteinG}g）`,
     `已录餐食：\n${mealLines}`,
     customFoodNames ? `车手常备食物表：${customFoodNames}` : '',
     question?.trim()

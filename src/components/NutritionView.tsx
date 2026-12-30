@@ -413,8 +413,8 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
   const [dashboard, setDashboard] = useState<DailyNutritionDashboard | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Optional planned extra ride kJ for today (before syncing)
-  const [includePlanned, setIncludePlanned] = useState(false);
+  // Include planned/scheduled workout by default on today & future dates (so macros adapt BEFORE riding!)
+  const [includePlanned, setIncludePlanned] = useState(() => (initialDate || getTodayYmd()) >= getTodayYmd());
   const [showExtraRide, setShowExtraRide] = useState(false);
   const [extraKj, setExtraKj] = useState(0);
   const [extraMin, setExtraMin] = useState(60);
@@ -531,7 +531,7 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
   );
 
   useEffect(() => {
-    const defaultIncludePlanned = selectedDate > getTodayYmd();
+    const defaultIncludePlanned = selectedDate >= getTodayYmd();
     setIncludePlanned(defaultIncludePlanned);
     loadDay(selectedDate, extraKj, extraMin, defaultIncludePlanned);
     setAiAdvice('');
@@ -957,12 +957,12 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
           <p className="text-[11px] text-[#71717A] leading-relaxed">
             {budget.dynamicDeficitProtectQuality !== false
               ? pick(
-                  '已开启：健康的减重安排在休息日与轻松 Z1/Z2 日执行缺口；阈值 / VO2 质量课日自动切回 0 缺口喂满碳水，护住 FTP 瓦数不掉功。',
-                  'On: Fat-loss deficit runs on rest & easy Z1/Z2 days, while Threshold/VO2 quality days automatically switch to 0 deficit so you fuel key watts.'
+                  '已开启：休息与轻松 Z1/Z2 日执行缺口，自动切换「低碳 + 高蛋白 + 稳激素脂肪」；阈值 / VO2 质量课日自动切 0 缺口并拉高碳水、下调脂肪，护住瓦数与吸收。',
+                  'On: Rest & easy Z1/Z2 days run the deficit with low carbs, higher protein & healthy fats; Threshold/VO2 quality days switch to 0 deficit with high carbs & leaner fat to fuel watts.'
                 )
               : pick(
-                  '已关闭：将严格按你选定的固定热量缺口执行所有训练日（包括质量课日）。',
-                  'Off: Your selected fixed calorie deficit applies strictly across every day, including quality sessions.'
+                  '已关闭：将严格按你选定的固定热量缺口执行所有训练日（包括质量课日），三大营养素仍会随课程强度调整。',
+                  'Off: Your selected fixed calorie deficit applies across every day (including quality sessions), while C/P/F ratios still adapt to workout intensity.'
                 )}
           </p>
         </section>
@@ -1040,16 +1040,16 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                   {dashboard.dayActivities.length > 0
                     ? pick('已骑', 'Ridden')
                     : includePlanned
-                      ? pick('待骑预演', 'Planned Est.')
+                      ? pick('今日课表', 'Planned')
                       : pick('已骑', 'Ridden')}{' '}
                   {budget.trainingKj} kJ
                   {budget.deltaKcal !== 0 ? ` ${budget.deltaKcal < 0 ? '−' : '+'} ${Math.abs(budget.deltaKcal)}` : ''} ={' '}
                   {pick('目标', 'Target')}{' '}
                   <strong className="text-[#52525B] font-medium">{budget.targetKcal}</strong>
                 </div>
-                {budget.goal === 'fat_loss' && budget.deficitExplanation && !isEn && (
+                {budget.goal === 'fat_loss' && (budget.deficitExplanation || budget.macroStrategyEn) && (
                   <p className="mt-1.5 text-[11px] text-[#71717A] leading-relaxed">
-                    {budget.deficitExplanation}
+                    {isEn ? budget.macroStrategyEn : budget.deficitExplanation}
                   </p>
                 )}
               </div>
@@ -1120,13 +1120,18 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
               <div className="px-3.5 py-2.5 rounded-2xl bg-[#F7F7F5] flex items-center justify-between gap-3 text-xs">
                 <span className="text-[#52525B] min-w-0 truncate">
                   {dashboard.plannedRideEstimate.included
-                    ? pick(
-                        `已按待骑「${dashboard.plannedRideEstimate.title}」（+${dashboard.plannedRideEstimate.kj} kJ）预演预算`,
-                        `Previewing with planned "${dashboard.plannedRideEstimate.title}" (+${dashboard.plannedRideEstimate.kj} kJ)`
-                      )
+                    ? dashboard.plannedRideEstimate.isQuality
+                      ? pick(
+                          `已按质量课「${dashboard.plannedRideEstimate.title}」（+${dashboard.plannedRideEstimate.kj} kJ）自动配高碳低脂预算`,
+                          `Aligned to quality session "${dashboard.plannedRideEstimate.title}" (+${dashboard.plannedRideEstimate.kj} kJ · high-carb, lower-fat)`
+                        )
+                      : pick(
+                          `已按课表「${dashboard.plannedRideEstimate.title}」（+${dashboard.plannedRideEstimate.kj} kJ）配比碳/蛋/脂`,
+                          `Aligned to planned "${dashboard.plannedRideEstimate.title}" (+${dashboard.plannedRideEstimate.kj} kJ)`
+                        )
                     : pick(
-                        `待骑「${dashboard.plannedRideEstimate.title}」（约 ${dashboard.plannedRideEstimate.kj} kJ）· 骑完同步后自动计入`,
-                        `Planned "${dashboard.plannedRideEstimate.title}" (~${dashboard.plannedRideEstimate.kj} kJ) · auto-added once synced`
+                        `已切回休息日基准（跳过「${dashboard.plannedRideEstimate.title}」约 ${dashboard.plannedRideEstimate.kj} kJ）`,
+                        `Using rest-day baseline (excluding "${dashboard.plannedRideEstimate.title}" ~${dashboard.plannedRideEstimate.kj} kJ)`
                       )}
                 </span>
                 <button
@@ -1135,8 +1140,8 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                   className="text-[11px] font-medium text-[#D94E1F] hover:opacity-80 shrink-0"
                 >
                   {dashboard.plannedRideEstimate.included
-                    ? pick('仅看已骑基准', 'Actual only')
-                    : pick('按待骑预演', 'Preview planned')}
+                    ? pick('按休息日看', 'Rest baseline')
+                    : pick('按课表算', 'Use planned')}
                 </button>
               </div>
             )}
@@ -1154,32 +1159,38 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
 
             {/* Borderless 3-Column Macro Telemetry Strip */}
             <div className="grid grid-cols-3 gap-3">
-              {[
-                {
-                  key: 'carbs',
-                  label: pick('碳水', 'Carbs'),
-                  eaten: consumed.carbG,
-                  target: budget.carbTargetG,
-                  rem: remaining.carbG,
-                  barColor: 'bg-[#D94E1F]',
-                },
-                {
-                  key: 'protein',
-                  label: pick('蛋白质', 'Protein'),
-                  eaten: consumed.proteinG,
-                  target: budget.proteinTargetG,
-                  rem: remaining.proteinG,
-                  barColor: 'bg-[#52555E]',
-                },
-                {
-                  key: 'fat',
-                  label: pick('脂肪', 'Fat'),
-                  eaten: consumed.fatG,
-                  target: budget.fatTargetG,
-                  rem: remaining.fatG,
-                  barColor: 'bg-[#B8B8B2]',
-                },
-              ].map((m) => {
+              {(() => {
+                const safeWeight = Math.max(40, profile.weightKg || 60);
+                return [
+                  {
+                    key: 'carbs',
+                    label: pick('碳水', 'Carbs'),
+                    eaten: consumed.carbG,
+                    target: budget.carbTargetG,
+                    rem: remaining.carbG,
+                    perKg: budget.carbGPerKg ?? Math.round((budget.carbTargetG / safeWeight) * 10) / 10,
+                    barColor: 'bg-[#D94E1F]',
+                  },
+                  {
+                    key: 'protein',
+                    label: pick('蛋白质', 'Protein'),
+                    eaten: consumed.proteinG,
+                    target: budget.proteinTargetG,
+                    rem: remaining.proteinG,
+                    perKg: budget.proteinGPerKg ?? Math.round((budget.proteinTargetG / safeWeight) * 10) / 10,
+                    barColor: 'bg-[#52555E]',
+                  },
+                  {
+                    key: 'fat',
+                    label: pick('脂肪', 'Fat'),
+                    eaten: consumed.fatG,
+                    target: budget.fatTargetG,
+                    rem: remaining.fatG,
+                    perKg: budget.fatGPerKg ?? Math.round((budget.fatTargetG / safeWeight) * 10) / 10,
+                    barColor: 'bg-[#B8B8B2]',
+                  },
+                ];
+              })().map((m) => {
                 const pct = Math.min(100, Math.round((m.eaten / Math.max(1, m.target)) * 100));
                 return (
                   <div key={m.key} className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-2">
@@ -1194,8 +1205,11 @@ export function NutritionView({ profile, activities, initialDate, refreshKey = 0
                     <div className="h-1 rounded-full bg-[#E5E5E0] overflow-hidden">
                       <div className={`h-full rounded-full transition-all ${m.barColor}`} style={{ width: `${pct}%` }} />
                     </div>
-                    <div className="text-xs num-tabular text-[#71717A]">
-                      <strong className="text-[#18181B]">{m.eaten}</strong> / {m.target}g
+                    <div className="flex items-baseline justify-between gap-1 text-xs num-tabular text-[#71717A]">
+                      <span>
+                        <strong className="text-[#18181B]">{m.eaten}</strong> / {m.target}g
+                      </span>
+                      <span className="text-[10.5px] text-[#A1A1AA]">{m.perKg.toFixed(1)} g/kg</span>
                     </div>
                   </div>
                 );

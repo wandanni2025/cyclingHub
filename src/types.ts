@@ -887,6 +887,11 @@ export interface DailyNutritionBudget {
   carbLowG: number;
   carbHighG: number;
   carbGPerKg: number;
+  proteinGPerKg?: number;
+  fatGPerKg?: number;
+  /** Concise day-type macro split cue (e.g. "低碳 · 高蛋白 · 稳激素脂肪") */
+  macroStrategyZh?: string;
+  macroStrategyEn?: string;
   rideFuelCarbLowG: number;
   rideFuelCarbHighG: number;
   rideFuelTip: string;
@@ -952,6 +957,7 @@ export interface DailyNutritionDashboard {
     kj: number;
     durationMin: number;
     included: boolean;
+    isQuality?: boolean;
   };
   micronutrients?: MicronutrientLogEntry[];
   inferredIronFromMeals?: boolean;

@@ -272,7 +272,7 @@ export function DashboardView({
     }
     let cancelled = false;
     apiClient
-      .getNutritionDay(getTodayYmdLocal(), 0, 0)
+      .getNutritionDay(getTodayYmdLocal(), 0, 0, true)
       .then((res) => {
         if (!cancelled) setNutritionToday(res.dashboard);
       })

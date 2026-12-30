@@ -319,22 +319,22 @@ export function calculateGoalAwareDailyBudget(params: {
         // Fuel for the Work Required: 0 deficit on quality workout days!
         deltaKcal = 0;
         deficitExplanation =
-          '动态减脂·质量日 0 缺口保瓦数：高强度日碳水喂满、绝不制造缺口，健康减重留给休息日与轻松有氧日。';
+          '质量课日 0 缺口：拉高碳水、适当控脂，保住间歇瓦数与肠胃吸收；减脂缺口留给休息日和轻松有氧日。';
       } else if (dayType === 'long') {
         deltaKcal = Math.max(-250, round50(baseDeficit * 0.65));
-        deficitExplanation = `动态减脂·长骑防暴食保护：≥3h 长骑仅保留温和 ${deltaKcal} kcal 缺口，骑中必须补足 60–90g/h 碳水防晚间反噬。`;
+        deficitExplanation = `长骑保护（${deltaKcal} kcal）：≥3h 高碳低脂防晚间反噬，骑中按 60–90g/h 补碳。`;
       } else if (dayType === 'easy') {
         deltaKcal = baseDeficit;
-        deficitExplanation = `动态减脂·轻松有氧黄金刷脂日：执行 ${deltaKcal} kcal 缺口，脂肪供能占比最高、轻松掉纯脂且不伤阈值功率。`;
+        deficitExplanation = `轻松有氧刷脂日（${deltaKcal} kcal）：中低碳 + 高蛋白 + 适量健康脂肪，脂肪供能占比高且不伤阈值。`;
       } else if (params.tomorrowIsHardMorning) {
         deltaKcal = Math.max(-200, round50(baseDeficit + 150));
-        deficitExplanation = `动态减脂·晨课前夜垫仓：今日休息但明早有硬课，缺口收窄至 ${deltaKcal} kcal，晚餐多垫 45–60g 碳水保肝糖原。`;
+        deficitExplanation = `质量课前夜垫仓（${deltaKcal} kcal）：收窄缺口、晚餐垫 45–60g 碳水保肝糖原，脂肪略收。`;
       } else if (params.hasStrengthToday && params.strengthFocus !== 'upper_core') {
         deltaKcal = Math.max(-200, round50(baseDeficit + 150));
-        deficitExplanation = `动态减脂·力量护肌日：缺口收窄至 ${deltaKcal} kcal 并拉高蛋白，保护瘦体重 FFM 不流失。`;
+        deficitExplanation = `力量护肌日（${deltaKcal} kcal）：收窄缺口并顶格拉高蛋白，保护瘦体重不流失。`;
       } else {
         deltaKcal = baseDeficit;
-        deficitExplanation = `动态减脂·休息日黄金刷脂窗：执行 ${deltaKcal} kcal 净缺口，低碳高蛋白稳守肌肉、主攻纯脂肪消耗。`;
+        deficitExplanation = `休息日黄金刷脂窗（${deltaKcal} kcal）：低碳 + 高蛋白抗饿保肌 + 稳激素健康脂肪，主攻纯脂消耗。`;
       }
     }
   } else if (params.goal === 'performance') {
@@ -356,35 +356,136 @@ export function calculateGoalAwareDailyBudget(params: {
   const targetLowKcal = Math.max(safetyFloor - 50, targetKcal - 75);
   const targetHighKcal = targetKcal + 75;
 
-  // Protein: steady & high every day to spare lean mass; bumped on fat_loss / lower-body strength days
-  const proteinLowFactor = params.goal === 'fat_loss' || params.hasStrengthToday ? 1.9 : 1.6;
-  const proteinHighFactor = params.hasStrengthToday ? 2.25 : params.goal === 'fat_loss' ? 2.2 : 2.0;
+  // Day-type-periodized C/P/F macro allocation:
+  // In fat_loss mode, ALL THREE macros shift with today's training demand:
+  // - Rest day: lowest carbs + highest protein (2.05–2.25 g/kg for satiety & FFM) + higher healthy fat (0.90–1.00 g/kg for hormones/satiety)
+  // - Easy Z1/Z2: moderate-low carbs + high protein (1.95–2.15) + moderate fat (0.80–0.90)
+  // - Quality (Threshold/VO2): high carbs + lower fat (0.65–0.75 for glycogen budget & gastric comfort) + moderated protein (1.70–1.90 when 0-deficit high-carb spares protein; 1.90–2.10 if forced deficit)
+  // - Long (>=3h): very high carbs + low-moderate fat (0.70–0.80) + 1.75–1.95 protein
+  // - Lower/full-body strength day: +0.15 g/kg protein bump on top of that day's tier (capped <= 2.40 high)
+  const hasLowerOrFullStrength = Boolean(
+    params.hasStrengthToday && params.strengthFocus !== 'upper_core'
+  );
+  let proteinLowFactor = 1.6;
+  let proteinHighFactor = 2.0;
+  let fatLowFactor = 0.9;
+  let fatHighFactor = 1.15;
+  let minCarbFactor = 2.8;
+  let macroStrategyZh = '均衡供能 · 蛋白稳底';
+  let macroStrategyEn = 'Balanced macros · steady protein';
+
+  if (params.goal === 'fat_loss') {
+    if (dayType === 'quality') {
+      const forcedDeficitOnQuality = !dynamicProtect && deltaKcal < -50;
+      proteinLowFactor = forcedDeficitOnQuality ? 1.9 : 1.7;
+      proteinHighFactor = forcedDeficitOnQuality ? 2.1 : 1.9;
+      fatLowFactor = forcedDeficitOnQuality ? 0.7 : 0.65;
+      fatHighFactor = forcedDeficitOnQuality ? 0.8 : 0.75;
+      minCarbFactor = forcedDeficitOnQuality ? 3.5 : 4.5;
+      macroStrategyZh = forcedDeficitOnQuality
+        ? '质量日固定缺口 · 控脂保碳 · 高蛋白护肌'
+        : '质量课高碳低脂 · 蛋白适量 · 喂满瓦数';
+      macroStrategyEn = forcedDeficitOnQuality
+        ? 'Quality w/ fixed deficit · low fat · high protein'
+        : 'Quality day · high carbs · low fat · moderate protein';
+    } else if (dayType === 'long') {
+      proteinLowFactor = 1.75;
+      proteinHighFactor = 1.95;
+      fatLowFactor = 0.7;
+      fatHighFactor = 0.8;
+      minCarbFactor = 5.0;
+      macroStrategyZh = '长骑高碳低脂 · 骑中稳补 · 温和缺口';
+      macroStrategyEn = 'Long ride · very high carbs · low fat · mild deficit';
+    } else if (dayType === 'easy') {
+      proteinLowFactor = 1.95;
+      proteinHighFactor = 2.15;
+      fatLowFactor = 0.8;
+      fatHighFactor = 0.9;
+      minCarbFactor = 2.4;
+      macroStrategyZh = '轻松有氧 · 中低碳 · 高蛋白 · 适中健康脂';
+      macroStrategyEn = 'Easy Z1/Z2 · mod-low carbs · high protein · mod fat';
+    } else if (params.tomorrowIsHardMorning) {
+      proteinLowFactor = 1.95;
+      proteinHighFactor = 2.15;
+      fatLowFactor = 0.8;
+      fatHighFactor = 0.9;
+      minCarbFactor = 2.0;
+      macroStrategyZh = '质量课前夜 · 晚餐垫碳 · 高蛋白 · 略收脂';
+      macroStrategyEn = 'Pre-quality eve · carb top-up · high protein · trimmed fat';
+    } else {
+      proteinLowFactor = 2.05;
+      proteinHighFactor = 2.25;
+      fatLowFactor = 0.9;
+      fatHighFactor = 1.0;
+      minCarbFactor = 1.4;
+      macroStrategyZh = '休息日 · 低碳 · 顶格高蛋白 · 稳激素健康脂';
+      macroStrategyEn = 'Rest day · low carbs · max protein · healthy fat';
+    }
+  } else {
+    // maintain / performance: gently trim fat on quality days to keep glycogen & digestion crisp
+    if (dayType === 'quality') {
+      proteinLowFactor = 1.65;
+      proteinHighFactor = 1.95;
+      fatLowFactor = 0.8;
+      fatHighFactor = 1.0;
+      minCarbFactor = 4.5;
+      macroStrategyZh = '质量课高碳低脂 · 支撑间歇与恢复';
+      macroStrategyEn = 'Quality day · high carbs · leaner fat';
+    } else if (dayType === 'long') {
+      proteinLowFactor = 1.65;
+      proteinHighFactor = 1.95;
+      fatLowFactor = 0.85;
+      fatHighFactor = 1.1;
+      minCarbFactor = 5.0;
+      macroStrategyZh = '长骑高碳供能 · 充足蛋白修复';
+      macroStrategyEn = 'Long ride · high carbs · steady protein';
+    } else if (dayType === 'easy') {
+      proteinLowFactor = 1.6;
+      proteinHighFactor = 1.95;
+      fatLowFactor = 0.9;
+      fatHighFactor = 1.15;
+      minCarbFactor = 3.0;
+      macroStrategyZh = '有氧均衡配比 · 碳脂蛋白稳态';
+      macroStrategyEn = 'Aerobic balance · steady C/P/F';
+    } else {
+      proteinLowFactor = 1.7;
+      proteinHighFactor = 2.0;
+      fatLowFactor = 0.95;
+      fatHighFactor = 1.2;
+      minCarbFactor = 2.5;
+      macroStrategyZh = '休息恢复日 · 蛋白与健康脂优先';
+      macroStrategyEn = 'Rest day · protein & healthy fat priority';
+    }
+  }
+
+  if (hasLowerOrFullStrength) {
+    proteinLowFactor = Math.min(2.2, proteinLowFactor + 0.15);
+    proteinHighFactor = Math.min(2.4, proteinHighFactor + 0.15);
+    macroStrategyZh = `${macroStrategyZh}（+力量蛋白加成）`;
+    macroStrategyEn = `${macroStrategyEn} (+strength protein)`;
+  } else if (params.hasStrengthToday) {
+    proteinLowFactor = Math.min(2.15, proteinLowFactor + 0.08);
+    proteinHighFactor = Math.min(2.35, proteinHighFactor + 0.08);
+  }
+
   const proteinLowG = round5(weightKg * proteinLowFactor);
   const proteinHighG = round5(weightKg * proteinHighFactor);
-  const proteinTargetG = round5((proteinLowG + proteinHighG) / 2);
+  const proteinTargetG = round5(weightKg * ((proteinLowFactor + proteinHighFactor) / 2));
 
-  // Fat: healthy hormonal band (0.85-1.05 g/kg on fat_loss rest/easy so carbs & calories stay clean, never <0.8 g/kg)
-  const fatLowFactor = params.goal === 'fat_loss' ? 0.85 : 0.95;
-  const fatHighFactor =
-    params.goal === 'fat_loss' ? 1.0 : dayType === 'long' ? 1.55 : 1.25;
   const fatLowG = round5(weightKg * fatLowFactor);
   const fatHighG = round5(weightKg * fatHighFactor);
-  const fatTargetG = round5((fatLowG + fatHighG) / 2);
+  const fatTargetG = round5(weightKg * ((fatLowFactor + fatHighFactor) / 2));
 
-  // Carbs act as the periodized tidal throttle: lower on fat_loss rest days (~1.8-2.6 g/kg), surging on quality/long days (5.5-8.5 g/kg)
-  const minCarbFactor =
-    params.goal === 'fat_loss' && dayType === 'rest'
-      ? 1.8
-      : params.goal === 'fat_loss' && dayType === 'easy'
-        ? 2.4
-        : 2.8;
+  // Carbs act as the periodized tidal throttle: lower on fat_loss rest days (~1.4-2.8 g/kg), surging on quality/long days (5.5-8.8 g/kg)
   const carbTargetG = Math.max(
     round5(weightKg * minCarbFactor),
     round5((targetKcal - proteinTargetG * 4 - fatTargetG * 9) / 4)
   );
-  const carbLowG = Math.max(round5(weightKg * (minCarbFactor - 0.2)), carbTargetG - 20);
+  const carbLowG = Math.max(round5(weightKg * Math.max(1.2, minCarbFactor - 0.2)), carbTargetG - 20);
   const carbHighG = carbTargetG + 20;
   const carbGPerKg = Math.round((carbTargetG / weightKg) * 10) / 10;
+  const proteinGPerKg = Math.round((proteinTargetG / weightKg) * 10) / 10;
+  const fatGPerKg = Math.round((fatTargetG / weightKg) * 10) / 10;
 
   // On-bike carbohydrate fuelling (before ride) OR post-ride recovery tip (once ride is completed!)
   const hours = movingSec / 3600;
@@ -392,7 +493,7 @@ export function calculateGoalAwareDailyBudget(params: {
   let rideFuelCarbHighG = 0;
   let rideFuelTip =
     params.goal === 'fat_loss'
-      ? '今日休息是黄金刷脂窗：蛋白吃够抗饿保肌、主食收一收；若明早有硬课则晚餐适当垫 45–60g 碳水保肝糖原。'
+      ? '今日休息是黄金刷脂窗：蛋白吃够抗饿保肌、主食收一收；若明早有质量课则晚餐适当垫 45–60g 碳水保肝糖原。'
       : '休息日无需骑行中补碳，三餐均衡分配碳水与高蛋白即可。';
 
   if (dayType === 'quality' || dayType === 'long' || movingSec >= 5400) {
@@ -463,6 +564,10 @@ export function calculateGoalAwareDailyBudget(params: {
     carbLowG,
     carbHighG,
     carbGPerKg,
+    proteinGPerKg,
+    fatGPerKg,
+    macroStrategyZh,
+    macroStrategyEn,
     rideFuelCarbLowG,
     rideFuelCarbHighG,
     rideFuelTip,
