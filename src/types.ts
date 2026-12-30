@@ -926,6 +926,32 @@ export interface MicronutrientLogEntry {
   createdAt: string;
 }
 
+export interface WeeklyEffortPayoffSummary {
+  /** Unique days in the last 7d with >=1 user check-in (meal, micronutrient, leg-feel, or strength) */
+  activeRecordDays7d: number;
+  milestoneTargetDays: number;
+  unlocked5d: boolean;
+  mealDays7d: number;
+  fullLoggedMealDays7d: number;
+  feelCheckinCount7d: number;
+  microDays7d: number;
+  strengthDays7d: number;
+  rides7d: number;
+  qualityRides7d: number;
+  totalRideKj7d: number;
+  /** Cumulative negative calorie deficit banked on logged rest/easy days over the last 7d (e.g. -1420) */
+  netDeficitBankedKcal7d: number;
+  /** Equivalent grams of pure adipose fat (~7.7 kcal/g) when netDeficitBankedKcal7d < -150 */
+  estimatedPureFatG7d: number;
+  /** True when the rider logged 'heavy' leg feel and smartly rested or rode easy afterward */
+  smartRestraintDetected: boolean;
+  headlineZh: string;
+  headlineEn: string;
+  coachAffirmationZh: string;
+  coachAffirmationEn: string;
+}
+
+export type CoachOnboardingFocus = 'boost_ftp' | 'watts_safe_fat_loss' | 'race_prep';
 export interface DailyNutritionDashboard {
   date: string;
   budget: DailyNutritionBudget;
@@ -973,6 +999,8 @@ export interface DailyNutritionDashboard {
     summaryZh: string;
     summaryEn: string;
   }>;
+  /** Rolling 7-day effort & fat-loss payoff ledger + coach emotional affirmation */
+  weeklyPayoff?: WeeklyEffortPayoffSummary;
 }
 
 export interface StravaWritebackSettings {
@@ -1093,6 +1121,7 @@ export interface CoachChatLoggedMeal {
   date: string;
   slot: MealSlot;
   rawText: string;
+  items?: FoodItemEstimate[];
   totalKcal: number;
   carbG: number;
   proteinG: number;
@@ -1256,6 +1285,8 @@ export interface CoachBrainState {
   activeStates: Record<string, CoachActiveState>;
   pendingFollowUp?: CoachPendingFollowUp | null;
   initialIcebreakerSeen?: boolean;
+  /** True once the rider completed or dismissed the 30-second first-sync Coach Takeover card */
+  onboardingTakeoverDone?: boolean;
 }
 
 export type CoachMemoryOp =

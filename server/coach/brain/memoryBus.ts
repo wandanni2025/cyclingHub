@@ -33,6 +33,7 @@ export function createEmptyCoachBrain(): CoachBrainState {
     activeStates: {},
     pendingFollowUp: null,
     initialIcebreakerSeen: false,
+    onboardingTakeoverDone: false,
   };
 }
 
@@ -50,6 +51,7 @@ export function ensureCoachBrain(
         activeStates: { ...(existing.activeStates || {}) },
         pendingFollowUp: existing.pendingFollowUp ?? null,
         initialIcebreakerSeen: Boolean(existing.initialIcebreakerSeen),
+        onboardingTakeoverDone: Boolean(existing.onboardingTakeoverDone),
       }
     : createEmptyCoachBrain();
 
@@ -399,6 +401,39 @@ export function extractDeterministicNutritionMemoryOps(params: {
       confidence: 'confirmed',
       sourcePlugin: src,
     });
+  }
+
+  // General culinary dislike / avoidance (e.g. 不吃香菜 / 不爱吃蘑菇 / 忌口葱姜蒜 / 讨厌芹菜)
+  if (!isPureHypotheticalQ) {
+    const AVOID_STOP_RE =
+      /^(?:早餐|早饭|午餐|午饭|晚餐|晚饭|夜宵|宵夜|正餐|加餐|碳水|主食|蛋白|蛋白质|脂肪|油|糖|甜|咸|辣|猪肉|牛肉|牛羊肉|红肉|海鲜|鱼虾|鱼|虾|内脏|动物内脏|猪肝|鸭血|肝|奶|牛奶|纯牛奶|乳制品|能量胶|胶|补剂|太多|太少|太油|太晚|太饱|太甜|不下|了|完|光|饱|动|起|掉|够|得|东西|东西了|什么|啥|这个|那个)$/;
+    const avoidMatches = msg.matchAll(
+      /(?:我不吃|不吃|不爱吃|讨厌吃|忌口|吃不了)([^\s，。！？,.!?；;：:（）()「」""''的了吗呢吧啊呀]{1,8})/g
+    );
+    const capturedAvoids: string[] = [];
+    for (const m of avoidMatches) {
+      const rawItem = (m[1] || '').trim().replace(/(?:等|之类|这种|这类|和|跟|或)$/, '');
+      if (!rawItem || rawItem.length > 8) continue;
+      if (AVOID_STOP_RE.test(rawItem)) continue;
+      if (/^(?:超过|少于|多于|大于|小于|\d)/.test(rawItem)) continue;
+      if (/^(?:牛肉|猪肉|海鲜|鱼虾|内脏|乳糖|牛奶|能量胶|早餐|早饭|晚饭|夜宵|辣)/.test(rawItem)) continue;
+      if (!capturedAvoids.includes(rawItem)) capturedAvoids.push(rawItem);
+    }
+    if (capturedAvoids.length > 0) {
+      for (const item of capturedAvoids.slice(0, 3)) {
+        const keySuffix = Buffer.from(item, 'utf8').toString('hex').slice(0, 16);
+        ops.push({
+          op: 'upsert_fact',
+          key: `diet.pref_avoid_${keySuffix}`,
+          category: 'diet_micronutrient',
+          summaryZh: `忌口/不吃${item}（配餐与推荐菜单自动避开）`,
+          summaryEn: `Avoids ${item} (exclude from meal plans)`,
+          structuredValue: { avoidFood: item },
+          confidence: 'confirmed',
+          sourcePlugin: src,
+        });
+      }
+    }
   }
 
   // 3. Cycling Gut & On-Bike Fuelling Tolerance

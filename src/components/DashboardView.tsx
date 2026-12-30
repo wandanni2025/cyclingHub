@@ -656,6 +656,7 @@ export function DashboardView({
         onGoConnect={() => onNavigate('connections')}
         onGoCalendar={() => onNavigate('calendar')}
         onGoNutrition={() => onNavigate('nutrition')}
+        onGoPlan={() => onNavigate('plan')}
         onCalendarChanged={onCalendarChanged}
       />
 

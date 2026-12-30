@@ -310,11 +310,13 @@ export function calculateGoalAwareDailyBudget(params: {
   let deficitExplanation = '维持期 0 缺口：精准匹配日常消耗 + 今日骑行做功，保障恢复与功率稳定。';
 
   if (params.goal === 'fat_loss') {
-    if (!dynamicProtect && customClamped !== null) {
-      deltaKcal = customClamped;
+    const fatLossCustom =
+      customClamped !== null ? Math.min(0, customClamped) : null;
+    if (!dynamicProtect && fatLossCustom !== null) {
+      deltaKcal = fatLossCustom;
       deficitExplanation = `已关闭质量课动态保护，全天固定执行自定义缺口 ${deltaKcal} kcal（注意质量日碳水补给防掉瓦）。`;
     } else {
-      const baseDeficit = customClamped !== null && customClamped < 0 ? customClamped : -350;
+      const baseDeficit = fatLossCustom !== null && fatLossCustom < 0 ? fatLossCustom : -350;
       if (dayType === 'quality') {
         // Fuel for the Work Required: 0 deficit on quality workout days!
         deltaKcal = 0;

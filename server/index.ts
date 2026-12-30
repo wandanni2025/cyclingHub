@@ -164,6 +164,7 @@ import {
   ensureCoachBrain,
   extractDeterministicMemoryOps,
 } from './coach/brain/memoryBus.ts';
+import { buildWeeklyEffortPayoffSummary } from '../src/utils/coachOnboardingPayoff.ts';
 import {
   buildMicronutrientPluginMemoryOps,
   buildNutritionPluginMemoryOps,
@@ -179,6 +180,7 @@ import type {
   CoachChatLoggedMicronutrients,
   CoachChatLoggedStrength,
   CoachMemoryOp,
+  CoachOnboardingFocus,
   DailyNutritionDashboard,
   GpxRouteProfile,
   HexagonDimensionKey,
@@ -1779,10 +1781,12 @@ const server = http.createServer(async (req, res) => {
       const useScheduledEstimate = Boolean(
         includePlanned && !isPastDate && dayActivities.length === 0 && !usePlannedPlanDay && scheduledToday.length > 0
       );
+      const safeExtraKj = Math.max(0, Number(extraKj) || 0);
+      const safeExtraMin = safeExtraKj > 0 ? Math.max(0, Number(extraMin) || 0) : 0;
       const effectiveExtraKj =
-        useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.kj + extraKj : extraKj;
+        useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.kj + safeExtraKj : safeExtraKj;
       const effectiveExtraMin =
-        useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.durationMin + extraMin : extraMin;
+        useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.durationMin + safeExtraMin : safeExtraMin;
       const effectiveExtraIsQuality = Boolean(useScheduledEstimate && scheduledIsQuality);
 
       const prevDateYmd = addDaysYmd(dateYmd, -1);
@@ -1875,6 +1879,18 @@ const server = http.createServer(async (req, res) => {
           summaryEn: f.summaryEn || f.summaryZh,
         }));
 
+      const weeklyPayoff = buildWeeklyEffortPayoffSummary({
+        todayYmd: todayYmdCn,
+        weightKg: st.profile.weightKg,
+        gender: st.profile.gender,
+        goal: st.nutritionGoal || 'maintain',
+        todayBudget: budget,
+        activities: st.activities || [],
+        strengthActivities: st.strengthActivities || [],
+        nutritionLogs: st.nutritionLogs || {},
+        micronutrientLogs: st.micronutrientLogs || {},
+      });
+
       return {
         date: dateYmd,
         budget,
@@ -1905,6 +1921,7 @@ const server = http.createServer(async (req, res) => {
         yesterdayMicronutrientKeys,
         micronutrientHint,
         nutritionPreferences,
+        weeklyPayoff,
       };
     };
 
@@ -2077,8 +2094,17 @@ const server = http.createServer(async (req, res) => {
       const st = getUserState(uid);
       st.nutritionGoal = body.goal;
       if (body.customDeficitKcal !== undefined) {
-        st.customDeficitKcal =
-          body.customDeficitKcal === null ? null : Number(body.customDeficitKcal);
+        if (body.customDeficitKcal === null) {
+          st.customDeficitKcal = null;
+        } else {
+          const parsedDeficit = Number(body.customDeficitKcal);
+          if (Number.isFinite(parsedDeficit)) {
+            st.customDeficitKcal =
+              body.goal === 'fat_loss' && parsedDeficit > 0
+                ? -Math.min(600, Math.round(parsedDeficit / 50) * 50)
+                : parsedDeficit;
+          }
+        }
       }
       if (typeof body.dynamicDeficitProtectQuality === 'boolean') {
         st.dynamicDeficitProtectQuality = body.dynamicDeficitProtectQuality;
@@ -3242,6 +3268,162 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, coachMemory: next }, allowOrigin);
     }
 
+    if (req.method === 'POST' && pathname === '/api/coach/onboarding-takeover') {
+      const body = await readJsonBody<{
+        focus?: CoachOnboardingFocus | 'dismiss';
+        locale?: 'zh' | 'en';
+      }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      const valid = new Set(['boost_ftp', 'watts_safe_fat_loss', 'race_prep', 'dismiss']);
+      if (!body.focus || !valid.has(body.focus)) {
+        return sendJson(res, 400, { error: isEn ? 'Invalid onboarding focus' : '无效的目标选项' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const tomorrowYmd = addDaysYmd(todayYmd, 1);
+      const brain = ensureCoachBrain(st.coachBrain, st.coachMemory);
+      brain.onboardingTakeoverDone = true;
+      brain.initialIcebreakerSeen = true;
+
+      if (body.focus === 'dismiss') {
+        st.coachBrain = brain;
+        saveUserState(uid, st);
+        trackServerEvent('server_coach_onboarding_takeover', {
+          userId: uid,
+          path: pathname,
+          props: { focus: 'dismiss' },
+        });
+        return sendJson(res, 200, { ok: true, focus: 'dismiss', coachBrain: st.coachBrain }, allowOrigin);
+      }
+
+      const safeW = Math.max(40, Math.min(120, st.profile.weightKg || 65));
+      const lossKg = safeW >= 72 ? 3 : 2;
+      const targetWeightKg = Math.max(40, Math.round((safeW - lossKg) * 10) / 10);
+      const ops: CoachMemoryOp[] = [];
+      let replyText = '';
+      let recommendedWorkout: Workout | null = null;
+      const catalog = loadServerWorkoutCatalog();
+
+      if (body.focus === 'boost_ftp') {
+        st.nutritionGoal = 'maintain';
+        st.customDeficitKcal = null;
+        st.dynamicDeficitProtectQuality = true;
+        ops.push({
+          op: 'upsert_fact',
+          key: 'goal.primary_focus',
+          category: 'goal',
+          summaryZh: '当前 4 周主攻：涨 FTP 与阈值持续输出（维持期 0 缺口保恢复与瓦数）',
+          summaryEn: '4-week focus: Boost FTP & threshold durability (0-deficit maintenance fueling)',
+          structuredValue: { focus: 'boost_ftp' },
+          confidence: 'confirmed',
+          sourcePlugin: 'coach:onboarding',
+        });
+        const hit =
+          catalog.find(
+            (w) =>
+              w.duration_seconds >= 3000 &&
+              w.duration_seconds <= 4200 &&
+              w.normalized_power_pct >= 0.8 &&
+              w.normalized_power_pct <= 0.89
+          ) || null;
+        recommendedWorkout = hit ? hydrateWorkoutServerSide(hit) : null;
+        replyText = isEn
+          ? `All set! I switched your nutrition to 0-deficit Maintenance so every key interval absorbs cleanly, and locked "Boost FTP & Threshold" into your Coach Brain. Here is a crisp starter threshold/sweet-spot session you can drop onto tomorrow’s calendar.`
+          : `接管完毕！已帮你把营养切到「0 缺口维持平衡」保恢复，并在私教大脑定调：接下来 4 周集中补齐阈值有效时长。先给你挑了一节很对症的甜区/阈值核心课，点一下就能排进日历。`;
+      } else if (body.focus === 'watts_safe_fat_loss') {
+        st.nutritionGoal = 'fat_loss';
+        st.customDeficitKcal = null; // standard -350 kcal
+        st.dynamicDeficitProtectQuality = true;
+        ops.push(
+          {
+            op: 'upsert_fact',
+            key: 'goal.primary_focus',
+            category: 'goal',
+            summaryZh: `当前 4 周主攻：保功率科学减重 ${lossKg}kg（休息/轻松日 -350 kcal 高蛋白低碳刷脂，质量课 0 缺口满碳保瓦）`,
+            summaryEn: `4-week focus: Drop ${lossKg}kg without losing watts (-350 kcal on rest/easy days, 0 deficit on quality days)`,
+            structuredValue: { focus: 'watts_safe_fat_loss', lossKg },
+            confidence: 'confirmed',
+            sourcePlugin: 'coach:onboarding',
+          },
+          {
+            op: 'upsert_fact',
+            key: 'goal.weight_target',
+            category: 'goal',
+            summaryZh: `阶段体重目标：${targetWeightKg} kg（保住 FTP 瓦数推高功重比）`,
+            summaryEn: `Stage weight target: ${targetWeightKg} kg (preserve FTP watts)`,
+            structuredValue: { targetWeightKg },
+            confidence: 'confirmed',
+            sourcePlugin: 'coach:onboarding',
+          }
+        );
+        const hit =
+          catalog.find(
+            (w) =>
+              w.duration_seconds >= 3000 &&
+              w.duration_seconds <= 4200 &&
+              w.normalized_power_pct >= 0.63 &&
+              w.normalized_power_pct <= 0.73
+          ) || null;
+        recommendedWorkout = hit ? hydrateWorkoutServerSide(hit) : null;
+        replyText = isEn
+          ? `All set! Periodized Fat Loss is now active (target ${targetWeightKg} kg): rest & Z2 days run a clean -350 kcal high-protein deficit, while Threshold/VO2 quality days automatically switch to 0 deficit with full carbs so your watts never drop. Just tell me what you ate in one sentence anytime!`
+          : `接管完毕！已开启「周期化科学减脂」（阶段目标 ${targetWeightKg} kg）：休息和轻松 Z2 日自动执行 -350 kcal 高蛋白低碳刷脂；排了阈值/VO2 质量课那天自动切回 0 缺口喂满碳水，绝不饿掉你的 FTP。待会吃完饭直接在下面跟我说一句就能记账！`;
+      } else {
+        st.nutritionGoal = 'performance';
+        st.customDeficitKcal = null;
+        st.dynamicDeficitProtectQuality = true;
+        ops.push({
+          op: 'upsert_fact',
+          key: 'goal.primary_focus',
+          category: 'goal',
+          summaryZh: '当前主攻：赛事备战与长距离抗衰减（备赛充碳恢复优先，重视骑中补给）',
+          summaryEn: 'Primary focus: Race preparation & long-ride durability (performance fueling priority)',
+          structuredValue: { focus: 'race_prep' },
+          confidence: 'confirmed',
+          sourcePlugin: 'coach:onboarding',
+        });
+        replyText = isEn
+          ? `Locked in! Nutrition is set to Performance Fueling so glycogen and recovery stay topped up. Tap below anytime to generate a tailored race-day & GPX periodized calendar.`
+          : `接管完毕！营养已切到「备赛充碳 / 恢复优先」保糖原满仓，私教大脑也会优先盯你的长距离抗衰减与赛前状态。你可以点下方按钮直接把比赛日期或赛段 GPX 交给我排周期课表。`;
+      }
+
+      const committed = commitGlobalMemoryOps({
+        brain,
+        legacyMemory: st.coachMemory,
+        ops,
+        todayYmd,
+      });
+      committed.brain.onboardingTakeoverDone = true;
+      committed.brain.initialIcebreakerSeen = true;
+      st.coachBrain = committed.brain;
+      saveUserState(uid, st);
+
+      const nutritionDashboard = buildNutritionDashboardForDate(todayYmd, 0, 0, true);
+      trackServerEvent('server_coach_onboarding_takeover', {
+        userId: uid,
+        path: pathname,
+        props: { focus: body.focus, goal: st.nutritionGoal },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          focus: body.focus,
+          nutritionGoal: st.nutritionGoal,
+          customDeficitKcal: st.customDeficitKcal ?? null,
+          dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+          coachBrain: st.coachBrain,
+          nutritionDashboard,
+          recommendedWorkout,
+          recommendedTargetDate: tomorrowYmd,
+          replyText,
+        },
+        allowOrigin
+      );
+    }
+
     if (req.method === 'DELETE' && pathname === '/api/coach/brain/item') {
       const body = await readJsonBody<{
         kind?: 'fact' | 'correction' | 'state';
@@ -3535,7 +3717,21 @@ const server = http.createServer(async (req, res) => {
       const st = getUserState(uid);
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
       const dateYmd = resolveSafeCoachDate(parsedUrl.searchParams.get('date'));
-      const messages = getActiveDayCoachMessages(st.coachChat, dateYmd);
+      const rawMessages = getActiveDayCoachMessages(st.coachChat, dateYmd);
+      const messages = rawMessages.map((msg) => {
+        if (msg.loggedMeal && !msg.loggedMeal.items?.length) {
+          const matchedMeal = (st.nutritionLogs?.[msg.loggedMeal.date] || []).find(
+            (m) => m.id === msg.loggedMeal?.mealId
+          );
+          if (matchedMeal?.items?.length) {
+            return {
+              ...msg,
+              loggedMeal: { ...msg.loggedMeal, items: matchedMeal.items },
+            };
+          }
+        }
+        return msg;
+      });
       const quota = resolveCoachChatQuota(st.coachChat, dateYmd, isPro);
       return sendJson(res, 200, { ok: true, date: dateYmd, messages, quota }, allowOrigin);
     }
@@ -3781,6 +3977,7 @@ const server = http.createServer(async (req, res) => {
             date: dateYmd,
             slot: mealSlot,
             rawText: entry.rawText,
+            items: entry.items,
             totalKcal: entry.totalKcal,
             carbG: entry.carbG,
             proteinG: entry.proteinG,

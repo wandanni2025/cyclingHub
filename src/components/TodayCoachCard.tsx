@@ -7,6 +7,9 @@ import {
   buildCoachOpeningHook,
   type CoachOpeningChip,
 } from '../utils/coachOpeningHook';
+import {
+  buildFirstSyncTakeoverDiagnosis,
+} from '../utils/coachOnboardingPayoff';
 import type {
   ActivityRecord,
   AthleteProfile,
@@ -15,6 +18,7 @@ import type {
   CoachChatMessage,
   CoachChatQuota,
   CoachMemoryProfile,
+  CoachOnboardingFocus,
   DailyNutritionDashboard,
   ScheduledWorkoutItem,
   TrainingPlan,
@@ -45,6 +49,7 @@ interface TodayCoachCardProps {
   onGoConnect?: () => void;
   onGoCalendar?: () => void;
   onGoNutrition?: () => void;
+  onGoPlan?: () => void;
   onCalendarChanged?: () => void;
 }
 
@@ -107,6 +112,7 @@ export function TodayCoachCard({
   onGoConnect,
   onGoCalendar,
   onGoNutrition,
+  onGoPlan,
   onCalendarChanged,
 }: TodayCoachCardProps) {
   const { locale, isEn, pick } = useI18n();
@@ -145,6 +151,24 @@ export function TodayCoachCard({
   const [savingFeel, setSavingFeel] = useState<'fresh' | 'normal' | 'heavy' | null>(null);
   const [feelEcho, setFeelEcho] = useState<{ activityId: string; text: string } | null>(null);
   const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
+  const [applyingTakeover, setApplyingTakeover] = useState<CoachOnboardingFocus | 'dismiss' | null>(null);
+  const [takeoverConfirm, setTakeoverConfirm] = useState<{
+    focus: CoachOnboardingFocus;
+    replyText: string;
+    recommendedWorkout?: Workout | null;
+    recommendedTargetDate?: string;
+  } | null>(null);
+
+  const firstSyncDiagnosis = useMemo(
+    () =>
+      buildFirstSyncTakeoverDiagnosis({
+        activities,
+        profile,
+        coachBrain,
+        todayYmd,
+      }),
+    [activities, profile, coachBrain, todayYmd]
+  );
 
   // 1. Zero-Cost Deterministic Proactive Opening Hook ($0 LLM cost, instant render)
   const openingHook = useMemo(
@@ -203,7 +227,10 @@ export function TodayCoachCard({
           deleteTarget: { kind: 'correction', keyOrId: corr.id },
         });
       }
-      for (const fact of Object.values(coachBrain.facts || {}).slice(0, 6)) {
+      const sortedFacts = Object.values(coachBrain.facts || {}).sort((a, b) =>
+        String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+      );
+      for (const fact of sortedFacts) {
         const [tagZh, tagEn] = FACT_CATEGORY_TAGS[fact.category] || ['记忆', 'Note'];
         list.push({
           id: `fact_${fact.key}`,
@@ -632,6 +659,41 @@ export function TodayCoachCard({
     }
   };
 
+  const handleOnboardingTakeover = async (focus: CoachOnboardingFocus | 'dismiss') => {
+    if (applyingTakeover) return;
+    setApplyingTakeover(focus);
+    setError(null);
+    try {
+      const res = await apiClient.applyCoachOnboardingTakeover(focus);
+      analytics.track('coach_onboarding_takeover', { focus });
+      onBrainUpdated?.(res.coachBrain);
+      if (res.nutritionGoal) {
+        try {
+          window.localStorage?.setItem(`chub_nutr_goal_${profile.id}`, res.nutritionGoal);
+        } catch {
+          // ignore
+        }
+      }
+      if (res.nutritionDashboard) {
+        onNutritionUpdated?.(res.nutritionDashboard);
+      }
+      if (focus !== 'dismiss' && res.replyText) {
+        setTakeoverConfirm({
+          focus,
+          replyText: res.replyText,
+          recommendedWorkout: res.recommendedWorkout,
+          recommendedTargetDate: res.recommendedTargetDate,
+        });
+      }
+      onCalendarChanged?.();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      setError(message || pick('设置目标失败，请重试', 'Could not apply goal setup.'));
+    } finally {
+      setApplyingTakeover(null);
+    }
+  };
+
   const handleQuickFeelCheckin = async (
     activity: ActivityRecord,
     feel: 'fresh' | 'normal' | 'heavy'
@@ -797,6 +859,113 @@ export function TodayCoachCard({
         </div>
       )}
 
+      {/* 30-Second First-Sync Coach Diagnosis & 1-Tap Takeover Card */}
+      {(firstSyncDiagnosis || takeoverConfirm) && (
+        <div className="rounded-2xl bg-[#F7F7F5] px-4 py-4 sm:px-5 space-y-3 border border-[#ECECE7]">
+          {takeoverConfirm ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#15803D]">
+                  <span>✓</span>
+                  <span>{pick('私教已完成全站目标配置', 'Coach setup complete')}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTakeoverConfirm(null)}
+                  className="text-[#A1A1AA] hover:text-[#18181B] text-xs leading-none"
+                >
+                  ×
+                </button>
+              </div>
+              <p className="text-[13px] text-[#18181B] leading-relaxed">{takeoverConfirm.replyText}</p>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {takeoverConfirm.recommendedWorkout && (
+                  <button
+                    type="button"
+                    disabled={schedulingId === takeoverConfirm.recommendedWorkout.id}
+                    onClick={() =>
+                      handleScheduleInline(
+                        takeoverConfirm.recommendedWorkout!,
+                        takeoverConfirm.recommendedTargetDate
+                      )
+                    }
+                    className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
+                  >
+                    {scheduledNotice[takeoverConfirm.recommendedWorkout.id]
+                      ? scheduledNotice[takeoverConfirm.recommendedWorkout.id]
+                      : schedulingId === takeoverConfirm.recommendedWorkout.id
+                        ? pick('排课中…', 'Scheduling…')
+                        : pick(
+                            `排入明日日历：${localizeWorkoutName(takeoverConfirm.recommendedWorkout.name, locale).slice(0, 16)}`,
+                            `Schedule tomorrow: ${localizeWorkoutName(takeoverConfirm.recommendedWorkout.name, locale).slice(0, 18)}`
+                          )}
+                  </button>
+                )}
+                {takeoverConfirm.focus === 'watts_safe_fat_loss' && onGoNutrition && (
+                  <button
+                    type="button"
+                    onClick={onGoNutrition}
+                    className="btn-surface h-8 px-3 rounded-[9px] text-xs font-medium"
+                  >
+                    {pick('看今日碳/蛋/脂预算 →', 'View today’s macros →')}
+                  </button>
+                )}
+                {takeoverConfirm.focus === 'race_prep' && onGoPlan && (
+                  <button
+                    type="button"
+                    onClick={onGoPlan}
+                    className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium"
+                  >
+                    {pick('去定制赛事周期计划 →', 'Build Race Plan →')}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : firstSyncDiagnosis ? (
+            <>
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#D94E1F]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
+                  <span>{isEn ? firstSyncDiagnosis.eyebrowEn : firstSyncDiagnosis.eyebrowZh}</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={Boolean(applyingTakeover)}
+                  onClick={() => handleOnboardingTakeover('dismiss')}
+                  className="text-[11px] text-[#A1A1AA] hover:text-[#52525B]"
+                >
+                  {pick('稍后自己设', 'Dismiss')}
+                </button>
+              </div>
+              <p className="text-[13.5px] sm:text-sm text-[#18181B] leading-relaxed">
+                {isEn ? firstSyncDiagnosis.diagnosisEn : firstSyncDiagnosis.diagnosisZh}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {firstSyncDiagnosis.options.map((opt) => {
+                  const busy = applyingTakeover === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={Boolean(applyingTakeover)}
+                      onClick={() => handleOnboardingTakeover(opt.id)}
+                      className="text-left rounded-xl bg-white hover:bg-[#FCFCFA] px-3.5 py-2.5 border border-[#E5E4DF] hover:border-[#18181B]/40 transition-all disabled:opacity-55"
+                    >
+                      <div className="text-xs font-semibold text-[#18181B]">
+                        {busy ? pick('配置中…', 'Setting up…') : isEn ? opt.labelEn : opt.labelZh}
+                      </div>
+                      <div className="text-[11px] text-[#71717A] mt-0.5 leading-snug">
+                        {isEn ? opt.subEn : opt.subZh}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
       {/* Zero-Cost Deterministic Proactive Opening Message */}
       <div className="rounded-2xl bg-[#F7F7F5] px-4 py-3.5 sm:px-5 sm:py-4 space-y-2.5">
         <div className="flex items-center justify-between gap-2 text-[11px] text-[#8A8A93]">
@@ -909,6 +1078,52 @@ export function TodayCoachCard({
           );
         })}
       </div>
+
+      {/* 7-Day Effort & Emotional Payoff Strip ("没白记 · 吃练成果兑现") */}
+      {!firstSyncDiagnosis &&
+        nutritionToday?.weeklyPayoff &&
+        nutritionToday.weeklyPayoff.activeRecordDays7d >= 1 && (() => {
+          const p = nutritionToday.weeklyPayoff;
+          const affirm = isEn ? p.coachAffirmationEn : p.coachAffirmationZh;
+          if (!affirm) return null;
+          return (
+            <div className="rounded-2xl bg-[#F7F7F5] px-4 py-3 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-semibold num-tabular shrink-0 ${
+                      p.unlocked5d
+                        ? 'bg-[#EEFDF3] text-[#15803D]'
+                        : 'bg-white text-[#52525B]'
+                    }`}
+                  >
+                    {p.unlocked5d
+                      ? pick('✓ 本周吃练兑现', '✓ Weekly Payoff')
+                      : pick(`${p.activeRecordDays7d}/5 天吃练进度`, `${p.activeRecordDays7d}/5d streak`)}
+                  </span>
+                  <span className="text-[#52525B] font-medium num-tabular">
+                    {isEn ? p.headlineEn : p.headlineZh}
+                  </span>
+                </div>
+                <div className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((step) => (
+                    <span
+                      key={step}
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        step <= p.activeRecordDays7d
+                          ? p.unlocked5d
+                            ? 'bg-[#15803D]'
+                            : 'bg-[#18181B]'
+                          : 'bg-[#D4D4D8]'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+              <p className="text-xs text-[#3F3F46] leading-relaxed">{affirm}</p>
+            </div>
+          );
+        })()}
 
       {/* Lightweight Inline Chat Thread (only expands once a turn starts) */}
       {(messages.length > 0 || sending) && (

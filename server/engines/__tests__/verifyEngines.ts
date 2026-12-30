@@ -101,6 +101,10 @@ import {
 import { extractFitFilesFromZip } from '../../../src/utils/zipExtract.ts';
 import { resolveDashboardWorkoutSlot } from '../../../src/utils/personalizedWorkoutPicker.ts';
 import {
+  buildFirstSyncTakeoverDiagnosis,
+  buildWeeklyEffortPayoffSummary,
+} from '../../../src/utils/coachOnboardingPayoff.ts';
+import {
   analyzeWorkoutStructureForNote,
   enrichPlanWithCoachNotes,
 } from '../../../src/utils/coachWorkoutNotes.ts';
@@ -4672,5 +4676,129 @@ await (async () => {
   assert.equal(brainAfterFresh.activeStates['subjective_heavy_legs'], undefined, 'Fresh feel must clear heavy-legs state');
 }
 
+// ── 54. E2E Regression Guards: Fat-loss positive customDeltaKcal clamp & General Food Dislike Memory ──
+{
+  // (a) fat_loss with dynamicDeficitProtectQuality=false must NEVER produce a caloric surplus even if positive customDeltaKcal is passed
+  const badPositiveDeficit = calculateGoalAwareDailyBudget({
+    date: '2026-12-30',
+    weightKg: 68,
+    gender: 'M',
+    goal: 'fat_loss',
+    customDeltaKcal: 400,
+    dynamicDeficitProtectQuality: false,
+    dayActivities: [
+      { ...sampleActivity, id: 'fl_pos_guard', date: '2026-12-30', movingSec: 3900, workKj: 583, countsAsQuality: true, intensityFactor: 0.89 },
+    ],
+  });
+  assert.ok(badPositiveDeficit.deltaKcal <= 0, `fat_loss must never create surplus; got deltaKcal=${badPositiveDeficit.deltaKcal}`);
+
+  // (b) General culinary dislike capture (e.g. 不吃香菜 / 不爱吃蘑菇) without false positives on stop phrases
+  const dislikeRes = extractDeterministicMemoryOps({
+    userMessage: '我不吃香菜，也不爱吃蘑菇，乳糖不耐受，目标体重64kg，今晚练完吃什么？',
+    todayYmd: '2026-12-30',
+    sourcePlugin: 'plugin:nutrition',
+  });
+  const dislikeSummaries = dislikeRes.ops
+    .filter((o): o is Extract<typeof o, { op: 'upsert_fact' }> => o.op === 'upsert_fact')
+    .map((o) => o.summaryZh);
+  assert.ok(dislikeSummaries.some((s) => s.includes('香菜')), 'Must capture general dislike: 香菜');
+  assert.ok(dislikeSummaries.some((s) => s.includes('蘑菇')), 'Must capture general dislike: 蘑菇');
+  assert.ok(dislikeSummaries.some((s) => s.includes('乳糖不耐受')), 'Must still capture lactose intolerance');
+  assert.ok(dislikeSummaries.some((s) => s.includes('64 kg')), 'Must still capture target weight');
+
+  const noFalsePos = extractDeterministicMemoryOps({
+    userMessage: '平时不吃早餐，今晚实在吃不下了',
+    todayYmd: '2026-12-30',
+    sourcePlugin: 'plugin:nutrition',
+  });
+  const falseAvoids = noFalsePos.ops.filter(
+    (o) => o.op === 'upsert_fact' && o.key.startsWith('diet.pref_avoid_')
+  );
+  assert.equal(falseAvoids.length, 0, `Must not false-trigger generic avoid on stop phrases; got ${JSON.stringify(falseAvoids)}`);
+}
+
+// ── 55. 30-Second First-Sync Coach Takeover & 7-Day Effort/Emotional Payoff Engine ──
+{
+  const syncProfile: AthleteProfile = {
+    ...profile,
+    ftp: 246,
+    weightKg: 68,
+    gender: 'M',
+  };
+  const baseRides: ActivityRecord[] = [0, 2, 4, 7, 9, 12, 14, 16].map((ago, idx) => ({
+    ...sampleActivity,
+    id: `onb_r_${idx}`,
+    date: new Date(Date.parse('2026-12-30T00:00:00Z') - ago * 86_400_000).toISOString().slice(0, 10),
+    movingSec: 7200,
+    workKj: 1150,
+    intensityFactor: 0.68,
+    countsAsQuality: false,
+    zoneSeconds: { Z1: 1200, Z2: 5600, Z3: 300, Z4: 100, Z5: 0, Z6: 0, Z7: 0 },
+  }));
+
+  const diag = buildFirstSyncTakeoverDiagnosis({
+    activities: baseRides,
+    profile: syncProfile,
+    coachBrain: ensureCoachBrain(null, null),
+    todayYmd: '2026-12-30',
+  });
+  assert.ok(diag, 'New synced rider must see 30s first-sync coach diagnosis');
+  assert.equal(diag!.wKg, 3.62);
+  assert.ok(diag!.diagnosisZh.includes('3.62 W/kg') && diag!.diagnosisZh.includes('阈值'), 'Diagnosis must call out W/kg & low threshold TIZ');
+  assert.equal(diag!.options.length, 3);
+
+  const doneBrain = { ...ensureCoachBrain(null, null), onboardingTakeoverDone: true };
+  assert.equal(
+    buildFirstSyncTakeoverDiagnosis({
+      activities: baseRides,
+      profile: syncProfile,
+      coachBrain: doneBrain,
+      todayYmd: '2026-12-30',
+    }),
+    null,
+    'Completed takeover must hide onboarding card'
+  );
+
+  // Early 2-day streak -> 2/5 milestone encouragement
+  const earlyPayoff = buildWeeklyEffortPayoffSummary({
+    todayYmd: '2026-12-30',
+    weightKg: 75,
+    gender: 'M',
+    goal: 'fat_loss',
+    activities: [{ ...baseRides[0], date: '2026-12-29', subjectiveFeel: 'normal', rpe: 6 }],
+    nutritionLogs: {
+      '2026-12-28': [
+        { id: 'm1', date: '2026-12-28', slot: 'lunch', rawText: '鸡胸肉饭', items: [], totalKcal: 1650, carbG: 140, proteinG: 155, fatG: 50, createdAt: '' },
+      ],
+    },
+  });
+  assert.equal(earlyPayoff.activeRecordDays7d, 2);
+  assert.equal(earlyPayoff.unlocked5d, false);
+  assert.ok(earlyPayoff.coachAffirmationZh.includes('2/5 天'));
+
+  // Full 5-day logged week in fat_loss -> unlocks pure-fat grams banked + quality watts assurance!
+  const fiveDayMeals: Record<string, any[]> = {};
+  for (const d of ['2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29']) {
+    fiveDayMeals[d] = [
+      { id: `m_${d}`, date: d, slot: 'dinner', rawText: '减脂三餐合计', items: [], totalKcal: 1620, carbG: 130, proteinG: 160, fatG: 50, createdAt: '' },
+    ];
+  }
+  const fullPayoff = buildWeeklyEffortPayoffSummary({
+    todayYmd: '2026-12-30',
+    weightKg: 75,
+    gender: 'M',
+    goal: 'fat_loss',
+    activities: [
+      { ...baseRides[0], id: 'q_ok', date: '2026-12-27', movingSec: 4500, workKj: 980, countsAsQuality: true, intensityFactor: 0.88, subjectiveFeel: 'heavy', rpe: 8 },
+    ],
+    nutritionLogs: fiveDayMeals,
+  });
+  assert.equal(fullPayoff.activeRecordDays7d, 5);
+  assert.equal(fullPayoff.unlocked5d, true);
+  assert.equal(fullPayoff.smartRestraintDetected, true, 'Heavy feel followed by rest next day must detect smart restraint');
+  assert.ok(fullPayoff.estimatedPureFatG7d >= 150, `Expected >=150g pure fat deficit banked, got ${fullPayoff.estimatedPureFatG7d}g`);
+  assert.ok(fullPayoff.coachAffirmationZh.includes('纯脂缺口') && fullPayoff.coachAffirmationZh.includes('质量课'));
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 53 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 55 TRAINING SCIENCE, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

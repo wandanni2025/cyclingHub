@@ -118,6 +118,8 @@ const retentionFeatureStats = {
   stravaWritebackFromModal: 0,
   pwaLaunches: 0,
   pwaActors: new Set(),
+  onboardingTakeovers: 0,
+  onboardingByFocus: { boost_ftp: 0, watts_safe_fat_loss: 0, race_prep: 0, dismiss: 0 },
 };
 const userActiveDates = new Map(); // userId -> Set<YYYY-MM-DD>
 
@@ -253,6 +255,13 @@ for (const e of events) {
     if (ak) retentionFeatureStats.aiNutrAdviceActors.add(ak);
     if (Number(e.props?.memorySavedCount || 0) > 0) {
       retentionFeatureStats.aiNutrMemoryCaptures++;
+    }
+  }
+  if (e.event === 'server_coach_onboarding_takeover') {
+    retentionFeatureStats.onboardingTakeovers++;
+    const fc = String(e.props?.focus || '');
+    if (fc in retentionFeatureStats.onboardingByFocus) {
+      retentionFeatureStats.onboardingByFocus[fc]++;
     }
   }
   if (e.event === 'strava_writeback_execute' || e.event === 'server_strava_writeback_execute') {
@@ -525,6 +534,8 @@ const summary = {
     stravaWritebackFromModal: retentionFeatureStats.stravaWritebackFromModal,
     pwaLaunches: retentionFeatureStats.pwaLaunches,
     pwaActors: retentionFeatureStats.pwaActors.size,
+    onboardingTakeovers: retentionFeatureStats.onboardingTakeovers,
+    onboardingByFocus: retentionFeatureStats.onboardingByFocus,
   },
   pageStaySec: Array.from(pageDurations.entries()).map(([route, arr]) => {
     const sorted = [...arr].sort((a, b) => a - b);
@@ -689,6 +700,9 @@ if (
     `  区间新出现用户留存: 次日 D1 ${r.d1Retained}/${r.d1Eligible} (${pct(r.d1Retained, r.d1Eligible)}) | 3日回访 ${r.d3Retained}/${r.d3Eligible} (${pct(r.d3Retained, r.d3Eligible)}) | 7日回访 ${r.d7Retained}/${r.d7Eligible} (${pct(r.d7Retained, r.d7Eligible)})`
   );
   console.log(`  PWA 桌面直开 (?source=pwa): ${f.pwaLaunches} 次 (${f.pwaActors} 人)`);
+  console.log(
+    `  首连30秒私教接管: ${f.onboardingTakeovers} 次 [涨FTP ${f.onboardingByFocus.boost_ftp} / 保功率减重 ${f.onboardingByFocus.watts_safe_fat_loss} / 备战比赛 ${f.onboardingByFocus.race_prep} / 稍后 ${f.onboardingByFocus.dismiss}]`
+  );
   console.log(
     `  1秒主观体感打卡: ${f.feelCheckins} 次 (${f.feelActors} 人) [轻松 ${f.feelBreakdown.fresh} / 刚好 ${f.feelBreakdown.normal} / 偏沉 ${f.feelBreakdown.heavy}]`
   );

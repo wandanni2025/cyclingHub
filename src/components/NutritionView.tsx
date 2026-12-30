@@ -458,6 +458,7 @@ export function NutritionView({
   const [showExtraRide, setShowExtraRide] = useState(false);
   const [extraKj, setExtraKj] = useState(0);
   const [extraMin, setExtraMin] = useState(60);
+  const effectiveExtraMin = extraKj > 0 ? extraMin : 0;
 
   // Meal input
   const [slot, setSlot] = useState<MealSlot>('lunch');
@@ -504,7 +505,7 @@ export function NutritionView({
       const res = await apiClient.getNutritionGapFill({
         date: selectedDate,
         extraKj,
-        extraMin,
+        extraMin: effectiveExtraMin,
         includePlanned,
       });
       analytics.track('nutrition_gap_fill', {
@@ -563,7 +564,7 @@ export function NutritionView({
       setLoading(true);
       setError(null);
       try {
-        const res = await apiClient.getNutritionDay(dateStr, kj, mins, incPlanned);
+        const res = await apiClient.getNutritionDay(dateStr, kj, kj > 0 ? mins : 0, incPlanned);
         setDashboard(res.dashboard);
         setSelectedGoal(res.dashboard.budget.goal);
         setOptProtectQuality(res.dashboard.budget.dynamicDeficitProtectQuality !== false);
@@ -619,7 +620,7 @@ export function NutritionView({
         dynamicDeficitProtectQuality: optProtectQuality,
         date: selectedDate,
         extraKj,
-        extraMin,
+        extraMin: effectiveExtraMin,
         includePlanned,
       });
       setDashboard(res.dashboard);
@@ -657,7 +658,7 @@ export function NutritionView({
         dynamicDeficitProtectQuality: nextProtect,
         date: selectedDate,
         extraKj,
-        extraMin,
+        extraMin: effectiveExtraMin,
         includePlanned,
       });
       setDashboard(res.dashboard);
@@ -680,7 +681,7 @@ export function NutritionView({
         slot,
         rawText: mealText.trim(),
         extraKj,
-        extraMin,
+        extraMin: effectiveExtraMin,
         includePlanned,
       });
       analytics.track('nutrition_meal_log', {
@@ -708,7 +709,7 @@ export function NutritionView({
         date: selectedDate,
         mealId,
         extraKj,
-        extraMin,
+        extraMin: effectiveExtraMin,
         includePlanned,
       });
       setDashboard(res.dashboard);
@@ -727,7 +728,7 @@ export function NutritionView({
         date: selectedDate,
         key,
         extraKj,
-        extraMin,
+        extraMin: effectiveExtraMin,
         includePlanned,
       });
       setDashboard(res.dashboard);
@@ -747,7 +748,7 @@ export function NutritionView({
       const res = await apiClient.copyYesterdayMicronutrients({
         date: selectedDate,
         extraKj,
-        extraMin,
+        extraMin: effectiveExtraMin,
         includePlanned,
       });
       setDashboard(res.dashboard);
@@ -843,7 +844,7 @@ export function NutritionView({
         date: selectedDate,
         question: q || undefined,
         extraKj,
-        extraMin,
+        extraMin: effectiveExtraMin,
         includePlanned,
       });
       analytics.track('nutrition_ai_advice', { isQuickQuestion: Boolean(customQ), isPro: true, ok: true });
@@ -1070,6 +1071,50 @@ export function NutritionView({
         </section>
       )}
 
+      {/* 7-Day Eat-Train Payoff & Coach Emotional Affirmation Card */}
+      {dashboard?.weeklyPayoff && dashboard.weeklyPayoff.activeRecordDays7d >= 1 && (() => {
+        const p = dashboard.weeklyPayoff;
+        const affirm = isEn ? p.coachAffirmationEn : p.coachAffirmationZh;
+        if (!affirm) return null;
+        return (
+          <section className="rounded-2xl bg-white px-4 py-3.5 sm:px-5 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold num-tabular ${
+                    p.unlocked5d
+                      ? 'bg-[#EEFDF3] text-[#15803D]'
+                      : 'bg-[#F4F4F0] text-[#52525B]'
+                  }`}
+                >
+                  {p.unlocked5d
+                    ? pick('✓ 本周吃练成果兑现', '✓ Weekly Fueling Payoff')
+                    : pick(`吃练累计 ${p.activeRecordDays7d}/5 天`, `${p.activeRecordDays7d}/5 days logged`)}
+                </span>
+                <span className="font-medium text-[#18181B] num-tabular">
+                  {isEn ? p.headlineEn : p.headlineZh}
+                </span>
+              </div>
+              <div className="inline-flex items-center gap-1" aria-hidden="true">
+                {[1, 2, 3, 4, 5].map((step) => (
+                  <span
+                    key={step}
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      step <= p.activeRecordDays7d
+                        ? p.unlocked5d
+                          ? 'bg-[#15803D]'
+                          : 'bg-[#18181B]'
+                        : 'bg-[#E4E4E7]'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+            <p className="text-xs text-[#52525B] leading-relaxed">{affirm}</p>
+          </section>
+        );
+      })()}
+
       {/* Recent Ride Days Quick Chips */}
       {recentRideDates.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar text-xs">
@@ -1249,18 +1294,21 @@ export function NutritionView({
             )}
 
             {dashboard.dayActivities.length > 0 && (
-              <div className="flex items-center gap-3 overflow-x-auto no-scrollbar text-xs text-[#71717A] num-tabular">
+              <div className="space-y-1 text-xs text-[#71717A] num-tabular">
                 {dashboard.dayActivities.map((a) => (
-                  <span key={a.id} className="shrink-0">
-                    {a.name} · {formatDuration(a.movingSec, locale)} ·{' '}
-                    <strong className="text-[#18181B] font-medium">{a.workKj} kJ</strong>
-                  </span>
+                  <div key={a.id} className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="truncate min-w-0">{a.name}</span>
+                    <span className="shrink-0 whitespace-nowrap">
+                      {formatDuration(a.movingSec, locale)} ·{' '}
+                      <strong className="text-[#18181B] font-medium">{a.workKj} kJ</strong>
+                    </span>
+                  </div>
                 ))}
               </div>
             )}
 
             {/* Borderless 3-Column Macro Telemetry Strip */}
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-3 gap-2 sm:gap-3">
               {(() => {
                 const safeWeight = Math.max(40, profile.weightKg || 60);
                 return [
@@ -1295,10 +1343,10 @@ export function NutritionView({
               })().map((m) => {
                 const pct = Math.min(100, Math.round((m.eaten / Math.max(1, m.target)) * 100));
                 return (
-                  <div key={m.key} className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-2">
-                    <div className="flex items-center justify-between gap-1 text-xs">
-                      <span className="font-medium text-[#18181B]">{m.label}</span>
-                      <span className="text-[11px] text-[#A1A1AA] num-tabular">
+                  <div key={m.key} className="p-2.5 sm:p-3.5 rounded-2xl bg-[#F7F7F5] space-y-1.5 sm:space-y-2 min-w-0">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-1 text-xs">
+                      <span className="font-medium text-[#18181B] whitespace-nowrap">{m.label}</span>
+                      <span className="text-[10.5px] sm:text-[11px] text-[#A1A1AA] num-tabular whitespace-nowrap">
                         {m.rem >= 0
                           ? pick(`余 ${m.rem}g`, `${m.rem}g left`)
                           : pick(`超 ${Math.abs(m.rem)}g`, `${Math.abs(m.rem)}g over`)}
@@ -1307,11 +1355,11 @@ export function NutritionView({
                     <div className="h-1 rounded-full bg-[#E5E5E0] overflow-hidden">
                       <div className={`h-full rounded-full transition-all ${m.barColor}`} style={{ width: `${pct}%` }} />
                     </div>
-                    <div className="flex items-baseline justify-between gap-1 text-xs num-tabular text-[#71717A]">
-                      <span>
+                    <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-1 text-[11px] sm:text-xs num-tabular text-[#71717A]">
+                      <span className="whitespace-nowrap">
                         <strong className="text-[#18181B]">{m.eaten}</strong> / {m.target}g
                       </span>
-                      <span className="text-[10.5px] text-[#A1A1AA]">{m.perKg.toFixed(1)} g/kg</span>
+                      <span className="text-[10.5px] text-[#A1A1AA] whitespace-nowrap">{m.perKg.toFixed(1)} g/kg</span>
                     </div>
                   </div>
                 );
@@ -1380,7 +1428,7 @@ export function NutritionView({
                           <span
                             className={`text-[10.5px] num-tabular ${
                               logged
-                                ? 'text-white/75'
+                                ? 'text-[#52525B]'
                                 : isIronMealInferred
                                   ? 'text-[#15803D]/80'
                                   : 'text-[#A1A1AA]'

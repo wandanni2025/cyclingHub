@@ -245,6 +245,23 @@ export const apiClient = {
       body: JSON.stringify(patch),
     }),
 
+  applyCoachOnboardingTakeover: (focus: 'boost_ftp' | 'watts_safe_fat_loss' | 'race_prep' | 'dismiss') =>
+    apiFetch<{
+      ok: boolean;
+      focus: string;
+      nutritionGoal?: NutritionGoal;
+      customDeficitKcal?: number | null;
+      dynamicDeficitProtectQuality?: boolean;
+      coachBrain: CoachBrainState;
+      nutritionDashboard?: DailyNutritionDashboard;
+      recommendedWorkout?: Workout | null;
+      recommendedTargetDate?: string;
+      replyText?: string;
+    }>('/api/coach/onboarding-takeover', {
+      method: 'POST',
+      body: JSON.stringify({ focus, locale: getCurrentLocale() }),
+    }),
+
   addCoachBrainItem: (
     text: string,
     category?: 'chrono_schedule' | 'health_injury' | 'diet_micronutrient' | 'strength' | 'gear_sensor' | 'preference' | 'goal'
