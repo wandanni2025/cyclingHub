@@ -301,6 +301,14 @@ export function useCoachChatSession({
     inputRef.current?.focus();
   };
 
+  const sendPrompt = useCallback(
+    (prompt: string, chipId: string) => {
+      void sendMessage(prompt, { source: 'chip', chipId });
+    },
+    // sendMessage closes over current quota/messages/sending state per render
+    [sendMessage]
+  );
+
   return {
     inputRef,
     messages,
@@ -318,5 +326,6 @@ export function useCoachChatSession({
     handleChipClick,
     handleFormSubmit,
     selectMealSample,
+    sendPrompt,
   };
 }

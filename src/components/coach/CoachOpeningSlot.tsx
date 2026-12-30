@@ -1,9 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
 import { useI18n } from '../../i18n';
 import type { CoachOpeningHook, PostRideHookMeta } from '../../utils/coachOpeningHook';
-import type { ActivityRecord, CoachBrainState } from '../../types';
+import {
+  calculatePostRideRecoveryFuel,
+  type PostRideRecoveryFuelPrescription,
+} from '../../utils/postRideRecoveryFuel';
+import type {
+  ActivityRecord,
+  CoachBrainState,
+  NutritionGoal,
+  ScheduledWorkoutItem,
+  TrainingPlan,
+} from '../../types';
 
 type LegFeel = 'fresh' | 'normal' | 'heavy';
 
@@ -24,27 +34,45 @@ function resolveCurrentFeel(ride: ActivityRecord): LegFeel | null {
 interface CoachOpeningSlotProps {
   openingHook: CoachOpeningHook;
   compact: boolean;
+  weightKg: number;
+  ftp: number;
+  nutritionGoal: NutritionGoal;
+  scheduledWorkouts?: ScheduledWorkoutItem[];
+  activePlan?: TrainingPlan | null;
+  todayYmd: string;
+  isPro: boolean;
   onGoConnect?: () => void;
   onActivityUpdated?: (updated: ActivityRecord) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onPostRideImpression?: (meta: PostRideHookMeta) => void;
+  onAskRecoveryFuel?: (prompt: string) => void;
   onError: (msg: string | null) => void;
 }
 
 export function CoachOpeningSlot({
   openingHook,
   compact,
+  weightKg,
+  ftp,
+  nutritionGoal,
+  scheduledWorkouts,
+  activePlan,
+  todayYmd,
+  isPro,
   onGoConnect,
   onActivityUpdated,
   onBrainUpdated,
   onPostRideImpression,
+  onAskRecoveryFuel,
   onError,
 }: CoachOpeningSlotProps) {
-  const { isEn, pick } = useI18n();
+  const { locale, isEn, pick } = useI18n();
   const cardRef = useRef<HTMLDivElement>(null);
+  const fuelViewedIdsRef = useRef<Set<string>>(new Set());
   const [savingFeel, setSavingFeel] = useState<LegFeel | null>(null);
   const [optimisticRatedId, setOptimisticRatedId] = useState<string | null>(null);
   const [feelEcho, setFeelEcho] = useState<{ activityId: string; text: string } | null>(null);
+  const [askedFuelIds, setAskedFuelIds] = useState<Record<string, boolean>>({});
 
   const postRideMeta =
     !compact && openingHook.hookCase === 'recent_ride' ? openingHook.postRideMeta ?? null : null;
@@ -103,6 +131,50 @@ export function CoachOpeningSlot({
     };
   }, [postRideMeta, onPostRideImpression]);
 
+  const ride = openingHook.hookCase === 'recent_ride' ? openingHook.latestRide : null;
+  const currentFeel = ride ? resolveCurrentFeel(ride) : null;
+  const isAlreadyRated = Boolean(currentFeel) || Boolean(ride && optimisticRatedId === ride.id);
+  const activeEcho = ride && feelEcho?.activityId === ride.id ? feelEcho.text : null;
+
+  const recoveryFuel = useMemo<PostRideRecoveryFuelPrescription | null>(() => {
+    if (!ride || !activeEcho) return null;
+    return calculatePostRideRecoveryFuel({
+      ride,
+      weightKg,
+      ftp,
+      goal: nutritionGoal,
+      scheduledWorkouts,
+      activePlan,
+      todayYmd,
+      daysSinceRide: openingHook.postRideMeta?.daysSinceRide ?? 0,
+      locale,
+    });
+  }, [
+    ride,
+    activeEcho,
+    weightKg,
+    ftp,
+    nutritionGoal,
+    scheduledWorkouts,
+    activePlan,
+    todayYmd,
+    openingHook.postRideMeta?.daysSinceRide,
+    locale,
+  ]);
+
+  useEffect(() => {
+    if (!recoveryFuel) return;
+    if (fuelViewedIdsRef.current.has(recoveryFuel.activityId)) return;
+    fuelViewedIdsRef.current.add(recoveryFuel.activityId);
+    analytics.track('post_ride_recovery_fuel_view', {
+      workKj: recoveryFuel.workKj,
+      goal: recoveryFuel.goal,
+      hasTomorrowQuality: recoveryFuel.hasTomorrowQuality,
+      carbG: recoveryFuel.carbG,
+      proteinG: recoveryFuel.proteinG,
+    });
+  }, [recoveryFuel]);
+
   const handleQuickFeelCheckin = async (activity: ActivityRecord, feel: LegFeel) => {
     if (savingFeel) return;
     if (openingHook.postRideMeta) {
@@ -124,9 +196,25 @@ export function CoachOpeningSlot({
       onActivityUpdated?.(res.activity);
       if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
       setFeelEcho({ activityId: activity.id, text: res.coachingEcho });
-      window.setTimeout(() => {
-        setFeelEcho((prev) => (prev?.activityId === activity.id ? null : prev));
-      }, 2400);
+      // Only auto-dismiss when no recovery meal prescription can be computed (e.g. 0s activity).
+      const hasRx = Boolean(
+        calculatePostRideRecoveryFuel({
+          ride: res.activity,
+          weightKg,
+          ftp,
+          goal: nutritionGoal,
+          scheduledWorkouts,
+          activePlan,
+          todayYmd,
+          daysSinceRide: openingHook.postRideMeta?.daysSinceRide ?? 0,
+          locale,
+        })
+      );
+      if (!hasRx) {
+        window.setTimeout(() => {
+          setFeelEcho((prev) => (prev?.activityId === activity.id ? null : prev));
+        }, 2400);
+      }
     } catch (err: unknown) {
       setOptimisticRatedId(null);
       const message = err instanceof Error ? err.message : undefined;
@@ -136,17 +224,50 @@ export function CoachOpeningSlot({
     }
   };
 
-  const ride = openingHook.hookCase === 'recent_ride' ? openingHook.latestRide : null;
-  const currentFeel = ride ? resolveCurrentFeel(ride) : null;
-  const isAlreadyRated = Boolean(currentFeel) || Boolean(ride && optimisticRatedId === ride.id);
-  const activeEcho = ride && feelEcho?.activityId === ride.id ? feelEcho.text : null;
+  const handleAskRecoveryFuel = (rx: PostRideRecoveryFuelPrescription) => {
+    analytics.track('post_ride_recovery_fuel_ask_click', {
+      workKj: rx.workKj,
+      goal: rx.goal,
+      isPro,
+    });
+    setAskedFuelIds((prev) => ({ ...prev, [rx.activityId]: true }));
+    onAskRecoveryFuel?.(rx.askPrompt);
+  };
+
+  const hasAskedFuel = Boolean(recoveryFuel && askedFuelIds[recoveryFuel.activityId]);
+
+  const renderRecoveryFuelBlock = (rx: PostRideRecoveryFuelPrescription, hideAsk: boolean) => (
+    <div className="mt-2 pt-2 border-t border-[#D3EFE0] space-y-1.5">
+      <p className="text-[12px] font-medium text-[#18181B] leading-relaxed num-tabular">
+        {rx.prescriptionLine}
+      </p>
+      {rx.fatLossProtectNote && (
+        <p className="text-[11.5px] font-medium text-[#9A3412] leading-relaxed num-tabular">
+          {rx.fatLossProtectNote}
+        </p>
+      )}
+      {!hideAsk && onAskRecoveryFuel && (
+        <div className="pt-0.5">
+          <button
+            type="button"
+            onClick={() => handleAskRecoveryFuel(rx)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white hover:bg-[#FFF6F2] text-[11.5px] font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
+          >
+            <span>{rx.askButtonLabel}</span>
+            <span aria-hidden="true">→</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
 
   if (compact) {
-    // Once rated (or when there is no unrated recent ride), auto-dismiss the bar completely!
+    // Once rated (or when there is no unrated recent ride), auto-dismiss the bar unless showing echo/fuel receipt.
     if (activeEcho) {
       return (
-        <div className="rounded-xl bg-[#EEFDF3] px-3.5 py-2 text-[11.5px] font-medium text-[#15803D] leading-snug">
-          ✓ {activeEcho}
+        <div className="rounded-xl bg-[#EEFDF3] px-3.5 py-2.5 text-[11.5px] leading-snug">
+          <div className="font-medium text-[#15803D]">✓ {activeEcho}</div>
+          {recoveryFuel && renderRecoveryFuelBlock(recoveryFuel, hasAskedFuel)}
         </div>
       );
     }
@@ -217,9 +338,12 @@ export function CoachOpeningSlot({
       {ride && (!isAlreadyRated || activeEcho) && (
         <div className="pt-2 border-t border-[#ECECE7]">
           {activeEcho ? (
-            <p className="text-[11.5px] font-medium text-[#15803D] leading-relaxed">
-              ✓ {activeEcho}
-            </p>
+            <div className="rounded-xl bg-[#EEFDF3] px-3.5 py-2.5">
+              <p className="text-[11.5px] font-medium text-[#15803D] leading-relaxed">
+                ✓ {activeEcho}
+              </p>
+              {recoveryFuel && renderRecoveryFuelBlock(recoveryFuel, hasAskedFuel)}
+            </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-[#71717A]">

@@ -60,6 +60,7 @@ import {
   isQualityTargetWorkout,
   undoFatigueDowngradeFromScheduled,
 } from '../../../src/utils/fatigueDowngrade.ts';
+import { calculatePostRideRecoveryFuel } from '../../../src/utils/postRideRecoveryFuel.ts';
 import { parseCoachNoteDirectives, parseFeedbackStimulusEmphasis } from '../goalWorkoutComposer.ts';
 import { enrichPlanWithCoachNotes } from '../../../src/utils/coachWorkoutNotes.ts';
 import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
@@ -6128,5 +6129,237 @@ await (async () => {
   assert.equal(cDraft, null);
 }
 
+// 65. Post-Ride Recovery Meal Prescription Engine (P3)
+{
+  const makeFuelRide = (over: Partial<ActivityRecord> = {}) => ({
+    id: 'act_fuel_1',
+    name: '傍晚间歇',
+    date: '2026-12-30',
+    movingSec: 5400,
+    workKj: 1000,
+    avgWatts: 185,
+    avgHr: 150,
+    tss: 90,
+    intensityFactor: 0.88,
+    countsAsQuality: true,
+    distanceKm: 42,
+    ...over,
+  });
+
+  const makeSchedWorkout = (over: Partial<Workout> = {}): Workout => ({
+    id: 'w_fuel_tmr',
+    name: '阈值进阶 3×15m',
+    description: '',
+    category: 'threshold',
+    source: 'test',
+    sportType: 'bike',
+    tags: ['threshold'],
+    author: 'test',
+    duration_seconds: 3600,
+    normalized_power_pct: 0.9,
+    blocks: [],
+    raw_zwo_file: '',
+    ...over,
+  });
+
+  // (a) Real workKj, maintain, no tomorrow ride
+  const rxMaintain = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide(),
+    weightKg: 65,
+    ftp: 240,
+    goal: 'maintain',
+    todayYmd: '2026-12-30',
+    locale: 'zh',
+  });
+  assert.ok(rxMaintain);
+  assert.equal(rxMaintain.workKj, 1000);
+  assert.equal(rxMaintain.energyEstimated, false);
+  assert.equal(rxMaintain.hasTomorrowQuality, false);
+  assert.equal(rxMaintain.showFatLossProtectNote, false);
+  assert.equal(rxMaintain.carbG, 65);
+  assert.equal(rxMaintain.cookedRiceBowls, 1.5);
+  assert.equal(rxMaintain.proteinG, 25);
+  assert.equal(rxMaintain.needsElectrolytes, true);
+  assert.equal(rxMaintain.fluidMl, 800);
+  assert.ok(rxMaintain.prescriptionLine.startsWith('下顿恢复餐：'));
+  assert.ok(rxMaintain.prescriptionLine.includes('约 1.5 碗熟米饭（~65g 碳水）+ 25g 瘦肉/鸡蛋蛋白'));
+  assert.ok(rxMaintain.prescriptionLine.includes('800ml 电解质水'));
+  assert.ok(rxMaintain.askPrompt.includes('1000 kJ') && rxMaintain.askPrompt.includes('65g 碳水'));
+
+  // (b) Fat loss + high burn (>= 700 kJ): MUST protect recovery carbs & show counter-intuitive note
+  const rxFatLossHigh = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 850, movingSec: 4200, distanceKm: 32 }),
+    weightKg: 65,
+    goal: 'fat_loss',
+    todayYmd: '2026-12-30',
+    locale: 'zh',
+  });
+  assert.ok(rxFatLossHigh);
+  assert.equal(rxFatLossHigh.showFatLossProtectNote, true);
+  assert.ok(rxFatLossHigh.fatLossProtectNote?.includes('减脂也别省这顿主食'));
+  assert.ok(rxFatLossHigh.proteinG >= rxMaintain.proteinG);
+
+  // (c) Fat loss + light short ride (< 700 kJ) + no tomorrow quality -> no protect note, carbs gently trimmed, no electrolytes
+  const rxFatLossLight = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 400, movingSec: 2700, distanceKm: 20, countsAsQuality: false, intensityFactor: 0.65 }),
+    weightKg: 65,
+    goal: 'fat_loss',
+    todayYmd: '2026-12-30',
+    locale: 'zh',
+  });
+  const rxMaintainLight = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 400, movingSec: 2700, distanceKm: 20, countsAsQuality: false, intensityFactor: 0.65 }),
+    weightKg: 65,
+    goal: 'maintain',
+    todayYmd: '2026-12-30',
+    locale: 'zh',
+  });
+  assert.ok(rxFatLossLight && rxMaintainLight);
+  assert.equal(rxFatLossLight.showFatLossProtectNote, false);
+  assert.equal(rxFatLossLight.fatLossProtectNote, null);
+  assert.equal(rxFatLossLight.needsElectrolytes, false);
+  assert.ok(rxFatLossLight.carbG < rxMaintainLight.carbG, 'Light fat_loss ride should trim carbs vs maintain');
+
+  // (d) Fat loss + light ride + tomorrow quality ride -> MUST protect carbs & boost carbG
+  const rxFatLossTomorrowQ = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 400, movingSec: 2700, distanceKm: 20, countsAsQuality: false, intensityFactor: 0.65 }),
+    weightKg: 65,
+    goal: 'fat_loss',
+    todayYmd: '2026-12-30',
+    scheduledWorkouts: [
+      {
+        id: 'sch_tmr_q',
+        date: '2026-12-31',
+        source: 'library',
+        workout: makeSchedWorkout(),
+        title: '阈值进阶 3×15m',
+        status: 'planned',
+        createdAt: '2026-12-30T00:00:00Z',
+        updatedAt: '2026-12-30T00:00:00Z',
+      },
+    ],
+    locale: 'zh',
+  });
+  assert.ok(rxFatLossTomorrowQ);
+  assert.equal(rxFatLossTomorrowQ.hasTomorrowQuality, true);
+  assert.equal(rxFatLossTomorrowQ.tomorrowRideType, 'quality');
+  assert.equal(rxFatLossTomorrowQ.showFatLossProtectNote, true);
+  assert.ok(rxFatLossTomorrowQ.carbG > rxFatLossLight.carbG);
+  assert.ok(rxFatLossTomorrowQ.fatLossProtectNote?.includes('明日有强度课'));
+
+  // (e) Applied activePlan tomorrow long ride triggers, unapplied draft does NOT, P2 Z2 override suppresses it
+  const longPlan = {
+    id: 'plan_fuel',
+    createdAt: '2026-12-28T00:00:00Z',
+    appliedToCalendar: true,
+    totalWeeks: 4,
+    phases: [],
+    input: {} as any,
+    days: [
+      {
+        date: '2026-12-31',
+        weekday: 4,
+        weekIndex: 1,
+        phase: 'Capacity' as const,
+        dayType: 'long' as const,
+        title: '周末 3h 有氧长骑',
+        purpose: 'endurance',
+        stimulusTag: 'endurance',
+        workout: makeSchedWorkout({ id: 'w_long_plan', category: 'endurance', duration_seconds: 10800, normalized_power_pct: 0.68 }),
+        nutrition: {} as any,
+      },
+    ],
+  };
+  const rxPlanLong = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 400, movingSec: 2700, distanceKm: 20 }),
+    weightKg: 65,
+    goal: 'fat_loss',
+    activePlan: longPlan,
+    todayYmd: '2026-12-30',
+    locale: 'en',
+  });
+  assert.ok(rxPlanLong);
+  assert.equal(rxPlanLong.hasTomorrowQuality, true);
+  assert.equal(rxPlanLong.tomorrowRideType, 'long');
+  assert.ok(rxPlanLong.fatLossProtectNote?.includes('long ride tomorrow'));
+
+  const rxDraftIgnored = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 400, movingSec: 2700, distanceKm: 20 }),
+    weightKg: 65,
+    goal: 'fat_loss',
+    activePlan: { ...longPlan, appliedToCalendar: false },
+    todayYmd: '2026-12-30',
+    locale: 'en',
+  });
+  assert.ok(rxDraftIgnored);
+  assert.equal(rxDraftIgnored.hasTomorrowQuality, false);
+
+  const rxOverriddenByZ2 = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 400, movingSec: 2700, distanceKm: 20 }),
+    weightKg: 65,
+    goal: 'fat_loss',
+    activePlan: longPlan,
+    scheduledWorkouts: [
+      {
+        id: 'sch_ovr',
+        date: '2026-12-31',
+        source: 'plan_override',
+        workout: buildRecoveryZ2Workout('2026-12-31', 'zh'),
+        title: '45m Z2 排酸恢复骑',
+        status: 'planned',
+        createdAt: '2026-12-30T00:00:00Z',
+        updatedAt: '2026-12-30T00:00:00Z',
+      },
+    ],
+    todayYmd: '2026-12-30',
+    locale: 'zh',
+  });
+  assert.ok(rxOverriddenByZ2);
+  assert.equal(rxOverriddenByZ2.hasTomorrowQuality, false, 'P2 Z2 plan_override must suppress tomorrow long/quality demand');
+
+  // (f) No-power HR+duration fallback & performance boost & historical wording
+  const rxNoPowerHr = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 0, avgWatts: 0, avgHr: 152, movingSec: 5400, distanceKm: 35 }),
+    weightKg: 65,
+    goal: 'performance',
+    daysSinceRide: 2,
+    todayYmd: '2026-12-30',
+    locale: 'zh',
+  });
+  assert.ok(rxNoPowerHr);
+  assert.equal(rxNoPowerHr.energyEstimated, true);
+  assert.ok(rxNoPowerHr.workKj >= 700 && rxNoPowerHr.workKj <= 850, `Expected ~765 kJ HR est, got ${rxNoPowerHr.workKj}`);
+  assert.ok(rxNoPowerHr.askPrompt.includes('无功率按时长心率估算'));
+  assert.ok(rxNoPowerHr.prescriptionLine.startsWith('练后恢复餐参考：'));
+
+  const rxPerf = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide(),
+    weightKg: 65,
+    goal: 'performance',
+    todayYmd: '2026-12-30',
+    locale: 'en',
+  });
+  assert.ok(rxPerf && rxPerf.carbG > rxMaintain.carbG);
+  assert.ok(rxPerf.prescriptionLine.startsWith('Recovery meal:'));
+
+  // (g) No-power & no-HR fallback and 0s ride guard
+  const rxNoPowerNoHr = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 0, avgWatts: 0, avgHr: null, movingSec: 3600, countsAsQuality: false, intensityFactor: 0.7 }),
+    weightKg: 65,
+    goal: 'maintain',
+    todayYmd: '2026-12-30',
+    locale: 'zh',
+  });
+  assert.ok(rxNoPowerNoHr && rxNoPowerNoHr.energyEstimated && rxNoPowerNoHr.workKj > 300);
+
+  const rxZero = calculatePostRideRecoveryFuel({
+    ride: makeFuelRide({ workKj: 0, avgWatts: 0, movingSec: 0 }),
+    weightKg: 65,
+    goal: 'maintain',
+    todayYmd: '2026-12-30',
+  });
+  assert.equal(rxZero, null);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 64 TRAINING SCIENCE, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 65 TRAINING SCIENCE, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

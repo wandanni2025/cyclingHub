@@ -10,6 +10,7 @@ import {
   readLastImpressedRideId,
   writeLastImpressedRideId,
 } from '../utils/postRideImpression';
+import { resolvePostRideNutritionGoal } from '../utils/postRideRecoveryFuel';
 import { buildFirstSyncTakeoverDiagnosis } from '../utils/coachOnboardingPayoff';
 import { useCoachChatSession } from './coach/useCoachChatSession';
 import {
@@ -253,6 +254,18 @@ export function TodayCoachCard({
     [openingHook.hookSource, openingHook.postRideMeta, handlePostRideImpression, session]
   );
 
+  const handleAskRecoveryFuel = useCallback(
+    (prompt: string) => {
+      session.sendPrompt(prompt, 'post_ride_recovery_fuel_ask');
+    },
+    [session]
+  );
+
+  const resolvedNutritionGoal = useMemo(
+    () => resolvePostRideNutritionGoal(nutritionToday?.budget?.goal, profile.id),
+    [nutritionToday?.budget?.goal, profile.id]
+  );
+
   const mealSamples = isEn ? MEAL_SAMPLES_EN : MEAL_SAMPLES_ZH;
 
   return (
@@ -381,10 +394,18 @@ export function TodayCoachCard({
         <CoachOpeningSlot
           openingHook={openingHook}
           compact={slotMode === 'active_chat'}
+          weightKg={profile.weightKg}
+          ftp={profile.ftp}
+          nutritionGoal={resolvedNutritionGoal}
+          scheduledWorkouts={scheduledWorkouts}
+          activePlan={activePlan}
+          todayYmd={todayYmd}
+          isPro={isPro}
           onGoConnect={onGoConnect}
           onActivityUpdated={onActivityUpdated}
           onBrainUpdated={onBrainUpdated}
           onPostRideImpression={handlePostRideImpression}
+          onAskRecoveryFuel={handleAskRecoveryFuel}
           onError={session.setError}
         />
       )}
