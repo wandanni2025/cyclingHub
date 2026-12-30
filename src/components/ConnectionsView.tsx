@@ -7,10 +7,8 @@ import { EcosystemPlatformsGrid, type BatchFitProgress } from './EcosystemPlatfo
 import { extractFitFilesFromZip } from '../utils/zipExtract';
 import { ConnectWithStravaButton, PoweredByStravaBadge } from './StravaBrand';
 import {
-  IcuZwiftDirectGuideCard,
   StravaStubNoticeCard,
   StravaStubPartialNoticeBar,
-  shouldShowIcuZwiftDirectGuide,
   shouldShowPartialStravaStubNotice,
 } from './StravaStubNoticeCard';
 import { SyncFaqCard } from './SyncFaqCard';
@@ -207,7 +205,6 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const [bindPasswordInput, setBindPasswordInput] = useState('');
   const [savingAccount, setSavingAccount] = useState(false);
   const [showStravaCapGuide, setShowStravaCapGuide] = useState(false);
-  const [showZwiftExportGuide, setShowZwiftExportGuide] = useState(false);
   const [showStravaArchiveGuide, setShowStravaArchiveGuide] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fitFileInputRef = useRef<HTMLInputElement>(null);
@@ -223,7 +220,6 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const icuSkippedStravaStubs = appState.connections.icu.skippedStravaStubs ?? 0;
   const icuZwiftDirectSync = appState.connections.icu.zwiftDirectSync ?? null;
   const hasZwiftDirectRides = appState.activities.some((a) => a.originProvider === 'icu_zwift');
-  const hasVirtualRides = appState.activities.some((a) => a.sportType === 'VirtualRide');
   const zwiftOrVirtualCount = appState.activities.filter(
     (a) => a.originProvider === 'icu_zwift' || a.sportType === 'VirtualRide'
   ).length;
@@ -968,8 +964,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         </a>
       </div>
 
-      {/* Primary Hubs: ICU + Strava + Zwift — borderless pure white gallery sheets */}
-      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 sm:gap-6">
+      {/* Primary Hubs: ICU + Strava — borderless pure white gallery sheets */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6">
         <div className="bg-white rounded-[20px] p-6 sm:p-7 flex flex-col justify-between gap-5">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-3">
@@ -1073,31 +1069,13 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
 
           <div className="text-xs text-[#A1A1AA] pt-4 border-t border-[#F3F3F0] flex items-center justify-between gap-2 flex-wrap">
             {icuConnected ? (
-              <>
-                <span className="inline-flex items-center gap-2 text-[#18181B] font-medium">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                  {icuOauth.athlete?.name || appState.connections.icu.athleteName}
-                  <span className="text-[#A1A1AA] font-normal">
-                    · {appState.connections.icu.authType === 'api_key' ? 'API Key' : 'OAuth'}
-                  </span>
+              <span className="inline-flex items-center gap-2 text-[#18181B] font-medium">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                {icuOauth.athlete?.name || appState.connections.icu.athleteName}
+                <span className="text-[#A1A1AA] font-normal">
+                  · {appState.connections.icu.authType === 'api_key' ? 'API Key' : 'OAuth'}
                 </span>
-                {icuZwiftDirectSync === true || hasZwiftDirectRides ? (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] text-[#15803D]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                    {pick('Zwift 直连已开启', 'Zwift direct sync on')}
-                  </span>
-                ) : icuZwiftDirectSync === false ? (
-                  <a
-                    href="https://intervals.icu/settings"
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={() => analytics.track('icu_zwift_guide_click', { action: 'card_footer_link' })}
-                    className="text-[11px] text-[#71717A] hover:text-[#D94E1F] transition-colors"
-                  >
-                    {pick('ICU 开启 Zwift 直连 ↗', 'Enable Zwift direct on ICU ↗')}
-                  </a>
-                ) : null}
-              </>
+              </span>
             ) : (
               <span>
                 {pick(
@@ -1160,7 +1138,23 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             )}
           </div>
 
-          {!appState.connections.strava.connected && (showStravaCapGuide || stravaAtCapacity) ? (
+          {appState.connections.strava.connected ? (
+            <div className="space-y-1.5">
+              <p className="text-xs text-[#71717A] leading-relaxed">
+                {pick(
+                  '需要一次性补齐多年前历史或 Zwift / 室内骑行记录？可在 Strava 网页版申请官方全量 .ZIP 压缩包，无需解压直接拖入下方批量导入。',
+                  'Want to backfill multi-year history or Zwift / indoor rides in one shot? Request your official Strava .ZIP archive and drop it into the batch uploader below without unzipping.'
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={() => openStravaArchiveGuide('strava_card')}
+                className="text-xs font-medium text-[#D94E1F] hover:underline"
+              >
+                {pick('看图学：Strava 一键导出 Zwift & 全部历史 (.ZIP) →', 'Visual Guide: Export Zwift & All Strava History (.ZIP) →')}
+              </button>
+            </div>
+          ) : showStravaCapGuide || stravaAtCapacity ? (
             <div
               role="status"
               className={`rounded-2xl p-3.5 space-y-2.5 text-xs ${
@@ -1182,8 +1176,8 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               </p>
               <p className="text-[11px] text-[#71717A] leading-relaxed">
                 {pick(
-                  '室内骑行提示：可通过 Zwift → Garmin Connect → Intervals.icu（或直接在 ICU 开启 Zwift 直连）绕开 Strava 转发限制。',
-                  'Tip for Zwift riders: routing Zwift → Garmin Connect → Intervals.icu (or enabling Zwift direct sync on ICU) bypasses Strava relay limits automatically.'
+                  '室内骑行提示：可通过 Strava 网页版一键导出全量 .ZIP 拖入下方导入历史，或下方选择 Zwift 图标在 Intervals.icu 绑定自动同步。',
+                  'Tip for indoor riders: export your full Strava .ZIP archive and drop it below for history, or open the Zwift guide below to bind auto-sync in Intervals.icu.'
                 )}
               </p>
               <div className="flex items-center gap-2 flex-wrap">
@@ -1206,7 +1200,7 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
                   onClick={() => openStravaArchiveGuide('strava_cap_card')}
                   className="btn-surface px-3 py-1.5 rounded-lg text-xs font-medium bg-white"
                 >
-                  {pick('查看 Strava .ZIP 导出图解', 'Strava .ZIP Export Guide')}
+                  {pick('看图学：Strava 一键导出 .ZIP →', 'Visual Guide: Strava .ZIP →')}
                 </button>
                 {!icuConnected ? (
                   <button
@@ -1241,14 +1235,21 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               </div>
             </div>
           ) : (
-            !appState.connections.strava.connected && (
-              <p className="text-xs text-[#A1A1AA]">
+            <div className="space-y-1.5">
+              <p className="text-xs text-[#71717A] leading-relaxed">
                 {pick(
-                  '官方扩容审核中 · 若遇名额上限请优先用 Intervals.icu 或导入 .FIT',
-                  'Quota expansion pending · Use Intervals.icu or .FIT upload if Strava reaches its slot cap'
+                  '官方扩容审核中 · 若遇名额上限，可直接从 Strava 导出全量 .ZIP 压缩包（含 Zwift & 全部历史）拖入下方批量导入，或优先连接 Intervals.icu。',
+                  'Quota expansion pending · If Strava reaches its slot cap, export your full .ZIP archive (including Zwift & all history) or connect Intervals.icu.'
                 )}
               </p>
-            )
+              <button
+                type="button"
+                onClick={() => openStravaArchiveGuide('strava_card_disconnected')}
+                className="text-xs font-medium text-[#D94E1F] hover:underline"
+              >
+                {pick('看图学：Strava 一键导出 Zwift & 全部历史 (.ZIP) →', 'Visual Guide: Export Zwift & All Strava History (.ZIP) →')}
+              </button>
+            </div>
           )}
 
           <div className="text-xs text-[#A1A1AA] pt-3.5 border-t border-[#F3F3F0] flex items-center justify-between gap-2 flex-wrap">
@@ -1265,143 +1266,6 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
               </span>
             )}
             <PoweredByStravaBadge compact />
-          </div>
-        </div>
-
-        {/* Zwift Dedicated Connection & Export Guide Card */}
-        <div className="bg-white rounded-[20px] p-6 sm:p-7 flex flex-col justify-between gap-4 md:col-span-2 xl:col-span-1">
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-3">
-                <img
-                  src="/brand/devices/zwift.png"
-                  alt="Zwift"
-                  className="w-7 h-7 rounded-[7px] object-cover shrink-0"
-                />
-                <div className="flex items-baseline gap-2">
-                  <h2 className="text-base font-semibold text-[#18181B] tracking-tight">Zwift</h2>
-                  <span className="text-[11px] text-[#A1A1AA]">
-                    {pick('历史导出 / 课表', 'Export & .ZWO')}
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  aria-expanded={showZwiftExportGuide}
-                  onClick={() => {
-                    analytics.track('zwift_export_guide_toggle', { open: !showZwiftExportGuide });
-                    setShowZwiftExportGuide((v) => !v);
-                  }}
-                  className="btn-surface h-9 px-3.5 rounded-[10px] text-[13px] font-medium"
-                >
-                  {showZwiftExportGuide
-                    ? pick('收起指引', 'Hide Guide')
-                    : pick('导出指引', 'Export Guide')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    analytics.track('zwift_upload_click', { surface: 'connections_hub' });
-                    fitSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    window.setTimeout(() => fitFileInputRef.current?.click(), 180);
-                  }}
-                  className="btn-primary h-9 px-3.5 rounded-[10px] text-[13px] font-medium"
-                >
-                  {pick('传 .FIT/.ZIP', 'Upload')}
-                </button>
-              </div>
-            </div>
-
-            {showZwiftExportGuide ? (
-              <div className="rounded-2xl bg-[#F7F7F5] p-3.5 space-y-2.5 text-xs text-[#52525B] leading-relaxed">
-                <div>
-                  <div className="font-semibold text-[#18181B]">
-                    {pick('1. 电脑骑 Zwift · 本地文件夹直导（最快）', '1. Mac / Windows · Local Activities Folder (Fastest)')}
-                  </div>
-                  <p className="mt-0.5 text-[11.5px]">
-                    {pick(
-                      'Mac 打开「访达 → 文稿 → Zwift → Activities」，Windows 打开「文档 → Zwift → Activities」，全选 .fit（或右键压缩为 .zip）拖入下方批量上传即可。',
-                      'Open Documents/Zwift/Activities on Mac or Windows, select all .fit files (or zip the folder), and drop them into the batch uploader below.'
-                    )}
-                  </p>
-                </div>
-                <div className="pt-2 border-t border-[#EAEAE4]">
-                  <div className="font-semibold text-[#18181B]">
-                    {pick('2. iPad / Apple TV · 从 Strava 导全量 .ZIP', '2. iPad / Apple TV · Bulk Strava .ZIP Archive')}
-                  </div>
-                  <p className="mt-0.5 text-[11.5px]">
-                    {pick(
-                      '电脑登 strava.com → 右上角头像 → Settings → My Account → 底部 Get Started → 第 2 步 Request Your Archive。收到邮件压缩包不用解压，整个 .zip 直接拖进来自动解 .fit/.fit.gz。',
-                      'On strava.com go to Settings → My Account → Download or Delete Your Account → Get Started → Request Your Archive. Drop the received .zip straight here without unzipping.'
-                    )}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => openStravaArchiveGuide('zwift_card_guide')}
-                    className="mt-2 w-full rounded-xl overflow-hidden bg-white border border-[#EAEAE4] hover:border-[#D94E1F]/50 transition-colors text-left group"
-                  >
-                    <img
-                      src="/guides/strava-archive-export.png"
-                      alt={pick('Strava 一键导出 .ZIP 4 步图解', '4-Step Strava .ZIP Export Guide')}
-                      loading="lazy"
-                      className="w-full h-auto block"
-                    />
-                    <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#D94E1F] group-hover:underline">
-                      {pick('点击放大查看 4 步导出图解 / 保存图片 →', 'Tap to enlarge 4-step visual guide →')}
-                    </div>
-                  </button>
-                </div>
-                <div className="pt-2 border-t border-[#EAEAE4]">
-                  <div className="font-semibold text-[#18181B]">
-                    {pick('3. 今后新骑 · Intervals.icu 自动同步', '3. Future Rides · Intervals.icu Direct Sync')}
-                  </div>
-                  <p className="mt-0.5 text-[11.5px]">
-                    {pick(
-                      '在 Intervals.icu Settings 授权 Zwift 自动同步后续新活动（注：ICU 里点 Zwift「下载历史数据」常因接口限制报错，历史请用方式 1 或 2）。',
-                      'Connect Zwift inside Intervals.icu Settings for automatic future rides (note: downloading old Zwift history in ICU often errors due to API limits — use method 1 or 2 for history).'
-                    )}
-                  </p>
-                </div>
-                {onGoLibrary && (
-                  <button
-                    type="button"
-                    onClick={onGoLibrary}
-                    className="pt-1 text-[11.5px] font-medium text-[#D94E1F] hover:underline"
-                  >
-                    {pick('去课表库导出 .ZWO 放进 Zwift/Workouts →', 'Export .ZWO workouts for Zwift/Workouts →')}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <p className="text-xs text-[#71717A] leading-relaxed">
-                  {pick(
-                    'Mac/Windows 历史文件在 Documents/Zwift/Activities（iPad/ATV 可从 Strava 导全量 .ZIP 直接拖入），点「导出指引」看详细步骤。',
-                    'Find desktop history in Documents/Zwift/Activities (or upload a Strava .ZIP archive for iPad/Apple TV). Tap Export Guide for step-by-step paths.'
-                  )}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => openStravaArchiveGuide('zwift_card_collapsed')}
-                  className="text-xs font-medium text-[#D94E1F] hover:underline"
-                >
-                  {pick('看图学：Strava 一键导出 Zwift & 全部历史 (.ZIP) →', 'Visual Guide: Export Zwift & Strava History (.ZIP) →')}
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="text-xs text-[#A1A1AA] pt-3.5 border-t border-[#F3F3F0] flex items-center justify-between gap-2 flex-wrap">
-            {zwiftOrVirtualCount > 0 ? (
-              <span className="inline-flex items-center gap-2 text-[#18181B] font-medium num-tabular">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                {pick(`已导入 ${zwiftOrVirtualCount} 场虚拟/Zwift 骑行`, `${zwiftOrVirtualCount} virtual/Zwift rides imported`)}
-              </span>
-            ) : (
-              <span>{pick('支持 .FIT / .FIT.GZ / .ZIP 批量导入', 'Supports batch .FIT / .FIT.GZ / .ZIP')}</span>
-            )}
-            <span className="text-[11px] text-[#A1A1AA]">.ZWO / .MRC</span>
           </div>
         </div>
       </section>
@@ -1432,22 +1296,6 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
         )
       )}
 
-      {shouldShowIcuZwiftDirectGuide({
-        icuConnected,
-        zwiftDirectSync: icuZwiftDirectSync,
-        skippedStravaStubs: icuSkippedStravaStubs,
-        hasZwiftDirectRides,
-        hasVirtualRides,
-      }) && (
-        <IcuZwiftDirectGuideCard
-          userId={appState.profile.id}
-          zwiftDirectSync={icuZwiftDirectSync}
-          skippedStravaStubs={icuSkippedStravaStubs}
-          syncingIcu={syncingIcu}
-          onSyncIcu={handleSyncIcu}
-        />
-      )}
-
       {/* Unified Batch .FIT / .ZIP Upload & 9-Brand Device Ecosystem Card */}
       <div ref={fitSectionRef}>
         <EcosystemPlatformsGrid
@@ -1456,6 +1304,12 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
           onUploadFiles={handleBatchFitUpload}
           onGoLibrary={onGoLibrary}
           onOpenStravaZipGuide={() => openStravaArchiveGuide('batch_upload_header')}
+          icuConnected={icuConnected}
+          icuZwiftDirectSync={icuZwiftDirectSync}
+          hasZwiftDirectRides={hasZwiftDirectRides}
+          zwiftOrVirtualCount={zwiftOrVirtualCount}
+          syncingIcu={syncingIcu}
+          onSyncIcu={handleSyncIcu}
           fileInputRef={fitFileInputRef}
         />
       </div>

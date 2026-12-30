@@ -139,11 +139,11 @@ export function IcuZwiftDirectGuideCard({
           <span className="font-semibold text-[#18181B] mr-1">2.</span>
           {isEn ? (
             <>
-              Enable <strong className="text-[#18181B]">Download activities</strong>, then click <strong className="text-[#18181B]">Download Old Data</strong> to backfill the past year
+              Enable <strong className="text-[#18181B]">Download activities</strong> for automatic future sync (if <strong className="text-[#18181B]">Download Old Data</strong> errors, backfill past rides via local Zwift files or a Strava .ZIP archive)
             </>
           ) : (
             <>
-              勾选 <strong className="text-[#18181B]">Download activities</strong>，点一次 <strong className="text-[#18181B]">Download Old Data</strong> 补回近 1 年历史
+              勾选 <strong className="text-[#18181B]">Download activities</strong> 开启今后自动同步（若点 <strong className="text-[#18181B]">Download Old Data</strong> 报错，补历史请走本地文件夹或 Strava .ZIP）
             </>
           )}
         </li>

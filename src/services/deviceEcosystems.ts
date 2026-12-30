@@ -141,7 +141,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     supportsZwo: true,
     supportsIcuBridge: true,
     inboundGuide:
-      '① 电脑骑 Zwift：打开 Mac「访达 → 文稿 → Zwift → Activities」或 Windows「文档 → Zwift → Activities」，全选 .fit 或打包 .zip 拖入上传；② iPad/Apple TV：电脑登 strava.com → Settings → My Account → 底部 Get Started → Request Your Archive，收到 .zip 压缩包不用解压直接拖入（自动解析 .fit/.fit.gz）；③ 今后新骑可在 Intervals.icu 授权 Zwift 自动同步（注：ICU 点 Zwift 下载历史常报错，历史请走 ① 或 ②）。',
+      '① 电脑骑 Zwift：打开 Mac「访达 → 文稿 → Zwift → Activities」或 Windows「文档 → Zwift → Activities」，全选 .fit 或打包 .zip 拖入上传；② iPad / Apple TV：电脑登 strava.com → Settings → My Account → 底部 Get Started → Request Your Archive，收到 .zip 压缩包不用解压直接拖入（自动解析 .fit/.fit.gz）。',
     outboundGuide:
       '导出 .ZWO 放入 Documents/Zwift/Workouts/<你的数字ID>/ 目录，重启 Zwift 即可在 Custom Workouts 看到；亦可导出 .MRC / .ERG 用于 MyWhoosh、Rouvy 与各类智能骑行台。',
   },
@@ -241,7 +241,7 @@ const ECOSYSTEM_EN_OVERRIDES: Record<
     name: 'Zwift / Trainers',
     shortBadge: 'Local .FIT / .ZWO',
     inboundGuide:
-      '1) Desktop Zwift: open Documents/Zwift/Activities, select .fit files or zip the folder and upload here; 2) iPad/Apple TV: on strava.com go to Settings → My Account → Get Started → Request Your Archive and drop the .zip here directly (auto-unpacks .fit/.fit.gz); 3) Future rides: link Zwift inside Intervals.icu (note: ICU historical Zwift download often errors, so import past rides via 1 or 2).',
+      '① Desktop Zwift: open Documents/Zwift/Activities, select .fit files or zip the folder and drop here; ② iPad / Apple TV: on strava.com go to Settings → My Account → Get Started → Request Your Archive and drop the .zip straight here without unzipping (auto-unpacks .fit/.fit.gz).',
     outboundGuide:
       'Export .ZWO into Documents/Zwift/Workouts/<YourID>/, or download .MRC / .ERG for MyWhoosh, Rouvy, GoldenCheetah, and smart trainers.',
   },

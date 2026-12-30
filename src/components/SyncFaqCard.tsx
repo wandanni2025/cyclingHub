@@ -33,9 +33,9 @@ const SYNC_FAQ_ITEMS: SyncFaqItem[] = [
     answerEn:
       'Two common causes: (1) Strava API restrictions block third-party relaying, so Strava-sourced entries in Intervals.icu appear as empty placeholder stubs without power data and are automatically skipped; (2) Zwift rides aren\'t always forwarded automatically unless direct sync is enabled.',
     tipZh:
-      '30 秒根治：打开 Intervals.icu → Settings → Zwift 点 Connect，勾选 Download activities 与 Upload planned workouts，再点一次 Download Old Data 即可一键补回近 1 年 Zwift 并自动覆盖占位，以后骑完零手工操作。你也可以配置 Zwift → Garmin Connect → Intervals.icu 实现零手工自动同步。',
+      '30 秒根治：打开 Intervals.icu → Settings → Zwift 点 Connect，勾选 Download activities 与 Upload planned workouts，今后每次骑完自动同步。注：ICU 点 Zwift「Download Old Data」下载历史常报错，旧历史可直接上传本地 Documents/Zwift/Activities 或 Strava 官方 .ZIP 压缩包一次补齐。',
     tipEn:
-      '30-second fix: Open Intervals.icu → Settings → Zwift, click Connect, check Download activities & Upload planned workouts, then click Download Old Data to backfill the past year with full power streams. While Strava capacity expansion is pending, you can also route Zwift → Garmin Connect → Intervals.icu for zero-manual-work auto sync.',
+      '30-second fix: Open Intervals.icu → Settings → Zwift, click Connect, and check Download activities & Upload planned workouts so every future ride syncs automatically. Note: downloading old Zwift history in ICU often errors — backfill past rides by dropping local Documents/Zwift/Activities files or your official Strava .ZIP archive above.',
     action: 'icu_settings',
   },
   {

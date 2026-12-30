@@ -37,6 +37,12 @@ interface EcosystemPlatformsGridProps {
   onUploadFiles: (files: FileList | File[]) => void;
   onGoLibrary?: () => void;
   onOpenStravaZipGuide?: () => void;
+  icuConnected?: boolean;
+  icuZwiftDirectSync?: boolean | null;
+  hasZwiftDirectRides?: boolean;
+  zwiftOrVirtualCount?: number;
+  syncingIcu?: boolean;
+  onSyncIcu?: () => void;
   fileInputRef?: RefObject<HTMLInputElement | null>;
 }
 
@@ -46,6 +52,12 @@ export function EcosystemPlatformsGrid({
   onUploadFiles,
   onGoLibrary,
   onOpenStravaZipGuide,
+  icuConnected = false,
+  icuZwiftDirectSync = null,
+  hasZwiftDirectRides = false,
+  zwiftOrVirtualCount = 0,
+  syncingIcu = false,
+  onSyncIcu,
   fileInputRef,
 }: EcosystemPlatformsGridProps) {
   const { locale, isEn, pick } = useI18n();
@@ -55,6 +67,7 @@ export function EcosystemPlatformsGrid({
 
   const selectedRaw = DEVICE_ECOSYSTEMS.find((e) => e.id === selectedId) || null;
   const selected = selectedRaw ? getLocalizedEcosystem(selectedRaw, locale) : null;
+  const zwiftBoundOnIcu = icuZwiftDirectSync === true || hasZwiftDirectRides;
   const pct =
     batchProgress && batchProgress.total > 0
       ? Math.min(100, Math.round((batchProgress.done / batchProgress.total) * 100))
@@ -284,11 +297,119 @@ export function EcosystemPlatformsGrid({
       {/* Borderless 2-Column Sync Guide directly on the pure white sheet */}
       {selected && (
         <div className="pt-5 sm:pt-6 grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-12 text-[13px]">
-          <div className="space-y-2">
-            <h4 className="font-semibold text-[#18181B]">
-              {isEn ? `Ride Import · ${selected.name}` : `历史骑行导入 · ${selected.name}`}
-            </h4>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h4 className="font-semibold text-[#18181B]">
+                {isEn ? `Ride Import · ${selected.name}` : `历史骑行导入 · ${selected.name}`}
+              </h4>
+              {selected.id === 'zwift' && zwiftOrVirtualCount > 0 && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-[#71717A] num-tabular">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                  {pick(`已导入 ${zwiftOrVirtualCount} 场虚拟/Zwift 骑行`, `${zwiftOrVirtualCount} virtual/Zwift rides imported`)}
+                </span>
+              )}
+            </div>
+
+            {selected.id === 'zwift' && (
+              <div
+                className={`rounded-2xl px-4 py-3.5 space-y-2.5 text-xs ${
+                  zwiftBoundOnIcu
+                    ? 'bg-[#F0FDF4] ring-1 ring-[#BBF7D0]'
+                    : 'bg-[#FFF8F5] ring-1 ring-[#F3DFD6]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        zwiftBoundOnIcu ? 'bg-[#22C55E]' : 'bg-[#D94E1F]'
+                      }`}
+                    />
+                    <span className="font-semibold text-[#18181B]">
+                      {zwiftBoundOnIcu
+                        ? pick('已在 Intervals.icu 绑定 Zwift 自动同步', 'Zwift Auto-Sync Bound on Intervals.icu')
+                        : pick('推荐绑定 · 在 Intervals.icu 授权 Zwift 自动同步', 'Recommended · Link Zwift on Intervals.icu')}
+                    </span>
+                  </div>
+                  <span
+                    className={`text-[10.5px] font-medium px-2 py-0.5 rounded-full ${
+                      zwiftBoundOnIcu
+                        ? 'bg-white/80 text-[#15803D]'
+                        : 'bg-[#D94E1F]/10 text-[#D94E1F]'
+                    }`}
+                  >
+                    {zwiftBoundOnIcu
+                      ? pick('直连已开启', 'Direct Sync On')
+                      : pick('今后骑完自动同步', 'Auto-Sync Future Rides')}
+                  </span>
+                </div>
+                <p className="text-[#52525B] leading-relaxed">
+                  {zwiftBoundOnIcu ? (
+                    pick(
+                      '今后在 Zwift 骑完会自动经由 Intervals.icu 同步，无需手动上传；历史数据如缺漏，可用下方 ① 本地文件夹或 ② Strava .ZIP 一次补齐。',
+                      'New Zwift rides sync automatically through Intervals.icu with zero manual steps. To backfill older history, use method ① (local folder) or ② (Strava .ZIP) below.'
+                    )
+                  ) : isEn ? (
+                    <>
+                      Open <strong className="text-[#18181B]">Intervals.icu → Settings → Zwift</strong>, click{' '}
+                      <strong className="text-[#18181B]">Connect</strong>, and enable{' '}
+                      <strong className="text-[#18181B]">Download activities</strong> &amp;{' '}
+                      <strong className="text-[#18181B]">Upload planned workouts</strong> so all future rides &amp; workouts sync automatically.{' '}
+                      <span className="text-[#71717A]">
+                        (Note: clicking "Download Old Data" for Zwift on ICU often errors — import past rides via ① or ② below.)
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      打开 <strong className="text-[#18181B]">Intervals.icu → Settings → Zwift</strong> 点{' '}
+                      <strong className="text-[#18181B]">Connect</strong> 授权，勾选{' '}
+                      <strong className="text-[#18181B]">Download activities</strong> 与{' '}
+                      <strong className="text-[#18181B]">Upload planned workouts</strong>，今后骑完自动同步、课表自动进 Zwift。{' '}
+                      <span className="text-[#71717A]">
+                        （注：ICU 点 Zwift 下载历史常报错，历史请走下方 ① 或 ②）
+                      </span>
+                    </>
+                  )}
+                </p>
+                {!zwiftBoundOnIcu && (
+                  <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                    <a
+                      href="https://intervals.icu/settings"
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() => analytics.track('icu_zwift_guide_click', { action: 'zwift_dock_bind_cta' })}
+                      className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium inline-flex items-center gap-1"
+                    >
+                      {pick('前往 Intervals.icu 绑定 Zwift ↗', 'Bind Zwift on Intervals.icu ↗')}
+                    </a>
+                    {icuConnected && onSyncIcu && (
+                      <button
+                        type="button"
+                        disabled={syncingIcu}
+                        onClick={() => {
+                          analytics.track('icu_zwift_guide_click', { action: 'zwift_dock_resync_icu' });
+                          onSyncIcu();
+                        }}
+                        className="btn-surface bg-white h-8 px-3 rounded-[9px] text-xs font-medium disabled:opacity-50"
+                      >
+                        {syncingIcu ? pick('同步中…', 'Syncing…') : pick('已绑定，立即同步', 'Bound, Sync Now')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <p className="text-[#71717A] leading-[1.7]">{selected.inboundGuide}</p>
+            {selected.id === 'zwift' && onOpenStravaZipGuide && (
+              <button
+                type="button"
+                onClick={onOpenStravaZipGuide}
+                className="text-xs font-medium text-[#D94E1F] hover:underline"
+              >
+                {pick('看图学：Strava 一键导出 Zwift & 全部历史 (.ZIP) →', 'Visual Guide: Export Zwift & All History from Strava (.ZIP) →')}
+              </button>
+            )}
           </div>
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
