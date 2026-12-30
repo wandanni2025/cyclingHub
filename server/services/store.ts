@@ -24,7 +24,7 @@ import type {
   StravaWritebackTemplate,
   TrainingPlan,
 } from '../../src/types.ts';
-import { healWorkoutObject } from '../engines/racePlanEngine.ts';
+import { evaluateDynamicAdjustmentAlert, healWorkoutObject } from '../engines/racePlanEngine.ts';
 import { calculateDailyNutrition } from '../engines/nutrition.ts';
 import { enrichPlanWithCoachNotes } from '../../src/utils/coachWorkoutNotes.ts';
 import type { BenchmarkSample } from '../engines/hexagonBenchmark.ts';
@@ -340,6 +340,22 @@ export function loadMultiUserDb(): MultiUserDb {
                 ftp: user.state.profile?.ftp || 200,
                 coachMemory: user.state.coachMemory,
               });
+            }
+            // Re-validate dynamicAdjustmentAlert on boot so stale/cross-week alerts auto-clear
+            const todayCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+            const refreshedAlert = evaluateDynamicAdjustmentAlert({
+              days: user.state.activePlan.days,
+              recentActivities: user.state.activities || [],
+              referenceDate: todayCn,
+              allowBackToBack: Boolean(user.state.activePlan.input?.allowBackToBack),
+              dismissedAlertKeys: user.state.activePlan.dismissedDynamicAlertKeys,
+            });
+            if (
+              JSON.stringify(user.state.activePlan.dynamicAdjustmentAlert ?? null) !==
+              JSON.stringify(refreshedAlert ?? null)
+            ) {
+              user.state.activePlan.dynamicAdjustmentAlert = refreshedAlert;
+              healedCorruptRecords++;
             }
           }
           if (Array.isArray(user.state.scheduledWorkouts)) {

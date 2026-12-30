@@ -518,10 +518,22 @@ export function CalendarHubView({
     try {
       const res = await apiClient.applyPlanReplacement();
       onPlanUpdated(res.plan);
-      setToast({ tone: 'ok', text: '已应用动态调课：周中质量课已替换为轻松有氧恢复' });
+      setToast({ tone: 'ok', text: '已应用动态调课：目标质量课已替换为轻松有氧恢复' });
       await loadCalendar();
     } catch (err: any) {
       setToast({ tone: 'err', text: err?.message || '应用调课失败' });
+    } finally {
+      setApplyingDynamic(false);
+    }
+  };
+
+  const handleDismissDynamicAdjustment = async () => {
+    setApplyingDynamic(true);
+    try {
+      const res = await apiClient.dismissPlanReplacement();
+      onPlanUpdated(res.plan);
+    } catch (err: any) {
+      setToast({ tone: 'err', text: err?.message || '关闭建议失败' });
     } finally {
       setApplyingDynamic(false);
     }
@@ -872,14 +884,24 @@ export function CalendarHubView({
                   {activePlan.dynamicAdjustmentAlert.suggestedAction}
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={applyingDynamic}
-                onClick={handleApplyDynamicAdjustment}
-                className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50"
-              >
-                {applyingDynamic ? '应用中…' : '一键替换'}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={applyingDynamic}
+                  onClick={handleDismissDynamicAdjustment}
+                  className="h-8.5 px-2.5 rounded-[9px] text-xs font-medium text-[#71717A] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors disabled:opacity-50"
+                >
+                  保留原课
+                </button>
+                <button
+                  type="button"
+                  disabled={applyingDynamic}
+                  onClick={handleApplyDynamicAdjustment}
+                  className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50"
+                >
+                  {applyingDynamic ? '应用中…' : '一键替换'}
+                </button>
+              </div>
             </div>
           )}
 

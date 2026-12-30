@@ -469,6 +469,11 @@ export const apiClient = {
       method: 'POST',
     }),
 
+  dismissPlanReplacement: () =>
+    apiFetch<{ ok: boolean; plan: TrainingPlan }>('/api/plan/dismiss-replacement', {
+      method: 'POST',
+    }),
+
   applyPlanToCalendar: (pushFirstWeekToIcu = false) =>
     apiFetch<{
       ok: boolean;

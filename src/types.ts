@@ -767,6 +767,8 @@ export interface TrainingPlan {
   /** True only after the rider explicitly applies this plan onto the Training Calendar */
   appliedToCalendar?: boolean;
   appliedAt?: string | null;
+  /** Keys (`${activityId}:${targetReplaceDate}`) explicitly dismissed by the user */
+  dismissedDynamicAlertKeys?: string[];
   dynamicAdjustmentAlert?: {
     activityId: string;
     activityName: string;
@@ -774,6 +776,8 @@ export interface TrainingPlan {
     clusterSummary: string;
     suggestedAction: string;
     targetReplaceDate: string;
+    gapDays?: number;
+    reasonType?: 'same_day' | 'back_to_back' | 'heavy_load_48h' | 'weekly_quota';
   } | null;
 }
 

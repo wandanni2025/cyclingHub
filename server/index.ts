@@ -73,6 +73,7 @@ import {
 import {
   applyPlanRevisionOps,
   applySingleDayQuickAction,
+  evaluateDynamicAdjustmentAlert,
   generateRacePlan,
   healWorkoutObject,
   recommendGpxSpecialtyWorkouts,
@@ -816,6 +817,23 @@ const server = http.createServer(async (req, res) => {
           healedPlan.createdAt = st.activePlan.createdAt;
           healedPlan.aiCoachBrief = st.activePlan.aiCoachBrief;
           st.activePlan = healedPlan;
+          saveUserState(user.id, st);
+        }
+      }
+      if (st.activePlan?.days?.length) {
+        const todayYmdCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+        const freshAlert = evaluateDynamicAdjustmentAlert({
+          days: st.activePlan.days,
+          recentActivities: st.activities,
+          referenceDate: todayYmdCn,
+          allowBackToBack: Boolean(st.activePlan.input?.allowBackToBack),
+          dismissedAlertKeys: st.activePlan.dismissedDynamicAlertKeys,
+        });
+        if (
+          JSON.stringify(st.activePlan.dynamicAdjustmentAlert ?? null) !==
+          JSON.stringify(freshAlert ?? null)
+        ) {
+          st.activePlan.dynamicAdjustmentAlert = freshAlert;
           saveUserState(user.id, st);
         }
       }
@@ -2437,6 +2455,14 @@ const server = http.createServer(async (req, res) => {
         changesSummary = applied.appliedChanges;
       }
 
+      updatedPlan.dismissedDynamicAlertKeys = st.activePlan.dismissedDynamicAlertKeys;
+      updatedPlan.dynamicAdjustmentAlert = evaluateDynamicAdjustmentAlert({
+        days: updatedPlan.days,
+        recentActivities: st.activities,
+        referenceDate: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10),
+        allowBackToBack: Boolean(updatedPlan.input?.allowBackToBack),
+        dismissedAlertKeys: updatedPlan.dismissedDynamicAlertKeys,
+      });
       st.activePlan = updatedPlan;
       saveUserState(uid, st);
       trackServerEvent('server_ai_plan_revise', {
@@ -2488,6 +2514,13 @@ const server = http.createServer(async (req, res) => {
       result.plan = enrichPlanWithCoachNotes(result.plan, {
         ftp: st.profile.ftp,
         coachMemory: st.coachMemory,
+      });
+      result.plan.dynamicAdjustmentAlert = evaluateDynamicAdjustmentAlert({
+        days: result.plan.days,
+        recentActivities: st.activities,
+        referenceDate: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10),
+        allowBackToBack: Boolean(result.plan.input?.allowBackToBack),
+        dismissedAlertKeys: result.plan.dismissedDynamicAlertKeys,
       });
       st.activePlan = result.plan;
       saveUserState(uid, st);
@@ -2725,7 +2758,7 @@ const server = http.createServer(async (req, res) => {
         );
         target.dayType = 'easy';
         target.title = libRecovery ? `动态调课｜${libRecovery.name}` : '动态调课｜轻松有氧恢复 60m';
-        target.purpose = `原质量课已由 ${alert.activityDate} 外骑「${alert.activityName}」(${alert.clusterSummary}) 替代，今日优先选用课表库轻松恢复课排酸，不叠加负荷。`;
+        target.purpose = `原质量课已由 ${alert.activityDate} 骑行「${alert.activityName}」(${alert.clusterSummary}) 替代，今日优先选用课表库轻松恢复课排酸，不叠加负荷。`;
         target.replacedByActivityId = alert.activityId;
         target.replacementReason = alert.suggestedAction;
         target.workout = libRecovery
@@ -2767,9 +2800,31 @@ const server = http.createServer(async (req, res) => {
           coachMemory: st.coachMemory,
         });
       }
+      const appliedKey = `${alert.activityId}:${alert.targetReplaceDate}`;
+      st.activePlan.dismissedDynamicAlertKeys = Array.from(
+        new Set([...(st.activePlan.dismissedDynamicAlertKeys || []), appliedKey])
+      ).slice(-30);
       st.activePlan.dynamicAdjustmentAlert = null;
       saveUserState(uid, st);
       trackServerEvent('server_plan_apply_replacement', { userId: uid, path: pathname });
+      return sendJson(res, 200, { ok: true, plan: st.activePlan }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/plan/dismiss-replacement') {
+      const st = getUserState(uid);
+      if (!st.activePlan) {
+        return sendJson(res, 400, { error: '当前暂无训练计划' }, allowOrigin);
+      }
+      const alert = st.activePlan.dynamicAdjustmentAlert;
+      if (alert) {
+        const dismissedKey = `${alert.activityId}:${alert.targetReplaceDate}`;
+        st.activePlan.dismissedDynamicAlertKeys = Array.from(
+          new Set([...(st.activePlan.dismissedDynamicAlertKeys || []), dismissedKey])
+        ).slice(-30);
+      }
+      st.activePlan.dynamicAdjustmentAlert = null;
+      saveUserState(uid, st);
+      trackServerEvent('server_plan_dismiss_replacement', { userId: uid, path: pathname });
       return sendJson(res, 200, { ok: true, plan: st.activePlan }, allowOrigin);
     }
 

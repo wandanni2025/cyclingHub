@@ -67,6 +67,230 @@ function getIsoWeekday(ymd: string): number {
   return dow === 0 ? 7 : dow; // 1=Mon..7=Sun
 }
 
+function getIsoWeekMonday(ymd: string): string {
+  const wd = getIsoWeekday(ymd); // 1=Mon..7=Sun
+  return addDays(ymd, -(wd - 1));
+}
+
+function isIndoorRideActivity(a: ActivityRecord): boolean {
+  if (a.sportType === 'VirtualRide') return true;
+  if (a.originProvider === 'icu_zwift') return true;
+  const name = (a.name || '').toLowerCase();
+  return /zwift|mywhoosh|rouvy|trainerroad|wahoo\s*systm|fulgaz|kinomap|onelap|顽鹿|迈金|室内|骑行台|虚拟骑行|virtual|indoor|erg/.test(
+    name
+  );
+}
+
+function describeRideVenue(a: ActivityRecord): '室内骑行' | '户外骑行' {
+  return isIndoorRideActivity(a) ? '室内骑行' : '户外骑行';
+}
+
+function isHighIntensityTargetDay(day: PlanDayItem): boolean {
+  const w = day.workout;
+  const cat = (w?.category || '').toLowerCase();
+  const tags = (w?.tags || []).map((t) => t.toLowerCase());
+  const title = (day.title || '').toLowerCase();
+  if (
+    cat === 'vo2max' ||
+    cat === 'anaerobic' ||
+    cat === 'threshold' ||
+    cat === 'sprint' ||
+    tags.some((t) => ['vo2max', 'anaerobic', 'threshold', 'sprint', 'interval'].includes(t)) ||
+    /vo2|rønnestad|ronnestad|阈值|高摄氧|冲刺|无氧|拉扯/.test(title)
+  ) {
+    return true;
+  }
+  return (w?.normalized_power_pct ?? 0.82) >= 0.8;
+}
+
+/**
+ * Sports-science-grounded dynamic workout adjustment evaluator.
+ *
+ * Replaces an upcoming planned quality session with Z2 recovery ONLY when there is a real
+ * physiological fatigue overlap or same-week quality overload:
+ *   1) Same-day (`gapDays === 0`): already completed a quality ride today.
+ *   2) Back-to-back (`gapDays === 1`, <48h): yesterday's ride produced meaningful quality stress
+ *      (respects `allowBackToBack` unless yesterday was a heavy >=160 TSS / >=3h session).
+ *   3) Heavy-load 48h protection (`gapDays === 2` ONLY): prior ride was a monster/heavy session
+ *      (>=180 TSS, OR >=3.5h & >=145 TSS, OR IF>=0.90 & >=145 TSS) AND the target session is
+ *      high intensity. Normal rides with 48h recovery (e.g. TSS 80 Sun -> Tue) NEVER trigger.
+ *   4) Same-ISO-week quality quota overflow (`same Mon–Sun week`, `gapDays <= 3`): rider has
+ *      already completed >=2 distinct quality rides earlier in the EXACT SAME training week and
+ *      the upcoming quality session would push weekly quality load past budget.
+ *
+ * NEVER triggers across unrelated training weeks (e.g. Sun -> next Sat, 6 days apart) or on
+ * stale historical rides (>3 days before `referenceDate`).
+ */
+export function evaluateDynamicAdjustmentAlert(params: {
+  days: PlanDayItem[];
+  recentActivities: ActivityRecord[];
+  referenceDate: string;
+  allowBackToBack?: boolean;
+  dismissedAlertKeys?: string[];
+}): TrainingPlan['dynamicAdjustmentAlert'] {
+  const { days, recentActivities, referenceDate, allowBackToBack = false, dismissedAlertKeys } = params;
+  if (!Array.isArray(days) || days.length === 0 || !Array.isArray(recentActivities) || recentActivities.length === 0) {
+    return null;
+  }
+
+  const dismissed = new Set(Array.isArray(dismissedAlertKeys) ? dismissedAlertKeys : []);
+  const maxTargetDate = addDays(referenceDate, 3);
+
+  const candidateTargets = days
+    .filter(
+      (d) =>
+        d.dayType === 'quality' &&
+        d.stimulusTag !== 'race_day' &&
+        !d.replacedByActivityId &&
+        d.date >= referenceDate &&
+        d.date <= maxTargetDate
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (candidateTargets.length === 0) return null;
+
+  const qualityActivities = recentActivities
+    .filter(
+      (a) =>
+        a &&
+        a.countsAsQuality &&
+        Array.isArray(a.workBlocks) &&
+        a.workBlocks.length > 0 &&
+        /^\d{4}-\d{2}-\d{2}$/.test(a.date) &&
+        (a.tss >= 55 || a.intensityFactor >= 0.8 || a.movingSec >= 4500)
+    )
+    .sort((a, b) => b.date.localeCompare(a.date) || b.tss - a.tss);
+
+  if (qualityActivities.length === 0) return null;
+
+  for (const targetDay of candidateTargets) {
+    const targetWeekMon = getIsoWeekMonday(targetDay.date);
+
+    // Recent activities strictly <= targetDay.date and within 3 days of referenceDate (never stale rides!)
+    const nearbyQualities = qualityActivities.filter((a) => {
+      const gapToTarget = daysBetween(a.date, targetDay.date);
+      const daysBeforeRef = daysBetween(a.date, referenceDate);
+      return gapToTarget >= 0 && gapToTarget <= 3 && daysBeforeRef >= -3 && daysBeforeRef <= 3;
+    });
+
+    if (nearbyQualities.length === 0) continue;
+
+    const latestAct = nearbyQualities[0];
+    const alertKey = `${latestAct.id}:${targetDay.date}`;
+    if (dismissed.has(alertKey)) continue;
+
+    const gapDays = daysBetween(latestAct.date, targetDay.date);
+    const venue = describeRideVenue(latestAct);
+    const clusterSummary = latestAct.workBlocks
+      .slice(0, 3)
+      .map((b) => `${Math.max(1, Math.round(b.durationSec / 60))}m@${Math.round(b.pctFtp ?? 95)}%`)
+      .join(' → ');
+    const tssSuffix = latestAct.tss > 0 ? `，TSS ${Math.round(latestAct.tss)}` : '';
+
+    // Rule 1: Same-day duplicate quality ride (gapDays === 0)
+    if (gapDays === 0) {
+      return {
+        activityId: latestAct.id,
+        activityName: latestAct.name,
+        activityDate: latestAct.date,
+        clusterSummary,
+        targetReplaceDate: targetDay.date,
+        gapDays: 0,
+        reasonType: 'same_day',
+        suggestedAction: `检测到今日（${latestAct.date}）${venue}「${latestAct.name}」已完成有效质量刺激（${clusterSummary}${tssSuffix}），无需同日叠加第二次高强度，建议将今日的「${targetDay.title}」替换为 60m Z2 轻松恢复课。`,
+      };
+    }
+
+    // Rule 2: 24h back-to-back quality overlap (gapDays === 1)
+    if (gapDays === 1) {
+      const qualifies = allowBackToBack
+        ? latestAct.tss >= 160 || latestAct.movingSec >= 10800
+        : latestAct.tss >= 75 || latestAct.movingSec >= 4500 || latestAct.intensityFactor >= 0.85;
+      if (qualifies) {
+        return {
+          activityId: latestAct.id,
+          activityName: latestAct.name,
+          activityDate: latestAct.date,
+          clusterSummary,
+          targetReplaceDate: targetDay.date,
+          gapDays: 1,
+          reasonType: 'back_to_back',
+          suggestedAction: `检测到 ${latestAct.date} ${venue}「${latestAct.name}」刚产生高强度质量刺激（${clusterSummary}${tssSuffix}），与 ${targetDay.date} 的「${targetDay.title}」仅隔 1 天（不足 48h 恢复窗），建议将 ${targetDay.date} 替换为 60m Z2 轻松恢复课，避免背靠背叠加疲劳。`,
+        };
+      }
+    }
+
+    // Rule 3: 48h recovery protection ONLY after an extreme/heavy monster ride (gapDays === 2)
+    if (gapDays === 2) {
+      const isHeavyMonsterRide =
+        latestAct.tss >= 180 ||
+        (latestAct.movingSec >= 12600 && latestAct.tss >= 145) ||
+        (latestAct.intensityFactor >= 0.9 && latestAct.tss >= 145);
+      const isRecentEnough = daysBetween(latestAct.date, referenceDate) <= 2;
+      if (isHeavyMonsterRide && isRecentEnough && isHighIntensityTargetDay(targetDay)) {
+        const hrsText =
+          latestAct.movingSec >= 7200 ? ` / ${(latestAct.movingSec / 3600).toFixed(1)}h` : '';
+        return {
+          activityId: latestAct.id,
+          activityName: latestAct.name,
+          activityDate: latestAct.date,
+          clusterSummary,
+          targetReplaceDate: targetDay.date,
+          gapDays: 2,
+          reasonType: 'heavy_load_48h',
+          suggestedAction: `检测到 ${latestAct.date} ${venue}「${latestAct.name}」属于高负荷大课（${clusterSummary}${tssSuffix}${hrsText}），大负荷后通常需 48–72h 恢复；若双腿仍有沉重感，建议将 ${targetDay.date}（间隔 2 天）的「${targetDay.title}」替换为 60m Z2 轻松恢复课。`,
+        };
+      }
+    }
+
+    // Rule 4: Same ISO Mon–Sun week quality quota overflow (already >= 2 distinct quality days THIS week)
+    const sameWeekCompletedDates = new Set(
+      qualityActivities
+        .filter(
+          (a) =>
+            a.date < targetDay.date &&
+            getIsoWeekMonday(a.date) === targetWeekMon &&
+            (a.tss >= 70 || a.intensityFactor >= 0.85)
+        )
+        .map((a) => a.date)
+    );
+    const sameWeekPlannedQualityCount = days.filter(
+      (d) =>
+        getIsoWeekMonday(d.date) === targetWeekMon &&
+        d.dayType === 'quality' &&
+        d.stimulusTag !== 'race_day'
+    ).length;
+    const sameWeekLatest = nearbyQualities.find((a) => getIsoWeekMonday(a.date) === targetWeekMon);
+    if (
+      sameWeekLatest &&
+      sameWeekCompletedDates.size >= 2 &&
+      (sameWeekCompletedDates.size >= 3 || (!allowBackToBack && sameWeekPlannedQualityCount <= 2))
+    ) {
+      const swKey = `${sameWeekLatest.id}:${targetDay.date}`;
+      if (!dismissed.has(swKey)) {
+        const swVenue = describeRideVenue(sameWeekLatest);
+        const swCluster = sameWeekLatest.workBlocks
+          .slice(0, 3)
+          .map((b) => `${Math.max(1, Math.round(b.durationSec / 60))}m@${Math.round(b.pctFtp ?? 95)}%`)
+          .join(' → ');
+        const swTss = sameWeekLatest.tss > 0 ? `，TSS ${Math.round(sameWeekLatest.tss)}` : '';
+        return {
+          activityId: sameWeekLatest.id,
+          activityName: sameWeekLatest.name,
+          activityDate: sameWeekLatest.date,
+          clusterSummary: swCluster,
+          targetReplaceDate: targetDay.date,
+          gapDays: daysBetween(sameWeekLatest.date, targetDay.date),
+          reasonType: 'weekly_quota',
+          suggestedAction: `本周已累计完成 ${sameWeekCompletedDates.size} 次有效质量刺激（最近一次：${sameWeekLatest.date} ${swVenue}「${sameWeekLatest.name}」，${swCluster}${swTss}），为避免单周高强度超载，建议将 ${targetDay.date} 的「${targetDay.title}」替换为 60m Z2 轻松有氧课。`,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 function daysBetween(startYmd: string, endYmd: string): number {
   const [y1, m1, d1] = startYmd.split('-').map(Number);
   const [y2, m2, d2] = endYmd.split('-').map(Number);
@@ -3289,31 +3513,13 @@ export function generateRacePlan(params: {
     }
   }
 
-  // Dynamic Re-planning Check: inspect recent 4 days for an unscheduled hard outdoor ride
-  let dynamicAdjustmentAlert: TrainingPlan['dynamicAdjustmentAlert'] = null;
-  const recentHardOutdoor = recentActivities
-    .filter((a) => a.countsAsQuality && a.workBlocks.length > 0)
-    .sort((a, b) => b.date.localeCompare(a.date))[0];
-
-  if (recentHardOutdoor) {
-    const nextQualityDay = days.find(
-      (d) => d.dayType === 'quality' && d.date >= startDate && d.date <= addDays(startDate, 5) && d.stimulusTag !== 'race_day'
-    );
-    if (nextQualityDay) {
-      const clusterSummary = recentHardOutdoor.workBlocks
-        .slice(0, 3)
-        .map((b) => `${Math.round(b.durationSec / 60)}m@${Math.round(b.pctFtp ?? 95)}%`)
-        .join(' → ');
-      dynamicAdjustmentAlert = {
-        activityId: recentHardOutdoor.id,
-        activityName: recentHardOutdoor.name,
-        activityDate: recentHardOutdoor.date,
-        clusterSummary,
-        suggestedAction: `检测到 ${recentHardOutdoor.date} 外骑「${recentHardOutdoor.name}」已产生有效质量刺激（${clusterSummary}），建议将 ${nextQualityDay.date} 的「${nextQualityDay.title}」替换为 60m Z2 轻松恢复课，避免叠加疲劳。`,
-        targetReplaceDate: nextQualityDay.date,
-      };
-    }
-  }
+  // Dynamic Re-planning Check: sports-science acute recovery (<=48h) & same-week quality quota check
+  const dynamicAdjustmentAlert = evaluateDynamicAdjustmentAlert({
+    days,
+    recentActivities,
+    referenceDate: startDate,
+    allowBackToBack: Boolean(normalizedInput.allowBackToBack),
+  });
 
   return enrichPlanWithCoachNotes(
     {

@@ -35,6 +35,7 @@ import {
   applyPlanRevisionOps,
   applySingleDayQuickAction,
   buildGpxRouteSimulationWorkout,
+  evaluateDynamicAdjustmentAlert,
   generateRacePlan,
   healWorkoutObject,
   recommendGpxSpecialtyWorkouts,
@@ -360,7 +361,7 @@ const m3 = mergeStravaDescription({
 assert.equal(m3.changed, false);
 assert.equal(m3.skippedReason, 'user_removed_block');
 
-// 7. Periodized Race Plan + Dynamic Re-plan alert
+// 7. Periodized Race Plan + Dynamic Re-plan alert (only triggers on genuine <48h overlap, not 3+ days apart)
 const plan = generateRacePlan({
   input: {
     raceName: '春季长爬坡赛',
@@ -377,12 +378,12 @@ const plan = generateRacePlan({
     startDate: '2026-12-28',
   },
   catalog: [repeatFixtureWorkout],
-  recentActivities: [sampleActivity],
+  recentActivities: [{ ...sampleActivity, date: '2026-12-28' }], // Monday hard ride right before Tuesday quality (1 day gap)
   gender: 'F',
 });
 assert.ok(plan.totalWeeks >= 8);
 assert.ok(plan.phases.some((p) => p.phase === 'Taper'));
-assert.ok(plan.dynamicAdjustmentAlert !== null, 'Recent hard outdoor ride should trigger dynamic re-plan suggestion');
+assert.ok(plan.dynamicAdjustmentAlert !== null, 'Back-to-back hard ride (1 day gap) should trigger dynamic re-plan suggestion');
 assert.ok(plan.days.some((d) => d.nutrition.longRideRuleApplied), '10h/wk plan should include >=3h long ride triggering formula rule');
 
 // 7b. 30-day training audit summary for AI Coach intake
@@ -3566,5 +3567,135 @@ await (async () => {
   }
 }
 
+// 44. Sports-Science Dynamic Adjustment Alert Guardrails (no cross-week / stale / normal-48h false positives + indoor venue labeling)
+{
+  const mkPlanQualityDay = (date: string, title = '爬坡 Rønnestad 30/15s 高摄氧建量', category = 'vo2max', np = 0.88): any => ({
+    date,
+    weekday: 6,
+    weekIndex: 1,
+    phase: 'Capacity',
+    dayType: 'quality',
+    title,
+    purpose: '测试质量课',
+    stimulusTag: 'vo2',
+    workoutId: 'w_test',
+    workout: {
+      id: 'w_test',
+      name: title,
+      description: '',
+      category,
+      source: 'CyclingHub',
+      sportType: 'bike',
+      tags: [category],
+      author: 'test',
+      duration_seconds: 3600,
+      normalized_power_pct: np,
+      blocks: [],
+      raw_zwo_file: '',
+    },
+    nutrition: plan.days[0].nutrition,
+  });
+
+  // 44a. Exact reported production bug: 2026-12-27 (Sun) 4h Zwift ride vs 2027-01-02 (Sat) VO2max (6 days apart & cross-week!) -> MUST be null
+  const zwift4hSun: ActivityRecord = {
+    ...sampleActivity,
+    id: 'strava_zwift_4h',
+    name: 'Zwift - Intervals icu: 弹性：户外长骑 / 室内4h长距离耐力+后程甜区 3×12分｜4小时',
+    date: '2026-12-27',
+    sportType: 'VirtualRide',
+    originProvider: 'icu_zwift',
+    movingSec: 14495,
+    tss: 197,
+    intensityFactor: 0.7,
+    workKj: 2066,
+  };
+  assert.equal(
+    evaluateDynamicAdjustmentAlert({
+      days: [mkPlanQualityDay('2027-01-02')],
+      recentActivities: [zwift4hSun],
+      referenceDate: '2026-12-30',
+    }),
+    null,
+    '6 days apart & cross-week (Sun 12-27 -> Sat 01-02) MUST NEVER suggest cancelling Saturday quality session'
+  );
+
+  // 44b. Stale historical activity (months or weeks old) -> MUST be null
+  assert.equal(
+    evaluateDynamicAdjustmentAlert({
+      days: [mkPlanQualityDay('2026-12-30')],
+      recentActivities: [{ ...sampleActivity, id: 'old_feb', date: '2026-02-08', tss: 150 }],
+      referenceDate: '2026-12-30',
+    }),
+    null,
+    'Stale historical rides must never trigger dynamic adjustment'
+  );
+
+  // 44c. Normal ride with 48h recovery (Sun TSS 80 -> Tue quality, gapDays=2) -> MUST be null
+  assert.equal(
+    evaluateDynamicAdjustmentAlert({
+      days: [mkPlanQualityDay('2026-12-29', '阈值 3×16m', 'threshold', 0.85)],
+      recentActivities: [{ ...sampleActivity, id: 'sun_normal', date: '2026-12-27', movingSec: 4440, tss: 80, intensityFactor: 0.8 }],
+      referenceDate: '2026-12-29',
+    }),
+    null,
+    'Normal 80 TSS ride 48h earlier is standard healthy recovery and MUST NOT trigger'
+  );
+
+  // 44d. 72h recovery even after a 288 TSS monster ride (Tue 12-29 -> Fri 01-01, gapDays=3) -> MUST be null
+  assert.equal(
+    evaluateDynamicAdjustmentAlert({
+      days: [mkPlanQualityDay('2027-01-01')],
+      recentActivities: [{ ...sampleActivity, id: 'tue_epic', date: '2026-12-29', movingSec: 12408, tss: 288, intensityFactor: 0.91 }],
+      referenceDate: '2026-12-30',
+    }),
+    null,
+    '72h (3 days) after a single ride must NOT preemptively cancel quality session'
+  );
+
+  // 44e. True 24h back-to-back indoor Zwift ride (12-29 -> 12-30, gapDays=1) -> MUST trigger AND label as 室内骑行 (NEVER 外骑!)
+  const b2bIndoor = evaluateDynamicAdjustmentAlert({
+    days: [mkPlanQualityDay('2026-12-30', '冲刺峰值神经爆发', 'sprint', 0.82)],
+    recentActivities: [{ ...zwift4hSun, id: 'zwift_yday', name: 'Zwift - 室内间歇', date: '2026-12-29', tss: 154, movingSec: 5400 }],
+    referenceDate: '2026-12-30',
+  });
+  assert.ok(b2bIndoor !== null && b2bIndoor.reasonType === 'back_to_back' && b2bIndoor.gapDays === 1);
+  assert.ok(b2bIndoor!.suggestedAction.includes('室内骑行'), `Expected 室内骑行 label, got: ${b2bIndoor!.suggestedAction}`);
+  assert.ok(!b2bIndoor!.suggestedAction.includes('外骑'), 'Indoor ride must NEVER be mislabeled as 外骑');
+
+  // 44f. Dismissed alert key stays suppressed
+  assert.equal(
+    evaluateDynamicAdjustmentAlert({
+      days: [mkPlanQualityDay('2026-12-30', '冲刺峰值神经爆发', 'sprint', 0.82)],
+      recentActivities: [{ ...zwift4hSun, id: 'zwift_yday', name: 'Zwift - 室内间歇', date: '2026-12-29', tss: 154, movingSec: 5400 }],
+      referenceDate: '2026-12-30',
+      dismissedAlertKeys: ['zwift_yday:2026-12-30'],
+    }),
+    null,
+    'Dismissed dynamic adjustment alert key must stay suppressed'
+  );
+
+  // 44g. Heavy monster ride 48h protection (12-27 4h TSS 197 -> 12-29 Tue VO2max, gapDays=2) -> triggers heavy_load_48h
+  const heavy48h = evaluateDynamicAdjustmentAlert({
+    days: [mkPlanQualityDay('2026-12-29')],
+    recentActivities: [zwift4hSun],
+    referenceDate: '2026-12-29',
+  });
+  assert.ok(heavy48h !== null && heavy48h.reasonType === 'heavy_load_48h' && heavy48h.gapDays === 2);
+
+  // 44h. Same ISO Mon–Sun week quality quota overflow (Mon + Wed done, Fri is 3rd quality within 2d) -> triggers weekly_quota
+  const weekOverflow = evaluateDynamicAdjustmentAlert({
+    days: [
+      mkPlanQualityDay('2026-12-29', '周二阈值', 'threshold', 0.86),
+      mkPlanQualityDay('2027-01-01', '周五VO2', 'vo2max', 0.89),
+    ],
+    recentActivities: [
+      { ...sampleActivity, id: 'mon_q', date: '2026-12-28', tss: 95, movingSec: 4200, intensityFactor: 0.88 },
+      { ...sampleActivity, id: 'wed_q', date: '2026-12-30', tss: 105, movingSec: 4500, intensityFactor: 0.89 },
+    ],
+    referenceDate: '2026-12-31',
+  });
+  assert.ok(weekOverflow !== null && weekOverflow.reasonType === 'weekly_quota', `Expected weekly_quota, got ${JSON.stringify(weekOverflow)}`);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 43 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, STRAVA CAPACITY GUARD & PRO CHECKOUT ASSERTIONS PASSED!');
+console.log('✅ ALL 44 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, STRAVA CAPACITY GUARD, PRO CHECKOUT & DYNAMIC RECOVERY ASSERTIONS PASSED!');

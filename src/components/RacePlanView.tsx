@@ -1015,10 +1015,20 @@ export function RacePlanView({
       const res = await apiClient.applyPlanReplacement();
       analytics.track('plan_apply_replacement', { ok: true });
       onPlanUpdated(res.plan);
-      setToast({ type: 'ok', text: '已应用动态调课：周中质量课已替换为轻松恢复（不叠加疲劳）' });
+      setToast({ type: 'ok', text: '已应用动态调课：目标质量课已替换为轻松有氧恢复' });
     } catch (e: any) {
       analytics.track('plan_apply_replacement', { ok: false });
       setToast({ type: 'err', text: e.message });
+    }
+  };
+
+  const handleDismissReplacement = async () => {
+    try {
+      const res = await apiClient.dismissPlanReplacement();
+      analytics.track('plan_dismiss_replacement', { ok: true });
+      onPlanUpdated(res.plan);
+    } catch (e: any) {
+      setToast({ type: 'err', text: e?.message || '关闭建议失败' });
     }
   };
 
@@ -2227,13 +2237,22 @@ export function RacePlanView({
                   {activePlan.dynamicAdjustmentAlert.suggestedAction}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={handleApplyReplacement}
-                className="btn-surface min-h-[38px] sm:min-h-0 sm:h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 touch-manipulation"
-              >
-                应用替换
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDismissReplacement}
+                  className="min-h-[38px] sm:min-h-0 sm:h-8.5 px-2.5 rounded-[9px] text-xs font-medium text-[#71717A] hover:text-[#18181B] hover:bg-[#F5F5F2] transition-colors touch-manipulation"
+                >
+                  保留原课
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplyReplacement}
+                  className="btn-surface min-h-[38px] sm:min-h-0 sm:h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 touch-manipulation"
+                >
+                  应用替换
+                </button>
+              </div>
             </div>
           )}
 
