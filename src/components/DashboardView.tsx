@@ -23,6 +23,7 @@ import { resolveDashboardWorkoutSlot } from '../utils/personalizedWorkoutPicker'
 import { useFuelingSpec } from '../hooks/useFuelingSpec';
 import { calculateOnBikeFueling } from '../utils/onBikeFueling';
 import { WorkoutBarChart } from './WorkoutBarChart';
+import { BlockCheckinStrip } from './BlockCheckinStrip';
 import { TodayCoachCard } from './TodayCoachCard';
 import type { FatigueDowngradeUpdatePayload } from './coach/CoachFatigueDowngradeBar';
 import { detectRideExecutionWins } from '../utils/rideWinsEngine';
@@ -656,6 +657,23 @@ export function DashboardView({
           )}
         </button>
       </section>
+
+      {/* 4-Week / Active Plan Check-In Progress Strip (inline 3s post-ride check-in) */}
+      <BlockCheckinStrip
+        profile={profile}
+        activePlan={activePlan}
+        activities={safeActivities}
+        todayYmd={getTodayYmdLocal()}
+        surface="dashboard"
+        onActivityUpdated={onActivityUpdated}
+        onBrainUpdated={onBrainUpdated}
+        onSelectActivity={onSelectActivity}
+        onOpenCalendar={(focusDate) =>
+          onOpenCalendarDate ? onOpenCalendarDate(focusDate) : onNavigate('calendar')
+        }
+        onOpenPlan={() => onNavigate('plan')}
+        onOpenPro={(trigger) => onOpenPro(trigger)}
+      />
 
       {/* Proactive Daily AI Coach Conversation + 1-Sentence Nutrition Auto-Logger */}
       <TodayCoachCard

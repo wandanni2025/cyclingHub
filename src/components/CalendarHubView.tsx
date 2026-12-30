@@ -17,6 +17,7 @@ import { WorkoutBarChart } from './WorkoutBarChart';
 import { useFuelingSpec } from '../hooks/useFuelingSpec';
 import { calculateOnBikeFueling, type FuelingGelSpec } from '../utils/onBikeFueling';
 import { RacePlanView } from './RacePlanView';
+import { BlockCheckinStrip } from './BlockCheckinStrip';
 import { ScheduleWorkoutDialog } from './ScheduleWorkoutDialog';
 import { StrengthLogDialog } from './StrengthLogDialog';
 import { useI18n, WEEKDAY_SHORT_I18N } from '../i18n';
@@ -400,6 +401,7 @@ function DroppableDayColumn({
 interface CalendarHubViewProps {
   profile: AthleteProfile;
   activePlan: TrainingPlan | null;
+  allActivities?: ActivityRecord[];
   activitiesVersion: number;
   calendarVersion?: number;
   focusRequest?: { date: string; nonce: number } | null;
@@ -409,11 +411,14 @@ interface CalendarHubViewProps {
   isFavorite: (id: string) => boolean;
   initialSubtab?: 'calendar' | 'studio';
   coachPreset?: {
-    limiter: HexagonDimensionKey;
+    limiter?: HexagonDimensionKey;
     durationWeeks?: number;
+    autoGenerate?: boolean;
     nonce: number;
   } | null;
+  onRequestAutoBuild4Wk?: () => void;
   onPlanUpdated: (plan: TrainingPlan) => void;
+  onActivityUpdated?: (updated: ActivityRecord) => void;
   onEditWorkoutInCustomForm: (workout: Workout) => void;
   onSelectActivity: (activity: ActivityRecord) => void;
   onSelectWorkout: (workout: Workout, defaultDate?: string) => void;
@@ -426,6 +431,7 @@ interface CalendarHubViewProps {
 export function CalendarHubView({
   profile,
   activePlan,
+  allActivities = [],
   activitiesVersion,
   calendarVersion = 0,
   focusRequest = null,
@@ -435,7 +441,9 @@ export function CalendarHubView({
   isFavorite,
   initialSubtab = 'calendar',
   coachPreset = null,
+  onRequestAutoBuild4Wk,
   onPlanUpdated,
+  onActivityUpdated,
   onEditWorkoutInCustomForm,
   onSelectActivity,
   onSelectWorkout,
@@ -994,8 +1002,8 @@ export function CalendarHubView({
 
           <div
             role="tablist"
-            aria-label={pick('日历与训练私教切换', 'Switch between Calendar and Coach')}
-            className="segmented-track relative inline-grid grid-cols-2 p-[3px] rounded-[10px] h-10 sm:h-9 items-center text-xs select-none shrink-0"
+            aria-label={pick('日历与 4 周提瓦 / 备赛切换', 'Switch between Calendar and 4-Wk Build / Plan')}
+            className="segmented-track relative inline-grid grid-cols-2 p-[3px] rounded-[10px] h-10 sm:h-9 items-center text-[11.5px] sm:text-xs select-none shrink-0"
           >
             <span
               aria-hidden="true"
@@ -1009,7 +1017,7 @@ export function CalendarHubView({
               role="tab"
               aria-selected={subtab === 'calendar'}
               onClick={() => switchSubtab('calendar')}
-              className={`relative z-10 h-full px-3 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+              className={`relative z-10 h-full px-2.5 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
                 subtab === 'calendar' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
               }`}
             >
@@ -1020,11 +1028,11 @@ export function CalendarHubView({
               role="tab"
               aria-selected={subtab === 'studio'}
               onClick={() => switchSubtab('studio')}
-              className={`relative z-10 h-full px-3 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+              className={`relative z-10 h-full px-2.5 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
                 subtab === 'studio' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
               }`}
             >
-              <span>{pick('训练私教', 'Coach')}</span>
+              <span>{pick('4 周提瓦 / 备赛', '4-Wk Build / Plan')}</span>
               {activePlan && !activePlan.appliedToCalendar && (
                 <span
                   aria-label={pick('有待应用的训练方案', 'Draft plan ready to apply')}
@@ -1214,49 +1222,30 @@ export function CalendarHubView({
             </div>
           )}
 
-          {/* Active or Draft AI Race Plan Status Strip */}
+          {/* Active Check-In Progress Card, Draft Plan Strip, or Empty 4-Wk Build Entry */}
           {activePlan?.appliedToCalendar === true ? (
-            <div className="bg-white rounded-[14px] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-              <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] shrink-0" />
-                <span className="text-[#71717A]">{pick('当前执行计划：', 'Active plan:')}</span>
-                <strong className="text-[#18181B] font-semibold truncate">
-                  {activePlan.input.raceName}
-                </strong>
-                <span className="text-[#A1A1AA] num-tabular">
-                  {activePlan.totalWeeks === 1 || activePlan.input.goalMode === 'weekly_free'
-                    ? pick(
-                        `· 本周自由排课（至 ${activePlan.input.raceDate}）`,
-                        `· Open week plan (through ${activePlan.input.raceDate})`
-                      )
-                    : pick(
-                        `· 共 ${activePlan.totalWeeks} 周 · ${
-                          activePlan.input.goalMode === 'improvement' ? '复测日' : '目标日'
-                        } ${activePlan.input.raceDate}`,
-                        `· ${activePlan.totalWeeks} wks · ${
-                          activePlan.input.goalMode === 'improvement' ? 'Retest' : 'Target'
-                        } ${activePlan.input.raceDate}`
-                      )}
-                </span>
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => switchSubtab('studio')}
-                  className="font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
-                >
-                  {pick('调整方案', 'Edit Plan')}
-                </button>
-                <button
-                  type="button"
-                  disabled={unapplyingPlan}
-                  onClick={handleUnapplyPlanFromCalendar}
-                  className="text-[#A1A1AA] hover:text-[#B42318] disabled:opacity-50 transition-colors"
-                >
-                  {unapplyingPlan ? pick('撤回中…', 'Removing…') : pick('从日历撤回', 'Unapply')}
-                </button>
-              </div>
-            </div>
+            <BlockCheckinStrip
+              profile={profile}
+              activePlan={activePlan}
+              activities={allActivities.length > 0 ? allActivities : payload?.activities || []}
+              todayYmd={today}
+              surface="calendar"
+              onActivityUpdated={(updated) => {
+                onActivityUpdated?.(updated);
+                void loadCalendar();
+              }}
+              onSelectActivity={onSelectActivity}
+              onOpenCalendar={(focusDate) => {
+                if (focusDate) {
+                  setAnchorDate(focusDate);
+                  setMobileDay(focusDate);
+                }
+              }}
+              onOpenPlan={() => switchSubtab('studio')}
+              onUnapplyPlan={handleUnapplyPlanFromCalendar}
+              unapplyingPlan={unapplyingPlan}
+              onOpenPro={(trigger) => onOpenPro(trigger)}
+            />
           ) : activePlan ? (
             <div className="bg-white rounded-[14px] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
               <div className="flex items-center gap-2 min-w-0 flex-wrap">
@@ -1267,16 +1256,14 @@ export function CalendarHubView({
                       Draft plan ready:{' '}
                       <strong className="text-[#18181B] font-semibold">
                         &ldquo;{activePlan.input.raceName}&rdquo;
-                      </strong>{' '}
-                      — review and confirm before adding to your calendar
+                      </strong>
                     </>
                   ) : (
                     <>
-                      有一份待应用的训练方案「
+                      待应用方案：
                       <strong className="text-[#18181B] font-semibold">
                         {activePlan.input.raceName}
                       </strong>
-                      」，审阅确认后才会排入你的训练日历
                     </>
                   )}
                 </span>
@@ -1289,7 +1276,36 @@ export function CalendarHubView({
                 {pick('去预览并应用 →', 'Review & Apply →')}
               </button>
             </div>
-          ) : null}
+          ) : (
+            <div className="bg-white rounded-[14px] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                <span className="font-semibold text-[#18181B]">
+                  {pick('4 周短板提瓦周期', '4-Wk Limiter Build')}
+                </span>
+                <span className="text-[#71717A]">
+                  FTP {profile.ftp}W · {pick('Day 28 复测', 'Day 28 retest')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('block_plan_entry_click', {
+                    surface: 'calendar_empty',
+                    ftp: profile.ftp,
+                  });
+                  if (onRequestAutoBuild4Wk) {
+                    onRequestAutoBuild4Wk();
+                  } else {
+                    switchSubtab('studio');
+                  }
+                }}
+                className="btn-primary h-8.5 px-3.5 rounded-[9px] text-xs font-semibold shrink-0 touch-manipulation"
+              >
+                {pick('一键排 4 周提瓦课表 →', 'Auto-Build 4-Wk Plan →')}
+              </button>
+            </div>
+          )}
 
           {/* Whisper-quiet borderless white alert strip (only when plan is actively applied to calendar) */}
           {activePlan?.appliedToCalendar === true && activePlan?.dynamicAdjustmentAlert ? (

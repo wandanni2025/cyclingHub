@@ -281,8 +281,9 @@ function App() {
     null
   );
   const [coachPreset, setCoachPreset] = useState<{
-    limiter: HexagonDimensionKey;
+    limiter?: HexagonDimensionKey;
     durationWeeks?: number;
+    autoGenerate?: boolean;
     nonce: number;
   } | null>(null);
 
@@ -1640,7 +1641,12 @@ function App() {
                     onGoConnections={() => navigate('connections', 'radar_sync_feedback')}
                     onJumpToWorkoutsByTags={handleJumpToWorkoutsByTags}
                     onOpenAiCoach={(limiterKey) => {
-                      setCoachPreset({ limiter: limiterKey, durationWeeks: 4, nonce: Date.now() });
+                      setCoachPreset({
+                        limiter: limiterKey,
+                        durationWeeks: 4,
+                        autoGenerate: true,
+                        nonce: Date.now(),
+                      });
                       navigate('plan', 'radar_ai_coach');
                     }}
                     onOpenPro={(trigger = 'radar') => openProDialog(trigger)}
@@ -1673,6 +1679,7 @@ function App() {
                   <CalendarHubView
                     profile={profile}
                     activePlan={appState?.activePlan || null}
+                    allActivities={appState?.activities || []}
                     activitiesVersion={radarDataVersion}
                     calendarVersion={
                       calendarRefreshKey +
@@ -1686,7 +1693,16 @@ function App() {
                     isFavorite={isFavorite}
                     initialSubtab={route === 'plan' ? 'studio' : 'calendar'}
                     coachPreset={coachPreset}
+                    onRequestAutoBuild4Wk={() => {
+                      setCoachPreset({
+                        durationWeeks: 4,
+                        autoGenerate: true,
+                        nonce: Date.now(),
+                      });
+                      navigate('plan', 'calendar_empty_4wk');
+                    }}
                     onPlanUpdated={handlePlanUpdated}
+                    onActivityUpdated={handleActivityUpdated}
                     onEditWorkoutInCustomForm={handleCopyAndEdit}
                     onSelectActivity={openActivity}
                     onSelectWorkout={(w, date) => openWorkout(w, 'calendar', date)}
@@ -1942,6 +1958,14 @@ function App() {
               onProfileUpdated={handleProfileUpdated}
               onConnectIcu={() => oauth.connect(health?.oauth.icuClientId)}
               onGoConnections={() => navigate('connections')}
+              onStartBlockPlan={() => {
+                setCoachPreset({
+                  durationWeeks: 4,
+                  autoGenerate: true,
+                  nonce: Date.now(),
+                });
+                navigate('plan', 'ftp_modal_4wk');
+              }}
             />
           </Suspense>
         </ErrorBoundary>

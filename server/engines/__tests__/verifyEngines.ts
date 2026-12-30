@@ -53,6 +53,8 @@ import {
   findBestActivityMatchForWorkout,
   reconcileScheduledWorkoutsWithActivities,
 } from '../../../src/utils/workoutCompletionMatch.ts';
+import { computeBlockCheckinProgress } from '../../../src/utils/blockCheckinProgress.ts';
+import { buildCalendarRangePayload } from '../calendarEngine.ts';
 import { expandBlocks, getBlockPower } from '../../../src/types.ts';
 import { buildCustomFoodPayloadFromItem } from '../../../src/utils/customFoodFromMealItem.ts';
 import { buildPendingSupplementReminders } from '../../../src/utils/supplementReminders.ts';
@@ -6862,5 +6864,178 @@ await (async () => {
   }
 }
 
+// 68. 4-Week Limiter Block Check-in Progress & Free Week 1 Unlock / Weeks 2-4 Lock
+{
+  const plan4Wk = generateRacePlan({
+    input: {
+      goalMode: 'improvement',
+      targetLimiter: 'vo2max',
+      durationWeeks: 4,
+      raceName: 'VO2max 4 周定向突破',
+      raceDate: '2027-02-28',
+      raceType: 'climb',
+      distanceKm: 35,
+      elevationM: 950,
+      weeklyHours: 6.5,
+      availableDays: [2, 4, 6, 7],
+      strengthDays: [],
+      weekendHardRide: false,
+      weightKg: 66,
+      ftp: 240,
+      startDate: '2027-02-01',
+    },
+    catalog: [repeatFixtureWorkout],
+  });
+  plan4Wk.appliedToCalendar = true;
+  plan4Wk.appliedAt = '2027-02-01T08:00:00.000Z';
+
+  const nonRestDays = plan4Wk.days.filter((d) => d.dayType !== 'rest');
+  const wk1NonRest = nonRestDays.filter((d) => d.weekIndex === 1);
+  assert.ok(wk1NonRest.length >= 2, '4-week plan should have at least 2 Week-1 sessions');
+  const dayA = wk1NonRest[0];
+  const dayB = wk1NonRest[1];
+
+  const actCheckedIn: any = {
+    id: 'act_blk_done',
+    name: dayA.title,
+    date: dayA.date,
+    sportType: 'VirtualRide',
+    originProvider: 'icu_zwift',
+    isStravaDerived: false,
+    movingSec: 3600,
+    distanceKm: 30,
+    elevationM: 180,
+    avgWatts: 195,
+    npWatts: 210,
+    intensityFactor: 0.88,
+    tss: 77,
+    workKj: 702,
+    cpWindows: {},
+    workBlocks: [],
+    stimulusClass: 'vo2_climb',
+    countsAsQuality: true,
+    subjectiveFeel: 'normal',
+    rpe: 7,
+  };
+  const actNeedsFeel: any = {
+    id: 'act_blk_needs_feel',
+    name: dayB.title,
+    date: dayB.date,
+    sportType: 'VirtualRide',
+    originProvider: 'icu_zwift',
+    isStravaDerived: false,
+    movingSec: 2700,
+    distanceKm: 24,
+    elevationM: 120,
+    avgWatts: 175,
+    npWatts: 187,
+    intensityFactor: 0.78,
+    tss: 46,
+    workKj: 472,
+    cpWindows: {},
+    workBlocks: [],
+    stimulusClass: 'tempo_threshold',
+    countsAsQuality: false,
+  };
+
+  // Free user: 1 checked-in + 1 ridden without feel in Week 1 -> Weeks 2-4 locked, unlock CTA visible
+  const progFree = computeBlockCheckinProgress({
+    activePlan: plan4Wk,
+    activities: [actCheckedIn, actNeedsFeel],
+    ftp: 240,
+    todayYmd: dayB.date,
+    isPro: false,
+  });
+  assert.equal(progFree.goalMode, 'improvement');
+  assert.equal(progFree.currentWeekIndex, 1);
+  assert.equal(progFree.checkedInInWeek, 1);
+  assert.equal(progFree.riddenInWeek, 2);
+  assert.equal(progFree.totalInWeek, wk1NonRest.length);
+  assert.equal(progFree.checkedInTotal, 1);
+  assert.equal(progFree.totalSessions, nonRestDays.length);
+  assert.equal(progFree.hasLockedWeeks, true);
+  assert.equal(progFree.showUnlockProCta, true);
+  assert.equal(progFree.pendingFeelActivity?.activity.id, 'act_blk_needs_feel');
+  assert.equal(progFree.pendingFeelActivity?.isYesterday, false);
+  assert.equal(progFree.pendingFeelActivity?.matchesPlannedDay, true);
+  assert.ok(progFree.allSessions.filter((s) => s.weekIndex > 1).every((s) => s.status === 'locked'));
+
+  // After 3s feel check-in on Day B: checked-in increments immediately and pending row clears
+  const actBChecked = { ...actNeedsFeel, subjectiveFeel: 'fresh' as const, rpe: 4 };
+  const progAfterFeel = computeBlockCheckinProgress({
+    activePlan: plan4Wk,
+    activities: [actCheckedIn, actBChecked],
+    ftp: 240,
+    todayYmd: dayB.date,
+    isPro: false,
+  });
+  assert.equal(progAfterFeel.checkedInInWeek, 2);
+  assert.equal(progAfterFeel.checkedInTotal, 2);
+  assert.equal(progAfterFeel.pendingFeelActivity, null);
+  assert.equal(progAfterFeel.todayCheckedInActivity?.id, 'act_blk_needs_feel');
+
+  // Pro user: Weeks 2-4 fully unlocked
+  const progPro = computeBlockCheckinProgress({
+    activePlan: plan4Wk,
+    activities: [actCheckedIn, actBChecked],
+    ftp: 240,
+    todayYmd: dayB.date,
+    isPro: true,
+  });
+  assert.equal(progPro.hasLockedWeeks, false);
+  assert.equal(progPro.showUnlockProCta, false);
+  assert.ok(progPro.allSessions.filter((s) => s.weekIndex > 1).every((s) => s.status === 'pending'));
+
+  // Calendar range lock contract: Free unlocks Week 1 and locks Weeks 2-4; Pro unlocks all 4 weeks
+  const calFree = buildCalendarRangePayload({
+    profile: {
+      id: 'u_free_blk',
+      nickname: 'FreeRider',
+      gender: 'M',
+      ageGroup: '30-39',
+      weightKg: 66,
+      province: '上海',
+      ftp: 240,
+      membership: 'free',
+    },
+    activities: [actCheckedIn, actNeedsFeel],
+    activePlan: plan4Wk,
+    scheduledWorkouts: [],
+    nutritionGoal: 'maintain',
+    from: '2027-02-01',
+    to: '2027-02-28',
+    today: dayB.date,
+  });
+  const freePlanEntries = calFree.plannedEntries.filter((e) => e.origin === 'race_plan');
+  assert.ok(freePlanEntries.some((e) => e.weekIndex === 1 && e.lockedForFree === false));
+  assert.ok(freePlanEntries.some((e) => (e.weekIndex || 0) >= 2));
+  assert.ok(freePlanEntries.filter((e) => (e.weekIndex || 0) >= 2).every((e) => e.lockedForFree === true));
+
+  const calPro = buildCalendarRangePayload({
+    profile: {
+      id: 'u_pro_blk',
+      nickname: 'ProRider',
+      gender: 'M',
+      ageGroup: '30-39',
+      weightKg: 66,
+      province: '上海',
+      ftp: 240,
+      membership: 'pro',
+    },
+    activities: [actCheckedIn, actNeedsFeel],
+    activePlan: plan4Wk,
+    scheduledWorkouts: [],
+    nutritionGoal: 'maintain',
+    from: '2027-02-01',
+    to: '2027-02-28',
+    today: dayB.date,
+  });
+  assert.ok(
+    calPro.plannedEntries
+      .filter((e) => e.origin === 'race_plan')
+      .every((e) => e.lockedForFree === false)
+  );
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 67 TRAINING SCIENCE, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT, SCHEDULED WORKOUT IDEMPOTENT DEDUP & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 68 TRAINING SCIENCE, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT, SCHEDULED WORKOUT IDEMPOTENT DEDUP & E2E REGRESSION ASSERTIONS PASSED!');

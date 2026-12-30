@@ -18,6 +18,7 @@ interface FtpEstimatorModalProps {
   onProfileUpdated: (profile: AthleteProfile) => void;
   onConnectIcu: () => void;
   onGoConnections: () => void;
+  onStartBlockPlan?: () => void;
 }
 
 const ZONE_ACCENT: Record<string, string> = {
@@ -135,6 +136,7 @@ export function FtpEstimatorModal({
   onProfileUpdated,
   onConnectIcu,
   onGoConnections,
+  onStartBlockPlan,
 }: FtpEstimatorModalProps) {
   const { locale, isEn, pick } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -515,16 +517,8 @@ export function FtpEstimatorModal({
             {/* Target FTP Fine-Tune + Zones Preview + Sync Destinations */}
             <div className="p-5 rounded-2xl bg-[#F7F7F5] space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-semibold text-[#18181B]">
-                    {pick('确认要同步的目标 FTP', 'Confirm target FTP to sync')}
-                  </div>
-                  <div className="text-[11px] text-[#A1A1AA] mt-0.5">
-                    {pick(
-                      '默认填入估算值，也可按你的真实体感微调后再同步',
-                      'Pre-filled with your estimate — fine-tune by feel before syncing.'
-                    )}
-                  </div>
+                <div className="text-xs font-semibold text-[#18181B]">
+                  {pick('确认要同步的目标 FTP', 'Confirm target FTP to sync')}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
@@ -768,7 +762,7 @@ export function FtpEstimatorModal({
             )}
 
             {/* Footer CTA */}
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#F2F2EE]">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#F2F2EE] flex-wrap">
               <button
                 type="button"
                 disabled={syncing}
@@ -777,22 +771,39 @@ export function FtpEstimatorModal({
               >
                 {pick('关闭', 'Close')}
               </button>
-              <button
-                type="button"
-                disabled={syncing || !parsedTargetFtp}
-                onClick={handleSync}
-                className="btn-primary px-5 py-2 rounded-[10px] text-xs font-medium disabled:opacity-50"
-              >
-                {syncing
-                  ? pick('正在同步…', 'Syncing…')
-                  : syncToIcu && icuConnected && icuHasWrite
-                    ? isEn
-                      ? `Sync ${parsedTargetFtp ?? ''}W to Hub & Intervals.icu`
-                      : `一键同步 ${parsedTargetFtp ?? ''}W 至本站与 Intervals.icu`
-                    : isEn
-                      ? `Sync ${parsedTargetFtp ?? ''}W to CyclingHub`
-                      : `一键同步 ${parsedTargetFtp ?? ''}W 至本站`}
-              </button>
+              {syncResult && onStartBlockPlan ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    analytics.track('block_plan_entry_click', {
+                      surface: 'ftp_modal',
+                      ftp: syncResult.profile.ftp,
+                    });
+                    onClose();
+                    onStartBlockPlan();
+                  }}
+                  className="btn-primary px-5 py-2 rounded-[10px] text-xs font-semibold touch-manipulation"
+                >
+                  {pick('基于新 FTP 开启 4 周提瓦 →', 'Start 4-Wk Build with New FTP →')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={syncing || !parsedTargetFtp}
+                  onClick={handleSync}
+                  className="btn-primary px-5 py-2 rounded-[10px] text-xs font-medium disabled:opacity-50"
+                >
+                  {syncing
+                    ? pick('正在同步…', 'Syncing…')
+                    : syncToIcu && icuConnected && icuHasWrite
+                      ? isEn
+                        ? `Sync ${parsedTargetFtp ?? ''}W to Hub & Intervals.icu`
+                        : `一键同步 ${parsedTargetFtp ?? ''}W 至本站与 Intervals.icu`
+                      : isEn
+                        ? `Sync ${parsedTargetFtp ?? ''}W to CyclingHub`
+                        : `一键同步 ${parsedTargetFtp ?? ''}W 至本站`}
+                </button>
+              )}
             </div>
           </>
         ) : null}

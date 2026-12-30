@@ -643,6 +643,10 @@ export function HexagonRadarView({
 
   const handleJumpToAiCoach = () => {
     if (!report) return;
+    analytics.track('block_plan_entry_click', {
+      surface: 'radar',
+      limiter: report.limiter.key,
+    });
     analytics.track('radar_jump_ai_coach', {
       limiter: report.limiter.key,
       lockedForFree: Boolean(report.lockedForFree),
@@ -1234,7 +1238,7 @@ export function HexagonRadarView({
             </div>
 
             {/* Strength & Limiter Action Row */}
-            <div className="pt-5 border-t border-[#F2F2EE] flex items-center justify-between gap-3 flex-wrap">
+            <div className="pt-5 border-t border-[#F2F2EE] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-x-4 gap-y-1.5 flex-wrap text-xs text-[#71717A]">
                 <div className="flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
@@ -1251,42 +1255,47 @@ export function HexagonRadarView({
                   </span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  analytics.track('radar_train_limiter_click', {
-                    limiter: report.limiter.key,
-                    tags: report.limiter.recommendedTags,
-                  });
-                  onJumpToWorkoutsByTags(report.limiter.recommendedTags);
-                }}
-                className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium shrink-0"
-              >
-                {pick('去练补强课表 →', 'Train Limiter →')}
-              </button>
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    analytics.track('radar_train_limiter_click', {
+                      limiter: report.limiter.key,
+                      tags: report.limiter.recommendedTags,
+                    });
+                    onJumpToWorkoutsByTags(report.limiter.recommendedTags);
+                  }}
+                  className="btn-surface px-3.5 py-2 rounded-[10px] text-xs font-medium shrink-0 touch-manipulation"
+                >
+                  {pick('去练补强课表', 'Limiter Workouts')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleJumpToAiCoach}
+                  className="btn-primary px-4 py-2 rounded-[10px] text-xs font-semibold shrink-0 touch-manipulation"
+                >
+                  {pick('开启 4 周短板提瓦 →', 'Start 4-Wk Build →')}
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* AI Coach 4-Week Limiter Prescription Entry — jumps straight into AI Coach */}
-          <div className="bg-white rounded-[20px] p-6 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="space-y-0.5 min-w-0">
-                <span className="text-sm font-semibold text-[#18181B]">{pick('4 周短板补强方案', '4-Week Limiter Block')}</span>
-                <p className="text-xs text-[#71717A] leading-relaxed">
-                  {pick(
-                    `已定位第一短板「${displayLimiterLabel}」，前往训练私教结合近 90 天训练量定制 4 周结构化补强课表并一键排入日历`,
-                    `Primary limiter detected: ${displayLimiterLabel}. Open Coach to build a 4-week structured block matched to your last 90 days and add it to your calendar.`
-                  )}
-                </p>
+          {/* 4-Week Limiter Block Data Snapshot */}
+          <div className="bg-white rounded-[20px] px-6 py-5 flex items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="text-sm font-semibold text-[#18181B]">
+                {pick('4 周短板提瓦周期', '4-Wk Limiter Build')}
               </div>
-              <button
-                type="button"
-                onClick={handleJumpToAiCoach}
-                className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 touch-manipulation"
-              >
-                {pick('去定制方案 →', 'Build Plan →')}
-              </button>
+              <div className="text-xs text-[#71717A] num-tabular truncate">
+                {displayLimiterLabel} · {report.limiter.rawValue} {report.limiter.rawUnit} ·{' '}
+                {pick('Day 28 功率复测', 'Day 28 retest')}
+              </div>
             </div>
+            <span className="text-xs font-semibold text-[#D94E1F] num-tabular shrink-0">
+              {isLocked && !FREE_VISIBLE_KEYS.has(report.limiter.key)
+                ? 'PRO'
+                : `P${Math.round(report.limiter.percentile)}`}
+            </span>
           </div>
         </div>
       </div>
