@@ -32,6 +32,7 @@ interface PlanSpec {
   name: string;
   shortName: string;
   price: number;
+  promoPrice: number;
   unit: string;
   badge: string;
   desc: string;
@@ -44,8 +45,9 @@ const PLANS: PlanSpec[] = [
     name: 'Pro 7天体验卡',
     shortName: '7天体验卡',
     price: 9.9,
+    promoPrice: 8.9,
     unit: '/7天',
-    badge: '破冰首选',
+    badge: '限时 9 折',
     desc: '7 天完整 Pro 全部权益',
   },
   {
@@ -54,6 +56,7 @@ const PLANS: PlanSpec[] = [
     name: 'Pro 月卡',
     shortName: 'Pro 月卡',
     price: 19.9,
+    promoPrice: 17.9,
     unit: '/月',
     badge: '随用随开',
     desc: '30 天完整 Pro · 不自动续费',
@@ -64,9 +67,10 @@ const PLANS: PlanSpec[] = [
     name: 'Pro 季卡',
     shortName: 'Pro 季卡',
     price: 49.9,
+    promoPrice: 44.9,
     unit: '/季',
-    badge: '省 16%',
-    desc: '折 ¥16.6/月 · 覆盖备赛周期',
+    badge: '备赛推荐',
+    desc: '折 ¥15.0/月 · 覆盖备赛周期',
   },
   {
     sku: 'pro_year',
@@ -74,9 +78,10 @@ const PLANS: PlanSpec[] = [
     name: 'Pro 年卡',
     shortName: 'Pro 年卡',
     price: 99,
+    promoPrice: 89,
     unit: '/年',
-    badge: '省 59%',
-    desc: '折 ¥8.25/月 · 全年 AI 私教',
+    badge: '最划算',
+    desc: '折 ¥7.4/月 · 全年 AI 私教',
   },
 ];
 
@@ -122,7 +127,7 @@ export function readPendingProCheckout(nowMs = Date.now()): PendingProCheckout |
     return {
       sku: matched.sku,
       name: matched.name,
-      price: matched.price,
+      price: matched.promoPrice,
       codePrefix: matched.codePrefix,
       ts: parsed.ts,
     };
@@ -136,7 +141,7 @@ export function writePendingProCheckout(sku: PlanSku, nowMs = Date.now()): Pendi
   const record: PendingProCheckout = {
     sku: plan.sku,
     name: plan.name,
-    price: plan.price,
+    price: plan.promoPrice,
     codePrefix: plan.codePrefix,
     ts: nowMs,
   };
@@ -280,7 +285,7 @@ export function ProUpgradeDialog({
     analytics.track('pro_earlybird_contact_copy', {
       channel: 'wechat',
       sku: selectedSku,
-      price: activePlan.price,
+      price: activePlan.promoPrice,
     });
     markPendingCheckout();
     try {
@@ -293,11 +298,11 @@ export function ProUpgradeDialog({
   };
 
   const handleCopyApplyNote = async () => {
-    const note = `你好，想开通 CyclingHub「${activePlan.name}」(¥${activePlan.price})`;
+    const note = `你好，想按半个月 9 折开通 CyclingHub「${activePlan.name}」(折后 ¥${activePlan.promoPrice})`;
     analytics.track('pro_earlybird_contact_copy', {
       channel: 'wechat_note',
       sku: selectedSku,
-      price: activePlan.price,
+      price: activePlan.promoPrice,
     });
     markPendingCheckout();
     try {
@@ -307,6 +312,19 @@ export function ProUpgradeDialog({
     } catch {
       setMsg({ type: 'ok', text: note });
     }
+  };
+
+  const handleSaveWechatQr = () => {
+    analytics.track('pro_earlybird_contact_copy', {
+      channel: 'wechat_qr_save',
+      sku: selectedSku,
+      price: activePlan.promoPrice,
+    });
+    markPendingCheckout();
+    const a = document.createElement('a');
+    a.href = '/wechat-qr.jpg';
+    a.download = 'CyclingHub_微信购卡二维码.jpg';
+    a.click();
   };
 
   const handlePasteFromClipboard = async () => {
@@ -452,6 +470,20 @@ export function ProUpgradeDialog({
         </div>
 
         {/* 2-Column Desktop / Compact Stack Mobile — 100% Screen-1 Checkout */}
+        <div className="px-3.5 py-2 rounded-xl bg-[#FFF4F0] flex items-center justify-between gap-2 flex-wrap text-xs">
+          <div className="flex items-center gap-2 text-[#18181B]">
+            <span className="px-1.5 py-0.5 rounded bg-[#D94E1F] text-white text-[10px] font-semibold shrink-0">
+              限时 9 折
+            </span>
+            <span className="font-medium">
+              这半个月内加微信购卡享 <strong className="text-[#D94E1F]">全场 9 折</strong>
+            </span>
+          </div>
+          <span className="text-[11px] text-[#71717A]">
+            原价直减 · 单次买断不自动续费
+          </span>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 sm:gap-4 items-start">
           {/* Left Column: 2x2 Plan Selector + Desktop Benefits Summary */}
           <div className="md:col-span-7 space-y-3">
@@ -480,10 +512,11 @@ export function ProUpgradeDialog({
                       </span>
                     )}
                     <div className="text-xs font-semibold text-[#18181B]">{p.name}</div>
-                    <div className="mt-1 sm:mt-1.5 flex items-baseline gap-0.5">
-                      <span className="text-lg sm:text-xl font-bold text-[#18181B] num-tabular">
-                        ¥{p.price}
+                    <div className="mt-1 sm:mt-1.5 flex items-baseline gap-1 num-tabular flex-wrap">
+                      <span className="text-lg sm:text-xl font-bold text-[#D94E1F]">
+                        ¥{p.promoPrice}
                       </span>
+                      <span className="text-[11px] text-[#A1A1AA] line-through">¥{p.price}</span>
                       <span className="text-[11px] text-[#A1A1AA]">{p.unit}</span>
                     </div>
                     <div className="mt-0.5 sm:mt-1 text-[11px] text-[#71717A] leading-snug truncate">
@@ -532,56 +565,80 @@ export function ProUpgradeDialog({
                     1
                   </span>
                   <span className="text-xs font-semibold text-[#18181B] truncate">
-                    加微信直接购买 · {activePlan.shortName}
+                    加微信购卡 · {activePlan.shortName}
                   </span>
                 </div>
-                <span className="text-sm font-bold text-[#D94E1F] num-tabular shrink-0">
-                  ¥{activePlan.price}
-                </span>
+                <div className="flex items-baseline gap-1 num-tabular shrink-0">
+                  <span className="text-sm font-bold text-[#D94E1F]">¥{activePlan.promoPrice}</span>
+                  <span className="text-[11px] text-[#A1A1AA] line-through">¥{activePlan.price}</span>
+                </div>
               </div>
 
-              <div className="rounded-xl bg-[#F7F7F5] p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-[11px] text-[#71717A]">作者微信号（直连秒发码 · 免第三方验证）</div>
-                    <div className="mt-0.5 text-base font-bold font-display text-[#18181B] tracking-wide num-tabular select-all">
-                      18573242037
+              <div className="rounded-xl bg-[#F7F7F5] p-3 space-y-2.5">
+                <div className="flex items-center gap-3">
+                  <div className="w-[104px] sm:w-[116px] shrink-0 rounded-xl bg-white p-1.5 shadow-2xs">
+                    <img
+                      src="/wechat-qr.jpg"
+                      alt="加微信购买 CyclingHub Pro 二维码"
+                      onContextMenu={() => {
+                        analytics.track('pro_earlybird_contact_copy', {
+                          channel: 'wechat_qr_longpress',
+                          sku: selectedSku,
+                          price: activePlan.promoPrice,
+                        });
+                        markPendingCheckout();
+                      }}
+                      className="w-full h-auto rounded-lg object-contain select-auto"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="text-xs font-semibold text-[#18181B]">
+                      微信扫码 / 长按识别添加
+                    </div>
+                    <div className="text-[11px] text-[#52525B] leading-snug">
+                      半个月内享 <strong className="text-[#D94E1F]">9 折</strong>，付后秒发{' '}
+                      <span className="font-display font-semibold text-[#18181B]">
+                        {activePlan.codePrefix}-...
+                      </span>{' '}
+                      兑换码
+                    </div>
+                    <div className="text-[11px] text-[#71717A] num-tabular">
+                      微信号：
+                      <span className="font-display font-semibold text-[#18181B] select-all">
+                        18573242037
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={handleSaveWechatQr}
+                        className="text-[11px] font-medium text-[#D94E1F] hover:underline"
+                      >
+                        保存二维码
+                      </button>
+                      <span className="text-[#D4D4D8]">·</span>
+                      <button
+                        type="button"
+                        onClick={handleCopyApplyNote}
+                        className="text-[11px] font-medium text-[#52525B] hover:text-[#18181B] hover:underline"
+                      >
+                        {copiedNote ? '备注已复制 ✓' : '复制购卡备注'}
+                      </button>
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded-md bg-white text-[10px] font-medium text-[#52525B] shrink-0">
-                    单次买断
-                  </span>
                 </div>
 
                 <button
                   type="button"
                   onClick={handleCopyWechat}
-                  className="btn-primary w-full h-10 px-4 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5"
+                  className="btn-primary w-full h-9.5 px-4 rounded-xl text-xs sm:text-[13px] font-semibold flex items-center justify-center gap-1.5"
                 >
                   <span>
                     {copiedWechat
                       ? '✓ 微信号已复制，打开微信添加好友'
-                      : `复制微信号 · 微信买「${activePlan.shortName} ¥${activePlan.price}」`}
+                      : `复制微信号 · 9 折买「${activePlan.shortName} ¥${activePlan.promoPrice}」`}
                   </span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={handleCopyApplyNote}
-                  className="btn-surface w-full h-9 px-3 rounded-xl text-xs font-medium bg-white hover:bg-[#EFEFED] text-[#52525B]"
-                >
-                  {copiedNote
-                    ? '✓ 购卡备注已复制，添加好友直接粘贴'
-                    : `复制好友备注：开通 ${activePlan.shortName} (¥${activePlan.price})`}
-                </button>
-
-                <p className="text-[11px] text-[#71717A] leading-relaxed">
-                  微信付款后秒发{' '}
-                  <span className="font-display font-semibold text-[#18181B]">
-                    {activePlan.codePrefix}-XXXX-XXXX
-                  </span>{' '}
-                  兑换码，复制到下方第 2 步立即开通；如已有 Pro 自动顺延天数。
-                </p>
               </div>
             </div>
 
