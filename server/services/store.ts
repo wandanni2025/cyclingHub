@@ -58,6 +58,8 @@ export interface StoredConnection {
   lastSyncAt?: string;
   skippedStravaStubs?: number;
   lastFetchedCount?: number;
+  zwiftDirectSync?: boolean | null;
+  garminDirectSync?: boolean | null;
 }
 
 export interface WritebackLogEntry {
@@ -1335,6 +1337,8 @@ export function getSafeClientState(userId: string) {
         lastSyncAt: st.connections.icu.lastSyncAt,
         skippedStravaStubs: st.connections.icu.skippedStravaStubs ?? 0,
         lastFetchedCount: st.connections.icu.lastFetchedCount,
+        zwiftDirectSync: st.connections.icu.zwiftDirectSync ?? null,
+        garminDirectSync: st.connections.icu.garminDirectSync ?? null,
       },
       strava: {
         provider: 'strava' as const,

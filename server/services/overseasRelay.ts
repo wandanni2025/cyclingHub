@@ -473,6 +473,28 @@ export async function connectIcuWithApiKey(userId: string, apiKey: string, athle
   return { userId: targetUserId, athleteId: resolvedId, athleteName, ftp: st.profile.ftp, weightKg: st.profile.weightKg };
 }
 
+/**
+ * Extracts upstream device/platform auto-sync flags from Intervals.icu `/athlete/{id}` payload
+ * so CyclingHub can detect when a user hasn't enabled Zwift / Garmin direct sync inside ICU.
+ */
+export function extractIcuUpstreamSyncFlags(profile: any): {
+  zwiftDirectSync: boolean | null;
+  garminDirectSync: boolean | null;
+} {
+  if (!profile || typeof profile !== 'object') {
+    return { zwiftDirectSync: null, garminDirectSync: null };
+  }
+  const zwiftDirectSync =
+    typeof profile.zwift_sync_activities === 'boolean' ? profile.zwift_sync_activities : null;
+  const garminDirectSync =
+    typeof profile.icu_garmin_sync_activities === 'boolean'
+      ? profile.icu_garmin_sync_activities
+      : typeof profile.garmin_sync_activities === 'boolean'
+        ? profile.garmin_sync_activities
+        : null;
+  return { zwiftDirectSync, garminDirectSync };
+}
+
 function mapIcuOrigin(sourceRaw: string): { origin: OriginProvider; isStrava: boolean } {
   const s = String(sourceRaw || '').toUpperCase();
   if (s.includes('GARMIN')) return { origin: 'icu_garmin', isStrava: false };
@@ -624,20 +646,18 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     const oldest = new Date(nowChinaMs - days * 86400000).toISOString().slice(0, 10);
     const wellnessOldest = new Date(nowChinaMs - 30 * 86400000).toISOString().slice(0, 10);
 
-    // Fetch wellness + athlete profile (if still on default 200W FTP) + 365-day activities list IN PARALLEL
+    // Fetch wellness + athlete profile (FTP + upstream Zwift/Garmin sync flags) + 365-day activities list IN PARALLEL
     stage = 'fetch_activities';
-    const preSyncState = getUserState(userId);
-    const needsFtpBackfill = !preSyncState.profile.ftp || preSyncState.profile.ftp === 200;
     const [wResult, pResult, resp] = await Promise.all([
       relayFetch(`${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${wellnessOldest}&newest=${newest}`, { headers }, 8000).catch(() => null),
-      needsFtpBackfill
-        ? relayFetch(`${ICU_BASE}/athlete/${athleteId}`, { headers }, 6000).catch(() => null)
-        : Promise.resolve(null),
+      relayFetch(`${ICU_BASE}/athlete/${athleteId}`, { headers }, 6000).catch(() => null),
       relayFetch(`${ICU_BASE}/athlete/${athleteId}/activities?oldest=${oldest}&newest=${newest}`, { headers }, 18000),
     ]);
 
     const st = getUserState(userId);
     let profileMutated = false;
+    let detectedZwiftDirectSync: boolean | null = st.connections.icu.zwiftDirectSync ?? null;
+    let detectedGarminDirectSync: boolean | null = st.connections.icu.garminDirectSync ?? null;
     if (wResult?.ok) {
       try {
         const wList: any[] = await wResult.json();
@@ -653,9 +673,22 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     if (pResult?.ok) {
       try {
         const pJson: any = await pResult.json();
-        const realFtp = extractIcuProfileFtp(pJson);
-        if (realFtp && realFtp !== st.profile.ftp) {
-          st.profile.ftp = realFtp;
+        if (!st.profile.ftp || st.profile.ftp === 200) {
+          const realFtp = extractIcuProfileFtp(pJson);
+          if (realFtp && realFtp !== st.profile.ftp) {
+            st.profile.ftp = realFtp;
+            profileMutated = true;
+          }
+        }
+        const flags = extractIcuUpstreamSyncFlags(pJson);
+        if (flags.zwiftDirectSync !== null) {
+          detectedZwiftDirectSync = flags.zwiftDirectSync;
+          st.connections.icu.zwiftDirectSync = flags.zwiftDirectSync;
+          profileMutated = true;
+        }
+        if (flags.garminDirectSync !== null) {
+          detectedGarminDirectSync = flags.garminDirectSync;
+          st.connections.icu.garminDirectSync = flags.garminDirectSync;
           profileMutated = true;
         }
       } catch {
@@ -878,6 +911,8 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
     freshSt.connections.icu.lastSyncAt = new Date().toISOString();
     freshSt.connections.icu.skippedStravaStubs = skippedStravaStubs;
     freshSt.connections.icu.lastFetchedCount = yearRides.length;
+    if (detectedZwiftDirectSync !== null) freshSt.connections.icu.zwiftDirectSync = detectedZwiftDirectSync;
+    if (detectedGarminDirectSync !== null) freshSt.connections.icu.garminDirectSync = detectedGarminDirectSync;
     saveUserState(userId, freshSt);
     refreshEmpiricalBenchmarkForUser(userId);
 
@@ -916,6 +951,8 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       streamFetched: enrichedRecords.length,
       deferredStreams: deferredStreamCount,
       skippedStravaStubs,
+      zwiftDirectSync: detectedZwiftDirectSync,
+      garminDirectSync: detectedGarminDirectSync,
       latestDate,
       staleDays,
       ...mergeStats,

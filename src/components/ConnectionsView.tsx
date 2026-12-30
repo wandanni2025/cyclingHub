@@ -5,7 +5,13 @@ import type { StravaWritebackSettings } from '../types';
 import { EcosystemPlatformsGrid, type BatchFitProgress } from './EcosystemPlatformsGrid';
 import { extractFitFilesFromZip } from '../utils/zipExtract';
 import { ConnectWithStravaButton, PoweredByStravaBadge } from './StravaBrand';
-import { StravaStubNoticeCard, StravaStubPartialNoticeBar, shouldShowPartialStravaStubNotice } from './StravaStubNoticeCard';
+import {
+  IcuZwiftDirectGuideCard,
+  StravaStubNoticeCard,
+  StravaStubPartialNoticeBar,
+  shouldShowIcuZwiftDirectGuide,
+  shouldShowPartialStravaStubNotice,
+} from './StravaStubNoticeCard';
 
 interface ConnectionsViewProps {
   appState: ClientAppState;
@@ -151,6 +157,9 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
   const isPro = appState.profile.membership === 'pro' || appState.profile.membership === 'pro_race';
   const icuConnected = icuOauth.connected || appState.connections.icu.connected;
   const icuSkippedStravaStubs = appState.connections.icu.skippedStravaStubs ?? 0;
+  const icuZwiftDirectSync = appState.connections.icu.zwiftDirectSync ?? null;
+  const hasZwiftDirectRides = appState.activities.some((a) => a.originProvider === 'icu_zwift');
+  const hasVirtualRides = appState.activities.some((a) => a.sportType === 'VirtualRide');
 
   useEffect(() => {
     setSettings((prev) => ({
@@ -859,15 +868,33 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             </div>
           )}
 
-          <div className="text-xs text-[#A1A1AA] pt-4 border-t border-[#F3F3F0] flex items-center justify-between gap-2">
+          <div className="text-xs text-[#A1A1AA] pt-4 border-t border-[#F3F3F0] flex items-center justify-between gap-2 flex-wrap">
             {icuConnected ? (
-              <span className="inline-flex items-center gap-2 text-[#18181B] font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                {icuOauth.athlete?.name || appState.connections.icu.athleteName}
-                <span className="text-[#A1A1AA] font-normal">
-                  · {appState.connections.icu.authType === 'api_key' ? 'API Key' : 'OAuth'}
+              <>
+                <span className="inline-flex items-center gap-2 text-[#18181B] font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                  {icuOauth.athlete?.name || appState.connections.icu.athleteName}
+                  <span className="text-[#A1A1AA] font-normal">
+                    · {appState.connections.icu.authType === 'api_key' ? 'API Key' : 'OAuth'}
+                  </span>
                 </span>
-              </span>
+                {icuZwiftDirectSync === true || hasZwiftDirectRides ? (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] text-[#15803D]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                    Zwift 直连已开启
+                  </span>
+                ) : icuZwiftDirectSync === false ? (
+                  <a
+                    href="https://intervals.icu/settings"
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => analytics.track('icu_zwift_guide_click', { action: 'card_footer_link' })}
+                    className="text-[11px] text-[#71717A] hover:text-[#D94E1F] transition-colors"
+                  >
+                    ICU 开启 Zwift 直连 ↗
+                  </a>
+                ) : null}
+              </>
             ) : (
               <span>Garmin / 高驰 / Wahoo / Zwift 用户推荐通过 ICU 自动汇聚</span>
             )}
@@ -1026,6 +1053,22 @@ export function ConnectionsView({ appState, localDevAvailable = false, stravaCli
             onUploadFit={() => fitFileInputRef.current?.click()}
           />
         )
+      )}
+
+      {shouldShowIcuZwiftDirectGuide({
+        icuConnected,
+        zwiftDirectSync: icuZwiftDirectSync,
+        skippedStravaStubs: icuSkippedStravaStubs,
+        hasZwiftDirectRides,
+        hasVirtualRides,
+      }) && (
+        <IcuZwiftDirectGuideCard
+          userId={appState.profile.id}
+          zwiftDirectSync={icuZwiftDirectSync}
+          skippedStravaStubs={icuSkippedStravaStubs}
+          syncingIcu={syncingIcu}
+          onSyncIcu={handleSyncIcu}
+        />
       )}
 
       {/* Unified Batch .FIT / .ZIP Upload & 9-Brand Device Ecosystem Card */}

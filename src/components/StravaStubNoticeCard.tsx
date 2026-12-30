@@ -15,6 +15,148 @@ export function shouldShowPartialStravaStubNotice(params: {
   return skippedStravaStubs >= 5 || skipRatio >= 0.2;
 }
 
+export function shouldShowIcuZwiftDirectGuide(params: {
+  icuConnected: boolean;
+  zwiftDirectSync?: boolean | null;
+  skippedStravaStubs: number;
+  hasZwiftDirectRides: boolean;
+  hasVirtualRides: boolean;
+}): boolean {
+  const { icuConnected, zwiftDirectSync, skippedStravaStubs, hasZwiftDirectRides, hasVirtualRides } = params;
+  if (!icuConnected) return false;
+  if (zwiftDirectSync === true || hasZwiftDirectRides) return false;
+  return skippedStravaStubs > 0 || (zwiftDirectSync === false && hasVirtualRides);
+}
+
+interface IcuZwiftDirectGuideCardProps {
+  userId: string;
+  zwiftDirectSync?: boolean | null;
+  skippedStravaStubs: number;
+  syncingIcu?: boolean;
+  onSyncIcu?: () => void;
+}
+
+function getZwiftGuideDismissKey(userId: string): string {
+  return `chub_icu_zwift_guide_dismissed_${userId}`;
+}
+
+export function IcuZwiftDirectGuideCard({
+  userId,
+  zwiftDirectSync,
+  skippedStravaStubs,
+  syncingIcu = false,
+  onSyncIcu,
+}: IcuZwiftDirectGuideCardProps) {
+  const [dismissed, setDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(getZwiftGuideDismissKey(userId)) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const trackedRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      setDismissed(localStorage.getItem(getZwiftGuideDismissKey(userId)) === '1');
+    } catch {
+      setDismissed(false);
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    if (dismissed || trackedRef.current) return;
+    trackedRef.current = true;
+    analytics.track('icu_zwift_guide_view', {
+      zwiftDirectSync: zwiftDirectSync ?? 'unknown',
+      skippedStravaStubs,
+    });
+  }, [dismissed, zwiftDirectSync, skippedStravaStubs]);
+
+  if (dismissed) return null;
+
+  const handleDismiss = () => {
+    try {
+      localStorage.setItem(getZwiftGuideDismissKey(userId), '1');
+    } catch {
+      // ignore storage errors
+    }
+    setDismissed(true);
+    analytics.track('icu_zwift_guide_click', { action: 'dismiss' });
+  };
+
+  return (
+    <section className="bg-white rounded-[20px] p-5 sm:p-6 space-y-4 text-left">
+      <div className="flex items-start justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+            <h3 className="text-sm font-semibold text-[#18181B]">
+              只丢 Zwift 骑行？1 分钟在 Intervals.icu 开启官方直连
+            </h3>
+            {zwiftDirectSync === false && (
+              <span className="text-[11px] font-medium text-[#D94E1F] bg-[#FAF6F2] px-2 py-0.5 rounded-full">
+                检测到 ICU 尚未开启 Zwift 直连
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[#71717A] leading-relaxed">
+            Garmin 不转发第三方 Zwift 活动、Strava 通道又受协议限制；直接绑定 Intervals.icu 官方 Zwift 双向直连即可彻底绕开，骑完 0 手工操作自动回传。
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleDismiss}
+          aria-label="关闭 Zwift 直连指引"
+          className="text-[#A1A1AA] hover:text-[#18181B] text-base leading-none px-1 shrink-0"
+        >
+          ×
+        </button>
+      </div>
+
+      <ol className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs text-[#52525B]">
+        <li className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 leading-relaxed">
+          <span className="font-semibold text-[#18181B] mr-1">1.</span>
+          打开 <strong className="text-[#18181B]">Intervals.icu → Settings → Zwift</strong> 点 Connect 授权
+        </li>
+        <li className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 leading-relaxed">
+          <span className="font-semibold text-[#18181B] mr-1">2.</span>
+          勾选 <strong className="text-[#18181B]">Download activities</strong>，点一次 <strong className="text-[#18181B]">Download Old Data</strong> 补回近 1 年历史
+        </li>
+        <li className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 leading-relaxed">
+          <span className="font-semibold text-[#18181B] mr-1">3.</span>
+          顺手勾选 <strong className="text-[#18181B]">Upload planned workouts</strong>，CyclingHub 课表自动同步进 Zwift
+        </li>
+      </ol>
+
+      <div className="flex items-center gap-2.5 flex-wrap">
+        <a
+          href="https://intervals.icu/settings"
+          target="_blank"
+          rel="noreferrer"
+          onClick={() => analytics.track('icu_zwift_guide_click', { action: 'open_icu_settings' })}
+          className="btn-primary px-4 py-2 rounded-[10px] text-xs font-medium inline-flex items-center gap-1"
+        >
+          前往 Intervals.icu 开启 Zwift 直连 ↗
+        </a>
+        {onSyncIcu && (
+          <button
+            type="button"
+            disabled={syncingIcu}
+            onClick={() => {
+              analytics.track('icu_zwift_guide_click', { action: 'resync_icu' });
+              onSyncIcu();
+            }}
+            className="btn-surface px-3.5 py-2 rounded-[10px] text-xs font-medium disabled:opacity-50"
+          >
+            {syncingIcu ? '同步中…' : '已开启，立即同步'}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 interface StravaStubPartialNoticeBarProps {
   userId: string;
   validRides: number;
@@ -120,7 +262,7 @@ export function StravaStubPartialNoticeBar({
           }
           className="text-xs text-[#71717A] hover:text-[#18181B]"
         >
-          ICU 绑码表 ↗
+          ICU 绑码表 / Zwift ↗
         </a>
         <button
           type="button"
@@ -168,7 +310,7 @@ export function StravaStubNoticeCard({
           检测到 {skippedStravaStubs} 条无功率占位记录
         </h3>
         <p className="text-xs text-[#71717A] leading-relaxed">
-          因 Strava 协议限制，Intervals.icu 内的 Strava 记录不含功率与时长。请上传码表原始 `.fit`，或在 Intervals.icu 绑定码表直连。
+          因 Strava 协议限制，Intervals.icu 内的 Strava 记录不含功率与时长。请上传码表原始 `.fit`，或在 Intervals.icu 直接绑定 Garmin / 高驰 / Wahoo / Zwift 直连（支持一键回补 1 年历史并自动覆盖占位）。
         </p>
       </div>
 
@@ -197,7 +339,7 @@ export function StravaStubNoticeCard({
           rel="noreferrer"
           className="btn-surface px-4 py-2 rounded-[10px] text-xs font-medium"
         >
-          Intervals.icu 绑码表 ↗
+          Intervals.icu 绑码表 / Zwift ↗
         </a>
         {onConnectStrava && (
           <button

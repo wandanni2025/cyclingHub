@@ -107,7 +107,7 @@ import {
   upsertRealActivities,
 } from '../../services/store.ts';
 import { sanitizeClientActivities, sanitizeClientAppState } from '../../../src/services/offlineCache.ts';
-import { extractIcuProfileFtp } from '../../services/overseasRelay.ts';
+import { extractIcuProfileFtp, extractIcuUpstreamSyncFlags } from '../../services/overseasRelay.ts';
 import type { ActivityRecord, AthleteProfile, Workout } from '../../../src/types.ts';
 
 const repeatFixtureWorkout: Workout = {
@@ -3780,5 +3780,28 @@ await (async () => {
   }
 }
 
+// 46. Intervals.icu Upstream Zwift/Garmin Direct-Sync Flag Detection
+{
+  const flagsOff = extractIcuUpstreamSyncFlags({
+    id: 'i155914',
+    zwift_sync_activities: false,
+    icu_garmin_sync_activities: false,
+  });
+  assert.equal(flagsOff.zwiftDirectSync, false);
+  assert.equal(flagsOff.garminDirectSync, false);
+
+  const flagsOn = extractIcuUpstreamSyncFlags({
+    id: 'i999999',
+    zwift_sync_activities: true,
+    icu_garmin_sync_activities: true,
+  });
+  assert.equal(flagsOn.zwiftDirectSync, true);
+  assert.equal(flagsOn.garminDirectSync, true);
+
+  const flagsEmpty = extractIcuUpstreamSyncFlags({ id: 'i0' });
+  assert.equal(flagsEmpty.zwiftDirectSync, null);
+  assert.equal(flagsEmpty.garminDirectSync, null);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 45 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, STRAVA CAPACITY GUARD & DYNAMIC RECOVERY ASSERTIONS PASSED!');
+console.log('✅ ALL 46 TRAINING SCIENCE, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC & DYNAMIC RECOVERY ASSERTIONS PASSED!');
