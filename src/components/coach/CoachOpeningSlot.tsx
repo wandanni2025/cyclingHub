@@ -15,7 +15,7 @@ const FEEL_OPTIONS: ReadonlyArray<{ id: LegFeel; zh: string; en: string }> = [
 
 function resolveCurrentFeel(ride: ActivityRecord): LegFeel | null {
   if (ride.subjectiveFeel) return ride.subjectiveFeel;
-  if (typeof ride.feel === 'number') {
+  if (typeof ride.feel === 'number' && ride.feel > 0) {
     return ride.feel <= 2 ? 'fresh' : ride.feel >= 4 ? 'heavy' : 'normal';
   }
   return null;
@@ -40,11 +40,13 @@ export function CoachOpeningSlot({
 }: CoachOpeningSlotProps) {
   const { isEn, pick } = useI18n();
   const [savingFeel, setSavingFeel] = useState<LegFeel | null>(null);
+  const [optimisticRatedId, setOptimisticRatedId] = useState<string | null>(null);
   const [feelEcho, setFeelEcho] = useState<{ activityId: string; text: string } | null>(null);
 
   const handleQuickFeelCheckin = async (activity: ActivityRecord, feel: LegFeel) => {
     if (savingFeel) return;
     setSavingFeel(feel);
+    setOptimisticRatedId(activity.id);
     onError(null);
     try {
       const res = await apiClient.checkinActivityFeel({
@@ -59,7 +61,11 @@ export function CoachOpeningSlot({
       onActivityUpdated?.(res.activity);
       if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
       setFeelEcho({ activityId: activity.id, text: res.coachingEcho });
+      window.setTimeout(() => {
+        setFeelEcho((prev) => (prev?.activityId === activity.id ? null : prev));
+      }, 2400);
     } catch (err: unknown) {
+      setOptimisticRatedId(null);
       const message = err instanceof Error ? err.message : undefined;
       onError(message || pick('记录腿感失败', 'Could not save leg feel.'));
     } finally {
@@ -69,48 +75,48 @@ export function CoachOpeningSlot({
 
   const ride = openingHook.hookCase === 'recent_ride' ? openingHook.latestRide : null;
   const currentFeel = ride ? resolveCurrentFeel(ride) : null;
+  const isAlreadyRated = Boolean(currentFeel) || Boolean(ride && optimisticRatedId === ride.id);
+  const activeEcho = ride && feelEcho?.activityId === ride.id ? feelEcho.text : null;
 
   if (compact) {
+    // Once rated (or when there is no unrated recent ride), auto-dismiss the bar completely!
+    if (activeEcho) {
+      return (
+        <div className="rounded-xl bg-[#EEFDF3] px-3.5 py-2 text-[11.5px] font-medium text-[#15803D] leading-snug">
+          ✓ {activeEcho}
+        </div>
+      );
+    }
+    if (!ride || isAlreadyRated) {
+      return null;
+    }
+
     return (
       <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="inline-flex items-center gap-1.5 text-[11px] text-[#71717A] num-tabular min-w-0 truncate">
-          <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              openingHook.hookCase === 'recent_ride' ? 'bg-[#22C55E]' : 'bg-[#D94E1F]'
-            }`}
-          />
+          <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#22C55E]" />
           <span className="truncate">
             {openingHook.eyebrow}
-            {openingHook.latestRide ? ` · ${openingHook.latestRide.name}` : ''}
+            {` · ${ride.name}`}
           </span>
         </span>
 
-        {ride && (
-          <div className="inline-flex items-center gap-1 shrink-0">
-            <span className="text-[11px] text-[#8A8A93] mr-0.5">{pick('腿感', 'Feel')}</span>
-            {FEEL_OPTIONS.map((opt) => {
-              const selected = currentFeel === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  disabled={Boolean(savingFeel)}
-                  onClick={() => handleQuickFeelCheckin(ride, opt.id)}
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
-                    selected
-                      ? opt.id === 'heavy'
-                        ? 'bg-[#D94E1F] text-white'
-                        : 'bg-[#18181B] text-white'
-                      : 'bg-white text-[#52525B] hover:text-[#18181B]'
-                  }`}
-                >
-                  {isEn ? opt.en : opt.zh}
-                  {selected ? ' ✓' : ''}
-                </button>
-              );
-            })}
-          </div>
-        )}
+        <div className="inline-flex items-center gap-1 shrink-0">
+          <span className="text-[11px] text-[#8A8A93] mr-0.5">
+            {pick('顺手记腿感', 'Leg feel')}
+          </span>
+          {FEEL_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              disabled={Boolean(savingFeel)}
+              onClick={() => handleQuickFeelCheckin(ride, opt.id)}
+              className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-white text-[#52525B] hover:text-[#18181B] transition-colors disabled:opacity-50"
+            >
+              {savingFeel === opt.id ? '…' : isEn ? opt.en : opt.zh}
+            </button>
+          ))}
+        </div>
       </div>
     );
   }
@@ -145,43 +151,31 @@ export function CoachOpeningSlot({
         {openingHook.message}
       </p>
 
-      {ride && (
-        <div className="pt-2 border-t border-[#ECECE7] space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] text-[#71717A]">
-              {currentFeel
-                ? pick(
-                    `这场骑完腿感已记${ride.rpe ? ` · RPE ${ride.rpe}` : ''}：`,
-                    `Logged feel${ride.rpe ? ` · RPE ${ride.rpe}` : ''}:`
-                  )
-                : pick('顺手记一下今天骑完的腿感：', 'Quick post-ride leg feel:')}
-            </span>
-            <div className="flex items-center gap-1.5">
-              {FEEL_OPTIONS.map((opt) => {
-                const selected = currentFeel === opt.id;
-                const busy = savingFeel === opt.id;
-                return (
+      {ride && (!isAlreadyRated || activeEcho) && (
+        <div className="pt-2 border-t border-[#ECECE7]">
+          {activeEcho ? (
+            <p className="text-[11.5px] font-medium text-[#15803D] leading-relaxed">
+              ✓ {activeEcho}
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-[#71717A]">
+                {pick('顺手记一下今天骑完的腿感：', 'Quick post-ride leg feel:')}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {FEEL_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
                     disabled={Boolean(savingFeel)}
                     onClick={() => handleQuickFeelCheckin(ride, opt.id)}
-                    className={`px-2.5 py-0.5 rounded-lg text-[11px] font-medium transition-colors disabled:opacity-50 ${
-                      selected
-                        ? opt.id === 'heavy'
-                          ? 'bg-[#D94E1F] text-white'
-                          : 'bg-[#18181B] text-white'
-                        : 'bg-white text-[#52525B] hover:text-[#18181B]'
-                    }`}
+                    className="px-2.5 py-0.5 rounded-lg text-[11px] font-medium bg-white text-[#52525B] hover:text-[#18181B] transition-colors disabled:opacity-50"
                   >
-                    {busy ? '…' : `${isEn ? opt.en : opt.zh}${selected ? ' ✓' : ''}`}
+                    {savingFeel === opt.id ? '…' : isEn ? opt.en : opt.zh}
                   </button>
-                );
-              })}
+                ))}
+              </div>
             </div>
-          </div>
-          {feelEcho && feelEcho.activityId === ride.id && (
-            <p className="text-[11px] text-[#15803D] leading-relaxed">{feelEcho.text}</p>
           )}
         </div>
       )}

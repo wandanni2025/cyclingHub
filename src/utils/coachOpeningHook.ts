@@ -770,11 +770,35 @@ export function buildCoachOpeningHook(params: {
       ? 'e.g. Post-ride: latte, 2 eggs on toast, banana'
       : '例：练后喝了拿铁、2个水煮蛋、1根香蕉和一碗牛肉面';
 
+    const loggedFeel: 'fresh' | 'normal' | 'heavy' | null =
+      latestRide.subjectiveFeel ||
+      (typeof latestRide.feel === 'number' && latestRide.feel > 0
+        ? latestRide.feel <= 2
+          ? 'fresh'
+          : latestRide.feel >= 4
+            ? 'heavy'
+            : 'normal'
+        : null);
+
     const zhTimePrefix = daysAgo <= 0 ? '刚骑完' : '昨天骑完';
     const enTimePrefix = daysAgo <= 0 ? 'Finished' : 'Yesterday’s';
+    const tailZh =
+      loggedFeel === 'heavy'
+        ? '腿感偏沉已记下，记得优先补足碳水早点休息～'
+        : loggedFeel === 'fresh'
+          ? '腿感轻松已记下，想复盘哪段或记一餐直接跟我说～'
+          : loggedFeel === 'normal'
+            ? '腿感已记下，想复盘哪段或记一餐直接跟我说～'
+            : '腿感如何？';
+    const tailEn =
+      loggedFeel === 'heavy'
+        ? 'Heavy legs noted — refuel carbs and rest up.'
+        : loggedFeel
+          ? 'Leg feel logged — ask about splits or drop a meal anytime.'
+          : 'How do the legs feel?';
     const message = isEn
-      ? `${enTimePrefix} ${title} (${dur} · ${powerOrDist}) — ${highlight}. How do the legs feel?`
-      : `${zhTimePrefix}「${title}」（${dur} · ${powerOrDist}），${highlight}。腿感如何？`;
+      ? `${enTimePrefix} ${title} (${dur} · ${powerOrDist}) — ${highlight}. ${tailEn}`
+      : `${zhTimePrefix}「${title}」（${dur} · ${powerOrDist}），${highlight}。${tailZh}`;
 
     const eyebrowParts = [
       daysAgo <= 0 ? (isEn ? 'Today’s ride' : '刚完成') : isEn ? 'Yesterday’s ride' : '昨日骑行',
@@ -782,6 +806,13 @@ export function buildCoachOpeningHook(params: {
     if (latestRide.tss > 0) eyebrowParts.push(`${Math.round(latestRide.tss)} TSS`);
     if (load.hasEnoughLoadHistory) {
       eyebrowParts.push(`CTL ${load.ctl}`, `TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}`);
+    }
+    if (loggedFeel) {
+      eyebrowParts.push(
+        isEn
+          ? `Feel: ${loggedFeel === 'fresh' ? 'Fresh' : loggedFeel === 'heavy' ? 'Heavy' : 'Solid'}`
+          : `腿感${loggedFeel === 'fresh' ? '轻松' : loggedFeel === 'heavy' ? '偏沉' : '刚好'}`
+      );
     }
 
     return {
