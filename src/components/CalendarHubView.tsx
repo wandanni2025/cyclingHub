@@ -24,6 +24,7 @@ import { ScheduleWorkoutDialog } from './ScheduleWorkoutDialog';
 import { StrengthLogDialog } from './StrengthLogDialog';
 import { useI18n, WEEKDAY_SHORT_I18N } from '../i18n';
 import {
+  ZONE_COLORS,
   formatDuration,
   type ActivityRecord,
   type AthleteProfile,
@@ -1822,24 +1823,33 @@ export function CalendarHubView({
                           <span className="text-[#18181B] font-medium truncate max-w-[130px]">{payload.planName}</span>
                         )}
                       </div>
-                      <div className="h-1 rounded-full bg-[#F1F1ED] overflow-hidden flex gap-0.5">
+                      <div className="h-1.5 rounded-full bg-[#F1F1ED] overflow-hidden flex gap-0.5">
                         <div
-                          className="bg-[#D2D3CE] h-full transition-all"
-                          style={{ width: `${activeWeekSummary.strainSplit.lowPct}%` }}
+                          className="h-full transition-all"
+                          style={{ width: `${activeWeekSummary.strainSplit.lowPct}%`, backgroundColor: ZONE_COLORS.Z2 }}
                         />
                         <div
-                          className="bg-[#52555E] h-full transition-all"
-                          style={{ width: `${activeWeekSummary.strainSplit.thresholdPct}%` }}
+                          className="h-full transition-all"
+                          style={{ width: `${activeWeekSummary.strainSplit.thresholdPct}%`, backgroundColor: ZONE_COLORS.Z4 }}
                         />
                         <div
-                          className="bg-[#D94E1F] h-full transition-all"
-                          style={{ width: `${activeWeekSummary.strainSplit.highPct}%` }}
+                          className="h-full transition-all"
+                          style={{ width: `${activeWeekSummary.strainSplit.highPct}%`, backgroundColor: ZONE_COLORS.Z5 }}
                         />
                       </div>
-                      <div className="flex items-center justify-between text-[11px] text-[#A1A1AA] num-tabular">
-                        <span>{pick('耐力', 'Endurance')} {activeWeekSummary.strainSplit.lowPct}%</span>
-                        <span>{pick('阈值', 'Threshold')} {activeWeekSummary.strainSplit.thresholdPct}%</span>
-                        <span>{pick('高强', 'High')} {activeWeekSummary.strainSplit.highPct}%</span>
+                      <div className="flex items-center justify-between text-[11px] text-[#71717A] num-tabular">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: ZONE_COLORS.Z2 }} />
+                          {pick('耐力', 'Base')} {activeWeekSummary.strainSplit.lowPct}%
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: ZONE_COLORS.Z4 }} />
+                          {pick('阈值', 'Threshold')} {activeWeekSummary.strainSplit.thresholdPct}%
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: ZONE_COLORS.Z5 }} />
+                          {pick('高强', 'High')} {activeWeekSummary.strainSplit.highPct}%
+                        </span>
                       </div>
                     </div>
                   </div>

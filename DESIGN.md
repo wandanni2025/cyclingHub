@@ -22,6 +22,25 @@ CyclingHub follows a **Quiet Swiss Editorial Light** design language inspired by
 
 ---
 
+## 1.5 Canonical Power Zone Color Standard (`Z1–Z7`)
+
+Every power zone bar, intensity distribution chart, workout thumbnail, ride detail breakdown, and periodic review card MUST import `ZONE_COLORS` and `getZoneLabel` from `src/types.ts` — **never invent ad-hoc hex colors or generic grey/black/orange substitutes for power zones**:
+
+| Zone | Label (ZH / EN) | %FTP | Canonical Hex (`ZONE_COLORS`) |
+| --- | --- | --- | --- |
+| `Z1` | 恢复 / Recovery | `< 55%` | `#9CA3AF` (灰) |
+| `Z2` | 耐力 / Endurance | `55–75%` | `#3B82F6` (蓝) |
+| `Z3` | 节奏 / Tempo | `75–90%` | `#22C55E` (绿) |
+| `Z4` | 阈值 / Threshold | `90–105%` | `#FACC15` (黄) |
+| `Z5` | VO2max / VO2max | `105–120%` | `#EF4444` (亮红) |
+| `Z6` | 无氧 / Anaerobic | `120–150%` | `#991B1B` (深红) |
+| `Z7` | 神经肌肉 / Neuromuscular | `≥ 150%` | `#A855F7` (紫) |
+
+- Prefer showing individual `Z1–Z7` rows with color dot + `Z# · 标签` + duration/percentage + colored bar (matching `WorkoutBarChart.tsx` `ZoneDistribution` and `ActivityDetailModal.tsx`).
+- When a compact summary must group bands (e.g., 3-band strain strip in calendar header), still anchor each band to `ZONE_COLORS.Z2` / `ZONE_COLORS.Z4` / `ZONE_COLORS.Z5` with color dots.
+
+---
+
 ## 2. Five Non-Negotiable UI Laws
 
 1. **No Box-Inside-a-Box (Zero Border Soup)**

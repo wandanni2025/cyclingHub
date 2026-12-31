@@ -5,7 +5,9 @@ import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { useI18n } from '../i18n';
 import {
+  ZONE_COLORS,
   formatDuration,
+  getZoneLabel,
   type AthleteProfile,
   type DailyReviewPayload,
   type HexagonDimensionKey,
@@ -13,7 +15,34 @@ import {
   type PeriodicReviewPeriod,
   type WeeklyEmailPrefsPayload,
   type WeeklyReviewPayload,
+  type Zone,
 } from '../types';
+
+const ORDERED_ZONES: Zone[] = ['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7'];
+
+function resolveWeeklyZoneRows(weekly: WeeklyReviewPayload): Array<{
+  zone: Zone;
+  sec: number;
+  pct: number;
+}> {
+  const raw = weekly.zoneSeconds;
+  if (raw) {
+    const total = ORDERED_ZONES.reduce((s, z) => s + (raw[z] || 0), 0);
+    if (total > 0) {
+      return ORDERED_ZONES.map((z) => {
+        const sec = Math.round(raw[z] || 0);
+        return { zone: z, sec, pct: Math.round((sec / total) * 100) };
+      }).filter((r) => r.sec >= 15);
+    }
+  }
+  // Backwards-compatible fallback when older cached response only has 3-band percentages
+  const fallback: Array<{ zone: Zone; pct: number; sec: number }> = [
+    { zone: 'Z2', pct: weekly.zoneDistribution.lowPct, sec: weekly.zoneDistribution.lowSec ?? 0 },
+    { zone: 'Z4', pct: weekly.zoneDistribution.thresholdPct, sec: weekly.zoneDistribution.thresholdSec ?? 0 },
+    { zone: 'Z5', pct: weekly.zoneDistribution.highPct, sec: weekly.zoneDistribution.highSec ?? 0 },
+  ];
+  return fallback.filter((r) => r.pct > 0 || r.sec > 0);
+}
 
 interface PeriodicReviewPanelProps {
   profile: AthleteProfile;
@@ -474,71 +503,47 @@ export function PeriodicReviewPanel({
                 )}
               </div>
 
-              {/* 3-Band Power Zone Breakdown (self-explanatory horizontal rows) */}
-              <div className="space-y-3">
-                <div className="text-[11px] font-medium text-[#71717A]">
-                  {pick('本周功率强度分布', 'Intensity Distribution')}
-                </div>
-                {[
-                  {
-                    key: 'low',
-                    label: pick('有氧耐力', 'Aerobic Base'),
-                    zones: 'Z1–Z2',
-                    pct: weekly.zoneDistribution.lowPct,
-                    sec:
-                      weekly.zoneDistribution.lowSec ??
-                      Math.round((weekly.durationSec * weekly.zoneDistribution.lowPct) / 100),
-                    color: '#3B82F6',
-                  },
-                  {
-                    key: 'threshold',
-                    label: pick('节奏与阈值', 'Tempo & Threshold'),
-                    zones: 'Z3–Z4',
-                    pct: weekly.zoneDistribution.thresholdPct,
-                    sec:
-                      weekly.zoneDistribution.thresholdSec ??
-                      Math.round((weekly.durationSec * weekly.zoneDistribution.thresholdPct) / 100),
-                    color: '#F59E0B',
-                  },
-                  {
-                    key: 'high',
-                    label: pick('高强度间歇', 'VO2 & Anaerobic'),
-                    zones: 'Z5+',
-                    pct: weekly.zoneDistribution.highPct,
-                    sec:
-                      weekly.zoneDistribution.highSec ??
-                      Math.round((weekly.durationSec * weekly.zoneDistribution.highPct) / 100),
-                    color: '#D94E1F',
-                  },
-                ].map((row) => (
-                  <div key={row.key} className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: row.color }}
-                          aria-hidden="true"
-                        />
-                        <span className="font-medium text-[#18181B]">{row.label}</span>
-                        <span className="text-[11px] text-[#A1A1AA] num-tabular">{row.zones}</span>
+              {/* Canonical Z1–Z7 Power Zone Distribution (aligned with WorkoutBarChart ZONE_COLORS) */}
+              {(() => {
+                const zoneRows = resolveWeeklyZoneRows(weekly);
+                if (zoneRows.length === 0) return null;
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between text-[11px] text-[#71717A]">
+                      <span className="font-medium">{pick('功率区间分布', 'Power Zone Distribution')}</span>
+                      <span className="text-[#A1A1AA] num-tabular">FTP {profile.ftp}W</span>
+                    </div>
+                    {zoneRows.map((row) => (
+                      <div key={row.zone} className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-2 text-[#18181B] font-medium">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: ZONE_COLORS[row.zone] }}
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {row.zone} · {getZoneLabel(row.zone, locale)}
+                            </span>
+                          </span>
+                          <span className="text-[#71717A] num-tabular shrink-0">
+                            {row.sec > 0 ? `${formatDuration(row.sec, locale)} (${row.pct}%)` : `${row.pct}%`}
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-[#F2F2EE] overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${Math.max(2, row.pct)}%`,
+                              backgroundColor: ZONE_COLORS[row.zone],
+                            }}
+                          />
+                        </div>
                       </div>
-                      <span className="text-xs text-[#52525B] num-tabular shrink-0">
-                        {row.sec > 0 ? `${formatDuration(row.sec, locale)} · ` : ''}
-                        <strong className="font-semibold text-[#18181B]">{row.pct}%</strong>
-                      </span>
-                    </div>
-                    <div className="h-2 rounded-full bg-[#F2F2EE] overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all duration-300"
-                        style={{
-                          width: row.pct > 0 ? `${Math.max(2, row.pct)}%` : '0%',
-                          backgroundColor: row.color,
-                        }}
-                      />
-                    </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                );
+              })()}
 
               {weekly.peakHighlights.length > 0 ? (
                 <div className="divide-y divide-[#F2F2EE]">
@@ -786,27 +791,34 @@ export function PeriodicReviewPanel({
                 </div>
 
                 <div className="bg-white rounded-[20px] p-6 space-y-4">
-                  <div className="space-y-2">
-                    <div className="h-3 rounded-full bg-[#EFEFED] overflow-hidden flex">
-                      <div className="h-full bg-[#3B82F6]" style={{ width: `${weekly.zoneDistribution.lowPct}%` }} />
-                      <div className="h-full bg-[#F59E0B]" style={{ width: `${weekly.zoneDistribution.thresholdPct}%` }} />
-                      <div className="h-full bg-[#D94E1F]" style={{ width: `${weekly.zoneDistribution.highPct}%` }} />
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-[#52525B] num-tabular">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#3B82F6]" />
-                        {isEn ? 'Base Z1–Z2' : '有氧 Z1–Z2'} {weekly.zoneDistribution.lowPct}%
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
-                        {isEn ? 'Threshold Z3–Z4' : '阈值 Z3–Z4'} {weekly.zoneDistribution.thresholdPct}%
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#D94E1F]" />
-                        {isEn ? 'High Z5+' : '高强 Z5+'} {weekly.zoneDistribution.highPct}%
-                      </span>
-                    </div>
-                  </div>
+                  {(() => {
+                    const posterZones = resolveWeeklyZoneRows(weekly);
+                    if (posterZones.length === 0) return null;
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="h-3 rounded-full bg-[#F2F2EE] overflow-hidden flex">
+                          {posterZones.map((row) => (
+                            <div
+                              key={row.zone}
+                              className="h-full"
+                              style={{ width: `${row.pct}%`, backgroundColor: ZONE_COLORS[row.zone] }}
+                            />
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#52525B] num-tabular">
+                          {posterZones.map((row) => (
+                            <span key={row.zone} className="inline-flex items-center gap-1.5">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: ZONE_COLORS[row.zone] }}
+                              />
+                              {row.zone} {getZoneLabel(row.zone, locale)} {row.pct}%
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div className="text-base leading-relaxed text-[#27272A]">
                     {isEn ? weekly.focusSummaryEn : weekly.focusSummaryZh}
                   </div>

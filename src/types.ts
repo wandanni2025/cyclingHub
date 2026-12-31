@@ -1747,6 +1747,8 @@ export interface WeeklyReviewPayload {
     thresholdSec?: number;
     highSec?: number;
   };
+  /** Canonical Z1–Z7 weekly time in seconds (rendered with `ZONE_COLORS`) */
+  zoneSeconds?: Record<Zone, number>;
   peakHighlights: Array<{
     labelZh: string;
     labelEn: string;

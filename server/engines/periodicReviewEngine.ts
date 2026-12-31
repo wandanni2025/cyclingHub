@@ -16,6 +16,7 @@ import type {
   TrainingPlan,
   WeeklyReportBannerInfo,
   WeeklyReviewPayload,
+  Zone,
 } from '../../src/types.ts';
 import { addDaysYmd, buildCalendarRangePayload, getMondayOfWeekYmd } from './calendarEngine.ts';
 import { calculateGoalAwareDailyBudget } from './nutrition.ts';
@@ -177,31 +178,58 @@ function summarizeWeekMetrics(params: {
   const elevationM = Math.round(weekActs.reduce((s, a) => s + (a.elevationM || 0), 0));
   const sum = cal.weekSummaries[0];
 
-  let lowSec = 0;
-  let thresholdSec = 0;
-  let highSec = 0;
+  const zoneSeconds: Record<Zone, number> = {
+    Z1: 0,
+    Z2: 0,
+    Z3: 0,
+    Z4: 0,
+    Z5: 0,
+    Z6: 0,
+    Z7: 0,
+  };
   for (const a of weekActs) {
     if (a.zoneSeconds) {
-      lowSec += (a.zoneSeconds.Z1 || 0) + (a.zoneSeconds.Z2 || 0);
-      thresholdSec += (a.zoneSeconds.Z3 || 0) + (a.zoneSeconds.Z4 || 0);
-      highSec += (a.zoneSeconds.Z5 || 0) + (a.zoneSeconds.Z6 || 0) + (a.zoneSeconds.Z7 || 0);
+      zoneSeconds.Z1 += a.zoneSeconds.Z1 || 0;
+      zoneSeconds.Z2 += a.zoneSeconds.Z2 || 0;
+      zoneSeconds.Z3 += a.zoneSeconds.Z3 || 0;
+      zoneSeconds.Z4 += a.zoneSeconds.Z4 || 0;
+      zoneSeconds.Z5 += a.zoneSeconds.Z5 || 0;
+      zoneSeconds.Z6 += a.zoneSeconds.Z6 || 0;
+      zoneSeconds.Z7 += a.zoneSeconds.Z7 || 0;
     } else {
       const sec = a.movingSec || 0;
       if (a.intensityFactor >= 0.9) {
-        lowSec += sec * 0.4;
-        thresholdSec += sec * 0.35;
-        highSec += sec * 0.25;
+        zoneSeconds.Z1 += sec * 0.15;
+        zoneSeconds.Z2 += sec * 0.25;
+        zoneSeconds.Z3 += sec * 0.15;
+        zoneSeconds.Z4 += sec * 0.20;
+        zoneSeconds.Z5 += sec * 0.18;
+        zoneSeconds.Z6 += sec * 0.07;
       } else if (a.intensityFactor >= 0.78) {
-        lowSec += sec * 0.55;
-        thresholdSec += sec * 0.38;
-        highSec += sec * 0.07;
+        zoneSeconds.Z1 += sec * 0.15;
+        zoneSeconds.Z2 += sec * 0.40;
+        zoneSeconds.Z3 += sec * 0.23;
+        zoneSeconds.Z4 += sec * 0.15;
+        zoneSeconds.Z5 += sec * 0.06;
+        zoneSeconds.Z6 += sec * 0.01;
+      } else if (a.intensityFactor >= 0.65) {
+        zoneSeconds.Z1 += sec * 0.20;
+        zoneSeconds.Z2 += sec * 0.65;
+        zoneSeconds.Z3 += sec * 0.13;
+        zoneSeconds.Z4 += sec * 0.02;
       } else {
-        lowSec += sec * 0.85;
-        thresholdSec += sec * 0.13;
-        highSec += sec * 0.02;
+        zoneSeconds.Z1 += sec * 0.40;
+        zoneSeconds.Z2 += sec * 0.55;
+        zoneSeconds.Z3 += sec * 0.05;
       }
     }
   }
+  (Object.keys(zoneSeconds) as Zone[]).forEach((z) => {
+    zoneSeconds[z] = Math.round(zoneSeconds[z]);
+  });
+  const lowSec = zoneSeconds.Z1 + zoneSeconds.Z2;
+  const thresholdSec = zoneSeconds.Z3 + zoneSeconds.Z4;
+  const highSec = zoneSeconds.Z5 + zoneSeconds.Z6 + zoneSeconds.Z7;
   const baseSplit = sum?.strainSplit || { lowPct: 0, thresholdPct: 0, highPct: 0 };
 
   return {
@@ -219,10 +247,11 @@ function summarizeWeekMetrics(params: {
     totalPlannedCount,
     strainSplit: {
       ...baseSplit,
-      lowSec: Math.round(lowSec),
-      thresholdSec: Math.round(thresholdSec),
-      highSec: Math.round(highSec),
+      lowSec,
+      thresholdSec,
+      highSec,
     },
+    zoneSeconds,
   };
 }
 
@@ -592,6 +621,7 @@ export function buildWeeklyReviewPayload(params: {
     maxNpWatts,
     maxNpRideName,
     zoneDistribution: cur.strainSplit,
+    zoneSeconds: cur.zoneSeconds,
     peakHighlights: peakHighlights.slice(0, 4),
     nutritionSummary: {
       loggedDays,
