@@ -3794,6 +3794,121 @@ export interface DailyCoachChatLlmOutput {
   model: string;
 }
 
+const DAILY_CHAT_JSON_KEYS = [
+  'intent',
+  'reply',
+  'mealLog',
+  'micronutrientLogs',
+  'saveCustomFood',
+  'reminderOps',
+  'dietaryAvoidances',
+  'strengthLog',
+  'calendarOps',
+  'recommendedWorkoutId',
+  'recommendedTargetDay',
+  'memoryNoteToAppend',
+] as const;
+
+function unescapeLooseJsonString(raw: string): string {
+  return raw
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\n')
+    .replace(/\\t/g, '\t')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+export interface ParsedDailyCoachChatResult {
+  parsed: Record<string, any>;
+  mode: 'strict_json' | 'rescued_json' | 'natural_text';
+}
+
+/**
+ * Resilient parser for `generateDailyCoachChatReply` LLM responses:
+ * 1) Strict `JSON.parse` when valid JSON object is returned.
+ * 2) Rescue extraction when model leaves unescaped double quotes inside `"reply"`
+ *    or slightly malforms trailing JSON fields.
+ * 3) Direct natural-language passthrough when model answers in plain prose without JSON.
+ */
+export function parseDailyCoachChatLlmOutput(rawText: string): ParsedDailyCoachChatResult | null {
+  const cleaned = String(rawText || '')
+    .trim()
+    .replace(/^```(?:json|text|markdown)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const first = cleaned.indexOf('{');
+  const last = cleaned.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    const candidate = cleaned.slice(first, last + 1);
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const replyStr = typeof (parsed as any).reply === 'string' ? (parsed as any).reply.trim() : '';
+        if (replyStr) {
+          return { parsed: parsed as Record<string, any>, mode: 'strict_json' };
+        }
+      }
+    } catch {
+      // Fall through to loose JSON field rescue
+    }
+
+    // Attempt 2a: unescaped inner quotes — capture until next top-level known key or closing brace
+    const nextKeyPattern = DAILY_CHAT_JSON_KEYS.filter((k) => k !== 'reply').join('|');
+    const looseRe = new RegExp(
+      `"reply"\\s*:\\s*"([\\s\\S]*?)"\\s*(?:,\\s*"(?:${nextKeyPattern})"\\s*:|\\s*}\\s*$)`,
+      'i'
+    );
+    const looseMatch = candidate.match(looseRe);
+    let rescuedReply = looseMatch ? unescapeLooseJsonString(looseMatch[1]) : '';
+
+    // Attempt 2b: fallback to standard escaped JSON string match for "reply"
+    if (!rescuedReply) {
+      const strictReplyMatch = candidate.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      if (strictReplyMatch) rescuedReply = unescapeLooseJsonString(strictReplyMatch[1]);
+    }
+
+    if (rescuedReply && rescuedReply.length >= 2) {
+      const intentMatch = candidate.match(
+        /"intent"\s*:\s*"(meal_log|ride_review|workout_recommend|plan_adjust|general_coach)"/
+      );
+      const memMatch = candidate.match(/"memoryNoteToAppend"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      return {
+        parsed: {
+          intent: intentMatch ? intentMatch[1] : 'general_coach',
+          reply: rescuedReply,
+          ...(memMatch ? { memoryNoteToAppend: unescapeLooseJsonString(memMatch[1]) } : {}),
+        },
+        mode: 'rescued_json',
+      };
+    }
+
+    // Text looked like malformed JSON with no recoverable reply — do not dump broken braces to user
+    return null;
+  }
+
+  // Attempt 3: clean natural-language reply (no JSON wrapper at all)
+  const looksLikeBrokenJson =
+    /^\s*[{[]/.test(cleaned) ||
+    /"(?:mealLog|micronutrientLogs|calendarOps|recommendedWorkoutId|memoryNoteToAppend)"\s*:/.test(
+      cleaned
+    );
+  if (!looksLikeBrokenJson && cleaned.length >= 6) {
+    return {
+      parsed: {
+        intent: 'general_coach',
+        reply: cleaned.slice(0, 1200),
+      },
+      mode: 'natural_text',
+    };
+  }
+
+  return null;
+}
+
 /**
  * Single-call conversational Daily AI Coach engine with LLM-first structured actions
  * (meal logging, micronutrient logging, combo/food-library saving, supplement reminders,
@@ -4097,11 +4212,9 @@ export async function generateDailyCoachChatReply(params: {
 
   if (res.live && res.text) {
     try {
-      const cleaned = res.text.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
-      const first = cleaned.indexOf('{');
-      const last = cleaned.lastIndexOf('}');
-      if (first >= 0 && last > first) {
-        const parsed = JSON.parse(cleaned.slice(first, last + 1));
+      const rescued = parseDailyCoachChatLlmOutput(res.text);
+      if (rescued) {
+        const parsed = rescued.parsed;
         const validIntents: Array<CoachChatMessage['intent']> = [
           'meal_log',
           'ride_review',
@@ -4218,7 +4331,7 @@ export async function generateDailyCoachChatReply(params: {
             memoryPatch: hasMemoryPatch ? mergedLegacyPatch : null,
             memoryOps: mergedOps.length > 0 ? mergedOps : undefined,
             live: true,
-            model: res.model,
+            model: rescued.mode === 'strict_json' ? res.model : `${res.model}+${rescued.mode}`,
           };
         }
       }

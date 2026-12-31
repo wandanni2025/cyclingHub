@@ -128,6 +128,10 @@ export interface UserTenantState {
   coachBrain?: CoachBrainState;
   dismissedFatigueTriggerKeys?: string[];
   activeFatigueDowngrade?: FatigueDowngradeRecord | null;
+  dismissedWeeklyReportWeeks?: string[];
+  sentWeeklyReportWeeks?: string[];
+  weeklyReportEmailOptOut?: boolean;
+  weeklyReportTestSentAt?: number[];
   strengthActivities?: StrengthActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   coachChat?: {
@@ -1484,6 +1488,8 @@ export function getSafeClientState(userId: string) {
     coachBrain: st.coachBrain || null,
     dismissedFatigueTriggerKeys: (st.dismissedFatigueTriggerKeys || []).slice(-40),
     activeFatigueDowngrade: st.activeFatigueDowngrade || null,
+    dismissedWeeklyReportWeeks: (st.dismissedWeeklyReportWeeks || []).slice(-104),
+    weeklyReportEmailOptOut: Boolean(st.weeklyReportEmailOptOut),
     strengthActivities: (st.strengthActivities || []).slice(0, 20),
     wellnessRecent: (st.wellnessRecent || []).slice(-14),
     nutritionGoal: st.nutritionGoal || 'maintain',

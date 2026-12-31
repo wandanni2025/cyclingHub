@@ -18,6 +18,22 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  buildDailyReviewPayload,
+  buildMonthlyReviewPayload,
+  buildWeeklyReviewPayload,
+  getIsoWeekBounds,
+  getIsoWeekKey,
+  resolveLatestPushableWeek,
+} from '../periodicReviewEngine.ts';
+import {
+  buildWeeklyReportEmailHtml,
+  isPlaceholderOrInvalidEmail,
+  signUnsubscribeToken,
+  verifyUnsubscribeToken,
+} from '../../services/weeklyReportMailer.ts';
+import { parseDailyCoachChatLlmOutput } from '../../services/stepfunClient.ts';
+import { buildDeterministicCoachChatReply } from '../coachChat.ts';
 import { bestContinuousWindow, computeCpCurve } from '../cpWindows.ts';
 import { analyzeOutdoorWorkBlocks } from '../outdoorBlocks.ts';
 import {
@@ -7180,5 +7196,253 @@ await (async () => {
   assert.ok(mealPayload.aiNote.includes(`${mix2h.totalCaffeineMg}mg`));
 }
 
+// ── 70. Periodic Reviews (Daily / Weekly / Monthly) & WoW Deltas ──────
+{
+  assert.equal(getIsoWeekKey('2026-12-28'), '2026-W53');
+  assert.equal(getIsoWeekKey('2026-12-22'), '2026-W52');
+  const w52 = getIsoWeekBounds('2026-W52');
+  assert.equal(w52.weekStart, '2026-12-21');
+  assert.equal(w52.weekEnd, '2026-12-27');
+
+  const reviewProfile = {
+    id: 'u_review_test',
+    nickname: 'CC Wang',
+    gender: 'M' as const,
+    ageGroup: '30-39' as const,
+    weightKg: 68,
+    province: '上海',
+    ftp: 250,
+    membership: 'pro' as const,
+    proExpiresAt: '2027-12-31T00:00:00Z',
+  };
+  const makeRide = (id: string, date: string, sec: number, tss: number, np: number, km: number) => ({
+    id,
+    name: `Ride ${id}`,
+    date,
+    sportType: 'Ride' as const,
+    originProvider: 'icu_garmin' as const,
+    isStravaDerived: false,
+    movingSec: sec,
+    distanceKm: km,
+    elevationM: 250,
+    avgWatts: np - 12,
+    npWatts: np,
+    intensityFactor: Number((np / 250).toFixed(2)),
+    tss,
+    workKj: Math.round(((np - 12) * sec) / 1000),
+    avgHr: 145,
+    decouplingPct: 2.1,
+    cpWindows: { '300': { watts: np + 40, activityDate: date, activityName: `Ride ${id}` } },
+    workBlocks: [],
+    countsAsQuality: tss >= 75,
+    subjectiveFeel: 'fresh' as const,
+  });
+
+  const sampleActs = [
+    // Prior week (2026-W51: Dec 14–20)
+    makeRide('p1', '2026-12-16', 3600, 60, 195, 34),
+    makeRide('p2', '2026-12-19', 7200, 120, 200, 68),
+    // Target week (2026-W52: Dec 21–27)
+    makeRide('c1', '2026-12-22', 3600, 80, 235, 35),
+    makeRide('c2', '2026-12-24', 5400, 100, 210, 52),
+    makeRide('c3', '2026-12-26', 7200, 140, 220, 72),
+  ];
+
+  const sampleStrength = [
+    { id: 'st1', date: '2026-12-23', durationMin: 35, name: '下肢力量', focus: 'lower_body' as const, source: 'manual' as const, rpe: 7 },
+  ];
+
+  const weekly = buildWeeklyReviewPayload({
+    nowMs: Date.parse('2026-12-31T02:00:00Z'), // Thu 10:00 CST -> W53
+    weekKey: '2026-W52',
+    profile: reviewProfile,
+    activities: sampleActs,
+    strengthActivities: sampleStrength,
+    nutritionLogs: {
+      '2026-12-22': [
+        {
+          id: 'm1',
+          date: '2026-12-22',
+          slot: 'lunch',
+          rawText: '牛肉饭',
+          items: [{ name: '牛肉饭', portion: '1碗', kcal: 720, carbG: 90, proteinG: 36, fatG: 20 }],
+          totalKcal: 720,
+          carbG: 90,
+          proteinG: 36,
+          fatG: 20,
+          createdAt: '2026-12-22T04:00:00Z',
+        },
+      ],
+    },
+  });
+  assert.equal(weekly.ridesCount, 3);
+  assert.equal(weekly.prevRidesCount, 2);
+  assert.equal(weekly.totalTss, 320);
+  assert.equal(weekly.prevTss, 180);
+  assert.equal(weekly.tssDeltaPct, 78);
+  assert.equal(weekly.durationDeltaPct, 50);
+  assert.equal(weekly.strengthCount, 1);
+  assert.equal(weekly.maxNpWatts, 235);
+  assert.equal(weekly.nutritionSummary.loggedDays, 1);
+  assert.equal(weekly.nutritionSummary.avgKcal, 720);
+  assert.ok(!weekly.focusSummaryZh.includes('disciplined'));
+
+  const daily = buildDailyReviewPayload({
+    nowMs: Date.parse('2026-12-22T12:00:00Z'),
+    dateYmd: '2026-12-22',
+    profile: reviewProfile,
+    activities: sampleActs,
+    strengthActivities: sampleStrength,
+    nutritionLogs: {
+      '2026-12-22': [
+        {
+          id: 'm1',
+          date: '2026-12-22',
+          slot: 'lunch',
+          rawText: '牛肉饭',
+          items: [{ name: '牛肉饭', portion: '1碗', kcal: 720, carbG: 90, proteinG: 36, fatG: 20 }],
+          totalKcal: 720,
+          carbG: 90,
+          proteinG: 36,
+          fatG: 20,
+          createdAt: '2026-12-22T04:00:00Z',
+        },
+      ],
+    },
+  });
+  assert.equal(daily.rides.length, 1);
+  assert.equal(daily.rides[0].npWatts, 235);
+  assert.equal(daily.nutrition.consumedKcal, 720);
+
+  const monthly = buildMonthlyReviewPayload({
+    nowMs: Date.parse('2026-12-31T02:00:00Z'),
+    monthKey: '2026-12',
+    profile: reviewProfile,
+    activities: sampleActs,
+    strengthActivities: sampleStrength,
+  });
+  assert.equal(monthly.ridesCount, 5);
+  assert.equal(monthly.strengthCount, 1);
+  assert.equal(monthly.activeDays, 6);
+  assert.equal(monthly.totalTss, 500);
+  assert.ok(monthly.comparison.weakestDimKey !== null);
+
+  // ── 71. Weekly Report Push Banner & Instant Dismissal ────────────────
+  // Thursday morning -> defaults to previous completed natural week (2026-W52)
+  const bannerVisible = resolveLatestPushableWeek({
+    nowMs: Date.parse('2026-12-31T02:00:00Z'),
+    profile: reviewProfile,
+    activities: sampleActs,
+    dismissedWeeklyReportWeeks: [],
+  });
+  assert.ok(bannerVisible && bannerVisible.weekKey === '2026-W52' && bannerVisible.shouldShow === true);
+
+  // Dismissed via open or close -> immediately hidden
+  const bannerDismissed = resolveLatestPushableWeek({
+    nowMs: Date.parse('2026-12-31T02:00:00Z'),
+    profile: reviewProfile,
+    activities: sampleActs,
+    dismissedWeeklyReportWeeks: ['2026-W52'],
+  });
+  assert.ok(bannerDismissed && bannerDismissed.weekKey === '2026-W52' && bannerDismissed.shouldShow === false);
+
+  // Sunday >= 20:00 CST with activity in current week -> pushes current week
+  const sunActs = [...sampleActs, makeRide('s1', '2026-12-27', 3600, 70, 210, 35)];
+  const sunBanner = resolveLatestPushableWeek({
+    nowMs: Date.parse('2026-12-27T12:30:00Z'), // Sun 20:30 CST (still W52)
+    profile: reviewProfile,
+    activities: sunActs,
+    dismissedWeeklyReportWeeks: [],
+  });
+  assert.ok(sunBanner && sunBanner.weekKey === '2026-W52' && sunBanner.shouldShow === true);
+
+  // Weekly mailer template + placeholder check + HMAC unsubscribe verification
+  assert.equal(isPlaceholderOrInvalidEmail('icu_12345@cycline.local'), true);
+  assert.equal(isPlaceholderOrInvalidEmail('rider@qq.com'), false);
+  const sig = signUnsubscribeToken('u_review_test');
+  assert.equal(verifyUnsubscribeToken('u_review_test', sig), true);
+  assert.equal(verifyUnsubscribeToken('u_other_user', sig), false);
+  const emailBuilt = buildWeeklyReportEmailHtml({
+    nickname: 'CC Wang',
+    report: weekly,
+    unsubscribeUrl: `https://hub.cycline.top/api/reports/weekly/unsubscribe?uid=u_review_test&sig=${sig}`,
+  });
+  assert.ok(emailBuilt.html.includes('查看完整周报与下周排课 →'));
+  assert.ok(emailBuilt.html.includes('period=weekly&amp;week=2026-W52'));
+  assert.ok(emailBuilt.html.includes('一键退订'));
+
+  // ── 72. P0 AI Coach JSON Rescue & Double-Period Regression ───────────
+  const unescapedJson = `{"intent":"general_coach","reply":"台子上踩不出"高踏频"很常见，因为飞轮惯性比路骑小，建议先降一档用88-92rpm稳住节奏，风扇直接对着吹。","mealLog":null,"calendarOps":[]}`;
+  const rescued = parseDailyCoachChatLlmOutput(unescapedJson);
+  assert.ok(rescued && rescued.mode === 'rescued_json');
+  assert.ok(rescued.parsed.reply.includes('高踏频'));
+  assert.equal(rescued.parsed.intent, 'general_coach');
+
+  const plainNatural = '室内台子惯性偏小，脚下死点更明显，所以很难像路骑那样轻松保持高踏频。试着降一个齿比把节奏放到88-92rpm练两周神经适应，并加台大风扇降心率漂移。';
+  const naturalParsed = parseDailyCoachChatLlmOutput(plainNatural);
+  assert.ok(naturalParsed && naturalParsed.mode === 'natural_text');
+  assert.equal(naturalParsed.parsed.reply, plainNatural);
+
+  const strictJson = '{"intent":"ride_review","reply":"这节阈值执行很稳，末组没掉功率。","mealLog":null}';
+  const strictParsed = parseDailyCoachChatLlmOutput(strictJson);
+  assert.ok(strictParsed && strictParsed.mode === 'strict_json');
+  assert.equal(strictParsed.parsed.intent, 'ride_review');
+
+  const brokenGarbage = '{"mealLog": [';
+  assert.equal(parseDailyCoachChatLlmOutput(brokenGarbage), null);
+
+  const detReply = buildDeterministicCoachChatReply({
+    message: '最近只能室内骑台子',
+    todayYmd: '2026-12-31',
+    ftp: 250,
+    weightKg: 68,
+    activities: sampleActs,
+    dashboard: {
+      date: '2026-12-31',
+      budget: {
+        date: '2026-12-31',
+        goal: 'maintain',
+        goalLabel: '维持',
+        dayType: 'rest',
+        dayTypeLabel: '休息',
+        nonTrainingMidKcal: 2100,
+        nonTrainingLowKcal: 2000,
+        nonTrainingHighKcal: 2200,
+        trainingKj: 0,
+        movingSec: 0,
+        workSource: '休息日',
+        maintenanceLowKcal: 2000,
+        maintenanceHighKcal: 2200,
+        deltaKcal: 0,
+        deficitExplanation: '',
+        targetKcal: 2100,
+        targetLowKcal: 2000,
+        targetHighKcal: 2200,
+        proteinTargetG: 120,
+        proteinLowG: 110,
+        proteinHighG: 130,
+        fatTargetG: 65,
+        fatLowG: 55,
+        fatHighG: 75,
+        carbTargetG: 260,
+        carbLowG: 240,
+        carbHighG: 280,
+        carbGPerKg: 3.8,
+        rideFuelCarbLowG: 0,
+        rideFuelCarbHighG: 0,
+        rideFuelTip: '',
+        longRideRuleApplied: false,
+      },
+      meals: [],
+      customFoods: [],
+      consumed: { kcal: 500, carbG: 60, proteinG: 25, fatG: 15 },
+      remaining: { kcal: 1600, carbG: 200, proteinG: 95, fatG: 50 },
+      dayActivities: [],
+    },
+    locale: 'zh',
+  });
+  assert.ok(!detReply.reply.includes('。。'), `Unexpected double period in fallback reply: ${detReply.reply}`);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 69 TRAINING SCIENCE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT, SCHEDULED WORKOUT IDEMPOTENT DEDUP & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 72 TRAINING SCIENCE, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT, SCHEDULED WORKOUT IDEMPOTENT DEDUP & E2E REGRESSION ASSERTIONS PASSED!');

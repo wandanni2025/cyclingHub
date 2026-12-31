@@ -7,6 +7,7 @@ import type {
   CoachMemoryProfile,
   CustomFuelProduct,
   HexagonDimensionKey,
+  PeriodicReviewPeriod,
   TrainingPlan,
   Workout,
 } from './types';
@@ -286,6 +287,28 @@ function App() {
   const [calendarFocusReq, setCalendarFocusReq] = useState<{ date: string; nonce: number } | null>(
     null
   );
+  const [reviewRequest, setReviewRequest] = useState<{
+    period?: PeriodicReviewPeriod;
+    weekKey?: string;
+    date?: string;
+    monthKey?: string;
+    nonce: number;
+  } | null>(() => {
+    const sp = new URLSearchParams(window.location.search);
+    if (window.location.pathname.startsWith('/calendar') && sp.get('tab') === 'review') {
+      const p = sp.get('period');
+      const period: PeriodicReviewPeriod =
+        p === 'daily' || p === 'monthly' || p === 'weekly' ? p : 'weekly';
+      return {
+        period,
+        weekKey: sp.get('week') || undefined,
+        date: sp.get('date') || undefined,
+        monthKey: sp.get('month') || undefined,
+        nonce: Date.now(),
+      };
+    }
+    return null;
+  });
   const [coachPreset, setCoachPreset] = useState<{
     limiter?: HexagonDimensionKey;
     durationWeeks?: number;
@@ -412,6 +435,9 @@ function App() {
       preloadRouteResources(next);
       setShowUserMenu(false);
       setShowMetricsEditor(false);
+      if (next === 'plan' || (next === 'calendar' && surface !== 'weekly_report_banner')) {
+        setReviewRequest(null);
+      }
       if (next === route) return;
 
       const nextTab: AppRoute = next === 'plan' ? 'calendar' : next;
@@ -480,7 +506,20 @@ function App() {
 
   useEffect(() => {
     analytics.init();
-    const onPop = () => setRoute(pathToRoute(window.location.pathname));
+    const onPop = () => {
+      setRoute(pathToRoute(window.location.pathname));
+      const sp = new URLSearchParams(window.location.search);
+      if (window.location.pathname.startsWith('/calendar') && sp.get('tab') === 'review') {
+        const p = sp.get('period');
+        setReviewRequest({
+          period: p === 'daily' || p === 'monthly' || p === 'weekly' ? p : 'weekly',
+          weekKey: sp.get('week') || undefined,
+          date: sp.get('date') || undefined,
+          monthKey: sp.get('month') || undefined,
+          nonce: Date.now(),
+        });
+      }
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -1430,6 +1469,7 @@ function App() {
                 coachBrain={appState?.coachBrain}
                 dismissedFatigueTriggerKeys={appState?.dismissedFatigueTriggerKeys || []}
                 activeFatigueDowngrade={appState?.activeFatigueDowngrade || null}
+                dismissedWeeklyReportWeeks={appState?.dismissedWeeklyReportWeeks || []}
                 wellnessRecent={appState?.wellnessRecent}
                 activities={appState?.activities || []}
                 strengthActivities={appState?.strengthActivities || []}
@@ -1447,6 +1487,24 @@ function App() {
                   }
                   setCalendarRefreshKey((k) => k + 1);
                   navigate('calendar', 'dashboard_coach_calendar');
+                }}
+                onOpenWeeklyReport={(weekKey) => {
+                  setReviewRequest({ period: 'weekly', weekKey, nonce: Date.now() });
+                  preloadRouteResources('calendar');
+                  setVisitedTabs((prev) => {
+                    if (prev.has('calendar')) return prev;
+                    const copy = new Set(prev);
+                    copy.add('calendar');
+                    return copy;
+                  });
+                  setRoute('calendar');
+                  const nextUrl = `/calendar?tab=review&period=weekly&week=${encodeURIComponent(weekKey)}`;
+                  window.history.pushState({}, '', nextUrl);
+                }}
+                onDismissedWeeksUpdated={(weeks) => {
+                  setAppState((prev) =>
+                    prev ? { ...prev, dismissedWeeklyReportWeeks: weeks } : prev
+                  );
                 }}
                 onOpenAuth={() => openAuthModal('dashboard_hero')}
                 onOpenPro={(trigger = 'dashboard_cta') => openProDialog(trigger)}
@@ -1746,8 +1804,17 @@ function App() {
                     workouts={workouts}
                     scheduledWorkouts={appState?.scheduledWorkouts || []}
                     isFavorite={isFavorite}
-                    initialSubtab={route === 'plan' ? 'studio' : 'calendar'}
+                    initialSubtab={route === 'plan' ? 'studio' : reviewRequest ? 'review' : 'calendar'}
+                    reviewRequest={reviewRequest}
                     coachPreset={coachPreset}
+                    onStartLimiterBlock={(limiter) => {
+                      setCoachPreset({
+                        limiter,
+                        durationWeeks: 4,
+                        autoGenerate: Boolean(limiter),
+                        nonce: Date.now(),
+                      });
+                    }}
                     onRequestAutoBuild4Wk={() => {
                       setCoachPreset({
                         durationWeeks: 4,

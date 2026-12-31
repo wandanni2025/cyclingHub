@@ -13,6 +13,7 @@ import type {
   CustomFoodItem,
   CustomFuelProduct,
   DailyNutritionDashboard,
+  DailyReviewPayload,
   FatigueDowngradeRecord,
   FoodItemEstimate,
   FtpEstimateReport,
@@ -25,9 +26,11 @@ import type {
   MealSlot,
   MicronutrientKey,
   MicronutrientLogEntry,
+  MonthlyReviewPayload,
   NutritionDayPlan,
   NutritionGapFillPlan,
   NutritionGoal,
+  PeriodicReviewPeriod,
   PlanDayQuickAction,
   PlanRevisionResponse,
   ProgressCompareReport,
@@ -41,6 +44,9 @@ import type {
   TodayCoachRecommendation,
   TrainingAudit30d,
   TrainingPlan,
+  WeeklyEmailPrefsPayload,
+  WeeklyReportBannerInfo,
+  WeeklyReviewPayload,
   WellnessSnapshot,
   Workout,
 } from '../types';
@@ -123,6 +129,8 @@ export interface ClientAppState {
   coachBrain?: CoachBrainState;
   dismissedFatigueTriggerKeys?: string[];
   activeFatigueDowngrade?: FatigueDowngradeRecord | null;
+  dismissedWeeklyReportWeeks?: string[];
+  weeklyReportEmailOptOut?: boolean;
   strengthActivities?: StrengthActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   nutritionGoal?: NutritionGoal;
@@ -962,5 +970,58 @@ export const apiClient = {
     }>('/api/strava/writeback/execute', {
       method: 'POST',
       body: JSON.stringify({ activityId, existingDescription, forceRewrite, locale: getCurrentLocale() }),
+    }),
+
+  // ── Periodic Reviews & Weekly Report Push ─────────────
+  getWeeklyReportBanner: () =>
+    apiFetch<{ ok: boolean; banner: WeeklyReportBannerInfo | null }>('/api/reports/banner'),
+
+  getPeriodicReview: (params: {
+    period: PeriodicReviewPeriod;
+    date?: string;
+    week?: string;
+    month?: string;
+  }) => {
+    const qs = new URLSearchParams({ period: params.period });
+    if (params.date) qs.set('date', params.date);
+    if (params.week) qs.set('week', params.week);
+    if (params.month) qs.set('month', params.month);
+    return apiFetch<{
+      ok: boolean;
+      period: PeriodicReviewPeriod;
+      banner: WeeklyReportBannerInfo | null;
+      emailPrefs: WeeklyEmailPrefsPayload;
+      daily?: DailyReviewPayload;
+      weekly?: WeeklyReviewPayload;
+      monthly?: MonthlyReviewPayload;
+    }>(`/api/reports/review?${qs.toString()}`);
+  },
+
+  dismissWeeklyReport: (weekKey: string, action: 'open' | 'close') =>
+    apiFetch<{ ok: boolean; dismissedWeeklyReportWeeks: string[] }>('/api/reports/weekly/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ weekKey, action }),
+    }),
+
+  updateWeeklyReportPreferences: (payload: { emailEnabled: boolean; email?: string }) =>
+    apiFetch<{ ok: boolean; emailPrefs: WeeklyEmailPrefsPayload; user: AuthUserInfo }>(
+      '/api/reports/weekly/preferences',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  sendTestWeeklyReport: (weekKey?: string) =>
+    apiFetch<{
+      ok: boolean;
+      weekKey?: string;
+      provider?: 'resend' | 'smtp';
+      emailMasked?: string;
+      error?: string;
+      code?: string;
+    }>('/api/reports/weekly/send-test', {
+      method: 'POST',
+      body: JSON.stringify(weekKey ? { weekKey } : {}),
     }),
 };

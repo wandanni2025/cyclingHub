@@ -18,6 +18,7 @@ import { useFuelingSpec } from '../hooks/useFuelingSpec';
 import { calculateOnBikeFueling, type FuelingGelSpec } from '../utils/onBikeFueling';
 import { RacePlanView } from './RacePlanView';
 import { BlockCheckinStrip } from './BlockCheckinStrip';
+import { PeriodicReviewPanel } from './PeriodicReviewPanel';
 import { ScheduleWorkoutDialog } from './ScheduleWorkoutDialog';
 import { StrengthLogDialog } from './StrengthLogDialog';
 import { useI18n, WEEKDAY_SHORT_I18N } from '../i18n';
@@ -28,6 +29,7 @@ import {
   type CalendarPlannedEntry,
   type CalendarRangePayload,
   type HexagonDimensionKey,
+  type PeriodicReviewPeriod,
   type ScheduledWorkoutItem,
   type StrengthActivityRecord,
   type TrainingPlan,
@@ -409,13 +411,21 @@ interface CalendarHubViewProps {
   workouts: Workout[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   isFavorite: (id: string) => boolean;
-  initialSubtab?: 'calendar' | 'studio';
+  initialSubtab?: 'calendar' | 'studio' | 'review';
+  reviewRequest?: {
+    period?: PeriodicReviewPeriod;
+    weekKey?: string;
+    date?: string;
+    monthKey?: string;
+    nonce: number;
+  } | null;
   coachPreset?: {
     limiter?: HexagonDimensionKey;
     durationWeeks?: number;
     autoGenerate?: boolean;
     nonce: number;
   } | null;
+  onStartLimiterBlock?: (limiter?: HexagonDimensionKey) => void;
   onRequestAutoBuild4Wk?: () => void;
   onPlanUpdated: (plan: TrainingPlan) => void;
   onActivityUpdated?: (updated: ActivityRecord) => void;
@@ -440,7 +450,9 @@ export function CalendarHubView({
   scheduledWorkouts = [],
   isFavorite,
   initialSubtab = 'calendar',
+  reviewRequest = null,
   coachPreset = null,
+  onStartLimiterBlock,
   onRequestAutoBuild4Wk,
   onPlanUpdated,
   onActivityUpdated,
@@ -459,8 +471,9 @@ export function CalendarHubView({
     [locale]
   );
   const today = useMemo(() => getTodayLocalYmd(), []);
-  const [subtab, setSubtab] = useState<'calendar' | 'studio'>(initialSubtab);
+  const [subtab, setSubtab] = useState<'calendar' | 'studio' | 'review'>(initialSubtab);
   const [visitedStudio, setVisitedStudio] = useState<boolean>(initialSubtab === 'studio');
+  const [visitedReview, setVisitedReview] = useState<boolean>(initialSubtab === 'review');
   const [calMode, setCalMode] = useState<'week' | 'month'>('week');
   const [anchorDate, setAnchorDate] = useState<string>(today);
   const [mobileDay, setMobileDay] = useState<string>(today);
@@ -480,6 +493,7 @@ export function CalendarHubView({
   useEffect(() => {
     setSubtab(initialSubtab);
     if (initialSubtab === 'studio') setVisitedStudio(true);
+    if (initialSubtab === 'review') setVisitedReview(true);
   }, [initialSubtab]);
 
   useEffect(() => {
@@ -489,17 +503,24 @@ export function CalendarHubView({
   }, [coachPreset?.nonce]);
 
   useEffect(() => {
+    if (!reviewRequest) return;
+    setVisitedReview(true);
+    setSubtab('review');
+  }, [reviewRequest?.nonce]);
+
+  useEffect(() => {
     if (!focusRequest?.date || !/^\d{4}-\d{2}-\d{2}$/.test(focusRequest.date)) return;
     setSubtab('calendar');
     setAnchorDate(focusRequest.date);
     setMobileDay(focusRequest.date);
   }, [focusRequest?.nonce, focusRequest?.date]);
 
-  const switchSubtab = (next: 'calendar' | 'studio') => {
+  const switchSubtab = (next: 'calendar' | 'studio' | 'review') => {
     if (subtab !== next) {
       analytics.track('calendar_subtab_switch', { subtab: next });
     }
     if (next === 'studio') setVisitedStudio(true);
+    if (next === 'review') setVisitedReview(true);
     setSubtab(next);
   };
 
@@ -1002,15 +1023,20 @@ export function CalendarHubView({
 
           <div
             role="tablist"
-            aria-label={pick('日历与 4 周提瓦 / 备赛切换', 'Switch between Calendar and 4-Wk Build / Plan')}
-            className="segmented-track relative inline-grid grid-cols-2 p-[3px] rounded-[10px] h-10 sm:h-9 items-center text-[11.5px] sm:text-xs select-none shrink-0"
+            aria-label={pick('日历、4 周提瓦与周期复盘切换', 'Switch between Calendar, 4-Wk Build / Plan, and Reviews')}
+            className="segmented-track relative inline-grid grid-cols-3 p-[3px] rounded-[10px] h-10 sm:h-9 items-center text-[11.5px] sm:text-xs select-none shrink-0"
           >
             <span
               aria-hidden="true"
               style={{
-                transform: subtab === 'studio' ? 'translateX(100%)' : 'translateX(0)',
+                transform:
+                  subtab === 'studio'
+                    ? 'translateX(100%)'
+                    : subtab === 'review'
+                      ? 'translateX(200%)'
+                      : 'translateX(0)',
               }}
-              className="pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc(50%-3px)] rounded-[8px] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+              className="pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-[8px] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
             />
             <button
               type="button"
@@ -1043,6 +1069,17 @@ export function CalendarHubView({
                   className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0"
                 />
               )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subtab === 'review'}
+              onClick={() => switchSubtab('review')}
+              className={`relative z-10 h-full px-2.5 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+                subtab === 'review' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
+              }`}
+            >
+              {pick('周期复盘', 'Reviews')}
             </button>
           </div>
         </div>
@@ -1148,7 +1185,7 @@ export function CalendarHubView({
               {pick('+ 排入课表', '+ Schedule')}
             </button>
           </div>
-        ) : (
+        ) : subtab === 'studio' ? (
           <div className="flex items-center gap-2 sm:h-9">
             {profile.membership === 'free' && (
               <button
@@ -1161,7 +1198,7 @@ export function CalendarHubView({
               </button>
             )}
           </div>
-        )}
+        ) : null}
       </section>
 
       <div>
@@ -1193,6 +1230,44 @@ export function CalendarHubView({
               onSelectWorkout={onSelectWorkout}
               onOpenPro={onOpenPro}
               onGoConnect={onGoConnect}
+            />
+          </div>
+        )}
+
+        {(visitedReview || subtab === 'review') && (
+          <div
+            className={subtab === 'review' ? 'spa-view-active' : 'spa-view-inactive'}
+            aria-hidden={subtab !== 'review' || undefined}
+            inert={subtab !== 'review'}
+          >
+            <PeriodicReviewPanel
+              profile={profile}
+              initialPeriod={reviewRequest?.period || 'weekly'}
+              initialWeekKey={reviewRequest?.weekKey}
+              initialDate={reviewRequest?.date}
+              initialMonthKey={reviewRequest?.monthKey}
+              requestNonce={reviewRequest?.nonce || 0}
+              refreshKey={activitiesVersion + calendarVersion}
+              onSelectActivityId={(activityId) => {
+                const act =
+                  allActivities.find((a) => a.id === activityId) ||
+                  actsById.get(activityId);
+                if (act) onSelectActivity(act);
+              }}
+              onOpenCalendarWeek={(weekStart) => {
+                setAnchorDate(weekStart);
+                setMobileDay(weekStart);
+                setCalMode('week');
+                switchSubtab('calendar');
+              }}
+              onStart4WkBlock={(limiter) => {
+                if (onStartLimiterBlock) {
+                  onStartLimiterBlock(limiter);
+                } else {
+                  switchSubtab('studio');
+                }
+              }}
+              onEmailBound={onStateRefresh}
             />
           </div>
         )}

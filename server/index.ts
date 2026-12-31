@@ -15,6 +15,7 @@ import {
   buildClearSessionCookie,
   buildSessionCookie,
   hashPassword,
+  maskAccount,
   normalizeAccount,
   normalizePhone,
   readSessionTokenFromReq,
@@ -76,6 +77,23 @@ import {
   estimateWorkoutTssAndKj,
   getMondayOfWeekYmd,
 } from './engines/calendarEngine.ts';
+import {
+  buildDailyReviewPayload,
+  buildMonthlyReviewPayload,
+  buildWeeklyReviewPayload,
+  getCstDateAndHour,
+  getIsoWeekKey,
+  resolveLatestPushableWeek,
+  shiftIsoWeekKey,
+} from './engines/periodicReviewEngine.ts';
+import {
+  buildUnsubscribeHtmlPage,
+  getEmailProviderStatus,
+  isPlaceholderOrInvalidEmail,
+  sendWeeklyReportEmail,
+  signUnsubscribeToken,
+  verifyUnsubscribeToken,
+} from './services/weeklyReportMailer.ts';
 import {
   buildHexagonReport,
   type CohortFilter,
@@ -1414,6 +1432,52 @@ const server = http.createServer(async (req, res) => {
         },
         allowOrigin
       );
+    }
+
+    // ── Public One-Click Weekly Email Unsubscribe (HMAC-SHA256 verified, no login required) ──
+    if (req.method === 'GET' && pathname === '/api/reports/weekly/unsubscribe') {
+      const targetUid = String(parsedUrl.searchParams.get('uid') || '').trim();
+      const sig = String(parsedUrl.searchParams.get('sig') || '').trim();
+      const appUrl = `${(process.env.PUBLIC_APP_URL || 'https://hub.cycline.top').replace(/\/+$/, '')}/calendar?tab=review`;
+      if (!targetUid || !sig || !verifyUnsubscribeToken(targetUid, sig)) {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(
+          buildUnsubscribeHtmlPage({
+            ok: false,
+            message: '链接签名校验未通过或已失效，请在 CyclingHub「日历 → 周期复盘」内手动关闭周报邮件推送。',
+            appUrl,
+          })
+        );
+        return;
+      }
+      const targetUser = findUserById(targetUid);
+      if (!targetUser) {
+        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(
+          buildUnsubscribeHtmlPage({
+            ok: false,
+            message: '未找到对应账号，可能已注销。',
+            appUrl,
+          })
+        );
+        return;
+      }
+      const st = getUserState(targetUid);
+      st.weeklyReportEmailOptOut = true;
+      saveUserState(targetUid, st);
+      trackServerEvent('server_weekly_report_unsubscribe', {
+        userId: targetUid,
+        path: pathname,
+      });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(
+        buildUnsubscribeHtmlPage({
+          ok: true,
+          message: '你将不再收到每周训练周报邮件；随时可在「日历 → 周期复盘」重新开启。',
+          appUrl,
+        })
+      );
+      return;
     }
 
     // ── Auth Guard: all personal & mutation routes below ──
@@ -3016,6 +3080,245 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/activities/refresh-benchmark') {
       refreshEmpiricalBenchmarkForUser(uid);
       return sendJson(res, 200, { ok: true }, allowOrigin);
+    }
+
+    // ── Periodic Reviews & Weekly Report Push / Email Prefs ──
+    const buildWeeklyEmailPrefs = (targetUid: string) => {
+      const userRec = findUserById(targetUid);
+      const st = getUserState(targetUid);
+      const rawEmail = userRec?.email || '';
+      const isPlaceholder = rawEmail ? isPlaceholderOrInvalidEmail(rawEmail) : true;
+      const hasRealEmail = Boolean(rawEmail && !isPlaceholder);
+      const providerStatus = getEmailProviderStatus();
+      return {
+        emailEnabled: !st.weeklyReportEmailOptOut,
+        hasEmail: hasRealEmail,
+        emailMasked: hasRealEmail ? maskAccount(rawEmail) : null,
+        isPlaceholderEmail: Boolean(rawEmail && isPlaceholder),
+        providerConfigured: providerStatus.configured,
+        providerType: providerStatus.provider,
+      };
+    };
+
+    if (req.method === 'GET' && pathname === '/api/reports/banner') {
+      const st = getUserState(uid);
+      const banner = resolveLatestPushableWeek({
+        profile: st.profile,
+        activities: st.activities,
+        strengthActivities: st.strengthActivities || [],
+        activePlan: st.activePlan,
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        nutritionGoal: st.nutritionGoal || 'maintain',
+        customDeficitKcal: st.customDeficitKcal ?? null,
+        dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+        dismissedWeeklyReportWeeks: st.dismissedWeeklyReportWeeks || [],
+      });
+      return sendJson(res, 200, { ok: true, banner }, allowOrigin);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/reports/review') {
+      const st = getUserState(uid);
+      const periodParam = parsedUrl.searchParams.get('period') || 'weekly';
+      const period = (['daily', 'weekly', 'monthly'].includes(periodParam)
+        ? periodParam
+        : 'weekly') as 'daily' | 'weekly' | 'monthly';
+      const dateParam = parsedUrl.searchParams.get('date') || undefined;
+      const weekParam = parsedUrl.searchParams.get('week') || undefined;
+      const monthParam = parsedUrl.searchParams.get('month') || undefined;
+
+      const banner = resolveLatestPushableWeek({
+        profile: st.profile,
+        activities: st.activities,
+        strengthActivities: st.strengthActivities || [],
+        activePlan: st.activePlan,
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        nutritionGoal: st.nutritionGoal || 'maintain',
+        customDeficitKcal: st.customDeficitKcal ?? null,
+        dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+        dismissedWeeklyReportWeeks: st.dismissedWeeklyReportWeeks || [],
+      });
+      const emailPrefs = buildWeeklyEmailPrefs(uid);
+
+      if (period === 'daily') {
+        const daily = buildDailyReviewPayload({
+          dateYmd: dateParam,
+          profile: st.profile,
+          activities: st.activities,
+          strengthActivities: st.strengthActivities || [],
+          activePlan: st.activePlan,
+          scheduledWorkouts: st.scheduledWorkouts || [],
+          nutritionGoal: st.nutritionGoal || 'maintain',
+          customDeficitKcal: st.customDeficitKcal ?? null,
+          dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+          nutritionLogs: st.nutritionLogs || {},
+        });
+        return sendJson(res, 200, { ok: true, period, banner, emailPrefs, daily }, allowOrigin);
+      }
+
+      if (period === 'monthly') {
+        const monthly = buildMonthlyReviewPayload({
+          monthKey: monthParam,
+          profile: st.profile,
+          activities: st.activities,
+          strengthActivities: st.strengthActivities || [],
+          activePlan: st.activePlan,
+          scheduledWorkouts: st.scheduledWorkouts || [],
+          nutritionGoal: st.nutritionGoal || 'maintain',
+          customDeficitKcal: st.customDeficitKcal ?? null,
+          dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+        });
+        return sendJson(res, 200, { ok: true, period, banner, emailPrefs, monthly }, allowOrigin);
+      }
+
+      const weekly = buildWeeklyReviewPayload({
+        weekKey: weekParam || banner?.weekKey,
+        profile: st.profile,
+        activities: st.activities,
+        strengthActivities: st.strengthActivities || [],
+        activePlan: st.activePlan,
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        nutritionGoal: st.nutritionGoal || 'maintain',
+        customDeficitKcal: st.customDeficitKcal ?? null,
+        dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+        nutritionLogs: st.nutritionLogs || {},
+      });
+      return sendJson(res, 200, { ok: true, period, banner, emailPrefs, weekly }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/reports/weekly/dismiss') {
+      const body = await readJsonBody<{ weekKey?: string; action?: 'open' | 'close' }>(req);
+      const weekKey = String(body.weekKey || '').trim();
+      const action = body.action === 'open' ? 'open' : 'close';
+      if (!/^\d{4}-W\d{2}$/.test(weekKey)) {
+        return sendJson(res, 400, { error: '无效的周次格式' }, allowOrigin);
+      }
+      const st = getUserState(uid);
+      const nextDismissed = Array.from(
+        new Set([...(st.dismissedWeeklyReportWeeks || []), weekKey])
+      ).slice(-104);
+      st.dismissedWeeklyReportWeeks = nextDismissed;
+      saveUserState(uid, st);
+      trackServerEvent('server_weekly_report_dismiss', {
+        userId: uid,
+        path: pathname,
+        props: { weekKey, action },
+      });
+      return sendJson(
+        res,
+        200,
+        { ok: true, dismissedWeeklyReportWeeks: nextDismissed },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/reports/weekly/preferences') {
+      const body = await readJsonBody<{ emailEnabled?: boolean; email?: string }>(req);
+      let userRec = findUserById(uid);
+      if (!userRec) {
+        return sendJson(res, 404, { error: '用户不存在' }, allowOrigin);
+      }
+      if (typeof body.email === 'string' && body.email.trim()) {
+        const cleanEmail = body.email.trim().toLowerCase();
+        if (isPlaceholderOrInvalidEmail(cleanEmail)) {
+          return sendJson(res, 400, { error: '请输入有效的真实邮箱地址' }, allowOrigin);
+        }
+        try {
+          userRec = bindEmailAndPassword(uid, { email: cleanEmail });
+        } catch (err: any) {
+          return sendJson(res, 400, { error: err?.message || '邮箱保存失败' }, allowOrigin);
+        }
+      }
+      const st = getUserState(uid);
+      if (typeof body.emailEnabled === 'boolean') {
+        st.weeklyReportEmailOptOut = !body.emailEnabled;
+      }
+      saveUserState(uid, st);
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          emailPrefs: buildWeeklyEmailPrefs(uid),
+          user: getSafeAuthUser(userRec),
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/reports/weekly/send-test') {
+      const body = await readJsonBody<{ weekKey?: string }>(req);
+      const providerStatus = getEmailProviderStatus();
+      if (!providerStatus.configured) {
+        return sendJson(
+          res,
+          400,
+          {
+            error: '服务端尚未配置发信通道（RESEND_API_KEY 或 SMTP_HOST/SMTP_USER/SMTP_PASS）',
+            code: 'EMAIL_NOT_CONFIGURED',
+          },
+          allowOrigin
+        );
+      }
+      const userRec = findUserById(uid);
+      const recipientEmail = userRec?.email || '';
+      if (isPlaceholderOrInvalidEmail(recipientEmail)) {
+        return sendJson(
+          res,
+          400,
+          { error: '请先填写并保存真实邮箱地址', code: 'EMAIL_MISSING' },
+          allowOrigin
+        );
+      }
+      const st = getUserState(uid);
+      const nowMs = Date.now();
+      const recentSends = (st.weeklyReportTestSentAt || []).filter((ts) => nowMs - ts < 3600_000);
+      if (recentSends.length >= 2) {
+        return sendJson(
+          res,
+          429,
+          { error: '测试周报每小时最多发送 2 次，请稍后再试', code: 'RATE_LIMITED' },
+          allowOrigin
+        );
+      }
+      const weekly = buildWeeklyReviewPayload({
+        weekKey: body.weekKey && /^\d{4}-W\d{2}$/.test(body.weekKey) ? body.weekKey : undefined,
+        profile: st.profile,
+        activities: st.activities,
+        strengthActivities: st.strengthActivities || [],
+        activePlan: st.activePlan,
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        nutritionGoal: st.nutritionGoal || 'maintain',
+        customDeficitKcal: st.customDeficitKcal ?? null,
+        dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+        nutritionLogs: st.nutritionLogs || {},
+      });
+      const baseUrl = (process.env.PUBLIC_APP_URL || 'https://hub.cycline.top').replace(/\/+$/, '');
+      const unsubscribeUrl = `${baseUrl}/api/reports/weekly/unsubscribe?uid=${encodeURIComponent(uid)}&sig=${encodeURIComponent(signUnsubscribeToken(uid))}`;
+      const sent = await sendWeeklyReportEmail({
+        to: recipientEmail,
+        nickname: st.profile.nickname || '骑行者',
+        report: weekly,
+        unsubscribeUrl,
+        appBaseUrl: baseUrl,
+      });
+      st.weeklyReportTestSentAt = [...recentSends, nowMs].slice(-10);
+      saveUserState(uid, st);
+      trackServerEvent('server_weekly_report_email_sent', {
+        userId: uid,
+        path: pathname,
+        props: { weekKey: weekly.weekKey, provider: sent.provider, mode: 'test' },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          weekKey: weekly.weekKey,
+          provider: sent.provider,
+          emailMasked: maskAccount(recipientEmail),
+        },
+        allowOrigin
+      );
     }
 
     // ── Native Training Calendar API (Unified Activities + RacePlan + ScheduledWorkouts + Nutrition) ─
@@ -6370,6 +6673,82 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+let weeklyEmailSweepRunning = false;
+
+async function runWeeklyReportEmailSweep(): Promise<void> {
+  if (weeklyEmailSweepRunning) return;
+  const providerStatus = getEmailProviderStatus();
+  if (!providerStatus.configured) return;
+  const { todayYmd, hour, dow } = getCstDateAndHour();
+  // Only run on Monday between 08:00 and 21:00 CST
+  if (dow !== 1 || hour < 8 || hour >= 21) return;
+
+  weeklyEmailSweepRunning = true;
+  try {
+    const prevWeekKey = shiftIsoWeekKey(getIsoWeekKey(todayYmd), -1);
+    const db = loadMultiUserDb();
+    const baseUrl = (process.env.PUBLIC_APP_URL || 'https://hub.cycline.top').replace(/\/+$/, '');
+    const users = Object.values(db.users);
+    for (const user of users) {
+      const targetEmail = user?.email;
+      if (!targetEmail || isPlaceholderOrInvalidEmail(targetEmail)) continue;
+      const st = user.state;
+      if (!st || st.weeklyReportEmailOptOut === true) continue;
+      if ((st.sentWeeklyReportWeeks || []).includes(prevWeekKey)) continue;
+
+      const weekly = buildWeeklyReviewPayload({
+        weekKey: prevWeekKey,
+        profile: st.profile,
+        activities: st.activities || [],
+        strengthActivities: st.strengthActivities || [],
+        activePlan: st.activePlan,
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        nutritionGoal: st.nutritionGoal || 'maintain',
+        customDeficitKcal: st.customDeficitKcal ?? null,
+        dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+        nutritionLogs: st.nutritionLogs || {},
+      });
+      if (weekly.ridesCount <= 0 && weekly.strengthCount <= 0) continue;
+
+      const unsubscribeUrl = `${baseUrl}/api/reports/weekly/unsubscribe?uid=${encodeURIComponent(user.id)}&sig=${encodeURIComponent(signUnsubscribeToken(user.id))}`;
+      try {
+        const sent = await sendWeeklyReportEmail({
+          to: targetEmail,
+          nickname: st.profile.nickname || '骑行者',
+          report: weekly,
+          unsubscribeUrl,
+          appBaseUrl: baseUrl,
+        });
+        const freshState = getUserState(user.id);
+        freshState.sentWeeklyReportWeeks = Array.from(
+          new Set([...(freshState.sentWeeklyReportWeeks || []), prevWeekKey])
+        ).slice(-104);
+        saveUserState(user.id, freshState);
+        trackServerEvent('server_weekly_report_email_sent', {
+          userId: user.id,
+          props: { weekKey: prevWeekKey, provider: sent.provider, mode: 'auto_monday' },
+        });
+      } catch (err: any) {
+        const safeErr = String(err?.message || 'send_error')
+          .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted_email]')
+          .slice(0, 120);
+        console.error(`[CyclingHub Mailer] Failed weekly digest for uid=${user.id}: ${safeErr}`);
+      }
+      // Pace outbound sends to avoid gateway rate limits
+      await new Promise((r) => setTimeout(r, 800));
+    }
+  } finally {
+    weeklyEmailSweepRunning = false;
+  }
+}
+
+function startWeeklyReportEmailScheduler(): void {
+  const timer = setInterval(() => {
+    void runWeeklyReportEmailSweep();
+  }, 20 * 60_000);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
 process.on('unhandledRejection', (reason) => {
   const errName = String((reason as any)?.name || 'Unknown');
   const rawMsg = String((reason as any)?.message || reason || '').slice(0, 200);
@@ -6387,6 +6766,7 @@ process.on('unhandledRejection', (reason) => {
 
 server.listen(cfg.port, () => {
   loadMultiUserDb();
+  startWeeklyReportEmailScheduler();
   console.log(`[CyclingHub BFF] Multi-user API running on http://localhost:${cfg.port}`);
   console.log(`[CyclingHub BFF] Region: ${cfg.deployRegion} | StepFun LLM: ${cfg.stepfunModel} (${cfg.stepfunSource})`);
 });

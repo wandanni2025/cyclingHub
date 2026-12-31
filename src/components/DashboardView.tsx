@@ -11,6 +11,7 @@ import type {
   ScheduledWorkoutItem,
   StrengthActivityRecord,
   TrainingPlan,
+  WeeklyReportBannerInfo,
   WellnessSnapshot,
   Workout,
 } from '../types';
@@ -44,6 +45,7 @@ interface DashboardViewProps {
   coachBrain?: CoachBrainState;
   dismissedFatigueTriggerKeys?: string[];
   activeFatigueDowngrade?: FatigueDowngradeRecord | null;
+  dismissedWeeklyReportWeeks?: string[];
   wellnessRecent?: WellnessSnapshot[];
   activities: ActivityRecord[];
   strengthActivities?: StrengthActivityRecord[];
@@ -58,6 +60,8 @@ interface DashboardViewProps {
   totalCatalogCount?: number;
   onNavigate: (route: AppRoute) => void;
   onOpenCalendarDate?: (focusDate?: string) => void;
+  onOpenWeeklyReport?: (weekKey: string) => void;
+  onDismissedWeeksUpdated?: (weeks: string[]) => void;
   onOpenAuth: () => void;
   onOpenPro: (trigger?: string) => void;
   onOpenFtpEstimator?: () => void;
@@ -199,6 +203,7 @@ export function DashboardView({
   coachBrain,
   dismissedFatigueTriggerKeys = [],
   activeFatigueDowngrade = null,
+  dismissedWeeklyReportWeeks = [],
   wellnessRecent,
   activities,
   strengthActivities = [],
@@ -213,6 +218,8 @@ export function DashboardView({
   totalCatalogCount = 956,
   onNavigate,
   onOpenCalendarDate,
+  onOpenWeeklyReport,
+  onDismissedWeeksUpdated,
   onOpenAuth,
   onOpenPro,
   onOpenFtpEstimator,
@@ -235,6 +242,8 @@ export function DashboardView({
   const [gelSpec] = useFuelingSpec();
   const [showAllActivities, setShowAllActivities] = useState(false);
   const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(null);
+  const [weeklyBanner, setWeeklyBanner] = useState<WeeklyReportBannerInfo | null>(null);
+  const [localDismissedWeeks, setLocalDismissedWeeks] = useState<string[]>([]);
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [schedulingPersonalized, setSchedulingPersonalized] = useState(false);
   const [scheduleToast, setScheduleToast] = useState<string | null>(null);
@@ -286,6 +295,78 @@ export function DashboardView({
       cancelled = true;
     };
   }, [authenticated, isPro, profile?.id, profile?.ftp, profile?.weightKg, safeActivities.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!authenticated || !profile) {
+      setNutritionToday(null);
+      setWeeklyBanner(null);
+      return;
+    }
+    try {
+      const lsKey = `chub_dismissed_weekly_reports_v1_${profile.id}`;
+      const saved = JSON.parse(localStorage.getItem(lsKey) || '[]');
+      if (Array.isArray(saved)) {
+        setLocalDismissedWeeks(saved.filter((x): x is string => typeof x === 'string'));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    let cancelled = false;
+    apiClient
+      .getWeeklyReportBanner()
+      .then((res) => {
+        if (!cancelled) setWeeklyBanner(res.banner);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authenticated, profile?.id, safeActivities.length, strengthActivities.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const showWeeklyBanner = useMemo(() => {
+    if (!weeklyBanner || !weeklyBanner.shouldShow) return false;
+    if (dismissedWeeklyReportWeeks.includes(weeklyBanner.weekKey)) return false;
+    if (localDismissedWeeks.includes(weeklyBanner.weekKey)) return false;
+    return true;
+  }, [weeklyBanner, dismissedWeeklyReportWeeks, localDismissedWeeks]);
+
+  useEffect(() => {
+    if (!showWeeklyBanner || !weeklyBanner) return;
+    analytics.track('weekly_report_banner_impression', {
+      weekKey: weeklyBanner.weekKey,
+      ridesCount: weeklyBanner.ridesCount,
+      totalTss: weeklyBanner.totalTss,
+    });
+  }, [showWeeklyBanner, weeklyBanner?.weekKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleWeeklyBannerAction = (action: 'open' | 'close') => {
+    if (!weeklyBanner || !profile) return;
+    const wk = weeklyBanner.weekKey;
+    const nextLocal = Array.from(new Set([...localDismissedWeeks, wk]));
+    setLocalDismissedWeeks(nextLocal);
+    try {
+      localStorage.setItem(
+        `chub_dismissed_weekly_reports_v1_${profile.id}`,
+        JSON.stringify(nextLocal.slice(-104))
+      );
+    } catch {
+      // ignore
+    }
+    const merged = Array.from(new Set([...dismissedWeeklyReportWeeks, ...nextLocal]));
+    onDismissedWeeksUpdated?.(merged);
+    analytics.track('weekly_report_banner_action', { action, weekKey: wk });
+    void apiClient
+      .dismissWeeklyReport(wk, action)
+      .then((res) => {
+        if (Array.isArray(res.dismissedWeeklyReportWeeks)) {
+          onDismissedWeeksUpdated?.(res.dismissedWeeklyReportWeeks);
+        }
+      })
+      .catch(() => {});
+    if (action === 'open') {
+      onOpenWeeklyReport?.(wk);
+    }
+  };
 
   useEffect(() => {
     if (!authenticated || !profile) {
@@ -512,6 +593,63 @@ export function DashboardView({
           </button>
         </div>
       </section>
+
+      {/* Weekly Report Instant-Dismiss Push Banner */}
+      {showWeeklyBanner && weeklyBanner && (
+        <section
+          aria-label={isEn ? weeklyBanner.labelEn : weeklyBanner.labelZh}
+          className="bg-white rounded-[18px] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 border border-[#ECECE8]"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-[#D94E1F] shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-3">
+              <span className="text-sm font-semibold text-[#18181B] num-tabular shrink-0">
+                {isEn ? weeklyBanner.labelEn : weeklyBanner.labelZh}
+              </span>
+              <span className="text-xs sm:text-[13px] text-[#52525B] num-tabular truncate">
+                {[
+                  weeklyBanner.ridesCount > 0
+                    ? isEn
+                      ? `${weeklyBanner.ridesCount} ride${weeklyBanner.ridesCount === 1 ? '' : 's'}`
+                      : `${weeklyBanner.ridesCount} 场骑行`
+                    : weeklyBanner.strengthCount > 0
+                      ? isEn
+                        ? `${weeklyBanner.strengthCount} strength`
+                        : `${weeklyBanner.strengthCount} 次力量`
+                      : null,
+                  weeklyBanner.durationSec > 0 ? `${(weeklyBanner.durationSec / 3600).toFixed(1)}h` : null,
+                  weeklyBanner.totalTss > 0 ? `${weeklyBanner.totalTss} TSS` : null,
+                  weeklyBanner.totalPlannedCount > 0
+                    ? isEn
+                      ? `Plan ${weeklyBanner.completedPlannedCount}/${weeklyBanner.totalPlannedCount}`
+                      : `课表达成 ${weeklyBanner.completedPlannedCount}/${weeklyBanner.totalPlannedCount}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleWeeklyBannerAction('open')}
+              className="btn-primary h-8 px-3.5 rounded-[10px] text-xs font-semibold whitespace-nowrap"
+            >
+              {pick('查看周报 →', 'View Report →')}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleWeeklyBannerAction('close')}
+              aria-label={pick('关闭周报推送', 'Dismiss weekly report')}
+              className="h-8 w-8 rounded-[10px] flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F7F7F5] transition-colors text-sm"
+            >
+              ✕
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* 4 Airy Borderless KPI Tiles */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">

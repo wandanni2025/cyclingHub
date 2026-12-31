@@ -579,10 +579,10 @@ export function buildDeterministicCoachChatReply(params: {
     reply: isEn
       ? `Got it! At FTP ${ftp}W (${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg)${
           load.hasEnoughLoadHistory ? `, CTL ${load.ctl} and TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : ''
-        },${kcalLine} tell me what you ate in one sentence to log it automatically, or ask me to review your last ride or pick a workout.`
+        }.${kcalLine} Tell me what you ate in one sentence to log it automatically, or ask me to review your last ride or pick a workout.`
       : `收到！结合你当前 FTP ${ftp}W（${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg）${
           load.hasEnoughLoadHistory ? `、CTL ${load.ctl} / TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : ''
-        }${kcalLine}。你可以直接说一句吃了啥帮我自动记餐，也可以问我复盘最近骑行或推荐明天课表。`,
+        }。${kcalLine ? `${kcalLine.trim()}` : ''}你可以直接说一句吃了啥帮我自动记餐，也可以问我复盘最近骑行或推荐明天课表。`,
     recommendedWorkout: null,
     recommendedTargetDate: null,
   };

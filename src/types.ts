@@ -1630,3 +1630,180 @@ export interface CalendarRangePayload {
   hasDraftPlan?: boolean;
   draftPlanName?: string;
 }
+
+// ── Periodic Reviews (Daily / Weekly / Monthly) & Weekly Email Push ──
+
+export type PeriodicReviewPeriod = 'daily' | 'weekly' | 'monthly';
+
+export interface WeeklyReportBannerInfo {
+  weekKey: string; // ISO week e.g. "2026-W52"
+  weekStart: string; // Monday YYYY-MM-DD
+  weekEnd: string; // Sunday YYYY-MM-DD
+  labelZh: string;
+  labelEn: string;
+  ridesCount: number;
+  strengthCount: number;
+  durationSec: number;
+  totalTss: number;
+  totalKj: number;
+  completedPlannedCount: number;
+  totalPlannedCount: number;
+  dismissed: boolean;
+  shouldShow: boolean;
+}
+
+export interface WeeklyEmailPrefsPayload {
+  emailEnabled: boolean;
+  hasEmail: boolean;
+  emailMasked: string | null;
+  isPlaceholderEmail: boolean;
+  providerConfigured: boolean;
+  providerType: 'resend' | 'smtp' | 'none';
+}
+
+export interface PeriodicReviewRideItem {
+  id: string;
+  date: string;
+  name: string;
+  movingSec: number;
+  distanceKm: number;
+  elevationM: number;
+  avgWatts: number;
+  npWatts: number;
+  intensityFactor: number;
+  tss: number;
+  workKj: number;
+  avgHr: number | null;
+  rpe?: number | null;
+  feel?: ActivityRecord['subjectiveFeel'] | null;
+  countsAsQuality: boolean;
+  aiReviewSummary?: string | null;
+}
+
+export interface DailyReviewPayload {
+  date: string;
+  today: string;
+  canGoNext: boolean;
+  rides: PeriodicReviewRideItem[];
+  plannedEntries: Array<{
+    id: string;
+    title: string;
+    durationSec: number;
+    estimatedTss: number;
+    status: 'planned' | 'completed' | 'skipped';
+    sourceLabel: string;
+  }>;
+  completedPlannedCount: number;
+  totalPlannedCount: number;
+  strengthActivities: StrengthActivityRecord[];
+  nutrition: {
+    targetKcal: number;
+    consumedKcal: number;
+    targetCarbG: number;
+    consumedCarbG: number;
+    targetProteinG: number;
+    consumedProteinG: number;
+    targetFatG: number;
+    consumedFatG: number;
+    mealsCount: number;
+    goal: NutritionGoal;
+  };
+  headlineZh: string;
+  headlineEn: string;
+}
+
+export interface WeeklyReviewPayload {
+  weekKey: string;
+  weekStart: string;
+  weekEnd: string;
+  labelZh: string;
+  labelEn: string;
+  prevWeekKey: string;
+  nextWeekKey: string;
+  canGoNext: boolean;
+  isCurrentWeek: boolean;
+  ridesCount: number;
+  prevRidesCount: number;
+  durationSec: number;
+  prevDurationSec: number;
+  durationDeltaPct: number | null;
+  totalTss: number;
+  prevTss: number;
+  tssDeltaPct: number | null;
+  totalKj: number;
+  prevKj: number;
+  distanceKm: number;
+  elevationM: number;
+  completedPlannedCount: number;
+  totalPlannedCount: number;
+  strengthCount: number;
+  maxNpWatts: number | null;
+  maxNpRideName: string | null;
+  zoneDistribution: {
+    lowPct: number;
+    thresholdPct: number;
+    highPct: number;
+  };
+  peakHighlights: Array<{
+    labelZh: string;
+    labelEn: string;
+    valueText: string;
+    rideName?: string;
+  }>;
+  nutritionSummary: {
+    loggedDays: number;
+    avgKcal: number | null;
+    avgCarbG: number | null;
+    avgProteinG: number | null;
+    avgTargetKcal: number | null;
+    feelCount: number;
+    soreCount: number;
+    easyCount: number;
+  };
+  focusSummaryZh: string;
+  focusSummaryEn: string;
+  nextWeekFocusZh: string;
+  nextWeekFocusEn: string;
+  nextWeekPlannedCount: number;
+  ctl: number | null;
+  atl: number | null;
+  tsb: number | null;
+}
+
+export interface MonthlyReviewPayload {
+  monthKey: string;
+  monthStart: string;
+  monthEnd: string;
+  labelZh: string;
+  labelEn: string;
+  prevMonthKey: string;
+  nextMonthKey: string;
+  canGoNext: boolean;
+  activeDays: number;
+  ridesCount: number;
+  strengthCount: number;
+  durationSec: number;
+  distanceKm: number;
+  elevationM: number;
+  totalTss: number;
+  totalKj: number;
+  completedPlannedCount: number;
+  totalPlannedCount: number;
+  comparison: {
+    baselineLabelZh: string;
+    baselineLabelEn: string;
+    recentEFtp: number | null;
+    baselineEFtp: number | null;
+    eFtpDeltaWatts: number | null;
+    recentEf: number | null;
+    baselineEf: number | null;
+    efDeltaPct: number | null;
+    improvedDims: Array<{ key: HexagonDimensionKey; labelZh: string; labelEn: string; percentile: number }>;
+    weakestDimKey: HexagonDimensionKey | null;
+    weakestDimLabelZh: string | null;
+    weakestDimLabelEn: string | null;
+    weakestDimPercentile: number | null;
+  };
+  summaryZh: string;
+  summaryEn: string;
+}
