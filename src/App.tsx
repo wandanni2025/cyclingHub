@@ -12,6 +12,10 @@ import type {
   Workout,
 } from './types';
 import { lazyWithRetry } from './utils/lazyWithRetry';
+import {
+  checkForAppUpdate,
+  consumePendingAppUpdateNavigation,
+} from './utils/appVersionGuard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useFilters } from './hooks/useFilters';
 import { useIntervalsOAuth } from './hooks/useIntervalsOAuth';
@@ -441,6 +445,17 @@ function App() {
       }
       if (next === route) return;
 
+      const targetPath = ROUTE_TO_PATH[next];
+      const isPlainTabSwitch =
+        !surface ||
+        surface === 'header_desktop' ||
+        surface === 'bottom_mobile' ||
+        surface === 'header_logo';
+      if (isPlainTabSwitch && consumePendingAppUpdateNavigation(targetPath)) {
+        return;
+      }
+      void checkForAppUpdate({ autoReloadIfIdle: false });
+
       const nextTab: AppRoute = next === 'plan' ? 'calendar' : next;
       setVisitedTabs((prev) => {
         if (prev.has(nextTab)) return prev;
@@ -449,7 +464,6 @@ function App() {
         return copy;
       });
       setRoute(next);
-      const targetPath = ROUTE_TO_PATH[next];
       if (window.location.pathname !== targetPath) {
         window.history.pushState({}, '', targetPath);
       }

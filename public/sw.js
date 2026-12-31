@@ -6,7 +6,7 @@
  *   and webfont CDNs (fonts.loli.net, cdn.jsdelivr.net) -> instant offline & revisit rendering.
  * - Network-First (2.5s timeout) with cached /index.html fallback for SPA document navigations.
  */
-const STATIC_CACHE = 'chub-static-v2';
+const STATIC_CACHE = 'chub-static-v3';
 const IMMUTABLE_CACHE = 'chub-immutable-v1';
 const FONT_CACHE = 'chub-fonts-v1';
 const ACTIVE_CACHES = new Set([STATIC_CACHE, IMMUTABLE_CACHE, FONT_CACHE]);
@@ -118,7 +118,7 @@ async function networkFirstNavigation(request) {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 2500);
-    const fresh = await fetch(request, { signal: controller.signal });
+    const fresh = await fetch(request, { cache: 'no-cache', signal: controller.signal });
     clearTimeout(timer);
     if (fresh && fresh.ok) {
       cache.put('/index.html', fresh.clone());
@@ -146,7 +146,8 @@ self.addEventListener('fetch', (event) => {
     if (
       url.pathname.startsWith('/api/') ||
       url.pathname.startsWith('/oauth/') ||
-      url.pathname === '/sw.js'
+      url.pathname === '/sw.js' ||
+      (url.pathname === '/index.html' && Boolean(url.search))
     ) {
       return;
     }
