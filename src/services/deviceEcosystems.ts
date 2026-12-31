@@ -1,3 +1,15 @@
+import igpsportIcon from '../assets/brand/devices/igpsport.png';
+import mageneIcon from '../assets/brand/devices/magene.png';
+import garminIcon from '../assets/brand/devices/garmin.png';
+import corosIcon from '../assets/brand/devices/coros.png';
+import xingzheIcon from '../assets/brand/devices/xingzhe.png';
+import brytonIcon from '../assets/brand/devices/bryton.png';
+import wahooIcon from '../assets/brand/devices/wahoo.png';
+import zwiftIcon from '../assets/brand/devices/zwift.png';
+import intervalsIcon from '../assets/brand/devices/intervals.png';
+
+export const INTERVALS_BRAND_ICON_SRC = intervalsIcon;
+
 export type EcosystemId =
   | 'igpsport'
   | 'magene'
@@ -29,7 +41,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'igpsport',
     name: 'iGPSPORT 迹驰',
     shortBadge: '速记卡 / 批量 .FIT',
-    iconSrc: '/brand/devices/igpsport.png',
+    iconSrc: igpsportIcon,
     accentBg: 'bg-[#DC2626]/10',
     accentColor: '#DC2626',
     supportsUsbFit: true,
@@ -42,7 +54,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'magene',
     name: '迈金 / 顽鹿',
     shortBadge: 'OnelapFit 直连 ICU',
-    iconSrc: '/brand/devices/magene.png',
+    iconSrc: mageneIcon,
     accentBg: 'bg-[#0066FF]/10',
     accentColor: '#0066FF',
     supportsZwo: true,
@@ -56,7 +68,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'garmin_cn',
     name: 'Garmin 国行',
     shortBadge: 'USB NewFiles',
-    iconSrc: '/brand/devices/garmin.png',
+    iconSrc: garminIcon,
     regionBadge: '国行',
     accentBg: 'bg-[#007CC3]/10',
     accentColor: '#007CC3',
@@ -70,7 +82,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'garmin_global',
     name: 'Garmin 国际',
     shortBadge: 'ICU 自动同步',
-    iconSrc: '/brand/devices/garmin.png',
+    iconSrc: garminIcon,
     regionBadge: '国际',
     accentBg: 'bg-[#007CC3]/10',
     accentColor: '#007CC3',
@@ -85,7 +97,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'coros',
     name: 'COROS 高驰',
     shortBadge: 'DURA / ICU 双向',
-    iconSrc: '/brand/devices/coros.png',
+    iconSrc: corosIcon,
     accentBg: 'bg-[#D94E1F]/10',
     accentColor: '#D94E1F',
     supportsIcuBridge: true,
@@ -98,7 +110,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'xingzhe',
     name: '行者 / 黑鸟',
     shortBadge: '批量 .FIT / 速记卡',
-    iconSrc: '/brand/devices/xingzhe.png',
+    iconSrc: xingzheIcon,
     accentBg: 'bg-[#0284C7]/10',
     accentColor: '#0284C7',
     inboundGuide:
@@ -110,7 +122,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'bryton',
     name: '百锐腾 Bryton',
     shortBadge: 'App / Dropbox .FIT',
-    iconSrc: '/brand/devices/bryton.png',
+    iconSrc: brytonIcon,
     accentBg: 'bg-[#0F766E]/10',
     accentColor: '#0F766E',
     inboundGuide:
@@ -122,7 +134,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'wahoo',
     name: 'Wahoo',
     shortBadge: 'ICU 云同步',
-    iconSrc: '/brand/devices/wahoo.png',
+    iconSrc: wahooIcon,
     accentBg: 'bg-[#0090DA]/10',
     accentColor: '#0090DA',
     supportsIcuBridge: true,
@@ -135,7 +147,7 @@ export const DEVICE_ECOSYSTEMS: EcosystemSpec[] = [
     id: 'zwift',
     name: 'Zwift / 骑行台',
     shortBadge: '本地 .FIT / .ZWO',
-    iconSrc: '/brand/devices/zwift.png',
+    iconSrc: zwiftIcon,
     accentBg: 'bg-[#FC6719]/10',
     accentColor: '#FC6719',
     supportsZwo: true,

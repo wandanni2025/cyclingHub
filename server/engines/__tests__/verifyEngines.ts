@@ -111,11 +111,16 @@ import {
 } from '../../coach/plugins/index.ts';
 import {
   buildFallbackCalendarOpsIfNeeded,
+  buildHabitAndRecoverySafeCandidates,
   buildPersonalWeekHabitBlueprint,
+  buildPureSteadyZ2Workout,
+  detectCalendarCourseExecutionQuery,
   executeCoachCalendarOps,
   formatPersonalHabitBlueprintForPrompt,
+  formatPlannedWorkoutDetailForCoach,
   formatUpcoming14dCalendarForPrompt,
   getIsoWeekday,
+  isPureAerobicWorkout,
   sanitizeLlmCalendarOps,
 } from '../../coach/calendarOps.ts';
 import {
@@ -227,6 +232,8 @@ import {
   inferMealSlotFromText,
   PRO_DAILY_COACH_TURNS,
   resolveCoachChatQuota,
+  detectFalseMealLogClaim,
+  resolveMealReferenceFromLogs,
   sanitizeMealItems,
   stripMealCommandWrapper,
   summarizeWellnessForPrompt,
@@ -237,6 +244,11 @@ import {
   computeTrainingLoadMetrics,
   isEmptyStubActivity,
 } from '../../../src/utils/coachOpeningHook.ts';
+import {
+  encodeMonoWav16k,
+  formatRecordingSeconds,
+} from '../../../src/utils/voiceRecorder.ts';
+import { resolveSafeAudioFormat } from '../../services/stepfunClient.ts';
 import {
   getPostRideSeenKey,
   readLastImpressedRideId,
@@ -6403,7 +6415,7 @@ await (async () => {
   assert.equal(rxZero, null);
 }
 
-// 66. Scheduled Workout Auto-Reconciliation, Reversible Dynamic Adjustment & Unapply ICU Selection
+// 69. Scheduled Workout Auto-Reconciliation, Reversible Dynamic Adjustment & Unapply ICU Selection
 {
   const aspenWorkout: Workout = {
     id: 'w_aspen_45',
@@ -7444,5 +7456,333 @@ await (async () => {
   assert.ok(!detReply.reply.includes('。。'), `Unexpected double period in fallback reply: ${detReply.reply}`);
 }
 
+// ── 73. Daily Coach Voice Input: 16kHz Mono WAV Encoder & Safe Audio Format Resolver ──
+{
+  // Downsample 1 second of 48kHz sine wave -> 16kHz mono 16-bit PCM WAV
+  const srcRate = 48000;
+  const srcSamples = new Float32Array(srcRate);
+  for (let i = 0; i < srcSamples.length; i++) {
+    srcSamples[i] = Math.sin((2 * Math.PI * 440 * i) / srcRate) * 0.5;
+  }
+  const wav = encodeMonoWav16k(srcSamples, srcRate);
+  assert.equal(wav.byteLength, 44 + 16000 * 2);
+  const dv = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  assert.equal(String.fromCharCode(wav[0], wav[1], wav[2], wav[3]), 'RIFF');
+  assert.equal(String.fromCharCode(wav[8], wav[9], wav[10], wav[11]), 'WAVE');
+  assert.equal(dv.getUint16(20, true), 1, 'PCM format');
+  assert.equal(dv.getUint16(22, true), 1, 'Mono');
+  assert.equal(dv.getUint32(24, true), 16000, '16kHz sample rate');
+  assert.equal(dv.getUint16(34, true), 16, '16-bit depth');
+  assert.equal(dv.getUint32(40, true), 16000 * 2, 'Data payload length');
+
+  assert.equal(formatRecordingSeconds(0), '0:00');
+  assert.equal(formatRecordingSeconds(9), '0:09');
+  assert.equal(formatRecordingSeconds(65), '1:05');
+
+  assert.deepEqual(resolveSafeAudioFormat('audio/wav'), { mimeType: 'audio/wav', filename: 'voice.wav' });
+  assert.deepEqual(resolveSafeAudioFormat('audio/webm;codecs=opus'), {
+    mimeType: 'audio/webm',
+    filename: 'voice.webm',
+  });
+  assert.deepEqual(resolveSafeAudioFormat('audio/mp4'), { mimeType: 'audio/mp4', filename: 'voice.m4a' });
+  assert.equal(resolveSafeAudioFormat('application/json'), null);
+}
+
+// ── 67. Same-Meal Reference Cloning & Time/Calorie-Calibrated Macro Gap-Filler ──
+{
+  const lunchMeal = {
+    id: 'm_lunch',
+    date: '2026-12-30',
+    slot: 'lunch' as const,
+    rawText: '米饭和鸡胸肉',
+    items: [
+      { name: '白米饭', portion: '1碗', kcal: 230, carbG: 50, proteinG: 5, fatG: 1, source: 'ai' as const },
+      { name: '鸡胸肉', portion: '150g', kcal: 200, carbG: 0, proteinG: 36, fatG: 4, source: 'ai' as const },
+    ],
+    totalKcal: 430,
+    carbG: 50,
+    proteinG: 41,
+    fatG: 5,
+    createdAt: '2026-12-30T04:30:00Z',
+  };
+  const refHit = resolveMealReferenceFromLogs({
+    userMessage: '晚上也吃了中午同样的饭 外加20g饼干',
+    todayMeals: [lunchMeal],
+  });
+  assert.equal(refHit.matched, true);
+  assert.equal(refHit.referencedLabel, 'lunch');
+  assert.equal(refHit.referencedMeal?.id, 'm_lunch');
+  assert.equal(refHit.extraText, '20g饼干');
+
+  const refMissing = resolveMealReferenceFromLogs({
+    userMessage: '晚上也吃了中午同样的饭 外加20g饼干',
+    todayMeals: [],
+  });
+  assert.equal(refMissing.matched, true);
+  assert.equal(refMissing.referencedMeal, null);
+  assert.equal(refMissing.extraText, '20g饼干');
+
+  assert.equal(detectFalseMealLogClaim('晚餐已按中午同款记录，另加20克饼干；具体热量按实际份量核算。'), true);
+  assert.equal(detectFalseMealLogClaim('今天建议补点碳水再睡。'), false);
+
+  const biscuitItems = fallbackParseChineseMeal('20g饼干');
+  assert.equal(biscuitItems.length, 1);
+  assert.equal(biscuitItems[0].portion, '20g');
+  assert.ok(biscuitItems[0].kcal >= 80 && biscuitItems[0].kcal <= 105, `Expected ~92 kcal, got ${biscuitItems[0].kcal}`);
+
+  const dayGap = suggestGapFillMeals({
+    remaining: { kcal: 897, carbG: 194, proteinG: 42, fatG: 0 },
+    customFoods: [],
+    goal: 'maintain',
+    localHour: 17,
+    localMinute: 30,
+    isToday: true,
+    hasDinnerLogged: false,
+  });
+  assert.ok(dayGap.options.length >= 2);
+  const dinnerOpt = dayGap.options[0];
+  assert.ok(
+    dinnerOpt.totalKcal >= 800 && dinnerOpt.totalKcal <= 930,
+    `Daytime weighed meal must track 897 kcal closely, got ${dinnerOpt.totalKcal}`
+  );
+  assert.ok(
+    dinnerOpt.totalProteinG >= 36 && dinnerOpt.totalProteinG <= 48,
+    `Daytime protein must account for staple protein (~42g), got ${dinnerOpt.totalProteinG}g`
+  );
+
+  const nightGap = suggestGapFillMeals({
+    remaining: { kcal: 897, carbG: 194, proteinG: 42, fatG: 0 },
+    customFoods: [],
+    goal: 'maintain',
+    localHour: 20,
+    localMinute: 55,
+    isToday: true,
+    hasDinnerLogged: false,
+  });
+  assert.ok(nightGap.headline.includes('20:55') && nightGap.headline.includes('不建议睡前硬吃正餐'));
+  assert.ok(nightGap.options.length >= 1);
+  for (const opt of nightGap.options) {
+    assert.ok(opt.totalKcal <= 310, `20:55 bedtime snack must stay <=310 kcal, got ${opt.totalKcal}`);
+    assert.ok(
+      !/上班加餐|红薯|白米饭|瘦牛肉|鸡胸肉/.test(opt.title + opt.items.map((i) => i.name).join('')),
+      `Must not suggest heavy dinner or office snack at 20:55: ${opt.title}`
+    );
+  }
+
+  const nightFatLoss = suggestGapFillMeals({
+    remaining: { kcal: 620, carbG: 110, proteinG: 35, fatG: 10 },
+    customFoods: [],
+    goal: 'fat_loss',
+    localHour: 21,
+    localMinute: 15,
+    isToday: true,
+    hasDinnerLogged: true,
+  });
+  assert.ok(nightFatLoss.options.length >= 1);
+  for (const opt of nightFatLoss.options) {
+    assert.ok(opt.totalKcal <= 235, `Fat-loss bedtime snack must stay <=235 kcal, got ${opt.totalKcal}`);
+  }
+}
+
+// ── 68. Scheduled Calendar Course Execution Priority + Habit Duration & 48h Post-Threshold Recovery Guard ──
+{
+  // Reconstruct a rider with habitual Thursday = 150m (2.5h) Z2, who completed "持续阈值 3×15分" today (2026-12-30 Wed)
+  const thursdayRiderHistory: ActivityRecord[] = [];
+  for (const mon of ['2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28']) {
+    const mk = (offset: number, sec: number, isQ: boolean, ifVal: number, name: string) => {
+      const date = new Date(Date.parse(`${mon}T00:00:00Z`) + offset * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      if (date > '2026-12-30') return;
+      thursdayRiderHistory.push({
+        ...sampleActivity,
+        id: `thr_guard_${date}`,
+        date,
+        name,
+        movingSec: sec,
+        workKj: Math.round(sec * 0.145),
+        tss: Math.round((sec / 3600) * ifVal * ifVal * 100),
+        countsAsQuality: isQ,
+        intensityFactor: ifVal,
+      });
+    };
+    mk(1, 7200, false, 0.66, '有氧耐力 | 2小时'); // Tue 120m
+    mk(2, 4860, true, 0.87, '持续阈值 3×15分 | 2小时'); // Wed quality threshold
+    mk(3, 9000, false, 0.65, '长有氧耐力 | 2小时30分'); // Thu 150m
+    mk(5, 10800, false, 0.72, '周末耐力 3h'); // Sat 180m
+    mk(6, 14400, false, 0.68, '周日长距离 4h'); // Sun 240m
+  }
+
+  const bp68 = buildPersonalWeekHabitBlueprint({
+    todayYmd: '2026-12-30',
+    activities: thursdayRiderHistory,
+  });
+  assert.equal(bp68.days[4].typicalMin, 150, `Expected Thursday habitual duration 150m, got ${bp68.days[4].typicalMin}m`);
+
+  // The exact culprit workout from screenshot: "甜区 4×8m · Jordan" (1h · overall NP 0.74, but category='sweetspot' & 90% FTP blocks!)
+  const jordanSweetSpot: Workout = {
+    id: 'jordan_ss_4x8',
+    name: '甜区 4×8m · Jordan',
+    description: '4×8m sweet spot intervals',
+    category: 'sweetspot',
+    source: 'Catalog',
+    sportType: 'bike',
+    tags: ['sweetspot'],
+    author: 'Catalog',
+    duration_seconds: 3600,
+    normalized_power_pct: 0.74,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.65 },
+      { type: 'SteadyState', duration: 480, power: 0.9 },
+      { type: 'SteadyState', duration: 240, power: 0.55 },
+      { type: 'SteadyState', duration: 480, power: 0.9 },
+      { type: 'SteadyState', duration: 240, power: 0.55 },
+      { type: 'SteadyState', duration: 480, power: 0.9 },
+      { type: 'SteadyState', duration: 240, power: 0.55 },
+      { type: 'SteadyState', duration: 480, power: 0.9 },
+      { type: 'Cooldown', duration: 360, powerLow: 0.6, powerHigh: 0.45 },
+    ],
+    previewBars: [
+      [600, 0.5, 0.65, 0],
+      [480, 0.9, 0.9, 0],
+      [240, 0.55, 0.55, 0],
+    ],
+    raw_zwo_file: '',
+  };
+  assert.equal(
+    isPureAerobicWorkout(jordanSweetSpot),
+    false,
+    'isPureAerobicWorkout MUST reject "甜区 4×8m · Jordan" even when overall NP is 0.74!'
+  );
+
+  // Case 1: Tomorrow (2026-12-31 Thu) already has "长有氧耐力 | 2小时30分" scheduled in calendar, rider asks "明天课程我需要注意什么》"
+  const tomorrowPlannedZ2 = buildPureSteadyZ2Workout({
+    durationMin: 150,
+    isPostQuality: true,
+    customTitle: '长有氧耐力 | 2小时30分',
+  });
+  const cqExisting = detectCalendarCourseExecutionQuery({
+    userMessage: '明天课程我需要注意什么》',
+    tomorrowWorkoutTitle: tomorrowPlannedZ2.name,
+  });
+  assert.equal(cqExisting.isAskingExistingCourse, true, 'Must detect rider is asking about tomorrow’s scheduled course');
+  assert.equal(cqExisting.targetDay, 'tomorrow');
+
+  const plannedSummary = formatPlannedWorkoutDetailForCoach({
+    title: tomorrowPlannedZ2.name,
+    workout: tomorrowPlannedZ2,
+    notes: '控制低心率有氧巡航',
+    ftp: 210,
+    locale: 'zh',
+  });
+  assert.ok(
+    plannedSummary && plannedSummary.includes('150m') && plannedSummary.includes('W'),
+    `Planned workout detail must expose duration & exact Watts: ${plannedSummary}`
+  );
+
+  const safePack68 = buildHabitAndRecoverySafeCandidates({
+    userMessage: '明天课程我需要注意什么》',
+    todayYmd: '2026-12-30',
+    tomorrowYmd: '2026-12-31',
+    catalog: [jordanSweetSpot],
+    hydrateWorkout: (w) => w,
+    blueprint: bp68,
+    activities: thursdayRiderHistory,
+    locale: 'zh',
+  });
+  assert.equal(safePack68.hadQualityPrevDay, true, 'Must detect today (12-30) was a quality threshold ride');
+  assert.equal(safePack68.targetHabitMin, 150, 'Must resolve tomorrow Thursday habitual duration = 150m');
+  assert.ok(
+    safePack68.candidates.every((w) => isPureAerobicWorkout(w)),
+    'Every candidate for tomorrow after today’s threshold ride MUST be pure Z1/Z2 aerobic (zero Sweet Spot!)'
+  );
+  assert.equal(
+    Math.round(safePack68.primaryCandidate.duration_seconds / 60),
+    150,
+    'Primary candidate for tomorrow MUST match 150m Thursday habit (never 60m!)'
+  );
+
+  const detExistingZ2 = buildDeterministicCoachChatReply({
+    message: '明天课程我需要注意什么》',
+    activities: thursdayRiderHistory,
+    ftp: 210,
+    weightKg: 50,
+    todayYmd: '2026-12-30',
+    dashboard: null,
+    tomorrowWorkoutTitle: tomorrowPlannedZ2.name,
+    tomorrowWorkoutObj: tomorrowPlannedZ2,
+    tomorrowWorkoutSummary: plannedSummary,
+    hadQualityPrevDayForTarget: safePack68.hadQualityPrevDay,
+    targetHabitDurationMin: safePack68.targetHabitMin,
+    candidateWorkout: safePack68.primaryCandidate,
+    locale: 'zh',
+  });
+  assert.ok(
+    detExistingZ2.reply.includes('长有氧耐力 | 2小时30分') && detExistingZ2.reply.includes('60–80g'),
+    `Coach reply must directly coach tomorrow’s scheduled course with fueling cues, got: ${detExistingZ2.reply}`
+  );
+  assert.equal(
+    detExistingZ2.recommendedWorkout,
+    null,
+    'Must NOT push an unsolicited replacement workout card when coaching an existing safe scheduled course!'
+  );
+  assert.ok(
+    !/硬顶|硬踩|硬压|硬扛/.test(detExistingZ2.reply),
+    `Must never output banned "硬X" jargon: ${detExistingZ2.reply}`
+  );
+
+  // Case 2: Tomorrow calendar is empty and rider asks for tomorrow’s workout -> must recommend 150m pure Z2 (never 1h Jordan Sweet Spot!)
+  const detEmptyTomorrow = buildDeterministicCoachChatReply({
+    message: '明天骑什么课合适？',
+    activities: thursdayRiderHistory,
+    ftp: 210,
+    weightKg: 50,
+    todayYmd: '2026-12-30',
+    dashboard: null,
+    tomorrowWorkoutTitle: null,
+    hadQualityPrevDayForTarget: safePack68.hadQualityPrevDay,
+    targetHabitDurationMin: safePack68.targetHabitMin,
+    candidateWorkout: safePack68.primaryCandidate,
+    locale: 'zh',
+  });
+  assert.ok(detEmptyTomorrow.recommendedWorkout, 'Must attach a recommended workout when asked what to ride');
+  assert.equal(
+    isPureAerobicWorkout(detEmptyTomorrow.recommendedWorkout),
+    true,
+    'Recommended workout the day after threshold MUST be pure Z2 aerobic!'
+  );
+  assert.equal(
+    Math.round((detEmptyTomorrow.recommendedWorkout?.duration_seconds || 0) / 60),
+    150,
+    'Recommended workout duration MUST match rider’s 150m Thursday habit!'
+  );
+
+  // Case 3: Tomorrow calendar mistakenly has Sweet Spot ("甜区 4×8m · Jordan") right after today’s Threshold -> warn & offer 150m Z2 replacement!
+  const detConflictTomorrow = buildDeterministicCoachChatReply({
+    message: '明天课程我需要注意什么》',
+    activities: thursdayRiderHistory,
+    ftp: 210,
+    weightKg: 50,
+    todayYmd: '2026-12-30',
+    dashboard: null,
+    tomorrowWorkoutTitle: jordanSweetSpot.name,
+    tomorrowWorkoutObj: jordanSweetSpot,
+    hadQualityPrevDayForTarget: true,
+    targetHabitDurationMin: 150,
+    candidateWorkout: safePack68.primaryCandidate,
+    locale: 'zh',
+  });
+  assert.ok(
+    detConflictTomorrow.reply.includes('甜区 4×8m · Jordan') && detConflictTomorrow.reply.includes('48 小时'),
+    `Must flag back-to-back high-intensity conflict on tomorrow’s calendar: ${detConflictTomorrow.reply}`
+  );
+  assert.ok(
+    detConflictTomorrow.recommendedWorkout &&
+      isPureAerobicWorkout(detConflictTomorrow.recommendedWorkout) &&
+      Math.round(detConflictTomorrow.recommendedWorkout.duration_seconds / 60) === 150,
+    'Must offer the 150m habit-matched steady low-Z2 replacement when tomorrow’s calendar has a back-to-back hard session!'
+  );
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 72 TRAINING SCIENCE, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT, SCHEDULED WORKOUT IDEMPOTENT DEDUP & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 75 TRAINING SCIENCE, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

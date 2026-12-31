@@ -799,7 +799,7 @@ export function extractDeterministicMemoryOps(params: {
       followUp: {
         targetDate: tomorrowYmd,
         priority: 6,
-        eyebrowZh: '吃练转化 · 昨日糖原满仓',
+        eyebrowZh: '昨日多吃一顿 · 今天正好转化',
         eyebrowEn: 'Fuel to watts · Glycogen topped off',
         questionZh: '昨晚那顿正好把肌糖原补满了，今早别被秤上储水吓到。今天有空骑 45–60 分钟把这波糖原顺势炼成瓦数吗？',
         questionEn: 'Last night’s meal topped up glycogen—ignore water weight today. Got 45–60 min to turn that fuel into steady watts?',

@@ -367,44 +367,44 @@ export function buildWeeklyEffortPayoffSummary(params: {
     todayBudget.dynamicDeficitProtectQuality !== false;
 
   if (unlocked5d && goal === 'fat_loss' && estimatedPureFatG7d >= 40) {
-    coachAffirmationZh = `这周你踏实记满了 ${activeRecordDays7d} 天吃练账——休息和有氧日已稳稳攒下约 ${estimatedPureFatG7d}g 纯脂缺口${
-      qualityRides7d > 0 ? `，同时 ${qualityRides7d} 节质量课都没委屈瓦数` : ''
-    }。别被每天早上的水分波动干扰，你正走在最稳的涨功重比路线上。`;
-    coachAffirmationEn = `${activeRecordDays7d} days logged this week — you’ve quietly banked ~${estimatedPureFatG7d}g of pure fat loss on rest/easy days${
+    coachAffirmationZh = `这周记了 ${activeRecordDays7d} 天，休息和有氧日累计攒下约 ${estimatedPureFatG7d}g 纯脂缺口${
+      qualityRides7d > 0 ? `，${qualityRides7d} 节质量课也都吃够了碳水` : ''
+    }。早上的体重起伏多是水分，按这个节奏练就行。`;
+    coachAffirmationEn = `${activeRecordDays7d} days logged this week — you’ve banked ~${estimatedPureFatG7d}g of fat deficit on rest/easy days${
       qualityRides7d > 0 ? ` while fully fueling ${qualityRides7d} quality session${qualityRides7d === 1 ? '' : 's'}` : ''
-    }. Ignore daily water noise; your W/kg trajectory is right on track.`;
+    }. Daily scale swings are mostly water; stay the course.`;
   } else if (smartRestraintDetected) {
-    coachAffirmationZh = `看到你如实记了「偏累」并及时收住了次日强度——能把重课踩完是体能，疲劳时敢踩刹车才是真正成熟的车手，这波恢复正在转化成实打实的超量补偿。`;
-    coachAffirmationEn = `You logged heavy legs honestly and backed off the next day — hammering intervals takes fitness, but knowing when to brake is what actually builds higher watts.`;
+    coachAffirmationZh = `前一天记了「偏累」后及时收住了强度，该歇就歇，这波恢复能直接换成后面的好状态。`;
+    coachAffirmationEn = `You logged heavy fatigue and backed off the next day — knowing when to ease off is what actually builds higher watts.`;
   } else if (isQualityZeroDeficitToday && activeRecordDays7d >= 2) {
-    coachAffirmationZh = `今天有高强度训练，已自动取消热量缺口，放心把碳水吃够去保住训练质量${
-      estimatedPureFatG7d >= 30 ? `（前几天你已稳稳攒下约 ${estimatedPureFatG7d}g 纯脂缺口）` : ''
-    }——今天吃进去的是肌糖原和功率表现，不是肥肉。`;
-    coachAffirmationEn = `Today is a 0-deficit quality day — eat your carbs guilt-free to hit your watts${
-      estimatedPureFatG7d >= 30 ? ` (you already banked ~${estimatedPureFatG7d}g fat loss earlier this week)` : ''
-    }. Today’s carbs go straight to glycogen, not fat.`;
+    coachAffirmationZh = `今天有高强度课，已取消热量缺口，放心吃够碳水保训练质量${
+      estimatedPureFatG7d >= 30 ? `（前几天已攒下约 ${estimatedPureFatG7d}g 纯脂缺口）` : ''
+    }。`;
+    coachAffirmationEn = `Today is a 0-deficit quality day — eat enough carbs to hit your watts${
+      estimatedPureFatG7d >= 30 ? ` (you already banked ~${estimatedPureFatG7d}g fat deficit earlier this week)` : ''
+    }.`;
   } else if (unlocked5d) {
-    coachAffirmationZh = `近 7 天你已经连续沉淀了 ${activeRecordDays7d} 天吃练与体感记录——没有白记的数据，你的恢复底盘和代谢节奏在我这里已经非常清晰，只管安心按节奏练。`;
-    coachAffirmationEn = `${activeRecordDays7d} days of nutrition & leg-feel check-ins banked this week — none of it goes to waste. Your recovery and fueling baseline is crystal clear now.`;
+    coachAffirmationZh = `这周已记满 ${activeRecordDays7d} 天饮食和体感，你的恢复和热量节奏已经摸清了，照常练就行。`;
+    coachAffirmationEn = `${activeRecordDays7d} days of meals & check-ins logged this week — your recovery and fueling rhythm is dialed in.`;
   } else if (activeRecordDays7d >= 3) {
     const left = milestoneTargetDays - activeRecordDays7d;
-    coachAffirmationZh = `本周已稳稳记下 ${activeRecordDays7d} 天${
-      estimatedPureFatG7d >= 30 ? `（已攒约 ${estimatedPureFatG7d}g 纯脂缺口）` : ''
-    }，再随手记 ${left} 天就能凑齐一整周吃练兑现账——不用克克计较，保持这个松弛节奏最能坚持。`;
-    coachAffirmationEn = `${activeRecordDays7d}/5 days logged so far${
-      estimatedPureFatG7d >= 30 ? ` (~${estimatedPureFatG7d}g fat deficit banked)` : ''
-    } — ${left} more casual day${left === 1 ? '' : 's'} unlocks your full weekly payoff read. Consistency beats perfection.`;
+    coachAffirmationZh = `这周已记 ${activeRecordDays7d}/5 天${
+      estimatedPureFatG7d >= 30 ? `（攒下约 ${estimatedPureFatG7d}g 纯脂缺口）` : ''
+    }，再记 ${left} 天出本周饮食与训练小结。`;
+    coachAffirmationEn = `${activeRecordDays7d}/5 days logged${
+      estimatedPureFatG7d >= 30 ? ` (~${estimatedPureFatG7d}g fat deficit)` : ''
+    } — ${left} more day${left === 1 ? '' : 's'} for your weekly nutrition & training summary.`;
   } else if (activeRecordDays7d >= 1) {
     const left = milestoneTargetDays - activeRecordDays7d;
     coachAffirmationZh = topWeekRidePraiseZh
-      ? `${topWeekRidePraiseZh} 另外已记下第 ${activeRecordDays7d}/5 天吃练轨迹，再随手记 ${left} 天就能解锁整周吃练兑现账。`
-      : `已记下第 ${activeRecordDays7d}/5 天吃练轨迹！不用追求每顿克重绝对精确，每天随手记一句饭或点一下骑完体感，再记 ${left} 天我给你算整周的吃练兑现账。`;
+      ? `${topWeekRidePraiseZh} 这周已记 ${activeRecordDays7d}/5 天，再记 ${left} 天出本周饮食与训练小结。`
+      : `这周已记 ${activeRecordDays7d}/5 天，再记 ${left} 天出本周饮食与训练小结（随手记一餐或点一下体感就行）。`;
     coachAffirmationEn = topWeekRidePraiseEn
-      ? `${topWeekRidePraiseEn} Plus day ${activeRecordDays7d}/5 logged — ${left} more day${left === 1 ? '' : 's'} unlocks your full weekly payoff read.`
-      : `Day ${activeRecordDays7d}/5 logged! No need for gram-perfect macros — just drop one-line meals or 1-tap leg feel; ${left} more day${left === 1 ? '' : 's'} unlocks your weekly payoff summary.`;
+      ? `${topWeekRidePraiseEn} Logged ${activeRecordDays7d}/5 days this week — ${left} more for your weekly summary.`
+      : `Logged ${activeRecordDays7d}/5 days this week — ${left} more day${left === 1 ? '' : 's'} for your weekly nutrition & training summary.`;
   } else if (topWeekRidePraiseZh) {
-    coachAffirmationZh = `${topWeekRidePraiseZh} 骑完顺手记一下体感或说一句吃了啥，我还能帮你把恢复和碳水节奏盯得更准。`;
-    coachAffirmationEn = `${topWeekRidePraiseEn} Tap your leg feel or drop post-ride meals in one line anytime so we lock in recovery too.`;
+    coachAffirmationZh = `${topWeekRidePraiseZh} 骑完顺手点下体感或说一句吃了啥，热量和恢复就能自动算准。`;
+    coachAffirmationEn = `${topWeekRidePraiseEn} Tap your feel or log a quick meal anytime to keep fueling and recovery on track.`;
   } else {
     coachAffirmationZh = '';
     coachAffirmationEn = '';

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analytics } from '../services/analytics';
 import { useI18n } from '../i18n';
+import { formatRecordingSeconds } from '../utils/voiceRecorder';
 import {
   buildCoachOpeningHook,
   type CoachOpeningChip,
@@ -13,6 +14,7 @@ import {
 import { resolvePostRideNutritionGoal } from '../utils/postRideRecoveryFuel';
 import { buildFirstSyncTakeoverDiagnosis } from '../utils/coachOnboardingPayoff';
 import { useCoachChatSession } from './coach/useCoachChatSession';
+import { useVoiceInput } from './coach/useVoiceInput';
 import {
   CoachImpressionsDrawer,
   buildCoachImpressionNotes,
@@ -261,6 +263,26 @@ export function TodayCoachCard({
     [session]
   );
 
+  const handleVoiceTranscript = useCallback(
+    (transcript: string) => {
+      session.setInputText((prev) => {
+        const trimmedPrev = prev.trim();
+        if (!trimmedPrev) return transcript;
+        const needsSpace = /[A-Za-z0-9]$/.test(trimmedPrev) && /^[A-Za-z0-9]/.test(transcript);
+        return `${trimmedPrev}${needsSpace ? ' ' : ''}${transcript}`;
+      });
+      window.setTimeout(() => {
+        session.inputRef.current?.focus();
+      }, 20);
+    },
+    [session]
+  );
+
+  const voice = useVoiceInput({
+    onTranscript: handleVoiceTranscript,
+    onError: session.setError,
+  });
+
   const resolvedNutritionGoal = useMemo(
     () => resolvePostRideNutritionGoal(nutritionToday?.budget?.goal, profile.id),
     [nutritionToday?.budget?.goal, profile.id]
@@ -315,9 +337,9 @@ export function TodayCoachCard({
                 }`}
               >
                 {nutritionToday.weeklyPayoff.unlocked5d
-                  ? pick('✓ 本周吃练已兑现', '✓ 5d Payoff')
+                  ? pick('✓ 本周已记 5 天', '✓ 5d Logged')
                   : pick(
-                      `吃练 ${nutritionToday.weeklyPayoff.activeRecordDays7d}/5 天`,
+                      `本周记录 ${nutritionToday.weeklyPayoff.activeRecordDays7d}/5 天`,
                       `${nutritionToday.weeklyPayoff.activeRecordDays7d}/5d logged`
                     )}
               </span>
@@ -466,39 +488,125 @@ export function TodayCoachCard({
         </div>
       )}
 
-      {/* Inline Chat Input */}
+      {/* Inline Chat Input + Voice Input */}
       <form onSubmit={session.handleFormSubmit} className="flex items-center gap-2 text-xs">
-        <input
-          ref={session.inputRef}
-          type="text"
-          value={session.inputText}
-          onChange={(e) => session.setInputText(e.target.value)}
-          placeholder={
-            session.freeQuotaExhausted
-              ? pick(
-                  '今日免费对话已用完，点击解锁无限次私教与记餐',
-                  'Daily free turns used — unlock unlimited coaching & meal logging'
-                )
-              : session.mealPlaceholder ||
-                pick(
-                  '聊聊状态，或说一句吃了啥 / 练了力量 / 吃了肌酸电解质自动记录…',
-                  'Ask your coach, or log a meal, strength, or supplement in one sentence…'
-                )
-          }
-          aria-label={pick('向今日私教提问或一句话记餐', 'Message Daily Coach or log a meal')}
-          className="field min-w-0 flex-1 h-10 px-3.5 rounded-xl text-[13px]"
-        />
-        <button
-          type="submit"
-          disabled={session.sending || (!session.freeQuotaExhausted && !session.inputText.trim())}
-          className="btn-primary h-10 px-4 rounded-xl text-xs font-medium disabled:opacity-45 shrink-0"
-        >
-          {session.sending
-            ? pick('发送中…', 'Sending…')
-            : session.freeQuotaExhausted
-              ? pick('升级 Pro', 'Go Pro')
-              : pick('发送', 'Send')}
-        </button>
+        {voice.state === 'recording' ? (
+          <>
+            <div className="min-w-0 flex-1 h-10 px-3.5 rounded-xl bg-[#FFF4F0] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-[#D94E1F] animate-pulse shrink-0" />
+                <div className="flex items-center gap-0.5 h-4 shrink-0" aria-hidden="true">
+                  {[0.55, 1, 0.78, 0.45].map((weight, idx) => {
+                    const heightPct = Math.round(
+                      24 + Math.min(1, voice.audioLevel * weight * 1.45) * 76
+                    );
+                    return (
+                      <span
+                        key={idx}
+                        className="w-[3px] rounded-full bg-[#D94E1F] transition-[height] duration-75"
+                        style={{ height: `${heightPct}%` }}
+                      />
+                    );
+                  })}
+                </div>
+                <span className="text-[13px] font-medium text-[#18181B] num-tabular">
+                  {formatRecordingSeconds(voice.elapsedSec)}
+                </span>
+                <span className="text-xs text-[#71717A] truncate">
+                  {pick('正在聆听…', 'Listening…')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={voice.cancel}
+                className="text-xs text-[#71717A] hover:text-[#18181B] transition-colors shrink-0"
+              >
+                {pick('取消', 'Cancel')}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={voice.stopAndTranscribe}
+              className="btn-primary h-10 px-4 rounded-xl text-xs font-medium shrink-0"
+            >
+              {pick('完成', 'Done')}
+            </button>
+          </>
+        ) : voice.state === 'transcribing' ? (
+          <>
+            <div className="min-w-0 flex-1 h-10 px-3.5 rounded-xl bg-[#F5F5F2] flex items-center gap-2 text-[13px] text-[#71717A]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] animate-pulse shrink-0" />
+              <span>{pick('语音识别中…', 'Transcribing…')}</span>
+            </div>
+            <button
+              type="button"
+              disabled
+              className="btn-primary h-10 px-4 rounded-xl text-xs font-medium opacity-45 shrink-0"
+            >
+              {pick('发送', 'Send')}
+            </button>
+          </>
+        ) : (
+          <>
+            <input
+              ref={session.inputRef}
+              type="text"
+              value={session.inputText}
+              onChange={(e) => session.setInputText(e.target.value)}
+              placeholder={
+                session.freeQuotaExhausted
+                  ? pick(
+                      '今日免费对话已用完，点击解锁无限次私教与记餐',
+                      'Daily free turns used — unlock unlimited coaching & meal logging'
+                    )
+                  : session.mealPlaceholder ||
+                    pick(
+                      '聊聊状态，或说一句吃了啥 / 练了力量 / 吃了肌酸电解质自动记录…',
+                      'Ask your coach, or log a meal, strength, or supplement in one sentence…'
+                    )
+              }
+              aria-label={pick('向今日私教提问或一句话记餐', 'Message Daily Coach or log a meal')}
+              className="field min-w-0 flex-1 h-10 px-3.5 rounded-xl text-[13px]"
+            />
+            {voice.supported && !session.freeQuotaExhausted && (
+              <button
+                type="button"
+                disabled={session.sending}
+                onClick={() => void voice.start()}
+                aria-label={pick('语音输入', 'Voice input')}
+                title={pick('语音输入', 'Voice input')}
+                className="btn-surface h-10 w-10 rounded-xl inline-flex items-center justify-center text-[#52525B] hover:text-[#18181B] disabled:opacity-45 shrink-0"
+              >
+                <svg
+                  className="w-4 h-4"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 10a7 7 0 0 0 14 0" />
+                  <line x1="12" y1="17" x2="12" y2="22" />
+                  <line x1="8.5" y1="22" x2="15.5" y2="22" />
+                </svg>
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={session.sending || (!session.freeQuotaExhausted && !session.inputText.trim())}
+              className="btn-primary h-10 px-4 rounded-xl text-xs font-medium disabled:opacity-45 shrink-0"
+            >
+              {session.sending
+                ? pick('发送中…', 'Sending…')
+                : session.freeQuotaExhausted
+                  ? pick('升级 Pro', 'Go Pro')
+                  : pick('发送', 'Send')}
+            </button>
+          </>
+        )}
       </form>
 
       {session.error && (

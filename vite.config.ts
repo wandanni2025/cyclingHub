@@ -7,6 +7,10 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   return {
     plugins: [react(), tailwindcss()],
+    build: {
+      // Inline small UI & device brand icons (<20KB) directly into chunks for 0ms flash-free rendering
+      assetsInlineLimit: 20480,
+    },
     // 严禁把服务端 API Key / Secret 注入前端 bundle，仅暴露公开 OAuth Client ID（如启用）
     define: {
       'import.meta.env.VITE_INTERVALS_ICU_CLIENT_ID': JSON.stringify(

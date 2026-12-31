@@ -226,7 +226,7 @@ export const FilterBar = memo(function FilterBar({
           <div className="space-y-1.5 sm:space-y-0">
             <div className="flex items-center justify-between sm:hidden px-0.5">
               <span className="text-[11px] font-medium text-[#5E626B]">
-                {pick('时长区间（可多选）', 'Duration (multi-select)')}
+                {pick('时长区间', 'Duration')}
               </span>
               {selectedDurations.size > 0 && (
                 <button

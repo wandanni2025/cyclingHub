@@ -266,8 +266,10 @@ export function EcosystemPlatformsGrid({
               <img
                 src={item.iconSrc}
                 alt={item.name}
-                loading="lazy"
-                decoding="async"
+                width={38}
+                height={38}
+                decoding="sync"
+                draggable={false}
                 className={`w-9 h-9 sm:w-[38px] sm:h-[38px] rounded-[10px] object-cover transition-all duration-150 ${
                   isSelected
                     ? 'opacity-100 -translate-y-0.5'

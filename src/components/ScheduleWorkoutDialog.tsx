@@ -144,12 +144,6 @@ export function ScheduleWorkoutDialog({
             <h2 id="sched-dialog-title" className="font-editorial text-base sm:text-lg font-bold text-[#18181B]">
               {pick('排入训练课表', 'Schedule Workout')}
             </h2>
-            <p className="text-[11px] text-[#A1A1AA] mt-0.5">
-              {pick(
-                `从 ${workouts.length} 节结构化课表 / 收藏 / 自建课表排入日历`,
-                `Pick from ${workouts.length} structured, favorite, or custom workouts`
-              )}
-            </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <input

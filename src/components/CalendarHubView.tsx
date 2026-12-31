@@ -11,6 +11,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import { offlineCache } from '../services/offlineCache';
 import { syncToIntervals } from '../services/intervalsSync';
 import { buildCheatCardSummary } from '../services/workoutExport';
 import { WorkoutBarChart } from './WorkoutBarChart';
@@ -478,8 +479,16 @@ export function CalendarHubView({
   const [anchorDate, setAnchorDate] = useState<string>(today);
   const [mobileDay, setMobileDay] = useState<string>(today);
 
-  const [payload, setPayload] = useState<CalendarRangePayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialWeekRange = useMemo(() => {
+    const from = getMonday(today);
+    return { from, to: addDays(from, 6) };
+  }, [today]);
+  const [payload, setPayload] = useState<CalendarRangePayload | null>(
+    () => offlineCache.readCalendarSync(profile.id, initialWeekRange.from, initialWeekRange.to)?.calendar || null
+  );
+  const [loading, setLoading] = useState<boolean>(
+    () => !offlineCache.readCalendarSync(profile.id, initialWeekRange.from, initialWeekRange.to)
+  );
   const [toast, setToast] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [applyingDynamic, setApplyingDynamic] = useState(false);
 
@@ -554,19 +563,30 @@ export function CalendarHubView({
   }, [calMode, anchorDate, isEn]);
 
   const loadCalendar = useCallback(async () => {
-    setLoading(true);
+    const cached = offlineCache.readCalendarSync(profile.id, rangeInfo.from, rangeInfo.to)?.calendar || null;
+    if (cached) {
+      setPayload((prev) =>
+        prev && prev.from === rangeInfo.from && prev.to === rangeInfo.to ? prev : cached
+      );
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
       const res = await apiClient.getCalendarRange(rangeInfo.from, rangeInfo.to);
       setPayload(res.calendar);
+      offlineCache.saveCalendar(profile.id, rangeInfo.from, rangeInfo.to, res.calendar);
     } catch (err: any) {
-      setToast({
-        tone: 'err',
-        text: err?.message || pick('日历加载失败，请重试', 'Failed to load calendar. Please try again.'),
-      });
+      if (!cached) {
+        setToast({
+          tone: 'err',
+          text: err?.message || pick('日历加载失败，请重试', 'Failed to load calendar. Please try again.'),
+        });
+      }
     } finally {
       setLoading(false);
     }
-  }, [rangeInfo.from, rangeInfo.to, pick]);
+  }, [profile.id, rangeInfo.from, rangeInfo.to, pick]);
 
   useEffect(() => {
     if (subtab === 'calendar') {

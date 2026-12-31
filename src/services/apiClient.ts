@@ -168,7 +168,9 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       'X-Locale': locale,
-      ...(init?.body instanceof ArrayBuffer || init?.body instanceof Uint8Array
+      ...(init?.body instanceof ArrayBuffer ||
+      init?.body instanceof Uint8Array ||
+      init?.body instanceof Blob
         ? {}
         : { 'Content-Type': 'application/json' }),
       ...(init?.headers || {}),
@@ -308,6 +310,15 @@ export const apiClient = {
     apiFetch<{ ok: boolean; date: string; messages: CoachChatMessage[]; quota: CoachChatQuota }>(
       `/api/coach/chat${date ? `?date=${encodeURIComponent(date)}` : ''}`
     ),
+
+  transcribeCoachVoice: (audioBlob: Blob) =>
+    apiFetch<{ ok: boolean; text: string; emptySpeech?: boolean }>('/api/coach/transcribe', {
+      method: 'POST',
+      headers: {
+        'Content-Type': audioBlob.type || 'audio/wav',
+      },
+      body: audioBlob,
+    }),
 
   sendCoachChat: (payload: {
     message: string;
@@ -483,7 +494,14 @@ export const apiClient = {
       `/api/progress/compare?preset=${encodeURIComponent(preset)}`
     ),
 
-  getNutritionGapFill: (payload: { date: string; extraKj?: number; extraMin?: number; includePlanned?: boolean }) =>
+  getNutritionGapFill: (payload: {
+    date: string;
+    extraKj?: number;
+    extraMin?: number;
+    includePlanned?: boolean;
+    localHour?: number;
+    localMinute?: number;
+  }) =>
     apiFetch<{ ok: boolean; plan: NutritionGapFillPlan }>('/api/nutrition/gap-fill', {
       method: 'POST',
       body: JSON.stringify(payload),

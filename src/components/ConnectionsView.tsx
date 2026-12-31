@@ -4,6 +4,7 @@ import { apiClient, type ClientAppState } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import type { StravaWritebackSettings } from '../types';
 import { EcosystemPlatformsGrid, type BatchFitProgress } from './EcosystemPlatformsGrid';
+import { INTERVALS_BRAND_ICON_SRC } from '../services/deviceEcosystems';
 import { extractFitFilesFromZip } from '../utils/zipExtract';
 import { ConnectWithStravaButton, PoweredByStravaBadge } from './StravaBrand';
 import {
@@ -1013,8 +1014,11 @@ export function ConnectionsView({
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-3">
               <img
-                src="/brand/devices/intervals.png"
+                src={INTERVALS_BRAND_ICON_SRC}
                 alt="Intervals.icu"
+                width={28}
+                height={28}
+                decoding="sync"
                 className="w-7 h-7 rounded-[7px] object-cover shrink-0"
               />
               <div className="flex items-baseline gap-2">

@@ -91,7 +91,7 @@ const MEAL_ACTION_EN_RE =
   /\b(?:i\s+)?(?:just\s+)?(?:ate|had|drank|finished|grabbed|logged|took)\b|\b(?:post[- ]?ride|breakfast|lunch|dinner|snack)\s*[:\-]/i;
 
 const FOOD_KEYWORD_ZH_RE =
-  /牛肉面|拉面|米饭|炒饭|盖饭|面条|挂面|米粉|河粉|米线|馄饨|饺子|包子|馒头|油条|豆浆|吐司|面包|贝果|三明治|汉堡|鸡蛋|水煮蛋|卤蛋|煎蛋|茶叶蛋|鸡胸|牛肉|牛排|猪肉|猪排|鸡腿|鸭|鱼|三文鱼|虾|豆腐|沙拉|西兰花|青菜|蔬菜|燕麦|红薯|紫薯|玉米|土豆|南瓜|香蕉|苹果|蓝莓|草莓|橙子|葡萄|牛奶|酸奶|豆奶|拿铁|美式|咖啡|奶茶|蛋白粉|能量胶|能量棒|运动饮料|宝矿力|佳得乐|电解质|坚果|花生|杏仁|火锅|烤肉|麻辣烫|轻食|寿司|饭团|粥|皮蛋|瘦肉|鸡肉|外卖|盖浇/;
+  /牛肉面|拉面|米饭|炒饭|盖饭|面条|挂面|米粉|河粉|米线|馄饨|饺子|包子|馒头|油条|豆浆|吐司|面包|贝果|三明治|汉堡|鸡蛋|水煮蛋|卤蛋|煎蛋|茶叶蛋|鸡胸|牛肉|牛排|猪肉|猪排|鸡腿|鸭|鱼|三文鱼|虾|豆腐|沙拉|西兰花|青菜|蔬菜|燕麦|红薯|紫薯|玉米|土豆|南瓜|香蕉|苹果|蓝莓|草莓|橙子|葡萄|牛奶|酸奶|豆奶|拿铁|美式|咖啡|奶茶|蛋白粉|能量胶|能量棒|运动饮料|宝矿力|佳得乐|电解质|坚果|花生|杏仁|火锅|烤肉|麻辣烫|轻食|寿司|饭团|粥|皮蛋|瘦肉|鸡肉|外卖|盖浇|饼干|曲奇|苏打饼|威化|蛋糕|巧克力|零食/;
 
 const FOOD_KEYWORD_EN_RE =
   /\b(?:eggs?|toast|bread|bagel|muffin|croissant|latte|coffee|americano|cappuccino|milk|yogurt|smoothie|shake|whey|protein|banana|apple|berries|oatmeal|oats|porridge|rice|pasta|spaghetti|noodles?|ramen|pho|burrito|taco|wrap|sandwich|burger|pizza|salad|chicken|beef|steak|salmon|tuna|fish|shrimp|tofu|pork|turkey|avocado|potato|sweet potato|broccoli|veggies?|vegetables?|gel|gatorade|skrach|maurten|electrolyte|sports?\s*drink|energy\s*bar|nuts?|almonds?|peanut\s*butter)\b/i;
@@ -119,6 +119,91 @@ export function detectMealLogIntent(rawText: string): boolean {
   // Short comma-separated meal list like "牛肉面, 卤蛋, 冰美式" or "2 eggs, toast, banana"
   if (hasFood && /[,，、+＋]/.test(s) && !/[?？]$/.test(s)) return true;
   return false;
+}
+
+export interface ReferencedMealResolution {
+  matched: boolean;
+  referencedLabel: 'lunch' | 'breakfast' | 'dinner' | 'yesterday' | null;
+  referencedMeal: MealLogEntry | null;
+  extraText: string;
+}
+
+const SAME_AS_LUNCH_RE =
+  /(?:和|跟|同|按|吃(?:了|的)?(?:和|跟)?|也吃(?:了)?)(?:中午|午饭|午餐)(?:一样|同样|同款|那顿|那份)|(?:中午|午饭|午餐)(?:一样|同样|同款)(?:的)?(?:饭|餐|东西)?|\bsame\s+as\s+lunch\b/i;
+const SAME_AS_BREAKFAST_RE =
+  /(?:和|跟|同|按|吃(?:了|的)?(?:和|跟)?|也吃(?:了)?)(?:早上|早饭|早餐)(?:一样|同样|同款|那顿|那份)|(?:早上|早饭|早餐)(?:一样|同样|同款)(?:的)?(?:饭|餐|东西)?|\bsame\s+as\s+breakfast\b/i;
+const SAME_AS_YESTERDAY_RE =
+  /(?:和|跟|同|按|吃(?:了|的)?(?:和|跟)?|也吃(?:了)?)(?:昨天|昨晚)(?:晚上|晚饭|晚餐|中午|午饭|午餐|早饭|早餐)?(?:一样|同样|同款|那顿|那份)|\bsame\s+as\s+yesterday(?:'s\s+(?:dinner|lunch|breakfast))?\b/i;
+
+/**
+ * Resolves relative meal references like "晚上也吃了中午同样的饭 外加20g饼干" or "same as lunch plus 20g cookies"
+ * against today's / yesterday's persisted meal logs so calories are accurately cloned instead of dropped.
+ */
+export function resolveMealReferenceFromLogs(params: {
+  userMessage: string;
+  todayMeals: MealLogEntry[];
+  yesterdayMeals?: MealLogEntry[];
+}): ReferencedMealResolution {
+  const s = String(params.userMessage || '').trim();
+  if (!s) return { matched: false, referencedLabel: null, referencedMeal: null, extraText: '' };
+
+  let referencedLabel: ReferencedMealResolution['referencedLabel'] = null;
+  let referencedMeal: MealLogEntry | null = null;
+  const todayMeals = Array.isArray(params.todayMeals) ? params.todayMeals : [];
+  const yesterdayMeals = Array.isArray(params.yesterdayMeals) ? params.yesterdayMeals : [];
+
+  if (SAME_AS_LUNCH_RE.test(s)) {
+    referencedLabel = 'lunch';
+    referencedMeal =
+      todayMeals.find((m) => m.slot === 'lunch' && m.totalKcal > 0) ||
+      todayMeals.find((m) => m.slot !== 'dinner' && m.totalKcal >= 200) ||
+      null;
+  } else if (SAME_AS_BREAKFAST_RE.test(s)) {
+    referencedLabel = 'breakfast';
+    referencedMeal = todayMeals.find((m) => m.slot === 'breakfast' && m.totalKcal > 0) || null;
+  } else if (SAME_AS_YESTERDAY_RE.test(s)) {
+    referencedLabel = 'yesterday';
+    const wantSlot: MealSlot | null = /晚[餐饭上]|dinner/i.test(s)
+      ? 'dinner'
+      : /午[餐饭]|中午|lunch/i.test(s)
+        ? 'lunch'
+        : /早[餐饭上]|breakfast/i.test(s)
+          ? 'breakfast'
+          : null;
+    referencedMeal =
+      (wantSlot ? yesterdayMeals.find((m) => m.slot === wantSlot && m.totalKcal > 0) : null) ||
+      yesterdayMeals.find((m) => m.totalKcal > 0) ||
+      null;
+  } else {
+    return { matched: false, referencedLabel: null, referencedMeal: null, extraText: '' };
+  }
+
+  // Extract explicit extra food appended after the reference (e.g. "外加20g饼干", "另外吃了1根香蕉", "plus 20g cookies")
+  let extraText = '';
+  const extraMatch = s.match(
+    /(?:外加|另加|另外(?:加了?|吃了?|喝了?)?|还(?:吃了?|喝了?|加了?)|再(?:加了?|吃了?|喝了?)|多(?:吃了?|喝了?)|顺便(?:吃了?|喝了?)|[+＋]|(?:,\s*|\s+)(?:plus|with|and\s+(?:also\s+)?(?:ate|had)?))\s*(.+)$/i
+  );
+  if (extraMatch?.[1]) {
+    extraText = extraMatch[1].replace(/[。！!？?]+$/, '').trim();
+  }
+
+  return {
+    matched: true,
+    referencedLabel,
+    referencedMeal,
+    extraText,
+  };
+}
+
+/**
+ * Detects when an LLM reply falsely claims a meal has been logged while returning empty/null `mealLog`.
+ */
+export function detectFalseMealLogClaim(replyText: string): boolean {
+  const s = String(replyText || '').trim();
+  if (!s) return false;
+  return /(?:已(?:帮你?|为你?|经)?(?:按.{0,10})?(?:记录|记入|记上|记好|补记)|(?:logged|recorded)\s+(?:your\s+)?(?:breakfast|lunch|dinner|meal|snack|it))/i.test(
+    s
+  );
 }
 
 export function sanitizeMealItems(
@@ -457,7 +542,14 @@ export function buildDeterministicCoachChatReply(params: {
   weightKg: number;
   todayYmd: string;
   dashboard: DailyNutritionDashboard | null;
+  todayPlannedTitle?: string | null;
+  todayPlannedWorkout?: Workout | null;
+  todayPlannedSummary?: string | null;
   tomorrowWorkoutTitle?: string | null;
+  tomorrowWorkoutObj?: Workout | null;
+  tomorrowWorkoutSummary?: string | null;
+  hadQualityPrevDayForTarget?: boolean;
+  targetHabitDurationMin?: number;
   candidateWorkout?: Workout | null;
   locale: 'zh' | 'en';
 }): {
@@ -466,17 +558,125 @@ export function buildDeterministicCoachChatReply(params: {
   recommendedWorkout: Workout | null;
   recommendedTargetDate: string | null;
 } {
-  const { message, activities, ftp, weightKg, todayYmd, dashboard, tomorrowWorkoutTitle, candidateWorkout, locale } =
-    params;
+  const {
+    message,
+    activities,
+    ftp,
+    weightKg,
+    todayYmd,
+    dashboard,
+    todayPlannedTitle,
+    todayPlannedWorkout,
+    tomorrowWorkoutTitle,
+    tomorrowWorkoutObj,
+    hadQualityPrevDayForTarget = false,
+    targetHabitDurationMin,
+    candidateWorkout,
+    locale,
+  } = params;
   const isEn = locale === 'en';
-  const recovery = computeRecoveryCapacityProfile(activities, todayYmd, ftp);
+  const safeFtp = Math.max(80, Math.round(ftp || 200));
+  const recovery = computeRecoveryCapacityProfile(activities, todayYmd, safeFtp);
   const load = recovery.load;
   const latest = [...activities].sort((a, b) => b.date.localeCompare(a.date))[0] || null;
   const lower = message.toLowerCase();
 
+  const targetTomorrow = /明天|明日|明早|明晚|tomorrow/.test(lower);
+  const tomorrowMs = Date.parse(`${todayYmd}T00:00:00Z`) + 86_400_000;
+  const tomorrowYmd = new Date(tomorrowMs).toISOString().slice(0, 10);
+  const targetDate = targetTomorrow ? tomorrowYmd : todayYmd;
+
+  const wantsReplacement =
+    /推荐|换.{0,6}课|改.{0,6}课|重排|换掉|替代|骑什么|练什么|排一节|加一节|recommend|suggest|swap|replace|what should i ride/.test(
+      lower
+    );
+  const asksCourseExecution =
+    !wantsReplacement &&
+    /(?:明天|明日|明早|今天|今日|今晚|日历).{0,10}(?:的|里|那节|这节)?(?:课程|课表|课|训练|有氧|长骑|耐力|阈值|间歇)?.{0,10}(?:注意|留意|怎么骑|怎么配|怎么执行|要点|细节|重点|讲究|补给|配速|功率|心率|看什么|骑法)|(?:课程|这节课|那节课).{0,8}(?:注意|怎么骑|要点|重点)|(?:what to watch|precaution|tips|how to ride|notes for)/.test(
+      lower
+    );
+
   const wantsReview = /复盘|掉功|表现|漂移|review|fade|breakdown|analyze/.test(lower);
-  const wantsWorkout = /推荐|恢复课|明天|练什么|课表|workout|recommend|suggest|recovery ride|tomorrow/.test(lower);
-  const wantsPlan = /本周|计划|安排|调整|week|plan|adjust|schedule/.test(lower);
+  const wantsWorkout =
+    asksCourseExecution ||
+    wantsReplacement ||
+    /恢复课|明天|课表|workout|recovery ride|tomorrow/.test(lower);
+  const wantsPlan = /本周|下周|计划|安排|调整|week|plan|adjust|schedule/.test(lower);
+
+  // Priority 1: Rider is asking about precautions / execution of an EXISTING scheduled calendar course!
+  const plannedTitleOnTarget = targetTomorrow ? tomorrowWorkoutTitle : todayPlannedTitle;
+  const plannedObjOnTarget = targetTomorrow ? tomorrowWorkoutObj : todayPlannedWorkout;
+  if (asksCourseExecution && plannedTitleOnTarget) {
+    const durMin = plannedObjOnTarget?.duration_seconds
+      ? Math.round(plannedObjOnTarget.duration_seconds / 60)
+      : targetHabitDurationMin || 90;
+    const npPct = plannedObjOnTarget?.normalized_power_pct || 0.66;
+    const ifPct = Math.round(npPct * 100);
+    const plannedIsHighIntensity =
+      ifPct >= 79 ||
+      (plannedObjOnTarget?.category &&
+        ['sweetspot', 'threshold', 'vo2max', 'anaerobic', 'sprint'].includes(
+          String(plannedObjOnTarget.category).toLowerCase()
+        )) ||
+      /甜区|阈值|间歇|冲刺|过欠|vo2|sweet\s*spot|threshold|over[- ]?under/i.test(
+        plannedTitleOnTarget
+      );
+
+    // Sub-case B: Back-to-back high-intensity conflict right after today's threshold/quality session!
+    if (hadQualityPrevDayForTarget && plannedIsHighIntensity) {
+      const safeDur = targetHabitDurationMin || durMin;
+      const z2LoW = Math.round(safeFtp * 0.62);
+      const z2HiW = Math.round(safeFtp * 0.68);
+      const reply = isEn
+        ? `Your calendar has "${plannedTitleOnTarget}" (${durMin}m, IF ${ifPct}%) scheduled for ${
+            targetTomorrow ? 'tomorrow' : 'today'
+          }, which stacks back-to-back intensity right after your threshold session (<48h recovery). Keep your habitual ~${safeDur}m ride window, but switch it to steady low-Z2 aerobic endurance (${z2LoW}–${z2HiW}W) and fuel 60g carbs/hr if ≥90m.`
+        : `看了一下你${targetTomorrow ? '明天' : '今天'}日历里排的是「${plannedTitleOnTarget}」（${durMin}分钟 · 强度 ${ifPct}%），但你刚完成高强度阈值课，连续两天上强度身体很难消化。建议保留你平时约 ${safeDur} 分钟的骑行习惯时长，把明天改成低强度稳态有氧（全程压在 ${z2LoW}–${z2HiW}W），既不掉有氧容量又能留足 48 小时恢复窗口。`;
+      return {
+        intent: 'plan_adjust',
+        reply,
+        recommendedWorkout: candidateWorkout || null,
+        recommendedTargetDate: candidateWorkout ? targetDate : null,
+      };
+    }
+
+    // Sub-case A: Scheduled calendar workout is safe -> coach THAT exact scheduled course with concrete Watts & fueling!
+    const z2LoW = Math.round(safeFtp * Math.max(0.56, npPct - 0.04));
+    const z2HiW = Math.round(safeFtp * Math.min(0.73, npPct + 0.03));
+    const workLoW = Math.round(safeFtp * Math.max(0.86, npPct + 0.06));
+    const workHiW = Math.round(safeFtp * Math.min(1.05, npPct + 0.14));
+    const carbCueZh =
+      durMin >= 95
+        ? `全程 ${durMin} 分钟记得每小时稳定补 60–80g 碳水和电解质水，别等饿了再吃。`
+        : '骑前备好电解质水，结束后 30 分钟内及时补碳水与蛋白质。';
+    const carbCueEn =
+      durMin >= 95
+        ? `Across ${durMin} min, take 60–80g carbs/hr with electrolytes right from the first 30 min.`
+        : 'Sip electrolytes throughout and top up carbs + protein within 30 min post-ride.';
+
+    const reply = plannedIsHighIntensity
+      ? isEn
+        ? `For ${targetTomorrow ? 'tomorrow’s' : 'today’s'} scheduled "${plannedTitleOnTarget}" (${durMin}m, IF ${ifPct}%): ease into the first set around ${workLoW}–${workHiW}W at 88–95 rpm without surging early, keep recovery valleys genuinely easy (~${Math.round(safeFtp * 0.55)}W), and ${carbCueEn}`
+        : `${targetTomorrow ? '明天' : '今天'}日历已排的「${plannedTitleOnTarget}」（${durMin}分钟 · 强度 ${ifPct}%）执行重点：第一组先稳在目标区间下沿（约 ${workLoW}–${workHiW}W，踏频 88–95rpm）别起脚过猛，组间恢复彻底放到 ${Math.round(safeFtp * 0.55)}W 左右顺腿；${carbCueZh}`
+      : isEn
+        ? `For ${targetTomorrow ? 'tomorrow’s' : 'today’s'} scheduled "${plannedTitleOnTarget}" (${durMin}m, IF ${ifPct}%): ${
+            hadQualityPrevDayForTarget
+              ? `coming off today’s threshold ride, cap power strictly at ${z2LoW}–${z2HiW}W (never drift into Z3) and check HR/leg feel in the first 20 min`
+              : `hold steady aerobic power at ${z2LoW}–${z2HiW}W with smooth 88–92 rpm cadence and minimal surging`
+          }. ${carbCueEn}`
+        : `${targetTomorrow ? '明天' : '今天'}日历已排的「${plannedTitleOnTarget}」（${durMin}分钟 · 强度 ${ifPct}%）执行重点：${
+            hadQualityPrevDayForTarget
+              ? `今天刚骑完高强度阈值课，明天全程严控在 ${z2LoW}–${z2HiW}W 低强度有氧区内（爬坡或顶风也别越界蹭进甜区），先看前 20 分钟心率与踩踏顺畅度，若体感偏沉可灵活收短`
+              : `全程稳在 ${z2LoW}–${z2HiW}W 有氧区间、踏频保持 88–92rpm 平稳巡航`
+          }。${carbCueZh}`;
+
+    return {
+      intent: 'general_coach',
+      reply,
+      recommendedWorkout: null,
+      recommendedTargetDate: null,
+    };
+  }
 
   if (wantsReview && latest) {
     const durMin = Math.round((latest.movingSec || 0) / 60);
@@ -510,14 +710,14 @@ export function buildDeterministicCoachChatReply(params: {
           : `HR drift reached ${dec}% late on — prioritize hydration, cooling, and carbs.`
         : latest.avgHr
           ? `Average HR was ${Math.round(latest.avgHr)} bpm (interval rides don’t use steady-state decoupling).`
-          : 'No HR sensor data was recorded on this file, so pair power numbers with leg RPE.';
+          : 'No HR sensor data was recorded on this file, so pair power numbers with subjective feel.';
 
     const recNextZh =
       recovery.readinessZone === 'high_fatigue'
         ? `当前相对你的体能底盘（CTL ${load.ctl}）疲劳偏高（TSB ${load.tsb}），明天优先降量或轻松 Z1 排酸。`
         : recovery.z2EnduranceNextDaySafe
-          ? `对照你 CTL ${load.ctl}（90天周均 ${recovery.avgWeeklyTss90d} TSS）的体能底盘，目前 TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb} 完全在可控范围；明天只要避开背靠背高强度间歇，安排常规 Z2 有氧完全没问题，骑中稳住心率并补足碳水即可。`
-          : `目前负荷在可控范围（CTL ${load.ctl} · TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}），明天适合轻松 Z1–Z2 过渡，强度课留 48h 间隔。`;
+          ? `对照你 CTL ${load.ctl}（近 90 天周均 ${recovery.avgWeeklyTss90d} TSS）的体能底盘，目前 TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb} 完全在可控范围；明天只要避开背靠背高强度间歇，按平时习惯时长安排稳态 Z2 有氧完全没问题，骑中稳住心率并补足碳水即可。`
+          : `目前负荷在可控范围（CTL ${load.ctl} · TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}），明天适合轻松 Z1–Z2 过渡，高强度课之间留足 48 小时恢复窗口。`;
 
     const recNextEn =
       recovery.readinessZone === 'high_fatigue'
@@ -538,17 +738,36 @@ export function buildDeterministicCoachChatReply(params: {
   }
 
   if (wantsWorkout) {
-    const targetTomorrow = /明天|明日|tomorrow/.test(lower);
-    const tomorrowMs = Date.parse(`${todayYmd}T00:00:00Z`) + 86_400_000;
-    const targetDate = targetTomorrow ? new Date(tomorrowMs).toISOString().slice(0, 10) : todayYmd;
-    const recName = candidateWorkout?.name || (isEn ? 'Easy Aerobic Spin' : '轻松恢复骑');
-    const reply = isEn
-      ? `Based on your personal load capacity (${load.hasEnoughLoadHistory ? `CTL ${load.ctl} / TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : `7d ${load.tss7d} TSS`}), ${
-          targetTomorrow ? 'tomorrow' : 'today'
-        } fits a controlled session like "${recName}". Keep cadence smooth (85–95 rpm), stay honest on intensity, and space hard sessions ≥48h apart.`
-      : `结合你个人底盘负荷（${load.hasEnoughLoadHistory ? `CTL ${load.ctl} · TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : `近7天 ${load.tss7d} TSS`}），${
-          targetTomorrow ? '明天' : '今天'
-        }推荐这节「${recName}」。注意保持顺畅踏频（85–95rpm）、控住区间别硬顶，高强度课之间尽量留足 48h 恢复窗口。`;
+    const recName = candidateWorkout?.name || (isEn ? 'Steady Z2 Aerobic Endurance' : '低强度稳态有氧耐力');
+    const recMin = candidateWorkout?.duration_seconds
+      ? Math.round(candidateWorkout.duration_seconds / 60)
+      : targetHabitDurationMin || 60;
+    const z2LoW = Math.round(safeFtp * 0.63);
+    const z2HiW = Math.round(safeFtp * 0.68);
+    const emptyCalPrefixZh =
+      asksCourseExecution && !plannedTitleOnTarget
+        ? `看了一下你${targetTomorrow ? '明天' : '今天'}日历里暂时还没排课；`
+        : '';
+    const emptyCalPrefixEn =
+      asksCourseExecution && !plannedTitleOnTarget
+        ? `Your calendar doesn’t have a workout scheduled for ${targetTomorrow ? 'tomorrow' : 'today'} yet — `
+        : '';
+
+    const reply = hadQualityPrevDayForTarget
+      ? isEn
+        ? `${emptyCalPrefixEn}coming off your threshold session and matching your habitual ~${recMin}m ride duration, ${
+            targetTomorrow ? 'tomorrow' : 'today'
+          } fits "${recName}". Cap power strictly in low Z2 (${z2LoW}–${z2HiW}W, 88–92 rpm) so you preserve aerobic volume while giving ≥48h recovery before your next hard session.`
+        : `${emptyCalPrefixZh}你刚完成高强度阈值课，按 48 小时强度恢复原则不宜连排甜区或阈值；贴合你平时约 ${recMin} 分钟的骑行习惯，${
+            targetTomorrow ? '明天' : '今天'
+          }推荐这节「${recName}」。全程稳在 ${z2LoW}–${z2HiW}W 低强度有氧区（踏频 88–92rpm）顺畅巡航，超过 90 分钟记得按每小时 60–80g 碳水补给。`
+      : isEn
+        ? `${emptyCalPrefixEn}based on your load baseline (${load.hasEnoughLoadHistory ? `CTL ${load.ctl} / TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : `7d ${load.tss7d} TSS`}) and habitual ~${recMin}m duration, ${
+            targetTomorrow ? 'tomorrow' : 'today'
+          } fits "${recName}". Keep cadence smooth (85–95 rpm), hold target power cleanly without overreaching, and space hard sessions ≥48h apart.`
+        : `${emptyCalPrefixZh}结合你个人底盘负荷（${load.hasEnoughLoadHistory ? `CTL ${load.ctl} · TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : `近7天 ${load.tss7d} TSS`}）与平时约 ${recMin} 分钟的骑行习惯，${
+            targetTomorrow ? '明天' : '今天'
+          }推荐这节「${recName}」。注意保持顺畅踏频（85–95rpm）、稳住目标区间别越界，高强度课之间留足 48 小时恢复窗口。`;
     return {
       intent: 'workout_recommend',
       reply,
@@ -559,8 +778,8 @@ export function buildDeterministicCoachChatReply(params: {
 
   if (wantsPlan) {
     const reply = isEn
-      ? `Right now you have ${load.tss7d} TSS across the last 7 days${load.hasEnoughLoadHistory ? ` (CTL ${load.ctl}, TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb})` : ''}${tomorrowWorkoutTitle ? ` with "${tomorrowWorkoutTitle}" queued next` : ''}. A reliable weekly frame is max 2 quality sessions spaced ≥48h apart, steady Z2 endurance matched to your ${recovery.avgWeeklyHours90d || 6}h/wk baseline, and easy recovery spins in between — open Calendar & AI Coach anytime to lock in the full week.`
-      : `你近 7 天累计 ${load.tss7d} TSS${load.hasEnoughLoadHistory ? `（CTL ${load.ctl} · TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}）` : ''}${tomorrowWorkoutTitle ? `，接下来已排「${tomorrowWorkoutTitle}」` : ''}。结合你平时 ${recovery.avgWeeklyHours90d || 6}h/周的训练底盘，建议本周保留最多 2 次质量刺激（间隔 ≥48h）+ 常规耐力长骑，其余轻松恢复或全休；需要排入日历可直接去「训练日历与 AI 教练」一键调整。`;
+      ? `Right now you have ${load.tss7d} TSS across the last 7 days${load.hasEnoughLoadHistory ? ` (CTL ${load.ctl}, TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb})` : ''}${tomorrowWorkoutTitle ? ` with "${tomorrowWorkoutTitle}" queued next` : ''}. A reliable weekly frame is max 2 quality sessions spaced ≥48h apart, steady Z2 endurance matched to your ${recovery.avgWeeklyHours90d || 6}h/wk baseline, and easy recovery spins in between — tell me anytime to arrange next week directly into your Calendar.`
+      : `你近 7 天累计 ${load.tss7d} TSS${load.hasEnoughLoadHistory ? `（CTL ${load.ctl} · TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}）` : ''}${tomorrowWorkoutTitle ? `，接下来已排「${tomorrowWorkoutTitle}」` : ''}。结合你平时 ${recovery.avgWeeklyHours90d || 6}h/周的训练底盘，建议每周保留最多 2 次重点强度课（间隔 ≥48h）+ 贴合日常时长的稳态有氧与长骑；直接跟我说“帮我安排下周的课”就能一键排进日历。`;
     return {
       intent: 'plan_adjust',
       reply,
@@ -577,12 +796,12 @@ export function buildDeterministicCoachChatReply(params: {
   return {
     intent: 'general_coach',
     reply: isEn
-      ? `Got it! At FTP ${ftp}W (${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg)${
+      ? `Got it! At FTP ${safeFtp}W (${(safeFtp / Math.max(40, weightKg)).toFixed(2)} W/kg)${
           load.hasEnoughLoadHistory ? `, CTL ${load.ctl} and TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : ''
-        }.${kcalLine} Tell me what you ate in one sentence to log it automatically, or ask me to review your last ride or pick a workout.`
-      : `收到！结合你当前 FTP ${ftp}W（${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg）${
+        }.${kcalLine} Tell me what you ate in one sentence to log it automatically, or ask me to review your last ride or check tomorrow’s scheduled workout.`
+      : `收到！结合你当前 FTP ${safeFtp}W（${(safeFtp / Math.max(40, weightKg)).toFixed(2)} W/kg）${
           load.hasEnoughLoadHistory ? `、CTL ${load.ctl} / TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : ''
-        }。${kcalLine ? `${kcalLine.trim()}` : ''}你可以直接说一句吃了啥帮我自动记餐，也可以问我复盘最近骑行或推荐明天课表。`,
+        }。${kcalLine ? `${kcalLine.trim()}` : ''}你可以直接说一句吃了啥自动记餐，也可以让我复盘最近骑行或看看明天日历课程的执行要点。`,
     recommendedWorkout: null,
     recommendedTargetDate: null,
   };

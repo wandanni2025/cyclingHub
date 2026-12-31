@@ -8,7 +8,14 @@
  *   logout or when the server explicitly returns `authenticated: false`.
  */
 import type { AuthUserInfo, ClientAppState } from './apiClient';
-import type { ActivityRecord, HexagonReport, ProgressCompareReport } from '../types';
+import type {
+  ActivityRecord,
+  CalendarRangePayload,
+  DailyNutritionDashboard,
+  HexagonReport,
+  ProgressCompareReport,
+  Workout,
+} from '../types';
 
 const LS_PREFIX = 'chub_cache_v1_';
 const LS_SHELL_KEY = `${LS_PREFIX}shell`;
@@ -309,6 +316,76 @@ export const offlineCache = {
       data: dataUrl,
       cachedAt: Date.now(),
     } satisfies CachedEntry<string>);
+  },
+
+  // ── Daily Nutrition Dashboard Cache (instant 0ms sync read) ──
+  nutritionKey(userId: string, dateYmd: string, includePlanned: boolean): string {
+    return `${LS_PREFIX}nutr_v1_${userId}_${dateYmd}_${includePlanned ? 1 : 0}`;
+  },
+
+  readNutritionSync(
+    userId: string,
+    dateYmd: string,
+    includePlanned: boolean
+  ): { dashboard: DailyNutritionDashboard; cachedAt: number } | null {
+    if (typeof localStorage === 'undefined' || !userId || !dateYmd) return null;
+    const entry = safeJsonParse<CachedEntry<DailyNutritionDashboard>>(
+      localStorage.getItem(this.nutritionKey(userId, dateYmd, includePlanned))
+    );
+    if (!entry || entry.userId !== userId || !entry.data?.budget) return null;
+    return { dashboard: entry.data, cachedAt: entry.cachedAt };
+  },
+
+  saveNutrition(
+    userId: string,
+    dateYmd: string,
+    includePlanned: boolean,
+    dashboard: DailyNutritionDashboard
+  ) {
+    if (!userId || !dateYmd || !dashboard?.budget) return;
+    safeLsSet(this.nutritionKey(userId, dateYmd, includePlanned), {
+      userId,
+      data: dashboard,
+      cachedAt: Date.now(),
+    } satisfies CachedEntry<DailyNutritionDashboard>);
+  },
+
+  // ── Training Calendar Range Cache (instant 0ms sync read) ──
+  calendarKey(userId: string, fromYmd: string, toYmd: string): string {
+    return `${LS_PREFIX}cal_v1_${userId}_${fromYmd}_${toYmd}`;
+  },
+
+  readCalendarSync(
+    userId: string,
+    fromYmd: string,
+    toYmd: string
+  ): { calendar: CalendarRangePayload; cachedAt: number } | null {
+    if (typeof localStorage === 'undefined' || !userId || !fromYmd || !toYmd) return null;
+    const entry = safeJsonParse<CachedEntry<CalendarRangePayload>>(
+      localStorage.getItem(this.calendarKey(userId, fromYmd, toYmd))
+    );
+    if (!entry || entry.userId !== userId || !Array.isArray(entry.data?.plannedEntries)) return null;
+    return { calendar: entry.data, cachedAt: entry.cachedAt };
+  },
+
+  saveCalendar(userId: string, fromYmd: string, toYmd: string, calendar: CalendarRangePayload) {
+    if (!userId || !fromYmd || !toYmd || !Array.isArray(calendar?.plannedEntries)) return;
+    safeLsSet(this.calendarKey(userId, fromYmd, toYmd), {
+      userId,
+      data: calendar,
+      cachedAt: Date.now(),
+    } satisfies CachedEntry<CalendarRangePayload>);
+  },
+
+  // ── Public 955-Workout Catalog Index Cache (IndexedDB) ──
+  async readCatalogWorkouts(): Promise<Workout[] | null> {
+    const list = await idbGet<Workout[]>('public_catalog_index_v1');
+    return Array.isArray(list) && list.length > 0 ? list : null;
+  },
+
+  saveCatalogWorkouts(workouts: Workout[]) {
+    if (!Array.isArray(workouts) || workouts.length === 0) return;
+    void idbSet('public_catalog_index_v1', workouts);
   },
 
   /** Strict cleanup on logout or confirmed unauthenticated session */

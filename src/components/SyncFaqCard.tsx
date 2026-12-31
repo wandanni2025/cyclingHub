@@ -111,17 +111,9 @@ export function SyncFaqCard({
   return (
     <section id="sync-faq" className="bg-white rounded-[20px] p-5 sm:p-8 space-y-4 scroll-mt-20">
       <div className="flex items-baseline justify-between gap-3 flex-wrap pb-3.5 border-b border-[#F2F2EE]">
-        <div className="space-y-1">
-          <h3 className="text-[15px] sm:text-base font-semibold text-[#18181B] tracking-tight">
-            {pick('数据同步常见问题', 'Sync Troubleshooting & FAQ')}
-          </h3>
-          <p className="text-xs text-[#8A8A93]">
-            {pick(
-              '遇到丢 Zwift、同步停更、Strava 限额或国产码表导入问题，点开对应条目 1 分钟排查',
-              'Quick fixes for missing Zwift rides, stale sync dates, Strava capacity limits, and .FIT imports'
-            )}
-          </p>
-        </div>
+        <h3 className="text-[15px] sm:text-base font-semibold text-[#18181B] tracking-tight">
+          {pick('数据同步常见问题', 'Sync Troubleshooting & FAQ')}
+        </h3>
         <a
           href="https://intervals.icu/settings"
           target="_blank"

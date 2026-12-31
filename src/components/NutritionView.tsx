@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import { offlineCache } from '../services/offlineCache';
 import { DAY_TYPE_LABELS_I18N, NUTRITION_GOAL_LABELS_I18N, useI18n } from '../i18n';
 import type {
   ActivityRecord,
@@ -340,14 +341,22 @@ function formatRideFuelTip(
 function formatGapOptionTitle(opt: NutritionGapSuggestionOption, idx: number, isEn: boolean): string {
   if (!isEn || !hasCjk(opt.title)) return opt.title;
   const letter = String.fromCharCode(65 + idx);
+  if (opt.tag === '自定义轻补') {
+    return `Option ${letter} · Light Bedtime Snack (Your Custom Foods)`;
+  }
+  if (opt.tag === '睡前轻补' || /睡前/.test(opt.title)) {
+    return /补碳/.test(opt.title)
+      ? `Option ${letter} · Light Pre-Sleep Carbs (Easy to Digest)`
+      : `Option ${letter} · Light Bedtime Protein (Sleep-Safe)`;
+  }
   if (opt.tag === '自定义表优先' || /自定义/.test(opt.title)) {
     return `Option ${letter} · From Your Custom Foods`;
   }
-  if (opt.tag === '精准克重' || /称重友好/.test(opt.title)) {
-    return `Option ${letter} · Weighed Meal (Rice + Sweet Potato + Lean Protein)`;
+  if (opt.tag === '精准克重' || /称重/.test(opt.title)) {
+    return `Option ${letter} · Calibrated Weighed Meal`;
   }
   if (opt.tag === '低脂好消化' || /轻食快补/.test(opt.title)) {
-    return `Option ${letter} · Light Snack (Easy to Digest)`;
+    return `Option ${letter} · Light Snack (Work / Pre-Ride)`;
   }
   return `Option ${letter}`;
 }
@@ -362,8 +371,16 @@ function formatGapItemName(name: string, isEn: boolean): string {
     '红薯 / 紫薯（生重，蒸烤皆可）': 'Sweet potato (raw weight)',
     '白米饭（熟重，可等价换算生重红薯 ×1.3）': 'White rice (cooked, or 1.3× raw sweet potato)',
     '低油欧包 / 吐司 / 馒头': 'Lean bread / toast / roll',
+    '低油吐司 / 小馒头': 'Lean toast / small bun',
     '无蔗糖希腊酸奶 / 脱脂奶': 'Plain Greek yogurt / skim milk',
+    '无蔗糖希腊酸奶 / 温脱脂奶': 'Plain Greek yogurt / warm skim milk',
+    '无蔗糖希腊酸奶 / 乳清蛋白（温水冲）': 'Plain Greek yogurt / whey shake',
+    '温脱脂奶 / 无糖豆浆': 'Warm skim milk / unsweetened soy milk',
+    '即食燕麦（温奶冲泡）': 'Instant oats',
     '香蕉 / 芭乐': 'Banana / guava',
+    '香蕉 / 奇异果': 'Banana / kiwi',
+    '香蕉': 'Banana',
+    '原味坚果 / 巴旦木': 'Plain almonds / nuts',
   };
   return exact[name] || name;
 }
@@ -481,11 +498,16 @@ export function NutritionView({
       setSelectedDate(initialDate);
     }
   }, [initialDate]);
-  const [dashboard, setDashboard] = useState<DailyNutritionDashboard | null>(null);
-  const [loading, setLoading] = useState(true);
-
   // Include planned/scheduled workout by default on today & future dates (so macros adapt BEFORE riding!)
   const [includePlanned, setIncludePlanned] = useState(() => (initialDate || getTodayYmd()) >= getTodayYmd());
+  const [dashboard, setDashboard] = useState<DailyNutritionDashboard | null>(() => {
+    const initDay = initialDate || getTodayYmd();
+    return offlineCache.readNutritionSync(profile.id, initDay, initDay >= getTodayYmd())?.dashboard || null;
+  });
+  const [loading, setLoading] = useState<boolean>(() => {
+    const initDay = initialDate || getTodayYmd();
+    return !offlineCache.readNutritionSync(profile.id, initDay, initDay >= getTodayYmd());
+  });
   const [showExtraRide, setShowExtraRide] = useState(false);
   const [extraKj, setExtraKj] = useState(0);
   const [extraMin, setExtraMin] = useState(60);
@@ -525,6 +547,7 @@ export function NutritionView({
   // Reverse macro gap-filler & Race 3-day gram-level carb load card
   const [gapFill, setGapFill] = useState<NutritionGapFillPlan | null>(null);
   const [loadingGapFill, setLoadingGapFill] = useState(false);
+  const gapFillSyncKeyRef = useRef<string>('');
   const [showRaceCarb, setShowRaceCarb] = useState(false);
   const [raceDurMin, setRaceDurMin] = useState(90);
   const [gelCarbG, setGelCarbG] = useState(30);
@@ -533,31 +556,49 @@ export function NutritionView({
 
   const [error, setError] = useState<string | null>(null);
 
-  const handleLoadGapFill = async () => {
+  const currentGapSyncKey = dashboard
+    ? `${selectedDate}|${dashboard.remaining.kcal}|${dashboard.remaining.carbG}|${dashboard.remaining.proteinG}|${dashboard.meals.length}|${dashboard.budget.goal}|${extraKj}|${effectiveExtraMin}|${includePlanned ? 1 : 0}`
+    : '';
+
+  const handleLoadGapFill = useCallback(async (silent = false) => {
     setLoadingGapFill(true);
-    setError(null);
+    if (!silent) setError(null);
+    const now = new Date();
     try {
       const res = await apiClient.getNutritionGapFill({
         date: selectedDate,
         extraKj,
         extraMin: effectiveExtraMin,
         includePlanned,
+        localHour: now.getHours(),
+        localMinute: now.getMinutes(),
       });
-      analytics.track('nutrition_gap_fill', {
-        ok: true,
-        optionCount: res.plan.options.length,
-      });
+      if (!silent) {
+        analytics.track('nutrition_gap_fill', {
+          ok: true,
+          optionCount: res.plan.options.length,
+        });
+      }
+      gapFillSyncKeyRef.current = currentGapSyncKey;
       setGapFill(res.plan);
     } catch (err: any) {
-      analytics.track('nutrition_gap_fill', { ok: false });
-      setError(
-        err?.message ||
-          pick('倒推凑餐失败', 'Failed to generate meal gap suggestions')
-      );
+      if (!silent) {
+        analytics.track('nutrition_gap_fill', { ok: false });
+        setError(
+          err?.message ||
+            pick('倒推凑餐失败', 'Failed to generate meal gap suggestions')
+        );
+      }
     } finally {
       setLoadingGapFill(false);
     }
-  };
+  }, [selectedDate, extraKj, effectiveExtraMin, includePlanned, currentGapSyncKey, pick]);
+
+  // Keep an open Gap-Filler card live-synced whenever remaining calories, meals, goal, or date change
+  useEffect(() => {
+    if (!gapFill || !currentGapSyncKey || gapFillSyncKeyRef.current === currentGapSyncKey) return;
+    void handleLoadGapFill(true);
+  }, [gapFill, currentGapSyncKey, handleLoadGapFill]);
 
   const handleLoadRaceCarb = async (dur = raceDurMin, gel = gelCarbG) => {
     setLoadingRaceCarb(true);
@@ -594,9 +635,22 @@ export function NutritionView({
     return list;
   }, [activities]);
 
+  useEffect(() => {
+    if (dashboard && extraKj === 0 && dashboard.date) {
+      offlineCache.saveNutrition(profile.id, dashboard.date, includePlanned, dashboard);
+    }
+  }, [dashboard, extraKj, includePlanned, profile.id]);
+
   const loadDay = useCallback(
     async (dateStr: string, kj = extraKj, mins = extraMin, incPlanned = includePlanned) => {
-      setLoading(true);
+      const cached =
+        kj === 0 ? offlineCache.readNutritionSync(profile.id, dateStr, incPlanned)?.dashboard || null : null;
+      if (cached) {
+        setDashboard((prev) => (prev && prev.date === dateStr ? prev : cached));
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
       setError(null);
       try {
         const res = await apiClient.getNutritionDay(dateStr, kj, kj > 0 ? mins : 0, incPlanned);
@@ -604,18 +658,23 @@ export function NutritionView({
         setSelectedGoal(res.dashboard.budget.goal);
         setOptProtectQuality(res.dashboard.budget.dynamicDeficitProtectQuality !== false);
         setOptCustomDeficit(res.dashboard.budget.customDeficitKcal ?? null);
+        if (kj === 0) {
+          offlineCache.saveNutrition(profile.id, dateStr, incPlanned, res.dashboard);
+        }
         try {
           window.localStorage?.setItem(goalCacheKey, res.dashboard.budget.goal);
         } catch {
           // ignore
         }
       } catch (e: any) {
-        setError(e.message);
+        if (!cached) {
+          setError(e.message);
+        }
       } finally {
         setLoading(false);
       }
     },
-    [extraKj, extraMin, includePlanned]
+    [extraKj, extraMin, includePlanned, profile.id, goalCacheKey]
   );
 
   useEffect(() => {
@@ -1173,8 +1232,8 @@ export function NutritionView({
                   }`}
                 >
                   {p.unlocked5d
-                    ? pick('✓ 本周吃练成果兑现', '✓ Weekly Fueling Payoff')
-                    : pick(`吃练累计 ${p.activeRecordDays7d}/5 天`, `${p.activeRecordDays7d}/5 days logged`)}
+                    ? pick('✓ 本周已记满 5 天', '✓ 5 Days Logged')
+                    : pick(`本周记录 ${p.activeRecordDays7d}/5 天`, `${p.activeRecordDays7d}/5 days logged`)}
                 </span>
                 <span className="font-medium text-[#18181B] num-tabular">
                   {isEn ? p.headlineEn : p.headlineZh}
@@ -2025,7 +2084,7 @@ export function NutritionView({
                 <button
                   type="button"
                   disabled={loadingGapFill}
-                  onClick={handleLoadGapFill}
+                  onClick={() => void handleLoadGapFill(false)}
                   className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50"
                 >
                   {loadingGapFill

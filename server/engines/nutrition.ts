@@ -600,6 +600,7 @@ const COMMON_FOODS: Array<{ pattern: RegExp; name: string; kcal: number; carb: n
   { pattern: /红薯|紫薯|玉米|土豆/i, name: '薯类/玉米', kcal: 160, carb: 37, protein: 3, fat: 0.5, unit: '份' },
   { pattern: /蛋白粉|乳清/i, name: '乳清蛋白粉', kcal: 120, carb: 3, protein: 24, fat: 1.5, unit: '勺' },
   { pattern: /蔬菜|沙拉|青菜|西兰花/i, name: '绿叶蔬菜', kcal: 65, carb: 9, protein: 3, fat: 2, unit: '份' },
+  { pattern: /饼干|曲奇|苏打饼|威化/i, name: '饼干', kcal: 460, carb: 66, protein: 8, fat: 18, unit: '100g' },
 ];
 
 function extractCountNear(text: string): number {
@@ -698,6 +699,7 @@ export function detectSaveComboIntent(rawText: string): {
     /(?:(?:保存|存|记|加入|添加|设)(?:为|成|到|进)?(?:我的)?(?:食物库|食物表|[^\s，,。；;]{0,14}(?:套餐|组合)|常用餐|常用补剂)|存(?:进|入|到)?食物库|save\s+(?:this\s+)?(?:as\s+|to\s+)?(?:a\s+)?(?:combo|preset|stack|my foods|food library))/i;
   if (!saveRe.test(msg)) return { wantsSave: false, customName: null };
 
+  // Try to extract an explicit custom name like "保存为早间补剂套餐" / "存成「早间套餐」" / "保存为套餐叫早间补剂"
   const explicitPatterns = [
     /(?:保存为|存为|存成|设为|命名为?|叫做?|叫)\s*[「『"“']?([^\s，。！？,.!?、；;」』"”']{2,20})[」』"”']?/i,
     /save\s+(?:this\s+)?as\s+["']?([a-zA-Z0-9 _-]{2,24})["']?/i,
@@ -783,6 +785,7 @@ export function composeComboFoodName(
   };
 
   for (const it of items) {
+    // Skip generic micro entries that will be represented more concisely via micro short labels
     const lower = String(it.name || '').toLowerCase();
     const isRedundantMicro = micros.some((m) => {
       if (m.key === 'iron') return /铁|iron/.test(lower);
@@ -875,11 +878,13 @@ export function fallbackParseChineseMeal(rawText: string): FoodItemEstimate[] {
 
   for (const chunk of chunks) {
     const hit = COMMON_FOODS.find((f) => f.pattern.test(chunk));
-    const qty = extractCountNear(chunk);
     if (hit) {
+      const gramMatch = hit.unit === '100g' ? chunk.match(/(\d+(?:\.\d+)?)\s*(?:g|克)/i) : null;
+      const qty = gramMatch ? Math.max(0.05, parseFloat(gramMatch[1]) / 100) : extractCountNear(chunk);
+      const portion = gramMatch ? `${Math.round(parseFloat(gramMatch[1]))}g` : `${qty}${hit.unit}`;
       items.push({
         name: hit.name,
-        portion: `${qty}${hit.unit}`,
+        portion,
         kcal: Math.round(hit.kcal * qty),
         carbG: Math.round(hit.carb * qty),
         proteinG: Math.round(hit.protein * qty),
@@ -915,31 +920,58 @@ export function fallbackParseChineseMeal(rawText: string): FoodItemEstimate[] {
 
 /**
  * Reverse-calculates practical Chinese meals (with cooked/raw gram weights!) to fill
- * today's remaining Carb + Protein + Calorie gap, prioritizing the user's own Custom Food Library.
+ * today's remaining Calorie + Carb + Protein gap.
+ * - Strictly anchored to `remaining.kcal` (never ignores remaining calories or overshoots protein via staple protein).
+ * - Time-of-day aware: after 20:30 (or after dinner in the evening) switches to sleep-safe light snacks
+ *   instead of recommending a 750g cooked dinner or "office snack" at bedtime!
  */
 export function suggestGapFillMeals(params: {
   remaining: { kcal: number; carbG: number; proteinG: number; fatG: number };
   customFoods: CustomFoodItem[];
   goal: NutritionGoal;
+  localHour?: number;
+  localMinute?: number;
+  isToday?: boolean;
+  hasDinnerLogged?: boolean;
+  tomorrowWorkoutTitle?: string;
 }): NutritionGapFillPlan {
   const remCarb = Math.max(0, Math.round(params.remaining.carbG));
   const remProt = Math.max(0, Math.round(params.remaining.proteinG));
   const remFat = Math.max(0, Math.round(params.remaining.fatG));
   const remKcal = Math.max(0, Math.round(params.remaining.kcal));
 
-  if (remKcal < 100 && remCarb < 18 && remProt < 12) {
+  if (remKcal < 100) {
     return {
       remaining: { kcal: remKcal, carbG: remCarb, proteinG: remProt, fatG: remFat },
-      headline: '今日热量与碳蛋脂基本已达标，无需再刻意加餐；如果略饿，一杯无糖酸奶或半根香蕉即可。',
+      headline:
+        remKcal <= 0
+          ? '今日热量预算已满，无需再补餐。'
+          : `今日仅剩 ${remKcal} kcal，已基本达标，无需再加餐。`,
       options: [],
     };
   }
 
+  const isToday = params.isToday !== false;
+  const hasClock = typeof params.localHour === 'number' && Number.isFinite(params.localHour);
+  const hourInt = hasClock ? Math.max(0, Math.min(23, Math.floor(params.localHour!))) : 12;
+  const minInt =
+    hasClock && typeof params.localMinute === 'number' && Number.isFinite(params.localMinute)
+      ? Math.max(0, Math.min(59, Math.floor(params.localMinute)))
+      : 0;
+  const timeHour = hourInt + minInt / 60;
+  const hourLabel = `${hourInt}:${String(minInt).padStart(2, '0')}`;
+  const isLateNight =
+    isToday &&
+    hasClock &&
+    (timeHour >= 20.5 || timeHour < 5 || (timeHour >= 19.5 && Boolean(params.hasDinnerLogged)));
+
   const options: NutritionGapSuggestionOption[] = [];
 
-  // Helper to format custom food portion smoothly
-  const scaleCustom = (food: CustomFoodItem, multRaw: number) => {
-    const mult = Math.max(0.5, Math.min(4, Math.round(multRaw * 2) / 2));
+  // Helper to format custom food portion smoothly while respecting a strict calorie ceiling
+  const scaleCustom = (food: CustomFoodItem, multRaw: number, maxKcal: number) => {
+    const kcalCapMult = food.kcal > 0 ? Math.floor(((maxKcal * 1.05) / food.kcal) * 2) / 2 : 4;
+    const bounded = Math.min(multRaw, Math.max(0.5, kcalCapMult));
+    const mult = Math.max(0.5, Math.min(4, Math.round(bounded * 2) / 2));
     const unitWeight = food.unit.match(/^(\d+(?:\.\d+)?)\s*(g|克|ml|毫升)$/i);
     const portionLabel = unitWeight
       ? `${Math.round(parseFloat(unitWeight[1]) * mult)}${unitWeight[2]}`
@@ -955,34 +987,239 @@ export function suggestGapFillMeals(params: {
     };
   };
 
-  // Option A: Custom Food Library Priority (if user saved custom foods with carb/protein)
+  // ── Late-Night / Pre-Sleep Mode (>=20:30, <05:00, or post-dinner >=19:30) ──
+  // Never recommend a 750g cooked dinner or "office snack" at bedtime!
+  if (isLateNight) {
+    const sleepCapKcal =
+      params.goal === 'fat_loss' && !params.tomorrowWorkoutTitle
+        ? 220
+        : params.tomorrowWorkoutTitle
+          ? 350
+          : 280;
+    const targetKcal = Math.min(remKcal, sleepCapKcal);
+
+    // Optional light custom food match (low-fat, fits sleep-safe budget)
+    if (params.customFoods.length > 0) {
+      const lightCustoms = [...params.customFoods]
+        .filter((f) => f.kcal >= 40 && f.kcal <= targetKcal * 1.1 && f.fatG <= 10)
+        .sort((a, b) => b.proteinG + b.carbG * 0.4 - (a.proteinG + a.carbG * 0.4));
+      if (lightCustoms.length > 0) {
+        const items: NutritionGapSuggestionOption['items'] = [];
+        let leftK = targetKcal;
+        const first = lightCustoms[0];
+        const firstScaled = scaleCustom(first, Math.min(2, leftK / Math.max(1, first.kcal)), leftK);
+        if (firstScaled.kcal <= targetKcal * 1.08) {
+          items.push(firstScaled);
+          leftK = Math.max(0, leftK - firstScaled.kcal);
+        }
+        const second = lightCustoms.find((f) => f.id !== first.id && f.kcal * 0.5 <= leftK);
+        if (second && leftK >= 70) {
+          const secondScaled = scaleCustom(second, Math.min(1.5, leftK / Math.max(1, second.kcal)), leftK);
+          if (secondScaled.kcal <= leftK * 1.1) {
+            items.push(secondScaled);
+          }
+        }
+        if (items.length > 0) {
+          const totalKcal = items.reduce((s, x) => s + x.kcal, 0);
+          const totalCarbG = items.reduce((s, x) => s + x.carbG, 0);
+          const totalProteinG = items.reduce((s, x) => s + x.proteinG, 0);
+          const totalFatG = items.reduce((s, x) => s + x.fatG, 0);
+          options.push({
+            title: '方案 A · 睡前轻补（你的常用食物）',
+            tag: '自定义轻补',
+            items,
+            totalKcal,
+            totalCarbG,
+            totalProteinG,
+            totalFatG,
+            note: '控制睡前体积与脂肪，避免影响深睡与次日 HRV。',
+          });
+        }
+      }
+    }
+
+    // Sleep-Safe Option 1: Slow-digesting protein + light fruit (strictly <= targetKcal)
+    {
+      const items: NutritionGapSuggestionOption['items'] = [];
+      let leftK = targetKcal;
+      if (remProt >= 22 && leftK >= 190) {
+        items.push({
+          name: '无蔗糖希腊酸奶 / 乳清蛋白（温水冲）',
+          portionLabel: '1 份',
+          kcal: 120,
+          carbG: 6,
+          proteinG: 20,
+          fatG: 2,
+        });
+        leftK -= 120;
+      } else if (leftK >= 100) {
+        const ml = Math.min(250, Math.max(150, Math.round((Math.min(leftK * 0.65, 150) / 0.6) / 50) * 50));
+        const kcal = Math.round(ml * 0.6);
+        items.push({
+          name: '无蔗糖希腊酸奶 / 温脱脂奶',
+          portionLabel: `${ml}ml`,
+          kcal,
+          carbG: Math.round(ml * 0.05),
+          proteinG: Math.round(ml * 0.06),
+          fatG: Math.round(ml * 0.015),
+        });
+        leftK -= kcal;
+      }
+
+      if (leftK >= 85 && remCarb >= 18) {
+        items.push({
+          name: '香蕉 / 奇异果',
+          portionLabel: '1 根 / 1 个',
+          kcal: 95,
+          carbG: 23,
+          proteinG: 1,
+          fatG: 0,
+        });
+        leftK -= 95;
+      } else if (leftK >= 45 && remCarb >= 10) {
+        items.push({
+          name: '香蕉',
+          portionLabel: '半根',
+          kcal: 50,
+          carbG: 12,
+          proteinG: 1,
+          fatG: 0,
+        });
+        leftK -= 50;
+      }
+
+      if (leftK >= 80 && remCarb >= 25 && params.tomorrowWorkoutTitle) {
+        const oatsG = Math.min(30, Math.max(20, Math.round((leftK / 3.7) / 5) * 5));
+        items.push({
+          name: '即食燕麦（温奶冲泡）',
+          portionLabel: `${oatsG}g`,
+          kcal: Math.round(oatsG * 3.7),
+          carbG: Math.round(oatsG * 0.65),
+          proteinG: Math.round(oatsG * 0.13),
+          fatG: Math.round(oatsG * 0.06),
+        });
+      }
+
+      if (items.length > 0) {
+        const totalKcal = items.reduce((s, x) => s + x.kcal, 0);
+        const totalCarbG = items.reduce((s, x) => s + x.carbG, 0);
+        const totalProteinG = items.reduce((s, x) => s + x.proteinG, 0);
+        const totalFatG = items.reduce((s, x) => s + x.fatG, 0);
+        const letter = String.fromCharCode(65 + options.length);
+        options.push({
+          title: `方案 ${letter} · 睡前轻补（高蛋白缓释，不撑胃）`,
+          tag: '睡前轻补',
+          items,
+          totalKcal,
+          totalCarbG,
+          totalProteinG,
+          totalFatG,
+          note: '低脂好消化，睡前不饿可不吃。',
+        });
+      }
+    }
+
+    // Sleep-Safe Option 2: Light carb + warm skim milk (only if carb gap >= 20 and targetKcal >= 140)
+    if (remCarb >= 20 && targetKcal >= 140) {
+      const items: NutritionGapSuggestionOption['items'] = [];
+      let leftK = targetKcal;
+      const breadCount = leftK >= 280 && remCarb >= 50 ? 1.5 : 1;
+      const breadKcal = Math.round(breadCount * 125);
+      if (breadKcal <= leftK) {
+        items.push({
+          name: '低油吐司 / 小馒头',
+          portionLabel: breadCount === 1.5 ? '1.5 片（约 75g）' : '1 片（约 50g）',
+          kcal: breadKcal,
+          carbG: Math.round(breadCount * 24),
+          proteinG: Math.round(breadCount * 4),
+          fatG: Math.round(breadCount * 1),
+        });
+        leftK -= breadKcal;
+      }
+      if (leftK >= 65) {
+        const milkMl = Math.min(250, Math.max(150, Math.round((leftK / 0.36) / 50) * 50));
+        items.push({
+          name: '温脱脂奶 / 无糖豆浆',
+          portionLabel: `${milkMl}ml`,
+          kcal: Math.round(milkMl * 0.36),
+          carbG: Math.round(milkMl * 0.045),
+          proteinG: Math.round(milkMl * 0.035),
+          fatG: Math.round(milkMl * 0.005),
+        });
+      }
+      if (items.length > 0) {
+        const totalKcal = items.reduce((s, x) => s + x.kcal, 0);
+        const totalCarbG = items.reduce((s, x) => s + x.carbG, 0);
+        const totalProteinG = items.reduce((s, x) => s + x.proteinG, 0);
+        const totalFatG = items.reduce((s, x) => s + x.fatG, 0);
+        const letter = String.fromCharCode(65 + options.length);
+        options.push({
+          title: `方案 ${letter} · 睡前微补碳（低脂易消化）`,
+          tag: '睡前轻补',
+          items,
+          totalKcal,
+          totalCarbG,
+          totalProteinG,
+          totalFatG,
+          note: '胃排空快，适合明早有课垫一点糖原。',
+        });
+      }
+    }
+
+    const headline =
+      remKcal > sleepCapKcal + 60
+        ? params.hasDinnerLogged
+          ? `剩余 ${remKcal} kcal（碳 ${remCarb}g · 蛋 ${remProt}g · 脂 ${remFat}g）· 已到 ${hourLabel} 且晚餐已记，临睡仅建议 ≤${targetKcal} kcal 轻补，其余顺延明日。`
+          : `剩余 ${remKcal} kcal（碳 ${remCarb}g · 蛋 ${remProt}g · 脂 ${remFat}g）· 已到 ${hourLabel}，不建议睡前硬吃正餐（若晚餐未记请先补记）；仅建议 ≤${targetKcal} kcal 轻补。`
+        : `剩余 ${remKcal} kcal（碳 ${remCarb}g · 蛋 ${remProt}g · 脂 ${remFat}g）· ${hourLabel} 睡前轻补方案（≤${targetKcal} kcal）。`;
+
+    return {
+      remaining: { kcal: remKcal, carbG: remCarb, proteinG: remProt, fatG: remFat },
+      headline,
+      options,
+    };
+  }
+
+  // ── Daytime / Pre-Dinner Mode: Strictly aligned to `remKcal` (single meal <= 900 kcal) ──
+  const singleMealCap = 900;
+  const targetKcal = Math.min(remKcal, singleMealCap);
+  const isSplitAcrossMeals = remKcal > singleMealCap + 80;
+
+  // Option A: Custom Food Library Priority (strictly capped to targetKcal)
   if (params.customFoods.length > 0) {
     const carbSources = [...params.customFoods]
-      .filter((f) => f.carbG >= 15)
+      .filter((f) => f.carbG >= 15 && f.kcal > 0)
       .sort((a, b) => b.carbG / Math.max(1, b.kcal) - a.carbG / Math.max(1, a.kcal));
     const protSources = [...params.customFoods]
-      .filter((f) => f.proteinG >= 10)
+      .filter((f) => f.proteinG >= 10 && f.kcal > 0)
       .sort((a, b) => b.proteinG / Math.max(1, b.kcal) - a.proteinG / Math.max(1, a.kcal));
 
     const items: NutritionGapSuggestionOption['items'] = [];
+    let leftK = targetKcal;
     let leftC = remCarb;
     let leftP = remProt;
 
-    if (leftP >= 12 && protSources.length > 0) {
+    if (leftP >= 12 && protSources.length > 0 && leftK >= 80) {
       const pf = protSources[0];
-      const m = Math.min(3, Math.max(0.5, leftP / Math.max(1, pf.proteinG)));
-      const scaled = scaleCustom(pf, m);
-      items.push(scaled);
-      leftC = Math.max(0, leftC - scaled.carbG);
-      leftP = Math.max(0, leftP - scaled.proteinG);
+      const desiredMult = Math.min(3, Math.max(0.5, leftP / Math.max(1, pf.proteinG)));
+      const scaled = scaleCustom(pf, desiredMult, Math.min(leftK, targetKcal * 0.5));
+      if (scaled.kcal <= leftK * 1.08) {
+        items.push(scaled);
+        leftK = Math.max(0, leftK - scaled.kcal);
+        leftC = Math.max(0, leftC - scaled.carbG);
+        leftP = Math.max(0, leftP - scaled.proteinG);
+      }
     }
 
-    if (leftC >= 18 && carbSources.length > 0) {
+    if (leftC >= 18 && carbSources.length > 0 && leftK >= 70) {
       const cf = carbSources.find((f) => !items.some((x) => x.name === f.name)) || carbSources[0];
-      const m = Math.min(3.5, Math.max(0.5, leftC / Math.max(1, cf.carbG)));
-      const scaled = scaleCustom(cf, m);
-      items.push(scaled);
-      leftC = Math.max(0, leftC - scaled.carbG);
+      const desiredMult = Math.min(3.5, Math.max(0.5, leftC / Math.max(1, cf.carbG)));
+      const scaled = scaleCustom(cf, desiredMult, leftK);
+      if (scaled.kcal <= leftK * 1.1) {
+        items.push(scaled);
+        leftK = Math.max(0, leftK - scaled.kcal);
+        leftC = Math.max(0, leftC - scaled.carbG);
+      }
     }
 
     if (items.length > 0) {
@@ -998,74 +1235,106 @@ export function suggestGapFillMeals(params: {
         totalCarbG,
         totalProteinG,
         totalFatG,
-        note: `按你保存的常用食物精确反推，补齐后还剩约 ${Math.max(0, remCarb - totalCarbG)}g 碳水 / ${Math.max(0, remProt - totalProteinG)}g 蛋白。`,
+        note: `按你保存的常用食物精确反推，约补齐 ${totalKcal} kcal。`,
       });
     }
   }
 
-  // Option B: Classic Clean Chinese Rider Dinner (Cooked Rice + Raw Sweet Potato + Lean Protein)
-  {
+  // Option B: Calibrated Weighed Meal (only when targetKcal >= 280; accounts for staple protein & exact remKcal!)
+  if (targetKcal >= 280) {
     const items: NutritionGapSuggestionOption['items'] = [];
-    let needC = remCarb;
-    let needP = remProt;
+    // Reserve ~2.1g protein per 100 kcal of staple carbs so total protein lands RIGHT ON remProt
+    const roughCarbKcal = Math.max(0, targetKcal - Math.min(targetKcal * 0.42, remProt * 5.6));
+    const estStapleProt = Math.round((roughCarbKcal / 100) * 2.1);
+    const needMeatP = Math.max(0, remProt - estStapleProt);
+    let leftK = targetKcal;
 
-    // Protein first (100g cooked chicken breast / lean beef ≈ 24g P, 130 kcal, 3g F)
-    if (needP >= 14) {
-      const meatGrams = Math.min(220, Math.max(60, Math.round((needP / 0.23) / 10) * 10));
-      const p = Math.round(meatGrams * 0.23);
-      const f = Math.round(meatGrams * 0.035);
-      const kcal = Math.round(meatGrams * 1.32);
-      items.push({
-        name: params.goal === 'fat_loss' ? '鸡胸肉 / 虾仁（熟重）' : '瘦牛肉 / 鸡胸肉（熟重）',
-        portionLabel: `${meatGrams}g`,
-        kcal,
-        carbG: 0,
-        proteinG: p,
-        fatG: f,
-      });
-      needP = Math.max(0, needP - p);
-    } else if (needP >= 7) {
+    if (needMeatP >= 12) {
+      const maxMeatByKcal = Math.floor((targetKcal * 0.52) / 1.32 / 10) * 10;
+      const meatGrams = Math.min(240, maxMeatByKcal, Math.max(50, Math.round((needMeatP / 0.23) / 10) * 10));
+      if (meatGrams >= 50) {
+        const p = Math.round(meatGrams * 0.23);
+        const f = Math.round(meatGrams * 0.035);
+        const kcal = Math.round(meatGrams * 1.32);
+        items.push({
+          name: params.goal === 'fat_loss' ? '鸡胸肉 / 虾仁（熟重）' : '瘦牛肉 / 鸡胸肉（熟重）',
+          portionLabel: `${meatGrams}g`,
+          kcal,
+          carbG: 0,
+          proteinG: p,
+          fatG: f,
+        });
+        leftK = Math.max(0, leftK - kcal);
+      }
+    } else if (needMeatP >= 6 && leftK >= 180) {
       items.push({
         name: '水煮鸡蛋（或内酯豆腐 150g）',
-        portionLabel: '1–2 颗',
-        kcal: 110,
-        carbG: 2,
-        proteinG: 10,
-        fatG: 7,
+        portionLabel: '1 颗',
+        kcal: 78,
+        carbG: 1,
+        proteinG: 6,
+        fatG: 5,
       });
+      leftK = Math.max(0, leftK - 78);
     }
 
-    // Carbs split neatly between cooked rice (26g C / 100g cooked) and raw sweet potato (20g C / 100g raw)
-    if (needC >= 65) {
-      const riceG = Math.min(220, Math.max(100, Math.round(((needC * 0.55) / 0.26) / 10) * 10));
+    // Size staples strictly from the remaining calorie budget AND remaining carbs (whichever is tighter)
+    const maxCarbFromKcal = Math.round(leftK / 4.35);
+    const targetCarbG = remCarb > 0 ? Math.min(remCarb, maxCarbFromKcal) : Math.min(80, maxCarbFromKcal);
+
+    if (targetCarbG >= 70 && leftK >= 300) {
+      const riceG = Math.min(300, Math.max(100, Math.round(((targetCarbG * 0.52) / 0.26) / 10) * 10));
       const riceC = Math.round(riceG * 0.26);
+      const riceKcal = Math.round(riceG * 1.16);
       items.push({
         name: '白米饭（熟重）',
         portionLabel: `${riceG}g`,
-        kcal: Math.round(riceG * 1.16),
+        kcal: riceKcal,
         carbG: riceC,
         proteinG: Math.round(riceG * 0.026),
         fatG: 0,
       });
-      const leftC = Math.max(20, needC - riceC);
-      const spRawG = Math.min(350, Math.max(80, Math.round((leftC / 0.2) / 10) * 10));
-      items.push({
-        name: '红薯 / 紫薯（生重，蒸烤皆可）',
-        portionLabel: `${spRawG}g 生重`,
-        kcal: Math.round(spRawG * 0.86),
-        carbG: Math.round(spRawG * 0.2),
-        proteinG: Math.round(spRawG * 0.015),
-        fatG: 0,
-      });
-    } else if (needC >= 18) {
-      const riceG = Math.min(250, Math.max(70, Math.round((needC / 0.26) / 10) * 10));
+      leftK = Math.max(0, leftK - riceKcal);
+
+      const leftCarbByKcal = Math.round(leftK / 4.3);
+      const leftC = Math.min(Math.max(0, targetCarbG - riceC), leftCarbByKcal);
+      if (leftC >= 16) {
+        const spRawG = Math.min(450, Math.max(80, Math.round((leftC / 0.2) / 10) * 10));
+        const spKcal = Math.round(spRawG * 0.86);
+        items.push({
+          name: '红薯 / 紫薯（生重，蒸烤皆可）',
+          portionLabel: `${spRawG}g 生重`,
+          kcal: spKcal,
+          carbG: Math.round(spRawG * 0.2),
+          proteinG: Math.round(spRawG * 0.015),
+          fatG: 0,
+        });
+        leftK = Math.max(0, leftK - spKcal);
+      }
+    } else if (targetCarbG >= 16 && leftK >= 80) {
+      const riceG = Math.min(300, Math.max(70, Math.round((targetCarbG / 0.26) / 10) * 10));
+      const riceKcal = Math.round(riceG * 1.16);
       items.push({
         name: '白米饭（熟重，可等价换算生重红薯 ×1.3）',
         portionLabel: `${riceG}g 熟重`,
-        kcal: Math.round(riceG * 1.16),
+        kcal: riceKcal,
         carbG: Math.round(riceG * 0.26),
         proteinG: Math.round(riceG * 0.026),
         fatG: 0,
+      });
+      leftK = Math.max(0, leftK - riceKcal);
+    }
+
+    // If fat budget still has meaningful room and remaining calories > 100, add measured nuts/avocado
+    if (leftK >= 100 && remFat >= 10) {
+      const nutG = Math.min(25, Math.max(15, Math.round((Math.min(leftK, remFat * 11) / 6.0) / 5) * 5));
+      items.push({
+        name: '原味坚果 / 巴旦木',
+        portionLabel: `${nutG}g`,
+        kcal: Math.round(nutG * 6.0),
+        carbG: Math.round(nutG * 0.2),
+        proteinG: Math.round(nutG * 0.2),
+        fatG: Math.round(nutG * 0.5),
       });
     }
 
@@ -1074,43 +1343,58 @@ export function suggestGapFillMeals(params: {
     const totalProteinG = items.reduce((s, x) => s + x.proteinG, 0);
     const totalFatG = items.reduce((s, x) => s + x.fatG, 0);
     if (items.length > 0) {
+      const letter = String.fromCharCode(65 + options.length);
       options.push({
-        title: options.length > 0 ? '方案 B · 称重友好（米饭 + 生重红薯 + 瘦肉）' : '方案 A · 称重友好（米饭 + 生重红薯 + 瘦肉）',
+        title: `方案 ${letter} · 称重正餐（对齐剩余热量）`,
         tag: '精准克重',
         items,
         totalKcal,
         totalCarbG,
         totalProteinG,
         totalFatG,
-        note: '低油高饱腹，不靠高脂凑热量，适合训练日补足肌糖原或减脂期防下午/晚间饥饿。',
+        note: '低油高饱腹，热量与蛋白严格贴合当前缺口。',
       });
     }
   }
 
-  // Option C: Quick Snack / Pre-Sleep Light Option (Low-fat Yogurt + Banana / Bread)
+  // Option C: Daytime Light Snack / Pre-Ride Fast Fuel (strictly scaled to min(targetKcal, 600))
   {
+    const snackCap = Math.min(targetKcal, 600);
     const items: NutritionGapSuggestionOption['items'] = [];
-    if (remCarb >= 25) {
-      const breadSlices = Math.min(3, Math.max(1, Math.round(remCarb / 24)));
-      items.push({
-        name: '低油欧包 / 吐司 / 馒头',
-        portionLabel: `${breadSlices} 份（约 ${breadSlices * 50}g）`,
-        kcal: breadSlices * 125,
-        carbG: breadSlices * 24,
-        proteinG: breadSlices * 4,
-        fatG: breadSlices * 1,
-      });
-    }
-    if (remProt >= 10) {
+    let leftK = snackCap;
+
+    if (remProt >= 10 && leftK >= 100) {
+      const ml = remProt >= 20 && leftK >= 260 ? 300 : 200;
+      const kcal = Math.round(ml * 0.6);
       items.push({
         name: '无蔗糖希腊酸奶 / 脱脂奶',
-        portionLabel: '200ml',
-        kcal: 120,
-        carbG: 10,
-        proteinG: 12,
-        fatG: 3,
+        portionLabel: `${ml}ml`,
+        kcal,
+        carbG: Math.round(ml * 0.05),
+        proteinG: Math.round(ml * 0.06),
+        fatG: Math.round(ml * 0.015),
       });
-    } else if (remCarb >= 20) {
+      leftK = Math.max(0, leftK - kcal);
+    }
+
+    if (leftK >= 110 && remCarb >= 20) {
+      const maxSlicesByKcal = Math.floor(leftK / 125);
+      const maxSlicesByCarb = Math.max(1, Math.round(remCarb / 24));
+      const breadSlices = Math.min(3, maxSlicesByKcal, maxSlicesByCarb);
+      if (breadSlices >= 1) {
+        items.push({
+          name: '低油欧包 / 吐司 / 馒头',
+          portionLabel: `${breadSlices} 份（约 ${breadSlices * 50}g）`,
+          kcal: breadSlices * 125,
+          carbG: breadSlices * 24,
+          proteinG: breadSlices * 4,
+          fatG: breadSlices * 1,
+        });
+        leftK = Math.max(0, leftK - breadSlices * 125);
+      }
+    }
+
+    if (leftK >= 85 && remCarb >= 20) {
       items.push({
         name: '香蕉 / 芭乐',
         portionLabel: '1 根 / 1 个',
@@ -1120,27 +1404,31 @@ export function suggestGapFillMeals(params: {
         fatG: 0,
       });
     }
+
     if (items.length > 0) {
       const totalKcal = items.reduce((s, x) => s + x.kcal, 0);
       const totalCarbG = items.reduce((s, x) => s + x.carbG, 0);
       const totalProteinG = items.reduce((s, x) => s + x.proteinG, 0);
       const totalFatG = items.reduce((s, x) => s + x.fatG, 0);
+      const letter = String.fromCharCode(65 + options.length);
       options.push({
-        title: options.length === 2 ? '方案 C · 轻食快补（适合上班加餐 / 睡前不撑胃）' : '方案 B · 轻食快补（适合上班加餐 / 睡前不撑胃）',
+        title: `方案 ${letter} · 轻食快补（上班加餐 / 练前易消化）`,
         tag: '低脂好消化',
         items,
         totalKcal,
         totalCarbG,
         totalProteinG,
         totalFatG,
-        note: '脂肪极低、胃排空快，适合骑前 1–2 小时或明早有强度课的晚间轻补碳。',
+        note: '脂肪极低、胃排空快，适合加餐或骑前 1–2 小时。',
       });
     }
   }
 
   return {
     remaining: { kcal: remKcal, carbG: remCarb, proteinG: remProt, fatG: remFat },
-    headline: `今日剩余缺口：约 ${remKcal} kcal（碳水 ${remCarb}g · 蛋白 ${remProt}g · 脂肪 ${remFat}g）`,
+    headline: isSplitAcrossMeals
+      ? `今日剩余缺口：约 ${remKcal} kcal（碳水 ${remCarb}g · 蛋白 ${remProt}g · 脂肪 ${remFat}g）· 以下按单餐约 ${targetKcal} kcal 配比`
+      : `今日剩余缺口：约 ${remKcal} kcal（碳水 ${remCarb}g · 蛋白 ${remProt}g · 脂肪 ${remFat}g）`,
     options,
   };
 }

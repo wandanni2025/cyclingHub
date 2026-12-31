@@ -1,4 +1,5 @@
 import { Workout, WorkoutBlock, previewBarsToBlocks } from '../types';
+import { offlineCache } from './offlineCache';
 
 interface IndexedWorkoutRaw {
   id: string;
@@ -24,17 +25,8 @@ interface ChunkDetailEntry {
 let cachedIndex: Workout[] | null = null;
 const chunkCache = new Map<string, Record<string, ChunkDetailEntry>>();
 
-/**
- * Load lightweight catalog index (~83KB gzipped) instead of 3.24MB monolithic JSON.
- */
-export async function loadWorkoutCatalogIndex(): Promise<Workout[]> {
-  if (cachedIndex) return cachedIndex;
-  const resp = await fetch('/data/workouts-index.json');
-  if (!resp.ok) {
-    throw new Error(`加载课表索引失败 (${resp.status})`);
-  }
-  const rawList: IndexedWorkoutRaw[] = await resp.json();
-  cachedIndex = rawList.map((item) => ({
+function mapRawCatalogList(rawList: IndexedWorkoutRaw[]): Workout[] {
+  return rawList.map((item) => ({
     id: item.id,
     name: item.name,
     description: item.description,
@@ -51,7 +43,35 @@ export async function loadWorkoutCatalogIndex(): Promise<Workout[]> {
     chunk: item.chunk,
     preview_bars: item.preview_bars,
   }));
-  return cachedIndex;
+}
+
+/**
+ * Load lightweight catalog index (~83KB gzipped) with IndexedDB Stale-While-Revalidate fallback.
+ */
+export async function loadWorkoutCatalogIndex(): Promise<Workout[]> {
+  if (cachedIndex) return cachedIndex;
+
+  const fetchNetwork = async (): Promise<Workout[]> => {
+    const resp = await fetch('/data/workouts-index.json');
+    if (!resp.ok) {
+      throw new Error(`加载课表索引失败 (${resp.status})`);
+    }
+    const rawList: IndexedWorkoutRaw[] = await resp.json();
+    const mapped = mapRawCatalogList(rawList);
+    cachedIndex = mapped;
+    offlineCache.saveCatalogWorkouts(mapped);
+    return mapped;
+  };
+
+  const idbCached = await offlineCache.readCatalogWorkouts().catch(() => null);
+  if (idbCached && idbCached.length > 0) {
+    cachedIndex = idbCached;
+    // Refresh silently in background so catalog updates still propagate
+    void fetchNetwork().catch(() => {});
+    return idbCached;
+  }
+
+  return fetchNetwork();
 }
 
 /**

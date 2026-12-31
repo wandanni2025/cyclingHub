@@ -40,8 +40,9 @@ CyclingHub follows a **Quiet Swiss Editorial Light** design language inspired by
    - Always render `WorkoutBarChart` with authentic **Z1–Z7 power zone colors** everywhere (Workout Library, Calendar, Dashboard, Race Plan, Modal) using the exact same component.
    - Render authentic official brand icons (`public/brand/devices/*.png`, and strictly untouched `StravaBrand.tsx` / `public/brand/strava/*`) naked with generous breathing room — never boxed inside bordered chips.
 
-4. **Zero Low-Value Reminders or Duplicate Flows**
-   - Never add nagging informational boxes, promo strips, or redundant status callouts when the UI already shows the state.
+4. **Zero Meaningless Hints, Low-Value Reminders, or Duplicate Flows**
+   - Never add self-explanatory subtitles, UI-manual captions, AI-marketing taglines, or redundant gray hints next to headers, inputs, buttons, modals, or empty states (e.g. `用自然语言说想法，参数自动同步`, `3 秒打卡 · 自动联动…`, `自动识别…`, `点击「生成点评」…`).
+   - Never add nagging informational boxes, promo strips, or redundant status callouts when the UI already shows the state. Keep only real dynamic metrics, actionable errors/feedback, genuine safety/platform-limit notices, and legal disclosures.
    - Never expose low-level engineering jargon (binary spec versions, step folding flags) in user-facing modals.
    - Clicking any workout anywhere opens the **single unified `WorkoutModal`** (`导出 .FIT`, `导出 .ZWO`, `复制速记`, `排入日历` — scheduling auto-syncs to Intervals.icu whenever connected, never split into two buttons).
 

@@ -517,20 +517,8 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-[#F2F2EE] bg-[#F7F7F5] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="text-xs text-[#A1A1AA]">
-            {isCopyingTemplate
-              ? pick(
-                  '将以新副本保存到你的课程库并自动收藏，不影响原课表',
-                  'Saves as a new favorite copy in your library without modifying the original.'
-                )
-              : pick(
-                  '保存后自动收藏，并保留重复组结构',
-                  'Auto-saved to Favorites with Repeat Group structure preserved.'
-                )}
-          </div>
-          <div className="flex items-center justify-end gap-2">
-            <button
+        <div className="px-6 py-4 border-t border-[#F2F2EE] bg-[#F7F7F5] flex items-center justify-end gap-2">
+          <button
               type="button"
               onClick={onCancel}
               className="px-3.5 py-2 text-xs sm:text-sm text-[#71717A] hover:text-[#18181B] transition-colors"
@@ -559,7 +547,6 @@ export function CustomWorkoutForm({ onSave, onCancel, initialWorkout }: CustomWo
                   ? pick('保存修改', 'Save Changes')
                   : pick('保存课程', 'Save Workout')}
             </button>
-          </div>
         </div>
       </div>
     </div>

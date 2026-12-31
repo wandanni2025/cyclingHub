@@ -142,16 +142,20 @@ import {
   generateTodayCoachDecision,
   chatForRacePlanIntake,
   parseMealWithAi,
+  resolveSafeAudioFormat,
   reviseTrainingPlanWithAi,
+  transcribeStepFunAudio,
 } from './services/stepfunClient.ts';
 import {
   buildDeterministicCoachChatReply,
   buildDeterministicMealCoachReply,
+  detectFalseMealLogClaim,
   detectMealLogIntent,
   getActiveDayCoachMessages,
   inferMealSlotFromText,
   MAX_COACH_CHAT_MESSAGES,
   resolveCoachChatQuota,
+  resolveMealReferenceFromLogs,
   stripMealCommandWrapper,
 } from './engines/coachChat.ts';
 import {
@@ -201,8 +205,14 @@ import {
 } from './coach/llmActions.ts';
 import {
   buildFallbackCalendarOpsIfNeeded,
+  buildHabitAndRecoverySafeCandidates,
+  buildPersonalWeekHabitBlueprint,
+  detectCalendarCourseExecutionQuery,
   executeCoachCalendarOps,
+  formatPlannedWorkoutDetailForCoach,
   getIsoWeekday,
+  isHighIntensityWorkout,
+  isPureAerobicWorkout,
 } from './coach/calendarOps.ts';
 import {
   commitGlobalMemoryOps,
@@ -254,6 +264,8 @@ const repoRoot = fs.existsSync(path.join(process.cwd(), 'public', 'data'))
   : path.resolve(__dirname, '..');
 
 let catalogCache: Workout[] | null = null;
+const voiceTranscribeRateMap = new Map<string, number[]>();
+const icuChatCalendarRefreshAt = new Map<string, number>();
 function loadServerWorkoutCatalog(): Workout[] {
   if (catalogCache) return catalogCache;
   const idxPath = path.join(repoRoot, 'public', 'data', 'workouts-index.json');
@@ -2930,9 +2942,20 @@ const server = http.createServer(async (req, res) => {
         extraKj?: number;
         extraMin?: number;
         includePlanned?: boolean;
+        localHour?: number;
+        localMinute?: number;
       }>(req);
-      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const nowChina = new Date(Date.now() + 8 * 3600_000);
+      const todayYmd = nowChina.toISOString().slice(0, 10);
       const dateYmd = body.date || todayYmd;
+      const localHour =
+        typeof body.localHour === 'number' && Number.isFinite(body.localHour)
+          ? Math.max(0, Math.min(23, Math.floor(body.localHour)))
+          : nowChina.getUTCHours();
+      const localMinute =
+        typeof body.localMinute === 'number' && Number.isFinite(body.localMinute)
+          ? Math.max(0, Math.min(59, Math.floor(body.localMinute)))
+          : nowChina.getUTCMinutes();
       const st = getUserState(uid);
       const dashboard = buildNutritionDashboardForDate(
         dateYmd,
@@ -2944,6 +2967,11 @@ const server = http.createServer(async (req, res) => {
         remaining: dashboard.remaining,
         customFoods: st.customFoods || [],
         goal: st.nutritionGoal || 'maintain',
+        localHour,
+        localMinute,
+        isToday: dateYmd === todayYmd,
+        hasDinnerLogged: (dashboard.meals || []).some((m) => m.slot === 'dinner' && m.totalKcal > 0),
+        tomorrowWorkoutTitle: dashboard.tomorrowWorkoutTitle,
       });
       return sendJson(res, 200, { ok: true, plan }, allowOrigin);
     }
@@ -4393,6 +4421,110 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, recommendation }, allowOrigin);
     }
 
+    // ── Daily AI Coach Voice-to-Text (StepFun step-asr) ──
+    if (req.method === 'POST' && pathname === '/api/coach/transcribe') {
+      const locale = resolveRequestLocale(req, parsedUrl);
+      const isEn = locale === 'en';
+      const nowMs = Date.now();
+      const recentHits = (voiceTranscribeRateMap.get(uid) || []).filter(
+        (ts) => nowMs - ts < 5 * 60_000
+      );
+      if (recentHits.length >= 25) {
+        return sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            code: 'rate_limited',
+            error: isEn
+              ? 'Too many voice requests — wait a moment and try again.'
+              : '语音识别过于频繁，请稍等片刻再试',
+          },
+          allowOrigin
+        );
+      }
+      recentHits.push(nowMs);
+      voiceTranscribeRateMap.set(uid, recentHits);
+
+      const contentType = String(req.headers['content-type'] || '');
+      if (!resolveSafeAudioFormat(contentType)) {
+        return sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            code: 'unsupported_audio_format',
+            error: isEn ? 'Unsupported audio format.' : '不支持的音频格式',
+          },
+          allowOrigin
+        );
+      }
+
+      let audioBuf: Buffer;
+      try {
+        audioBuf = await readBodyBuffer(req, 6 * 1024 * 1024);
+      } catch {
+        return sendJson(
+          res,
+          413,
+          {
+            ok: false,
+            code: 'audio_too_large',
+            error: isEn ? 'Voice clip is too long (max 60s).' : '录音过长，请控制在 60 秒以内',
+          },
+          allowOrigin
+        );
+      }
+      if (audioBuf.length < 200) {
+        return sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            code: 'audio_too_short',
+            error: isEn ? 'Recording is too short.' : '录音太短，请说完再点完成',
+          },
+          allowOrigin
+        );
+      }
+
+      const asr = await transcribeStepFunAudio({
+        audioBuffer: audioBuf,
+        contentType,
+        locale,
+      });
+
+      trackServerEvent('server_coach_voice_transcribe', {
+        userId: uid,
+        path: pathname,
+        durationMs: asr.durationMs,
+        props: {
+          ok: asr.ok,
+          emptySpeech: Boolean(asr.emptySpeech),
+          audioBytes: audioBuf.length,
+          charLen: asr.text.length,
+          ...(asr.code ? { errorCategory: asr.code } : {}),
+        },
+      });
+
+      if (!asr.ok) {
+        const status = asr.code === 'asr_unconfigured' ? 503 : 502;
+        return sendJson(
+          res,
+          status,
+          { ok: false, code: asr.code || 'asr_failed', error: asr.error },
+          allowOrigin
+        );
+      }
+
+      return sendJson(
+        res,
+        200,
+        { ok: true, text: asr.text, emptySpeech: Boolean(asr.emptySpeech) },
+        allowOrigin
+      );
+    }
+
     // ── Daily AI Coach Conversation + 1-Sentence Meal Auto-Logger ──
     const resolveSafeCoachDate = (raw?: string | null): string => {
       const serverToday = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
@@ -4424,7 +4556,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, date: dateYmd, messages, quota }, allowOrigin);
     }
 
-    if (req.method === 'POST' && pathname === '/api/coach/chat') {
+      if (req.method === 'POST' && pathname === '/api/coach/chat') {
       const body = await readJsonBody<{
         message?: string;
         date?: string;
@@ -4445,7 +4577,7 @@ const server = http.createServer(async (req, res) => {
         );
       }
 
-      const st = getUserState(uid);
+      let st = getUserState(uid);
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
       const dateYmd = resolveSafeCoachDate(body.date);
       const quotaBefore = resolveCoachChatQuota(st.coachChat, dateYmd, isPro);
@@ -4492,62 +4624,123 @@ const server = http.createServer(async (req, res) => {
           : new Date(Date.now() + 8 * 3600_000).getUTCHours();
       const tomorrowYmd = addDaysYmd(dateYmd, 1);
 
+      // Auto-refresh upcoming Intervals.icu planned workouts (throttled 5m TTL, 3.2s max wait)
+      // when ICU is connected and the rider asks about courses, tomorrow, today, or calendar
+      if (
+        st.connections?.icu?.connected &&
+        /课|日历|安排|明天|明日|今天|后天|下周|本周|练|骑|注意|workout|calendar|tomorrow|today|plan|schedule/i.test(
+          userMessage
+        )
+      ) {
+        const lastCalSync = icuChatCalendarRefreshAt.get(uid) || 0;
+        if (Date.now() - lastCalSync > 5 * 60_000) {
+          icuChatCalendarRefreshAt.set(uid, Date.now());
+          await Promise.race([
+            importIcuCalendarEvents(uid, {
+              from: dateYmd,
+              to: addDaysYmd(dateYmd, 10),
+            }).catch(() => null),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3200)),
+          ]);
+          st = getUserState(uid);
+        }
+      }
+
       const schedToday = (st.scheduledWorkouts || []).find(
         (s) => s && s.date === dateYmd && s.status !== 'skipped'
       );
       const schedTomorrow = (st.scheduledWorkouts || []).find(
         (s) => s && s.date === tomorrowYmd && s.status !== 'skipped'
       );
-      const planToday =
+      const planTodayApplied =
         st.activePlan?.appliedToCalendar === true
           ? st.activePlan.days.find((d) => d.date === dateYmd && d.dayType !== 'rest') || null
           : null;
-      const planTomorrow =
+      const planTomorrowApplied =
         st.activePlan?.appliedToCalendar === true
           ? st.activePlan.days.find((d) => d.date === tomorrowYmd && d.dayType !== 'rest') || null
           : null;
-      const todayPlannedTitle = schedToday?.title || planToday?.title || null;
-      const tomorrowWorkoutTitle = schedTomorrow?.title || planTomorrow?.title || null;
-      const tomorrowWorkoutObj = schedTomorrow?.workout || planTomorrow?.workout || null;
-      const tomorrowWorkoutSummary = tomorrowWorkoutTitle
-        ? (() => {
-            const parts = [tomorrowWorkoutTitle];
-            if (tomorrowWorkoutObj?.duration_seconds) {
-              parts.push(`${Math.round(tomorrowWorkoutObj.duration_seconds / 60)}m`);
-            }
-            if (tomorrowWorkoutObj?.normalized_power_pct) {
-              const ifPct = Math.round(tomorrowWorkoutObj.normalized_power_pct * 100);
-              const intensityTag =
-                ifPct <= 60
-                  ? 'Z1 recovery'
-                  : ifPct <= 75
-                    ? 'Z2 aerobic endurance (low intensity)'
-                    : ifPct <= 85
-                      ? 'Z3 tempo/sweetspot'
-                      : 'Z4/Z5 high-intensity quality';
-              parts.push(`IF ${ifPct}% · ${intensityTag}`);
-            } else if (planTomorrow?.dayType) {
-              parts.push(`dayType=${planTomorrow.dayType}`);
-            }
-            return parts.join(' | ');
-          })()
-        : null;
+      const planTodayDraft =
+        !schedToday && !planTodayApplied && Array.isArray(st.activePlan?.days)
+          ? st.activePlan!.days.find((d) => d.date === dateYmd && d.dayType !== 'rest') || null
+          : null;
+      const planTomorrowDraft =
+        !schedTomorrow && !planTomorrowApplied && Array.isArray(st.activePlan?.days)
+          ? st.activePlan!.days.find((d) => d.date === tomorrowYmd && d.dayType !== 'rest') || null
+          : null;
+      const planToday = planTodayApplied || planTodayDraft;
+      const planTomorrow = planTomorrowApplied || planTomorrowDraft;
+
+      const todayPlannedTitle = schedToday?.title || planToday?.title || schedToday?.workout?.name || planToday?.workout?.name || null;
+      const todayPlannedWorkout = schedToday?.workout
+        ? hydrateWorkoutServerSide(schedToday.workout)
+        : planToday?.workout
+          ? hydrateWorkoutServerSide(planToday.workout)
+          : null;
+      const todayPlannedSummary = formatPlannedWorkoutDetailForCoach({
+        title: todayPlannedTitle,
+        workout: todayPlannedWorkout,
+        dayType: planToday?.dayType || null,
+        notes: schedToday?.notes || planToday?.coachNote || null,
+        isDraftPlan: Boolean(planTodayDraft && !schedToday),
+        ftp: st.profile.ftp,
+        locale,
+      });
+
+      const tomorrowWorkoutTitle =
+        schedTomorrow?.title ||
+        planTomorrow?.title ||
+        schedTomorrow?.workout?.name ||
+        planTomorrow?.workout?.name ||
+        null;
+      const tomorrowWorkoutObj = schedTomorrow?.workout
+        ? hydrateWorkoutServerSide(schedTomorrow.workout)
+        : planTomorrow?.workout
+          ? hydrateWorkoutServerSide(planTomorrow.workout)
+          : null;
+      const tomorrowWorkoutSummary = formatPlannedWorkoutDetailForCoach({
+        title: tomorrowWorkoutTitle,
+        workout: tomorrowWorkoutObj,
+        dayType: planTomorrow?.dayType || null,
+        notes: schedTomorrow?.notes || planTomorrow?.coachNote || null,
+        isDraftPlan: Boolean(planTomorrowDraft && !schedTomorrow),
+        ftp: st.profile.ftp,
+        locale,
+      });
 
       const nutritionBefore = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
       const history = getActiveDayCoachMessages(st.coachChat, dateYmd);
 
-      // Compact varied candidate workouts pool for inline workout recommendations
+      // Habit-duration & 48h post-quality safe candidate workouts pool
       const catalog = loadServerWorkoutCatalog();
-      const pickOne = (pred: (w: Workout) => boolean): Workout | null => {
-        const hit = catalog.find(pred);
-        return hit ? hydrateWorkoutServerSide(hit) : null;
-      };
-      const candidateWorkouts = [
-        pickOne((w) => w.duration_seconds >= 1800 && w.duration_seconds <= 3600 && w.normalized_power_pct <= 0.62),
-        pickOne((w) => w.duration_seconds >= 2700 && w.duration_seconds <= 4200 && w.normalized_power_pct > 0.62 && w.normalized_power_pct <= 0.74),
-        pickOne((w) => w.duration_seconds >= 3000 && w.duration_seconds <= 4500 && w.normalized_power_pct > 0.74 && w.normalized_power_pct <= 0.85),
-        pickOne((w) => w.duration_seconds >= 3000 && w.duration_seconds <= 4500 && w.normalized_power_pct > 0.85),
-      ].filter((w): w is Workout => Boolean(w));
+      const effectiveMemoryForHabit = isPro
+        ? { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) }
+        : st.coachMemory || null;
+      const personalBlueprint = buildPersonalWeekHabitBlueprint({
+        todayYmd: dateYmd,
+        activities: st.activities || [],
+        strengthActivities: st.strengthActivities || [],
+        coachBrain: st.coachBrain || null,
+        coachMemory: effectiveMemoryForHabit,
+      });
+      const safeCandidatePack = buildHabitAndRecoverySafeCandidates({
+        userMessage,
+        todayYmd: dateYmd,
+        tomorrowYmd,
+        catalog,
+        hydrateWorkout: hydrateWorkoutServerSide,
+        blueprint: personalBlueprint,
+        activities: st.activities || [],
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        activePlan: st.activePlan || null,
+        locale,
+      });
+      const candidateWorkouts = safeCandidatePack.candidates;
+      const courseQuery = detectCalendarCourseExecutionQuery({
+        userMessage,
+        todayPlannedTitle,
+        tomorrowWorkoutTitle,
+      });
 
       const startedAt = Date.now();
       const llmOut = await generateDailyCoachChatReply({
@@ -4568,7 +4761,10 @@ const server = http.createServer(async (req, res) => {
         activePlan: st.activePlan || null,
         dashboard: nutritionBefore,
         todayPlannedTitle,
+        todayPlannedWorkout,
+        todayPlannedSummary,
         tomorrowWorkoutTitle,
+        tomorrowWorkoutObj,
         tomorrowWorkoutSummary,
         coachMemory: isPro ? { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) } : null,
         coachBrain: st.coachBrain,
@@ -4586,9 +4782,34 @@ const server = http.createServer(async (req, res) => {
       const isReminderOnlyTurn = llmOut.live
         ? llmOut.reminderOps.length > 0 && !llmOut.mealLog && llmOut.micronutrientLogs.length === 0
         : isPureReminderFallback;
+      const yesterdayYmd = addDaysYmd(dateYmd, -1);
+      const mealRef = resolveMealReferenceFromLogs({
+        userMessage,
+        todayMeals: nutritionBefore.meals || [],
+        yesterdayMeals: st.nutritionLogs?.[yesterdayYmd] || [],
+      });
+      const llmMealTotalKcal = (llmOut.mealLog?.items || []).reduce((s, i) => s + (i.kcal || 0), 0);
+      const llmMissedReferencedMeal = Boolean(
+        mealRef.matched &&
+          mealRef.referencedMeal &&
+          mealRef.referencedMeal.totalKcal > 0 &&
+          llmMealTotalKcal < mealRef.referencedMeal.totalKcal * 0.7
+      );
+      const llmClaimedMealWithoutItems = Boolean(
+        llmOut.live &&
+          !isReminderOnlyTurn &&
+          (!llmOut.mealLog || llmOut.mealLog.items.length === 0) &&
+          detectFalseMealLogClaim(llmOut.reply) &&
+          (detectMealLogIntent(userMessage) || mealRef.matched)
+      );
       const shouldAutoLogMeal = llmOut.live
-        ? Boolean(llmOut.mealLog && llmOut.mealLog.items.length > 0)
-        : !isPureReminderFallback && detectMealLogIntent(userMessage);
+        ? Boolean(
+            (llmOut.mealLog && llmOut.mealLog.items.length > 0) ||
+              llmMissedReferencedMeal ||
+              llmClaimedMealWithoutItems ||
+              (mealRef.matched && Boolean(mealRef.referencedMeal || mealRef.extraText))
+          )
+        : !isPureReminderFallback && (detectMealLogIntent(userMessage) || mealRef.matched);
 
       let loggedMealPayload: {
         mealId: string;
@@ -4620,54 +4841,127 @@ const server = http.createServer(async (req, res) => {
         ) || stripMealCommandWrapper(userMessage);
         const mealSlot: MealSlot = llmOut.mealLog?.slot || inferMealSlotFromText(userMessage, localHour);
 
-        // Priority 1: Always match user's custom food table first (exact saved macros & linked micronutrients)
-        const { matchedItems, unmatchedClauses, matchedCustomFoods } = matchCustomFoodsFromMealText(
-          rawFoodText,
-          st.customFoods || []
-        );
-        matchedCustomFoodsInChat = [...matchedCustomFoods];
+        // Guardrail: when rider references an earlier meal ("晚上也吃了中午同样的饭 外加20g饼干")
+        // and the LLM returned empty mealLog OR omitted the referenced meal's calories, deterministically
+        // clone the referenced meal's exact items and parse any appended extra food.
+        let clonedRefItems: FoodItemEstimate[] = [];
+        let extraItemsFromRef: FoodItemEstimate[] = [];
+        let missingRefOnlyLoggedExtra = false;
 
-        // Also match if the live LLM resolved a fuzzy custom-food name in mealLog.items
-        if (matchedCustomFoodsInChat.length === 0 && llmOut.mealLog?.items.length && (st.customFoods || []).length > 0) {
-          const itemNamesLower = new Set(llmOut.mealLog.items.map((i) => i.name.trim().toLowerCase()));
-          for (const cf of st.customFoods || []) {
-            if (itemNamesLower.has(cf.name.trim().toLowerCase())) {
-              matchedCustomFoodsInChat.push(cf);
+        if (mealRef.matched && mealRef.referencedMeal && llmMissedReferencedMeal) {
+          clonedRefItems = (mealRef.referencedMeal.items || []).map((it) => ({ ...it }));
+          if (clonedRefItems.length === 0 && mealRef.referencedMeal.totalKcal > 0) {
+            clonedRefItems = [
+              {
+                name: mealRef.referencedMeal.rawText.slice(0, 28) || (isEn ? 'Same meal' : '同款餐食'),
+                portion: isEn ? '1 meal' : '1份',
+                kcal: mealRef.referencedMeal.totalKcal,
+                carbG: mealRef.referencedMeal.carbG,
+                proteinG: mealRef.referencedMeal.proteinG,
+                fatG: mealRef.referencedMeal.fatG,
+                source: 'custom',
+              },
+            ];
+          }
+          if (llmOut.mealLog && llmOut.mealLog.items.length > 0 && llmMealTotalKcal < mealRef.referencedMeal.totalKcal * 0.7) {
+            // LLM only emitted the extra item(s) (e.g. 20g biscuits) — keep them alongside cloned lunch
+            extraItemsFromRef = llmOut.mealLog.items;
+          } else if (mealRef.extraText) {
+            const customExtra = matchCustomFoodsFromMealText(mealRef.extraText, st.customFoods || []);
+            matchedCustomFoodsInChat.push(...customExtra.matchedCustomFoods);
+            extraItemsFromRef.push(...customExtra.matchedItems);
+            if (customExtra.unmatchedClauses.length > 0) {
+              const restExtraText = customExtra.unmatchedClauses.join(isEn ? ', ' : '、');
+              const parsedExtra = await parseMealWithAi(restExtraText, mealSlot, locale, st.customFoods || []);
+              if (parsedExtra.items.length > 0) {
+                extraItemsFromRef.push(...parsedExtra.items);
+              } else {
+                extraItemsFromRef.push(
+                  ...(isEn ? fallbackParseEnglishMeal(restExtraText) : fallbackParseChineseMeal(restExtraText))
+                );
+              }
+            }
+          }
+        } else if (mealRef.matched && !mealRef.referencedMeal && (!llmOut.mealLog || llmOut.mealLog.items.length === 0)) {
+          // Rider referenced e.g. "中午同样的饭 外加20g饼干", but no lunch exists in today's logs!
+          // Never fabricate lunch or let the reply claim lunch was logged; log only explicit extra items and ask.
+          if (mealRef.extraText) {
+            const parsedExtra = await parseMealWithAi(mealRef.extraText, mealSlot, locale, st.customFoods || []);
+            extraItemsFromRef =
+              parsedExtra.items.length > 0
+                ? parsedExtra.items
+                : isEn
+                  ? fallbackParseEnglishMeal(mealRef.extraText)
+                  : fallbackParseChineseMeal(mealRef.extraText);
+            if (extraItemsFromRef.length > 0) {
+              missingRefOnlyLoggedExtra = true;
             }
           }
         }
 
-        let restItems: typeof matchedItems = [];
+        let finalItems: FoodItemEstimate[] = [];
         let mealSource: 'ai' | 'custom' | 'fallback' = 'ai';
         let aiNote = llmOut.mealLog?.note || '';
 
-        if (unmatchedClauses.length > 0) {
-          if (matchedItems.length === 0 && llmOut.mealLog && llmOut.mealLog.items.length > 0) {
-            restItems = llmOut.mealLog.items;
-            mealSource = 'ai';
-          } else {
-            const restText = unmatchedClauses.join(isEn ? ', ' : '、');
-            const parsed = await parseMealWithAi(restText, mealSlot, locale, st.customFoods || []);
-            if (parsed.items.length > 0) {
-              restItems = parsed.items;
-              mealSource = parsed.items.some((x) => x.source === 'ai') ? 'ai' : 'fallback';
-              aiNote = parsed.aiNote || aiNote;
-            } else {
-              restItems = isEn ? fallbackParseEnglishMeal(restText) : fallbackParseChineseMeal(restText);
-              mealSource = 'fallback';
+        if (clonedRefItems.length > 0 || missingRefOnlyLoggedExtra) {
+          finalItems = [...clonedRefItems, ...extraItemsFromRef];
+          mealSource = clonedRefItems.length > 0 ? 'custom' : extraItemsFromRef.some((x) => x.source === 'ai') ? 'ai' : 'fallback';
+          aiNote =
+            clonedRefItems.length > 0
+              ? isEn
+                ? 'Cloned from earlier meal log'
+                : '已按同款餐食准确克隆热量'
+              : isEn
+                ? 'Logged explicit extra item only (referenced earlier meal not found)'
+                : '仅记录明确食物（未查到被引用的前餐记录）';
+        } else {
+          // Priority 1: Always match user's custom food table first (exact saved macros & linked micronutrients)
+          const { matchedItems, unmatchedClauses, matchedCustomFoods } = matchCustomFoodsFromMealText(
+            rawFoodText,
+            st.customFoods || []
+          );
+          matchedCustomFoodsInChat = [...matchedCustomFoods];
+
+          // Also match if the live LLM resolved a fuzzy custom-food name in mealLog.items
+          if (matchedCustomFoodsInChat.length === 0 && llmOut.mealLog?.items.length && (st.customFoods || []).length > 0) {
+            const itemNamesLower = new Set(llmOut.mealLog.items.map((i) => i.name.trim().toLowerCase()));
+            for (const cf of st.customFoods || []) {
+              if (itemNamesLower.has(cf.name.trim().toLowerCase())) {
+                matchedCustomFoodsInChat.push(cf);
+              }
             }
           }
-        } else if (matchedItems.length > 0) {
-          mealSource = 'custom';
-          aiNote = isEn
-            ? `Matched ${matchedItems.length} item(s) from your saved foods`
-            : `已优先按你的自定义食物表匹配 ${matchedItems.length} 项`;
-        } else if (llmOut.mealLog && llmOut.mealLog.items.length > 0) {
-          restItems = llmOut.mealLog.items;
-          mealSource = 'ai';
+
+          let restItems: typeof matchedItems = [];
+          if (unmatchedClauses.length > 0) {
+            if (matchedItems.length === 0 && llmOut.mealLog && llmOut.mealLog.items.length > 0) {
+              restItems = llmOut.mealLog.items;
+              mealSource = 'ai';
+            } else {
+              const restText = unmatchedClauses.join(isEn ? ', ' : '、');
+              const parsed = await parseMealWithAi(restText, mealSlot, locale, st.customFoods || []);
+              if (parsed.items.length > 0) {
+                restItems = parsed.items;
+                mealSource = parsed.items.some((x) => x.source === 'ai') ? 'ai' : 'fallback';
+                aiNote = parsed.aiNote || aiNote;
+              } else {
+                restItems = isEn ? fallbackParseEnglishMeal(restText) : fallbackParseChineseMeal(restText);
+                mealSource = 'fallback';
+              }
+            }
+          } else if (matchedItems.length > 0) {
+            mealSource = 'custom';
+            aiNote = isEn
+              ? `Matched ${matchedItems.length} item(s) from your saved foods`
+              : `已优先按你的自定义食物表匹配 ${matchedItems.length} 项`;
+          } else if (llmOut.mealLog && llmOut.mealLog.items.length > 0) {
+            restItems = llmOut.mealLog.items;
+            mealSource = 'ai';
+          }
+
+          finalItems = [...matchedItems, ...restItems];
         }
 
-        const finalItems = [...matchedItems, ...restItems];
         if (finalItems.length > 0) {
           const entry = {
             id: `meal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -4716,7 +5010,18 @@ const server = http.createServer(async (req, res) => {
             },
           });
 
-          if (!llmOut.live || !replyText) {
+          if (missingRefOnlyLoggedExtra) {
+            const refZh =
+              mealRef.referencedLabel === 'breakfast'
+                ? '早餐'
+                : mealRef.referencedLabel === 'yesterday'
+                  ? '昨日'
+                  : '午餐';
+            const extraNames = extraItemsFromRef.map((i) => `${i.name}(${i.portion})`).join('、');
+            replyText = isEn
+              ? `No earlier ${mealRef.referencedLabel || 'meal'} log found to copy, so I logged ${extraNames} (${entry.totalKcal} kcal) for now. Tell me what you had earlier and I'll add it right away.`
+              : `今日暂未查到${refZh}记录，先帮你记上了「${extraNames}」；补一句${refZh}吃了什么，我立刻一并加上。`;
+          } else if (!llmOut.live || !replyText) {
             replyText = buildDeterministicMealCoachReply({
               meal: entry,
               dashboard: updatedDashboard,
@@ -4725,13 +5030,25 @@ const server = http.createServer(async (req, res) => {
             });
           }
         }
+      } else if (mealRef.matched && !mealRef.referencedMeal && detectFalseMealLogClaim(replyText)) {
+        const refZh =
+          mealRef.referencedLabel === 'breakfast'
+            ? '早餐'
+            : mealRef.referencedLabel === 'yesterday'
+              ? '昨日'
+              : '午餐';
+        replyText = isEn
+          ? `I don't see an earlier ${mealRef.referencedLabel || 'meal'} logged yet, so nothing was recorded. Tell me what you ate and I'll log the exact calories.`
+          : `系统里暂未查到你的${refZh}记录，因此尚未计入热量。直接告诉我这顿具体吃了什么，我马上帮你准确入账。`;
       }
 
       if (!replyText) {
-        const wantsRecovery = /轻松|恢复|排酸|recovery|easy/.test(userMessage.toLowerCase());
-        const detCandidate = wantsRecovery
-          ? candidateWorkouts[0] || candidateWorkouts[1] || null
-          : candidateWorkouts[1] || candidateWorkouts[2] || candidateWorkouts[0] || null;
+        const wantsLightSpin = /排酸|短骑|30分|45分|short recovery|easy spin/.test(
+          userMessage.toLowerCase()
+        );
+        const detCandidate = wantsLightSpin
+          ? candidateWorkouts[candidateWorkouts.length - 1] || safeCandidatePack.primaryCandidate
+          : safeCandidatePack.primaryCandidate;
         const det = buildDeterministicCoachChatReply({
           message: userMessage,
           activities: st.activities || [],
@@ -4739,7 +5056,14 @@ const server = http.createServer(async (req, res) => {
           weightKg: st.profile.weightKg,
           todayYmd: dateYmd,
           dashboard: updatedDashboard,
+          todayPlannedTitle,
+          todayPlannedWorkout,
+          todayPlannedSummary,
           tomorrowWorkoutTitle,
+          tomorrowWorkoutObj,
+          tomorrowWorkoutSummary,
+          hadQualityPrevDayForTarget: safeCandidatePack.hadQualityPrevDay,
+          targetHabitDurationMin: safeCandidatePack.targetHabitMin,
           candidateWorkout: detCandidate,
           locale,
         });
@@ -4748,21 +5072,41 @@ const server = http.createServer(async (req, res) => {
         recommendedWorkout = det.recommendedWorkout;
         recommendedTargetDate = det.recommendedTargetDate;
       } else if (llmOut.recommendedWorkoutId) {
+        const plannedObjForQuery =
+          courseQuery.targetDay === 'tomorrow' ? tomorrowWorkoutObj : todayPlannedWorkout;
+        const plannedTitleForQuery =
+          courseQuery.targetDay === 'tomorrow' ? tomorrowWorkoutTitle : todayPlannedTitle;
+        const hasBackToBackConflict =
+          courseQuery.isAskingExistingCourse &&
+          safeCandidatePack.hadQualityPrevDay &&
+          isHighIntensityWorkout(plannedObjForQuery, plannedTitleForQuery);
+        const suppressUnsolicitedCard =
+          courseQuery.isAskingExistingCourse && !hasBackToBackConflict;
+
         const asksForWorkout =
-          resolvedIntent === 'workout_recommend' ||
-          resolvedIntent === 'plan_adjust' ||
-          /课|练|骑|训练|换课|排课|排酸|酸痛|加班|压缩|明天|workout|ride|train|plan|sore/i.test(
-            userMessage
-          );
+          !suppressUnsolicitedCard &&
+          (resolvedIntent === 'workout_recommend' ||
+            resolvedIntent === 'plan_adjust' ||
+            hasBackToBackConflict ||
+            /课|练|骑|训练|换课|排课|排酸|酸痛|加班|压缩|明天|workout|ride|train|plan|sore/i.test(
+              userMessage
+            ));
         const isLightUtilityTurn =
           isReminderOnlyTurn ||
           resolvedIntent === 'meal_log' ||
           Boolean(llmOut.saveCustomFood);
         if (asksForWorkout && !isLightUtilityTurn) {
-          recommendedWorkout =
+          let picked =
             candidateWorkouts.find((w) => w.id === llmOut.recommendedWorkoutId) || null;
-          recommendedTargetDate =
-            llmOut.recommendedTargetDay === 'tomorrow' ? tomorrowYmd : dateYmd;
+          if (picked && safeCandidatePack.hadQualityPrevDay && !isPureAerobicWorkout(picked)) {
+            picked = safeCandidatePack.primaryCandidate;
+          }
+          recommendedWorkout = picked;
+          recommendedTargetDate = picked
+            ? llmOut.recommendedTargetDay === 'tomorrow' || safeCandidatePack.targetDay === 'tomorrow'
+              ? tomorrowYmd
+              : dateYmd
+            : null;
         }
       }
 

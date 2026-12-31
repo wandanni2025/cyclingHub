@@ -6,6 +6,7 @@ import {
   type ServerHealth,
 } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import { INTERVALS_BRAND_ICON_SRC } from '../services/deviceEcosystems';
 import { ConnectWithStravaButton } from './StravaBrand';
 import { useI18n } from '../i18n';
 
@@ -371,8 +372,11 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
           >
             <span className="inline-flex items-center gap-2.5 text-[#18181B]">
               <img
-                src="/brand/devices/intervals.png"
+                src={INTERVALS_BRAND_ICON_SRC}
                 alt="Intervals.icu"
+                width={20}
+                height={20}
+                decoding="sync"
                 className="w-5 h-5 rounded-[5px] object-cover shrink-0"
               />
               <span>{pick('Intervals.icu 一键登录', 'Continue with Intervals.icu')}</span>
@@ -564,11 +568,6 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
                 {pick('注册新账号', 'Create account')}
               </button>
             </div>
-            <span className="text-[#A1A1AA]">
-              {emailMode === 'login'
-                ? pick('未注册也可一键转创建', 'Auto-creates if new')
-                : pick('免验证码 · 5 秒开通', 'No code needed · 5s')}
-            </span>
           </div>
 
           <input

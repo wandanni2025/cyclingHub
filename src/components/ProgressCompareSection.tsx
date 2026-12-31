@@ -29,6 +29,10 @@ function translatePeriodLabelEn(label: string, fallback: string): string {
   return map[label.trim()] || fallback;
 }
 
+function fmtRidesEn(n: number): string {
+  return `${n} ${n === 1 ? 'ride' : 'rides'}`;
+}
+
 function translateCpRowLabelEn(label: string): string {
   if (!CJK_RE.test(label)) return label;
   return label
@@ -36,13 +40,18 @@ function translateCpRowLabelEn(label: string): string {
     .replace(/(\d+)\s*分钟/g, '$1m')
     .replace(/(\d+)\s*分/g, '$1m')
     .replace(/(\d+)\s*小时/g, '$1h')
+    .replace(/冲刺/g, 'Sprint')
+    .replace(/无氧/g, 'Anaerobic')
+    .replace(/阈值/g, 'Threshold')
+    .replace(/耐久/g, 'Durability')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
 function buildEnglishSummary(report: ProgressCompareReport, recentLbl: string, baseLbl: string): string {
   if (!CJK_RE.test(report.summary)) return report.summary;
   if (report.baselineInsufficient) {
-    return `${recentLbl} logged ${report.recentRides} rides (${report.recentWeeklyHours}h/wk). ${baseLbl} does not have enough historical rides yet (${report.baselineRides} rides) for a reliable delta — sync the past year of data to unlock full progression trends.`;
+    return `${recentLbl} logged ${fmtRidesEn(report.recentRides)} (${report.recentWeeklyHours}h/wk). ${baseLbl} does not have enough historical rides yet (${fmtRidesEn(report.baselineRides)}) for a reliable delta — sync the past year of data to unlock full progression trends.`;
   }
   const parts: string[] = [];
   if (report.eFtpDeltaWatts !== null && report.recentEFtp) {
@@ -62,7 +71,7 @@ function buildEnglishSummary(report: ProgressCompareReport, recentLbl: string, b
   if (report.recentAvgDecoupling !== null) {
     parts.push(`steady long-ride Pw:Hr decoupling ${report.recentAvgDecoupling}%`);
   }
-  const volLine = `${recentLbl} averaged ${report.recentWeeklyHours}h/wk (${report.recentRides} rides) vs ${report.baselineWeeklyHours}h/wk (${report.baselineRides} rides) in ${baseLbl}.`;
+  const volLine = `${recentLbl} averaged ${report.recentWeeklyHours}h/wk (${fmtRidesEn(report.recentRides)}) vs ${report.baselineWeeklyHours}h/wk (${fmtRidesEn(report.baselineRides)}) in ${baseLbl}.`;
   return parts.length > 0 ? `${parts.join(', ')}. ${volLine}` : volLine;
 }
 
@@ -306,7 +315,7 @@ export function ProgressCompareSection({
               report.recentEf !== null &&
               typeof report.recentEfCount === 'number' && (
                 <span className="text-[11px] text-[#A1A1AA]">
-                  {isEn ? `${report.recentEfCount} rides` : `${report.recentEfCount} 场`}
+                  {isEn ? fmtRidesEn(report.recentEfCount) : `${report.recentEfCount} 场`}
                 </span>
               )
             )}
@@ -319,7 +328,7 @@ export function ProgressCompareSection({
                   ? `Prev ${report.baselineEf.toFixed(2)}${typeof report.baselineEfCount === 'number' ? ` (${report.baselineEfCount})` : ''}`
                   : `前期 ${report.baselineEf.toFixed(2)}${typeof report.baselineEfCount === 'number' ? `（${report.baselineEfCount}场）` : ''}`
                 : isEn
-                  ? `Low baseline (${report.baselineEfCount ?? 0} rides)`
+                  ? `Low baseline (${fmtRidesEn(report.baselineEfCount ?? 0)})`
                   : `前期样本不足${typeof report.baselineEfCount === 'number' ? `（${report.baselineEfCount}场）` : ''}`}
           </div>
         </div>
@@ -369,13 +378,13 @@ export function ProgressCompareSection({
           <div className="mt-2 flex items-baseline gap-1.5 num-tabular">
             <span className="text-xl font-bold text-[#18181B]">{report.recentWeeklyHours}h</span>
             <span className="text-[11px] text-[#A1A1AA]">
-              {isEn ? `${report.recentRides} rides` : `${report.recentRides} 场`}
+              {isEn ? fmtRidesEn(report.recentRides) : `${report.recentRides} 场`}
             </span>
           </div>
           <div className="text-[11px] text-[#A1A1AA] mt-1.5 num-tabular">
             {report.baselineInsufficient
               ? isEn
-                ? `Prev ${report.baselineRides} rides`
+                ? `Prev ${fmtRidesEn(report.baselineRides)}`
                 : `前期 ${report.baselineRides} 场`
               : isEn
                 ? `Prev ${report.baselineWeeklyHours}h / wk`

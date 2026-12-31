@@ -141,14 +141,9 @@ export function StrengthLogDialog({
       <div className="p-6 space-y-5">
         {/* Header */}
         <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-[#18181B] tracking-tight">
-              {pick('记一节力量训练', 'Log Strength Session')}
-            </h2>
-            <p className="text-[11px] text-[#8A8A93] mt-0.5">
-              {pick('3 秒打卡 · 自动联动营养蛋白加成与次日排酸提醒', '3-sec log · auto-syncs protein target & DOMS guard')}
-            </p>
-          </div>
+          <h2 className="text-base font-semibold text-[#18181B] tracking-tight">
+            {pick('记一节力量训练', 'Log Strength Session')}
+          </h2>
           <button
             type="button"
             onClick={onClose}

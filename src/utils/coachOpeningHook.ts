@@ -604,7 +604,7 @@ function buildRideHighlight(
       ? `logged ${act.distanceKm} km in the bank`
       : `干脆利落拿下 ${act.distanceKm} km`;
   }
-  return isEn ? 'nice effort getting out there' : '兑现训练计划，执行很扎实';
+  return isEn ? 'nice effort getting out there' : '按计划把课骑完了，执行很扎实';
 }
 
 function getTodayPlannedTitle(

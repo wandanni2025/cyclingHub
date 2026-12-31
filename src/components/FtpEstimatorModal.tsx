@@ -284,18 +284,10 @@ export function FtpEstimatorModal({
     >
       <div className="p-6 space-y-5">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-[#F2F2EE] pb-4">
-          <div className="space-y-1">
-            <h2 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">
-              {pick('当前 FTP 科学估算', 'eFTP Estimator')}
-            </h2>
-            <p className="text-xs text-[#A1A1AA]">
-              {pick(
-                '基于连续时间窗 1Hz 功率流与 2 参数 CP 模型推算，绝不跨越停顿拼接',
-                'Derived from continuous 1Hz power streams and a 2-parameter CP model — never stitched across pauses.'
-              )}
-            </p>
-          </div>
+        <div className="flex items-center justify-between gap-4 border-b border-[#F2F2EE] pb-4">
+          <h2 className="font-editorial text-xl sm:text-2xl font-bold text-[#18181B]">
+            {pick('当前 FTP 科学估算', 'eFTP Estimator')}
+          </h2>
           <div className="flex items-center gap-2 shrink-0">
             <div
               role="group"
@@ -590,19 +582,11 @@ export function FtpEstimatorModal({
                   {pick('同步目标', 'Sync Destinations')}
                 </div>
 
-                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white">
-                  <input type="checkbox" checked readOnly className="mt-0.5 accent-[#D94E1F]" />
-                  <div className="flex-1">
-                    <div className="font-medium text-[#18181B]">
-                      {pick('CyclingHub 全站', 'CyclingHub (All Views)')}
-                    </div>
-                    <div className="text-[11px] text-[#A1A1AA]">
-                      {pick(
-                        '立即更新课表库目标瓦数、功率区间、营养消耗与训练计划基准',
-                        'Updates workout wattage targets, Coggan zones, nutrition kJ, and training plan baseline.'
-                      )}
-                    </div>
-                  </div>
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-white">
+                  <input type="checkbox" checked readOnly className="accent-[#D94E1F]" />
+                  <span className="font-medium text-[#18181B]">
+                    {pick('CyclingHub 全站', 'CyclingHub (All Views)')}
+                  </span>
                 </label>
 
                 {icuConnected ? (
@@ -635,12 +619,6 @@ export function FtpEstimatorModal({
                                 : `远端当前 ${targets.icu.remoteFtp}W${targets.icu.remoteIndoorFtp ? ` · 室内 ${targets.icu.remoteIndoorFtp}W` : ''}`}
                             </span>
                           ) : null}
-                        </div>
-                        <div className="text-[11px] text-[#A1A1AA] mt-0.5">
-                          {pick(
-                            '同步后，推送至 Zwift / Garmin / 高驰 / Wahoo 的 %FTP 课表将自动按新 FTP 换算',
-                            '%FTP workouts pushed to Zwift / Garmin / COROS / Wahoo will automatically scale to the new FTP.'
-                          )}
                         </div>
                       </div>
                     </label>

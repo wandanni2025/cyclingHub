@@ -22,6 +22,7 @@ import type {
   StrengthActivityRecord,
   TrainingPlan,
   Workout,
+  WorkoutBlock,
 } from '../../src/types.ts';
 import { buildTailoredDurationWorkout } from '../engines/racePlanEngine.ts';
 import { dedupeScheduledWorkouts } from '../../src/utils/scheduledWorkoutDedup.ts';
@@ -659,9 +660,15 @@ export function buildHabitAlignedWeekScheduleOps(params: {
 export function formatPersonalHabitBlueprintForPrompt(params: {
   blueprint: PersonalWeekHabitBlueprint;
   todayYmd: string;
+  includeNextWeekTemplate?: boolean;
   locale?: 'zh' | 'en';
 }): string {
-  const { blueprint, todayYmd, locale = 'zh' } = params;
+  const {
+    blueprint,
+    todayYmd,
+    includeNextWeekTemplate = true,
+    locale = 'zh',
+  } = params;
   const isEn = locale === 'en';
   const thisMon = getMondayOfWeek(todayYmd);
   const nextMon = shiftYmdUtc(thisMon, 7);
@@ -697,6 +704,25 @@ export function formatPersonalHabitBlueprintForPrompt(params: {
     }
   }
 
+  const restDaysZh = blueprint.habitualRestDays.map((d) => ISO_WD_ZH[d]).join('、') || '无固定休';
+  const restDaysEn = blueprint.habitualRestDays.map((d) => ISO_WD_EN[d]).join(', ') || 'flexible';
+  const activeDaysZh = blueprint.habitualActiveDays.map((d) => ISO_WD_ZH[d]).join('、');
+  const activeDaysEn = blueprint.habitualActiveDays.map((d) => ISO_WD_EN[d]).join(', ');
+
+  if (!includeNextWeekTemplate) {
+    return isEn
+      ? [
+          `Rider's 7-Day Personal Habit Blueprint (match recommended workout duration to that weekday's habitual duration!):`,
+          `- Typical weekly volume: ~${blueprint.typicalWeeklyHours}h/week across ${blueprint.habitualActiveDays.length} ride days (${activeDaysEn}); Habitual REST days: ${restDaysEn}.`,
+          `- Per-weekday habits: ${daySummaries.join(' | ')}`,
+        ].join('\n')
+      : [
+          `【用户 7 天个人骑行习惯指纹（推荐单日课或评估时长时，必须贴合该星期几的真实习惯时长，严禁把平时骑 2–4h 的日子缩成 45–60m 短课！）】：`,
+          `- 常态周总容量：约 ${blueprint.typicalWeeklyHours} 小时/周（习惯骑行日：${activeDaysZh}；习惯休息日：${restDaysZh}）。`,
+          `- 每日真实习惯：${daySummaries.join(' ｜ ')}`,
+        ].join('\n');
+  }
+
   const refNextWeekOps = buildHabitAlignedWeekScheduleOps({
     blueprint,
     weekMondayYmd: nextMon,
@@ -710,11 +736,6 @@ export function formatPersonalHabitBlueprintForPrompt(params: {
       return `  * ${op.date} (${wdLbl}): ${op.title} | focus=${op.focus} | durationMin=${op.durationMin}`;
     })
     .join('\n');
-
-  const restDaysZh = blueprint.habitualRestDays.map((d) => ISO_WD_ZH[d]).join('、') || '无固定休';
-  const restDaysEn = blueprint.habitualRestDays.map((d) => ISO_WD_EN[d]).join(', ') || 'flexible';
-  const activeDaysZh = blueprint.habitualActiveDays.map((d) => ISO_WD_ZH[d]).join('、');
-  const activeDaysEn = blueprint.habitualActiveDays.map((d) => ISO_WD_EN[d]).join(', ');
 
   return isEn
     ? [
@@ -1089,12 +1110,30 @@ function resolveCatalogOrSynthesizedWorkout(params: {
   };
   const [minNp, maxNp] = npBounds[focus];
 
+  // Pure steady Z2 synthesis whenever post-quality low-Z2 or steady aerobic >= 95m is requested
+  const wantsPureSteadyZ2 =
+    (focus === 'endurance' || focus === 'recovery') &&
+    (targetSec >= 5700 ||
+      /低强度|稳态|恢复|排酸|low[- ]?z2|steady/i.test(`${op.title || ''} ${op.note || ''}`));
+  if (wantsPureSteadyZ2) {
+    const pureZ2 = buildPureSteadyZ2Workout({
+      durationMin: Math.round(targetSec / 60),
+      isPostQuality:
+        focus === 'recovery' || /低强度|恢复|排酸|low[- ]?z2|消化/i.test(`${op.title || ''} ${op.note || ''}`),
+      customTitle: op.title,
+      customNote: op.note,
+    });
+    usedIds.add(pureZ2.id);
+    return pureZ2;
+  }
+
   // For >= 105m sessions, synthesize exact-duration structured workouts so a 2h/2.5h/3h/4h rider gets exact duration!
   if (targetSec < 6300) {
     const candidates = catalog.filter((w) => {
       if (usedIds.has(w.id)) return false;
       const durDiff = Math.abs((w.duration_seconds || 0) - targetSec);
       if (durDiff > 480) return false;
+      if ((focus === 'endurance' || focus === 'recovery') && !isPureAerobicWorkout(w)) return false;
       const catMatch =
         w.category === focus || (Array.isArray(w.tags) && w.tags.includes(focus));
       const npMatch = w.normalized_power_pct >= minNp && w.normalized_power_pct <= maxNp;
@@ -1277,5 +1316,605 @@ export function executeCoachCalendarOps(params: {
       clearedDates,
       previousItems,
     },
+  };
+}
+
+// ── Planned Calendar Course Inspection + Habit-Duration & 48h Post-Quality Safe Candidate Engine ──
+
+const AEROBIC_DISQUALIFY_TITLE_RE =
+  /甜区|阈值|间歇|冲刺|过欠|无氧|最大摄氧|拉扯|爆发|sweet\s*spot|\bsst\b|threshold|vo2|over[- ]?under|sprint|anaerobic|microburst/i;
+
+const HIGH_INTENSITY_TITLE_RE =
+  /甜区|阈值|间歇|冲刺|过欠|无氧|最大摄氧|拉扯|sweet\s*spot|\bsst\b|threshold|vo2|over[- ]?under|sprint|anaerobic|interval/i;
+
+function getMaxWorkoutBlockPower(w: Workout | null | undefined): number {
+  if (!w) return 0;
+  let maxP = 0;
+  if (Array.isArray(w.blocks) && w.blocks.length > 0) {
+    for (const b of w.blocks) {
+      const p = Math.max(b.power ?? 0, b.powerLow ?? 0, b.powerHigh ?? 0);
+      if (p > maxP) maxP = p;
+    }
+  }
+  if (Array.isArray(w.previewBars) && w.previewBars.length > 0) {
+    for (const bar of w.previewBars) {
+      if (Array.isArray(bar) && bar[3] !== 1) {
+        const p = Math.max(Number(bar[1] || 0), Number(bar[2] || 0));
+        if (p > maxP) maxP = p;
+      }
+    }
+  }
+  return maxP;
+}
+
+/**
+ * Strictly verifies that a workout is genuinely pure Z1/Z2 aerobic endurance/recovery
+ * (rejects workouts like "甜区 4×8m · Jordan" whose overall NP averages 0.74 due to warmup/cooldown
+ * despite containing 88–92% FTP Sweet Spot blocks!).
+ */
+export function isPureAerobicWorkout(w: Workout | null | undefined): boolean {
+  if (!w) return false;
+  const cat = String(w.category || '').toLowerCase();
+  if (cat !== 'endurance' && cat !== 'recovery') return false;
+  if (AEROBIC_DISQUALIFY_TITLE_RE.test(w.name || '')) return false;
+  if ((w.normalized_power_pct || 0) > 0.73) return false;
+  const maxBlockP = getMaxWorkoutBlockPower(w);
+  if (maxBlockP > 0.77) return false;
+  return true;
+}
+
+/**
+ * Checks whether a planned or candidate workout counts as a Sweet Spot / Threshold / VO2 / Anaerobic
+ * quality session that MUST NOT be stacked back-to-back (<48h) right after a Threshold/Quality day.
+ */
+export function isHighIntensityWorkout(
+  w: Workout | null | undefined,
+  titleOverride?: string | null
+): boolean {
+  const title = `${titleOverride || ''} ${w?.name || ''}`.trim();
+  if (HIGH_INTENSITY_TITLE_RE.test(title)) return true;
+  if (!w) return false;
+  const cat = String(w.category || '').toLowerCase();
+  if (['sweetspot', 'threshold', 'vo2max', 'anaerobic', 'sprint'].includes(cat)) return true;
+  if ((w.normalized_power_pct || 0) >= 0.79) return true;
+  if (Array.isArray(w.blocks)) {
+    for (const b of w.blocks) {
+      const p = Math.max(b.power ?? 0, b.powerHigh ?? 0, b.powerLow ?? 0);
+      const dur = (b.duration || 0) * Math.max(1, b.repeat || 1);
+      if ((dur >= 180 && p >= 0.84) || (dur >= 30 && p >= 1.0)) return true;
+    }
+  }
+  if (Array.isArray(w.previewBars)) {
+    for (const bar of w.previewBars) {
+      const dur = Number(bar[0] || 0);
+      const p = Math.max(Number(bar[1] || 0), Number(bar[2] || 0));
+      if ((dur >= 180 && p >= 0.84) || (dur >= 30 && p >= 1.0)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether `dateYmd` already had a completed quality/threshold ride OR (if no completed ride yet on `dateYmd`)
+ * has a scheduled high-intensity workout on `dateYmd`.
+ */
+export function didHaveQualityOnDate(params: {
+  dateYmd: string;
+  activities?: ActivityRecord[];
+  scheduledWorkouts?: ScheduledWorkoutItem[];
+  activePlan?: TrainingPlan | null;
+}): boolean {
+  const { dateYmd, activities = [], scheduledWorkouts = [], activePlan = null } = params;
+  const dayRides = activities.filter(
+    (a) => a && a.date && a.date.slice(0, 10) === dateYmd && (a.movingSec || 0) >= 1200
+  );
+  if (dayRides.length > 0) {
+    return dayRides.some(
+      (a) =>
+        Boolean(a.countsAsQuality) ||
+        (a.intensityFactor || 0) >= 0.81 ||
+        a.stimulusClass === 'tempo_threshold' ||
+        a.stimulusClass === 'vo2_anaerobic' ||
+        HIGH_INTENSITY_TITLE_RE.test(a.name || '')
+    );
+  }
+  const sched = scheduledWorkouts.find(
+    (s) => s && s.date === dateYmd && s.status !== 'skipped'
+  );
+  if (sched) {
+    return isHighIntensityWorkout(sched.workout, sched.title);
+  }
+  const planDay =
+    activePlan?.appliedToCalendar === true
+      ? activePlan.days?.find((d) => d && d.date === dateYmd && d.dayType !== 'rest')
+      : null;
+  if (planDay) {
+    return (
+      planDay.dayType === 'threshold' ||
+      planDay.dayType === 'vo2max' ||
+      planDay.dayType === 'sweetspot' ||
+      isHighIntensityWorkout(planDay.workout, planDay.title)
+    );
+  }
+  return false;
+}
+
+/**
+ * Resolves the rider's habitual duration (in minutes) for `targetDateYmd`.
+ * If `targetDateYmd` falls on a habitual rest weekday, falls back to their typical weekday riding duration
+ * rather than shrinking a 2h–2.5h rider down to a generic 60m card.
+ */
+export function resolveHabitTargetDurationMin(
+  blueprint: PersonalWeekHabitBlueprint,
+  targetDateYmd: string
+): number {
+  const wd = getIsoWeekday(targetDateYmd);
+  const slot = blueprint.days[wd];
+  if (slot && slot.typicalMin >= 45) {
+    return slot.typicalMin;
+  }
+  if (!blueprint.hasEnoughHistory) {
+    return wd >= 6 ? 90 : 60;
+  }
+  const weekdayMins = [1, 2, 3, 4, 5]
+    .map((d) => blueprint.days[d]?.typicalMin || 0)
+    .filter((m) => m >= 45)
+    .sort((a, b) => a - b);
+  if (weekdayMins.length > 0) {
+    return roundHabitMinutes(percentileAsc(weekdayMins, 0.5));
+  }
+  const allMins = blueprint.habitualActiveDays
+    .map((d) => blueprint.days[d]?.typicalMin || 0)
+    .filter((m) => m >= 45)
+    .sort((a, b) => a - b);
+  return allMins.length > 0 ? roundHabitMinutes(percentileAsc(allMins, 0.5)) : 60;
+}
+
+/**
+ * Synthesizes an exact-duration, 100% pure Z1/Z2 steady aerobic workout (zero Z3/Sweet Spot intervals!)
+ * with precomputed `previewBars` so inline cards render smoothly and respect post-threshold 48h recovery.
+ */
+export function buildPureSteadyZ2Workout(params: {
+  durationMin: number;
+  isPostQuality?: boolean;
+  locale?: 'zh' | 'en';
+  customTitle?: string;
+  customNote?: string;
+}): Workout {
+  const targetMin = Math.max(30, Math.min(360, Math.round(params.durationMin)));
+  const targetSec = targetMin * 60;
+  const isEn = params.locale === 'en';
+  const isPost = Boolean(params.isPostQuality);
+
+  const warmSec = targetMin >= 120 ? 720 : targetMin >= 60 ? 540 : 360;
+  const coolSec = targetMin >= 120 ? 600 : targetMin >= 60 ? 420 : 300;
+  const mainSec = Math.max(600, targetSec - warmSec - coolSec);
+
+  const lowZ2 = isPost ? 0.63 : 0.66;
+  const midZ2 = isPost ? 0.67 : 0.7;
+  const segCount = mainSec >= 7200 ? 4 : mainSec >= 3600 ? 3 : 2;
+  const baseSegSec = Math.floor(mainSec / segCount / 60) * 60;
+
+  const blocks: WorkoutBlock[] = [
+    {
+      type: 'Warmup',
+      duration: warmSec,
+      powerLow: 0.48,
+      powerHigh: lowZ2,
+      cadence: 88,
+      text: isEn ? 'Progressive easy spin warmup' : '渐进轻踏热身，观察前15分钟心率反应',
+    },
+  ];
+
+  let allocatedMain = 0;
+  for (let i = 0; i < segCount; i++) {
+    const dur = i === segCount - 1 ? mainSec - allocatedMain : baseSegSec;
+    allocatedMain += dur;
+    const p = i % 2 === 0 ? lowZ2 : midZ2;
+    blocks.push({
+      type: 'SteadyState',
+      duration: dur,
+      power: p,
+      cadence: i % 2 === 0 ? 90 : 88,
+      text: isPost
+        ? isEn
+          ? 'Strict low-Z2 aerobic cruise — absorb yesterday’s quality load'
+          : '严格稳在低强度有氧区，顺畅踩踏消化昨日高强度负荷'
+        : isEn
+          ? 'Steady Z2 aerobic cruise — cap HR drift & fuel steadily'
+          : '稳态 Z2 有氧巡航，保持呼吸平稳与稳定补水补碳',
+    });
+  }
+
+  blocks.push({
+    type: 'Cooldown',
+    duration: coolSec,
+    powerLow: lowZ2,
+    powerHigh: 0.46,
+    cadence: 90,
+    text: isEn ? 'Easy spin cooldown' : '轻松高踏频冷身收尾',
+  });
+
+  const previewBars: [number, number, number, number][] = blocks.map((b) => [
+    b.duration,
+    b.powerLow ?? b.power ?? lowZ2,
+    b.powerHigh ?? b.power ?? lowZ2,
+    0,
+  ]);
+
+  let weightedP4 = 0;
+  for (const b of blocks) {
+    const avgP = b.power ?? ((b.powerLow ?? lowZ2) + (b.powerHigh ?? lowZ2)) / 2;
+    weightedP4 += b.duration * Math.pow(avgP, 4);
+  }
+  const npPct = Math.round(Math.pow(weightedP4 / targetSec, 0.25) * 100) / 100;
+  const durHuman = formatDurHuman(targetMin, isEn);
+
+  const defaultTitle = isPost
+    ? isEn
+      ? `Steady Low-Z2 Aerobic Endurance · ${durHuman}`
+      : `低强度稳态有氧耐力 · ${durHuman}`
+    : isEn
+      ? `Steady Z2 Aerobic Endurance · ${durHuman}`
+      : `稳态有氧耐力 · ${durHuman}`;
+  const defaultDesc = isPost
+    ? isEn
+      ? `Tailored ${durHuman} steady low-Z2 session (${Math.round(lowZ2 * 100)}–${Math.round(midZ2 * 100)}% FTP) matching your habitual duration while giving ≥48h recovery after yesterday’s hard session.`
+      : `贴合你平时 ${durHuman} 骑行习惯的低强度稳态有氧课（全程 ${Math.round(lowZ2 * 100)}%–${Math.round(midZ2 * 100)}% FTP），既保住有氧容量又给前一天的高强度课留足 48 小时恢复窗口。`
+    : isEn
+      ? `Tailored ${durHuman} steady Z2 aerobic base session (${Math.round(lowZ2 * 100)}–${Math.round(midZ2 * 100)}% FTP) matched to your habitual ride duration.`
+      : `贴合你平时 ${durHuman} 骑行习惯的稳态 Z2 有氧耐力课（全程 ${Math.round(lowZ2 * 100)}%–${Math.round(midZ2 * 100)}% FTP），夯实有氧底座。`;
+
+  return {
+    id: `habit_z2_${isPost ? 'postq' : 'base'}_${targetMin}m`,
+    name: params.customTitle || defaultTitle,
+    description: params.customNote || defaultDesc,
+    category: 'endurance',
+    source: 'CyclingHub Coach',
+    sportType: 'bike',
+    tags: ['endurance', 'z2'],
+    author: 'CyclingHub Coach',
+    duration_seconds: targetSec,
+    normalized_power_pct: npPct,
+    blocks,
+    previewBars,
+    raw_zwo_file: '',
+  };
+}
+
+/**
+ * Formats a rich, wattage-explicit summary of a scheduled workout (duration, IF%, estimated TSS & kJ,
+ * exact %FTP + Watts block breakdown, and notes) so the coach can answer "明天课程我需要注意什么" specifically.
+ */
+export function formatPlannedWorkoutDetailForCoach(params: {
+  title: string | null | undefined;
+  workout?: Workout | null;
+  dayType?: string | null;
+  notes?: string | null;
+  isDraftPlan?: boolean;
+  ftp: number;
+  locale?: 'zh' | 'en';
+}): string | null {
+  const { title, workout, dayType, notes, isDraftPlan, ftp, locale = 'zh' } = params;
+  const cleanTitle = String(title || workout?.name || '').trim();
+  if (!cleanTitle) return null;
+  const isEn = locale === 'en';
+  const safeFtp = Math.max(80, Math.round(ftp || 200));
+
+  const durMin = workout?.duration_seconds
+    ? Math.max(15, Math.round(workout.duration_seconds / 60))
+    : null;
+  const npPct = workout?.normalized_power_pct || null;
+  const ifPct = npPct ? Math.round(npPct * 100) : null;
+  const estTss =
+    durMin && npPct ? Math.round((durMin / 60) * npPct * npPct * 100) : null;
+  const estKj =
+    durMin && npPct ? Math.round(((durMin * 60) * (npPct * 0.96 * safeFtp)) / 1000) : null;
+
+  const intensityTag =
+    ifPct !== null
+      ? ifPct <= 60
+        ? isEn
+          ? 'Z1 active recovery'
+          : 'Z1 轻松恢复'
+        : ifPct <= 74 && isPureAerobicWorkout(workout)
+          ? isEn
+            ? 'Z2 steady aerobic endurance (low intensity)'
+            : 'Z2 低强度稳态有氧耐力'
+          : ifPct <= 84
+            ? isEn
+              ? 'Z3 tempo / sweet spot'
+              : 'Z3 节奏 / 甜区中等偏高强度'
+            : isEn
+              ? 'Z4/Z5 high-intensity quality'
+              : 'Z4/Z5 高强度质量课'
+      : dayType
+        ? `type=${dayType}`
+        : '';
+
+  // Extract concise block structure in Watts & %FTP
+  const segTexts: string[] = [];
+  if (Array.isArray(workout?.blocks) && workout!.blocks.length > 0) {
+    const collapsed: Array<{ count: number; min: number; pLow: number; pHigh: number; type: string }> = [];
+    for (const b of workout!.blocks) {
+      const rep = Math.max(1, b.repeat || 1);
+      const min = Math.max(1, Math.round((b.duration || 0) / 60));
+      const pLow = Math.round((b.powerLow ?? b.power ?? 0.65) * 100);
+      const pHigh = Math.round((b.powerHigh ?? b.power ?? 0.65) * 100);
+      const prev = collapsed[collapsed.length - 1];
+      if (
+        prev &&
+        prev.min === min &&
+        Math.abs(prev.pLow - pLow) <= 1 &&
+        Math.abs(prev.pHigh - pHigh) <= 1 &&
+        prev.type === b.type
+      ) {
+        prev.count += rep;
+      } else {
+        collapsed.push({ count: rep, min, pLow, pHigh, type: b.type });
+      }
+    }
+    for (const c of collapsed.slice(0, 7)) {
+      const countPrefix = c.count > 1 ? `${c.count}×` : '';
+      if (Math.abs(c.pHigh - c.pLow) >= 6) {
+        const wLo = Math.round((c.pLow / 100) * safeFtp);
+        const wHi = Math.round((c.pHigh / 100) * safeFtp);
+        segTexts.push(`${countPrefix}${c.min}m @ ${wLo}–${wHi}W (${c.pLow}–${c.pHigh}%FTP)`);
+      } else {
+        const pct = Math.round((c.pLow + c.pHigh) / 2);
+        const w = Math.round((pct / 100) * safeFtp);
+        segTexts.push(`${countPrefix}${c.min}m @ ${w}W (${pct}%FTP)`);
+      }
+    }
+  } else if (durMin && ifPct) {
+    const targetW = Math.round(((ifPct - 2) / 100) * safeFtp);
+    const capW = Math.round(((ifPct + 4) / 100) * safeFtp);
+    segTexts.push(
+      isEn
+        ? `Target ~${targetW}–${capW}W (${Math.max(50, ifPct - 2)}–${ifPct + 4}%FTP)`
+        : `目标功率约 ${targetW}–${capW}W（${Math.max(50, ifPct - 2)}–${ifPct + 4}%FTP）`
+    );
+  }
+
+  const headerParts = [
+    `"${cleanTitle}"${isDraftPlan ? (isEn ? ' (from active plan)' : '（来自当前训练计划）') : ''}`,
+    durMin ? `${durMin}m` : '',
+    ifPct ? `IF ${ifPct}%` : '',
+    intensityTag,
+    estTss ? `~${estTss} TSS` : '',
+    estKj ? `~${estKj} kJ` : '',
+  ].filter(Boolean);
+
+  const noteClean = String(notes || workout?.description || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 110);
+
+  return [
+    headerParts.join(' | '),
+    segTexts.length > 0
+      ? isEn
+        ? `Structure: ${segTexts.join(' -> ')}`
+        : `分段结构：${segTexts.join(' → ')}`
+      : '',
+    noteClean ? (isEn ? `Course note: ${noteClean}` : `课表备注：${noteClean}`) : '',
+  ]
+    .filter(Boolean)
+    .join(' ; ');
+}
+
+/**
+ * Distinguishes whether the rider is asking how to execute / what to watch out for on an EXISTING
+ * scheduled calendar workout (e.g. "明天课程我需要注意什么》") versus asking for a new/replacement workout.
+ */
+export function detectCalendarCourseExecutionQuery(params: {
+  userMessage: string;
+  todayPlannedTitle?: string | null;
+  tomorrowWorkoutTitle?: string | null;
+}): {
+  targetDay: 'today' | 'tomorrow';
+  wantsReplacementOrNew: boolean;
+  asksCourseExecution: boolean;
+  isAskingExistingCourse: boolean;
+} {
+  const msg = params.userMessage.trim();
+  const targetsTomorrow = /明天|明日|明早|明晚|tomorrow/i.test(msg);
+  const targetDay: 'today' | 'tomorrow' = targetsTomorrow ? 'tomorrow' : 'today';
+
+  const wantsReplacementOrNew =
+    /推荐|换.{0,6}课|改.{0,6}课|重排|换掉|替代|骑什么|练什么|排一节|加一节|安排.{0,8}课|recommend|suggest a workout|swap|replace|what should i ride/i.test(
+      msg
+    );
+
+  const asksCourseExecution =
+    !wantsReplacementOrNew &&
+    /(?:明天|明日|明早|今天|今日|今晚|日历).{0,10}(?:的|里|那节|这节)?(?:课程|课表|课|训练|有氧|长骑|耐力|阈值|间歇)?.{0,10}(?:注意|留意|怎么骑|怎么配|怎么执行|要点|细节|重点|讲究|补给|配速|功率|心率|看什么|骑法)|(?:课程|这节课|那节课).{0,8}(?:注意|怎么骑|要点|重点)|(?:what to watch|precaution|tips|how to ride|how should i ride|notes for).{0,20}(?:tomorrow|today|scheduled|planned|workout|ride)/i.test(
+      msg
+    );
+
+  const existingTitle =
+    targetDay === 'tomorrow' ? params.tomorrowWorkoutTitle : params.todayPlannedTitle;
+
+  return {
+    targetDay,
+    wantsReplacementOrNew,
+    asksCourseExecution,
+    isAskingExistingCourse: asksCourseExecution && Boolean(existingTitle),
+  };
+}
+
+/**
+ * Selects candidate workouts strictly matched to:
+ * 1. The rider's habitual duration on the target weekday (`blueprint.days[wd].typicalMin`, or explicit requested duration), AND
+ * 2. The 48-hour intensity spacing law: if `prevDate` (today when recommending for tomorrow, or yesterday/earlier today when recommending for today)
+ *    already had a Threshold/Sweet Spot/VO2 quality session, ZERO Sweet Spot / Threshold / VO2 workouts are allowed in candidates —
+ *    every candidate is guaranteed `isPureAerobicWorkout(w) === true`!
+ */
+export function buildHabitAndRecoverySafeCandidates(params: {
+  userMessage: string;
+  todayYmd: string;
+  tomorrowYmd: string;
+  catalog: Workout[];
+  hydrateWorkout: (w: Workout) => Workout;
+  blueprint: PersonalWeekHabitBlueprint;
+  activities?: ActivityRecord[];
+  scheduledWorkouts?: ScheduledWorkoutItem[];
+  activePlan?: TrainingPlan | null;
+  effectiveMaxDurationMin?: number | null;
+  blockHighIntensityToday?: boolean;
+  locale?: 'zh' | 'en';
+}): {
+  candidates: Workout[];
+  primaryCandidate: Workout;
+  targetDay: 'today' | 'tomorrow';
+  targetDateYmd: string;
+  targetHabitMin: number;
+  hadQualityPrevDay: boolean;
+} {
+  const {
+    userMessage,
+    todayYmd,
+    tomorrowYmd,
+    catalog,
+    hydrateWorkout,
+    blueprint,
+    activities = [],
+    scheduledWorkouts = [],
+    activePlan = null,
+    effectiveMaxDurationMin = null,
+    blockHighIntensityToday = false,
+    locale = 'zh',
+  } = params;
+
+  const targetsTomorrow = /明天|明日|明早|明晚|tomorrow/i.test(userMessage);
+  const targetDay: 'today' | 'tomorrow' = targetsTomorrow ? 'tomorrow' : 'today';
+  const targetDateYmd = targetDay === 'tomorrow' ? tomorrowYmd : todayYmd;
+  const prevDateYmd = shiftYmdUtc(targetDateYmd, -1);
+
+  const hadQualityPrevDay =
+    targetDay === 'tomorrow'
+      ? didHaveQualityOnDate({
+          dateYmd: todayYmd,
+          activities,
+          scheduledWorkouts,
+          activePlan,
+        })
+      : Boolean(blockHighIntensityToday) ||
+        didHaveQualityOnDate({ dateYmd: todayYmd, activities }) ||
+        didHaveQualityOnDate({ dateYmd: prevDateYmd, activities });
+
+  // Honor explicit user-requested duration ("推荐一节45分钟轻松课") if stated; otherwise use personal weekday habit duration!
+  const explicitMinM = userMessage.match(/(\d{2,3})\s*(?:分钟|min|m\b)/i);
+  const explicitHrM = !explicitMinM ? userMessage.match(/(\d(?:\.\d)?)\s*(?:小时|h\b)/i) : null;
+  let targetHabitMin = explicitMinM
+    ? Math.max(30, Math.min(240, Number(explicitMinM[1])))
+    : explicitHrM
+      ? Math.max(30, Math.min(300, Math.round(Number(explicitHrM[1]) * 60)))
+      : resolveHabitTargetDurationMin(blueprint, targetDateYmd);
+
+  if (targetDay === 'today' && effectiveMaxDurationMin && targetHabitMin > effectiveMaxDurationMin) {
+    targetHabitMin = Math.max(30, effectiveMaxDurationMin);
+  }
+
+  const pickCatalogPureAerobic = (desiredMin: number, maxNp = 0.72): Workout | null => {
+    if (desiredMin >= 95) return null; // Always synthesize exact structure for >=95m habits
+    const targetSec = desiredMin * 60;
+    const matches = catalog.filter(
+      (w) =>
+        isPureAerobicWorkout(w) &&
+        w.normalized_power_pct <= maxNp &&
+        Math.abs((w.duration_seconds || 0) - targetSec) <= 600
+    );
+    if (matches.length === 0) return null;
+    matches.sort(
+      (a, b) => Math.abs(a.duration_seconds - targetSec) - Math.abs(b.duration_seconds - targetSec)
+    );
+    const hydrated = hydrateWorkout(matches[0]);
+    return isPureAerobicWorkout(hydrated) ? hydrated : null;
+  };
+
+  // Primary habit-matched pure Z2 workout
+  const habitPureZ2 =
+    pickCatalogPureAerobic(targetHabitMin, hadQualityPrevDay ? 0.69 : 0.72) ||
+    buildPureSteadyZ2Workout({
+      durationMin: targetHabitMin,
+      isPostQuality: hadQualityPrevDay,
+      locale,
+    });
+
+  // Secondary lighter recovery option (only if user wants a shorter/lighter recovery alternative)
+  const lighterMin = Math.max(
+    45,
+    Math.min(75, roundHabitMinutes(Math.round(targetHabitMin * 0.55)))
+  );
+  const lighterRecovery =
+    pickCatalogPureAerobic(lighterMin, 0.62) ||
+    buildPureSteadyZ2Workout({
+      durationMin: lighterMin,
+      isPostQuality: true,
+      locale,
+      customTitle:
+        locale === 'en'
+          ? `Easy Z1–Z2 Recovery Spin · ${formatDurHuman(lighterMin, true)}`
+          : `轻松排酸恢复骑 · ${formatDurHuman(lighterMin, false)}`,
+    });
+
+  if (hadQualityPrevDay) {
+    // STRICT 48H RECOVERY GUARD: Zero Sweet Spot / Threshold / VO2max candidates allowed!
+    const candidates =
+      habitPureZ2.id === lighterRecovery.id ? [habitPureZ2] : [habitPureZ2, lighterRecovery];
+    return {
+      candidates,
+      primaryCandidate: habitPureZ2,
+      targetDay,
+      targetDateYmd,
+      targetHabitMin,
+      hadQualityPrevDay: true,
+    };
+  }
+
+  // Fresh legs (>=48h since last quality ride): offer habit-matched Z2, Sweet Spot, and Threshold options
+  const pickOrBuildQuality = (focus: 'sweetspot' | 'threshold'): Workout => {
+    const targetSec = targetHabitMin * 60;
+    if (targetHabitMin < 95) {
+      const [lo, hi] = focus === 'sweetspot' ? [0.78, 0.87] : [0.83, 0.96];
+      const hits = catalog.filter(
+        (w) =>
+          w.category === focus &&
+          w.normalized_power_pct >= lo &&
+          w.normalized_power_pct <= hi &&
+          Math.abs((w.duration_seconds || 0) - targetSec) <= 600
+      );
+      if (hits.length > 0) {
+        hits.sort(
+          (a, b) =>
+            Math.abs(a.duration_seconds - targetSec) - Math.abs(b.duration_seconds - targetSec)
+        );
+        return hydrateWorkout(hits[0]);
+      }
+    }
+    return buildTailoredDurationWorkout({
+      durationMin: targetHabitMin,
+      focus,
+      weekIndex: 1,
+    });
+  };
+
+  const habitSweetSpot = pickOrBuildQuality('sweetspot');
+  const habitThreshold = pickOrBuildQuality('threshold');
+  const candidates = [habitPureZ2, habitSweetSpot, habitThreshold, lighterRecovery].filter(
+    (w, idx, arr) => Boolean(w) && arr.findIndex((x) => x.id === w.id) === idx
+  );
+
+  const wantsEasy = /轻松|恢复|排酸|有氧|耐力|recovery|easy|z2|endurance/i.test(userMessage);
+  const primaryCandidate = wantsEasy ? habitPureZ2 : habitSweetSpot || habitPureZ2;
+
+  return {
+    candidates,
+    primaryCandidate,
+    targetDay,
+    targetDateYmd,
+    targetHabitMin,
+    hadQualityPrevDay: false,
   };
 }

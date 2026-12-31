@@ -51,9 +51,14 @@ import { compileCoachContext } from '../coach/brain/contextCompiler.ts';
 import { extractDeterministicMemoryOps } from '../coach/brain/memoryBus.ts';
 import {
   buildPersonalWeekHabitBlueprint,
+  detectCalendarCourseExecutionQuery,
+  didHaveQualityOnDate,
   formatPersonalHabitBlueprintForPrompt,
   formatUpcoming14dCalendarForPrompt,
+  isHighIntensityWorkout,
+  isPureAerobicWorkout,
   sanitizeLlmCalendarOps,
+  shiftYmdUtc,
   type LlmCalendarOp,
 } from '../coach/calendarOps.ts';
 import { clampWorkoutsToTimeWindow } from '../coach/brain/arbitration.ts';
@@ -3932,7 +3937,10 @@ export async function generateDailyCoachChatReply(params: {
   activePlan?: TrainingPlan | null;
   dashboard: DailyNutritionDashboard | null;
   todayPlannedTitle?: string | null;
+  todayPlannedWorkout?: Workout | null;
+  todayPlannedSummary?: string | null;
   tomorrowWorkoutTitle?: string | null;
+  tomorrowWorkoutObj?: Workout | null;
   tomorrowWorkoutSummary?: string | null;
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
@@ -3958,7 +3966,10 @@ export async function generateDailyCoachChatReply(params: {
     activePlan,
     dashboard,
     todayPlannedTitle,
+    todayPlannedWorkout,
+    todayPlannedSummary,
     tomorrowWorkoutTitle,
+    tomorrowWorkoutObj,
     tomorrowWorkoutSummary,
     coachMemory,
     coachBrain,
@@ -4089,6 +4100,10 @@ export async function generateDailyCoachChatReply(params: {
     .join('\n');
 
   const customFoodsBlock = formatCustomFoodsForPrompt(customFoods, locale);
+  const isWeekPlanningTurn =
+    /安排|排课|排一下|排个|规划|制定|下(?:一)?周|本周|这周|周计划|调整.{0,6}计划|schedule|arrange|plan.{0,12}week/i.test(
+      message
+    );
   const personalHabitBlueprint = buildPersonalWeekHabitBlueprint({
     todayYmd,
     activities: recentActivities,
@@ -4099,6 +4114,7 @@ export async function generateDailyCoachChatReply(params: {
   const personalHabitPromptBlock = formatPersonalHabitBlueprintForPrompt({
     blueprint: personalHabitBlueprint,
     todayYmd,
+    includeNextWeekTemplate: isWeekPlanningTurn,
     locale,
   });
   const upcomingCalendarBlock = formatUpcoming14dCalendarForPrompt({
@@ -4123,6 +4139,32 @@ export async function generateDailyCoachChatReply(params: {
       : `目标：${dashboard.budget.goal}，今日目标 ${dashboard.budget.targetKcal} kcal（骑行做功约 ${dashboard.budget.trainingKj} kJ），已摄入 ${dashboard.consumed.kcal} kcal（碳${dashboard.consumed.carbG}g 蛋${dashboard.consumed.proteinG}g 脂${dashboard.consumed.fatG}g），剩余 ${dashboard.remaining.kcal} kcal。`
     : '';
 
+  const formatMealEntriesForPrompt = (meals: MealLogEntry[], label: string): string => {
+    if (!meals || meals.length === 0) return '';
+    const slotMap = isEn ? SLOT_EN : SLOT_ZH;
+    const lines = meals.slice(0, 8).map((m) => {
+      const itemsStr = (m.items || [])
+        .map((it) => `${it.name}(${it.portion}, ${it.kcal}kcal C${it.carbG}/P${it.proteinG}/F${it.fatG})`)
+        .join(isEn ? ', ' : '、');
+      return `- [${slotMap[m.slot] || m.slot}] ${m.rawText} -> ${m.totalKcal}kcal (C${m.carbG}g P${m.proteinG}g F${m.fatG}g)${itemsStr ? ` | items: ${itemsStr}` : ''}`;
+    });
+    return `${label}:\n${lines.join('\n')}`;
+  };
+
+  const todayMealsBlock = formatMealEntriesForPrompt(
+    dashboard?.meals || [],
+    isEn ? 'Logged meals today (exact items & macros)' : '今日已记餐食明细（含营养页与聊天记餐，指代“同中午/同早餐”时直接复用以下准确热量与碳蛋脂）'
+  );
+
+  const yesterdayYmd = (() => {
+    const ms = Date.parse(`${todayYmd}T00:00:00Z`);
+    return Number.isFinite(ms) ? new Date(ms - 86400_000).toISOString().slice(0, 10) : '';
+  })();
+  const yesterdayMealsBlock = formatMealEntriesForPrompt(
+    (yesterdayYmd && nutritionLogs?.[yesterdayYmd]) || [],
+    isEn ? 'Logged meals yesterday' : '昨日已记餐食明细'
+  );
+
   const memoryBlock = isPro
     ? isEn
       ? formatEnCoachMemory(coachMemory)
@@ -4135,9 +4177,12 @@ export async function generateDailyCoachChatReply(params: {
         'Core Coaching & Recovery Laws (STRICTLY OBEY):',
         '1. **Calibrate recovery advice strictly to THIS rider’s personal fitness & recovery capacity** (`CTL`, `Form% = TSB/CTL`, `ACWR`, 90d weekly hours/TSS, 3d TSS % of their own norm, personal 90d TSB P15 trough, empirical next-day endurance tolerance, and wellness HRV/RHR/sleep if present). NEVER judge absolute TSB (like -7) or absolute 3-day TSS (like 187) with beginner thresholds!',
         '2. **Distinguish intensity recovery vs aerobic endurance volume**: For a high- or moderate-capacity rider in `neutral` or `optimal_load` (e.g., Form% between -28% and +10%, ACWR <= 1.25), recovery after a threshold/VO2 workout means avoiding back-to-back high-intensity Z4/Z5 intervals — NOT slashing their routine planned Z2 aerobic long ride (even 2.5–3.5h) down to 60m! Affirm keeping the planned Z2 volume with strict Z2 ceiling + 60–80 g/h carbs, and offer a conditional fallback ("only cut short if legs feel flat in the first 20 min or HR runs unusually high"). Only recommend slashing volume when `readinessZone === high_fatigue`, objective HRV/sleep crashes, OR the rider explicitly reports heavy fatigue/poor sleep.',
-        '3. **Full ride accuracy**: Read ALL listed work blocks (don’t skip the last block!) and check ride-level `Avg HR` / per-block `HR` before commenting on cardiac drift. Never claim HR is missing if `Avg HR` or per-block HR is present; on interval workouts without steady-state decoupling, evaluate block-to-block power/HR trend.',
+        '3. **Full ride accuracy & Scheduled Calendar Course Priority**:',
+        '   - Read ALL listed work blocks (don’t skip the last block!) and check ride-level `Avg HR` / per-block `HR` before commenting on cardiac drift.',
+        '   - **When the rider asks about an EXISTING scheduled workout** (e.g. "What should I watch out for on tomorrow’s workout?" / "How should I ride tomorrow’s session?"): ALWAYS inspect `Tomorrow planned workout` (or `Today planned workout` / `Upcoming Training Calendar`)! If a workout is already scheduled and safe, coach THAT EXACT scheduled workout’s duration, target Watts, early HR/feel check, and carb fueling (60–80g/h if ≥90m) — NEVER ignore their calendar to push an unrelated workout (`recommendedWorkoutId` MUST be `null`)! ONLY suggest replacing tomorrow’s scheduled workout if it stacks back-to-back high-intensity (Sweet Spot/Threshold/VO2) <48h after today’s quality/threshold ride, in which case warn about the back-to-back conflict and set `recommendedWorkoutId` to the habit-duration steady low-Z2 candidate (`recommendedTargetDay: "tomorrow"`). If tomorrow’s calendar is empty (`none`), explicitly note no workout is scheduled yet and recommend the habit-duration & 48h-recovery-safe candidate.',
+        '   - **48h Recovery & Habit Duration Law**: Whenever recommending a workout on the day after a Threshold/Sweet Spot/VO2 session, NEVER recommend Sweet Spot, Threshold, or intervals — strictly recommend steady low-Z2 aerobic endurance matched to their habitual duration on that weekday (never shrink a 2h–2.5h rider to 60m unless they asked for a short spin!).',
         '4. **Structured actions — YOU decide all logging, saving, reminders & preferences directly in JSON (do not rely on rigid keywords)**:',
-        '   - `mealLog`: Populate ONLY when the rider states caloric food/drinks/supplements (e.g. meals, shakes, fish oil ~20kcal) they ALREADY ate/drank (NOT questions, NOT reminder requests). If they reference one of their Saved Custom Foods / Combos (even casually), reuse its exact macros and also emit its linked micronutrients in `micronutrientLogs`!',
+        '   - `mealLog`: Populate ONLY when the rider states caloric food/drinks/supplements (e.g. meals, shakes, fish oil ~20kcal) they ALREADY ate/drank (NOT questions, NOT reminder requests). If they reference one of their Saved Custom Foods / Combos (even casually), reuse its exact macros and also emit its linked micronutrients in `micronutrientLogs`! If they reference an earlier logged meal (e.g. "same as lunch plus 20g cookies"), copy that meal’s exact items & macros from `Logged meals today` / `Logged meals yesterday` into `mealLog.items` AND append the extra items! NEVER claim "Logged" in `reply` if `mealLog` is `null` — if the referenced earlier meal is missing from logs, only log the explicitly named extra items and ask what the earlier meal was.',
         '   - `micronutrientLogs`: Populate ONLY when the rider ALREADY took any of the 6 tracked micronutrients (`sodium`, `iron`, `magnesium`, `vitamin_d`, `creatine`, `caffeine`) — NEVER when they are only asking a question or setting/canceling a reminder! Pure zero-kcal supplements go in `micronutrientLogs`, not `mealLog`. Set `day: "yesterday"` if they said yesterday/last night.',
         '   - `saveCustomFood`: Populate whenever the rider expresses ANY intent to save/bundle the current intake OR a meal/supplement stack from `Recent chat` into their Food Library / presets / combos (e.g. "save as my morning stack", "add what I just ate to my foods"). Include clean `name`, `unit`, macros (`kcal/carbG/proteinG/fatG`), and `linkedMicronutrients`. Otherwise `null`.',
         '   - `reminderOps`: Populate whenever the rider asks to set or stop daily/morning/evening/post-ride reminders for any of the 6 tracked micronutrients (any wording!). Use `action: "set" | "cancel"`, `key`, `timing: "any" | "morning" | "evening" | "post_ride"`. Otherwise `[]`.',
@@ -4162,9 +4207,12 @@ export async function generateDailyCoachChatReply(params: {
         '   - 若用户正处于下肢力量 DOMS 酸痛期，必须明确区分外周肌酸 ≠ 心肺过劳：撤掉今晚间歇换高踏频(≥90rpm) Z1 轻松骑，并严守「距周末大爬坡 ≥48h 避让」或「同日先骑后练」，绝不把第二次练腿排在今天(正在酸)或周五(周六爬坡前一天)！',
         '   - 若今晚加班太晚只剩 ≤35m，别在深夜勉强顶高强度，挂 ≤35m 轻松排酸课、顺延核心课，并顺嘴联动饮食提醒收窄当晚主食碳水变刷脂窗；',
         '   - 若用户反驳纠错（如四明山50m@296W被下坡拉低60m均值），干脆认账撤回误判并确认已永久记住（同步记下力量/作息习惯）！',
-        '2. **说人话 & 提趋势必带天数**：严禁使用“硬压/硬踩/硬顶/硬熬/硬扛/硬塞/踩变形/阈值密度”等生硬别扭词汇（仅动作名“硬拉”除外），要像真人私教口语一样自然直白；只要提“阈值偏少/负荷偏高”等历史判断，必须说明具体时间范围（如“近 90 天”“近 7 天”）。所有恢复建议严格对齐真实 CTL / TSB / 个人底盘，严禁把正值 TSB（如 +5）写错成负值！',
+        '2. **说人话 & 提趋势必带天数 & 严守已排日历优先**：',
+        '   - 严禁使用“硬压/硬踩/硬顶/硬熬/硬扛/硬塞/踩变形/阈值密度”等生硬别扭词汇（仅动作名“硬拉”除外），要像真人私教口语一样自然直白；只要提“阈值偏少/负荷偏高”等历史判断，必须说明具体时间范围（如“近 90 天”“近 7 天”）。所有恢复建议严格对齐真实 CTL / TSB / 个人底盘，严禁把正值 TSB（如 +5）写错成负值！',
+        '   - **【询问日历已排课程注意事项（如“明天课程我需要注意什么 / 明天的课怎么骑”）】**：必须先核对下方 `Tomorrow planned workout`（或 `Today planned workout` / `未来训练日历`）！① 若该日日历**已有排课**且不存在背靠背高强度冲突：**必须直接围绕日历里这节已排课程的名称、时长与具体目标瓦数给出执行要点**（如刚骑完今天阈值课后明天稳在多少瓦上限内别越界、前 20 分钟观察心率与踩踏顺畅度、超过 90 分钟每小时补 60–80g 碳水），**严禁无视日历已排课去另推别的课，此时 `recommendedWorkoutId` 必须填 `null`**！② 只有当今天刚完成高强度阈值/甜区/间歇课，而明天日历已排的也是甜区/阈值/间歇（不足 48 小时恢复形成背靠背冲突）时，才明确点出连续两天上强度恢复不过来，建议换成贴合明天习惯时长的低强度稳态有氧，并把 `Candidate workouts` 中对应习惯时长的纯有氧课填入 `recommendedWorkoutId`（`recommendedTargetDay:"tomorrow"`）。③ 若日历里明天确实**暂未排课**（`none`），先自然点一句“看了一下你明天日历里暂时还没排课”，再从 `Candidate workouts` 推荐贴合该星期几习惯时长且符合 48h 恢复原则的课程。',
+        '   - **【48 小时强度恢复与个人习惯时长铁律】**：只要前一天（如今天）刚完成阈值/甜区/间歇高强度课，次日（明天）**绝对禁止**推荐或安排任何甜区、阈值或间歇课，只能安排低强度稳态有氧或休息；且推荐课的时长必须贴合该星期几的真实习惯时长（平时周四骑 2.5 小时就推 150 分钟低强度稳态有氧，绝不推 1 小时短课，除非用户明确说时间不够）！',
         '3. **【智能动作判断：全部由你用自然语言语义决定，不限措辞】**：',
-        '   - `mealLog`：仅当车手描述了**已吃/已喝**的含热量食物/饮品/补剂（如正餐、奶昔、鱼油约20kcal/2g脂）时填写，且设 `intent="meal_log"`；提问、设提醒或未实际进食一律填 `null`。若车手提到下方【用户已存自定义食物库/套餐】中的某项（即便用简称或指代如“今天那套早间补剂”），直接复用该套餐的热量营养素，并把其绑定的微量元素同步写入 `micronutrientLogs`！',
+        '   - `mealLog`：仅当车手描述了**已吃/已喝**的含热量食物/饮品/补剂（如正餐、奶昔、鱼油约20kcal/2g脂）时填写，且设 `intent="meal_log"`；提问、设提醒或未实际进食一律填 `null`。若车手提到下方【用户已存自定义食物库/套餐】中的某项（即便用简称或指代如“今天那套早间补剂”），直接复用该套餐的热量营养素，并把其绑定的微量元素同步写入 `micronutrientLogs`！若车手引用之前已记的餐次（如“晚上也吃了中午同样的饭 外加20g饼干”），**必须直接从下方【今日已记餐食明细】/【昨日已记餐食明细】完整复制对应餐次的 `items` 与准确热量/碳蛋脂，再加上新增食物一并写入 `mealLog.items`**！**铁律：若 `mealLog` 为 `null`，`reply` 中严禁声称“已记录/已按同款记录”**；若下方确实查不到被引用的餐次，仅把明确说出的食物（如 20g 饼干）写入 `mealLog` 并简短反问那顿吃了什么。',
         '   - `micronutrientLogs`：仅当车手**已实际服用** 6 项可追踪微量元素（`sodium`钠/电解质、`iron`铁、`magnesium`镁、`vitamin_d`维D/D3/钙、`creatine`肌酸、`caffeine`咖啡因）时填写（只设提醒或咨询时务必留空 `[]`！）。零热量纯补剂放这里不放 `mealLog`。昨天/昨晚吃的填 `day:"yesterday"`，其余填 `"today"`。',
         '   - `saveCustomFood`：只要车手表达了**任何**想把本轮或 `Recent chat` 刚才那顿饭/补剂搭配存进食物库、保存为套餐/固定搭配/常用食物的意图（无论怎么说，如“帮我打包成早间固定搭配”“把刚才那个存常用”），就填写对象（含干净名称、unit、macros 及关联的 `linkedMicronutrients`）；若车手引用上一轮刚记的餐，直接从 `Recent chat` 括号里取准确克重和微量元素！无保存意图填 `null`。',
         '   - `reminderOps`：只要车手表达了开启或取消这 6 项补剂提醒（无论怎么说，如“每晚睡前盯着我别忘了补镁”“肌酸不用再叫我了”），输出 `[{"action":"set|cancel","key":"...","timing":"any|morning|evening|post_ride"}]`；无提醒诉求填 `[]`。',
@@ -4180,6 +4228,7 @@ export async function generateDailyCoachChatReply(params: {
         '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"记餐/设提醒/存套餐18-50字，训练复盘/排课60-115字；利落真人话，零**、零清单、零复读","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[{"action":"schedule|clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max","durationMin":60,"title":"持续阈值 3×12分钟","note":"补近90天阈值短板"}],"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
       ].join('\n');
 
+  const todayDisplay = todayPlannedSummary || todayPlannedTitle;
   const tomorrowDisplay = tomorrowWorkoutSummary || tomorrowWorkoutTitle;
   const userPrompt = [
     `Date: ${todayYmd} | Local hour: ${localHour}:00 | Default meal slot if logging: ${defaultSlot}`,
@@ -4188,11 +4237,13 @@ export async function generateDailyCoachChatReply(params: {
     recoveryContext,
     latestRideDetail || 'Recent rides: none synced yet',
     priorRidesSummary ? `Earlier rides:\n${priorRidesSummary}` : '',
-    todayPlannedTitle ? `Today planned workout: ${todayPlannedTitle}` : 'Today planned workout: none',
-    tomorrowDisplay ? `Tomorrow planned workout: ${tomorrowDisplay}` : 'Tomorrow planned workout: none',
+    todayDisplay ? `Today planned workout (in calendar): ${todayDisplay}` : 'Today planned workout (in calendar): none',
+    tomorrowDisplay ? `Tomorrow planned workout (in calendar): ${tomorrowDisplay}` : 'Tomorrow planned workout (in calendar): none',
     personalHabitPromptBlock,
     upcomingCalendarBlock,
     nutritionContext ? `Nutrition today: ${nutritionContext}` : '',
+    todayMealsBlock,
+    yesterdayMealsBlock,
     customFoodsBlock,
     memoryBlock,
     historyLines ? `Recent chat:\n${historyLines}` : '',
@@ -4205,8 +4256,8 @@ export async function generateDailyCoachChatReply(params: {
   const res = await callStepFunChat({
     system: systemPrompt,
     user: userPrompt,
-    maxTokens: 2400,
-    timeoutMs: 24000,
+    maxTokens: 4000,
+    timeoutMs: 34000,
     reasoningEffort: 'low',
   });
 
@@ -4261,30 +4312,82 @@ export async function generateDailyCoachChatReply(params: {
               ? parsed.recommendedTargetDay
               : null;
 
-          // Physical arbitration guard on inline workout recommendation (duration cap + DOMS/recovery safety!)
-          const maxMinCap = brainCtx.effectiveMaxDurationMin;
-          const isSwapQuery = /还骑吗|咋安排|怎么安排|推荐|换.{0,6}课|排酸|只剩\s*\d{2}\s*分/i.test(message);
-          const pickedObj = recommendedWorkoutId
-            ? candidateWorkouts.find((w) => w.id === recommendedWorkoutId) || null
-            : null;
-          const violatesCap =
-            pickedObj && maxMinCap && pickedObj.duration_seconds > maxMinCap * 60 + 120;
-          const violatesIntensity =
-            pickedObj && brainCtx.blockHighIntensity && pickedObj.normalized_power_pct > 0.72;
-          if (violatesCap || violatesIntensity || (!recommendedWorkoutId && (brainCtx.blockHighIntensity || maxMinCap) && isSwapQuery)) {
-            const safePool = candidateWorkouts.filter(
-              (w) =>
-                (!maxMinCap || w.duration_seconds <= maxMinCap * 60 + 120) &&
-                (!brainCtx.blockHighIntensity || w.normalized_power_pct <= 0.72)
-            );
-            if (safePool.length > 0) {
-              safePool.sort((a, b) => a.normalized_power_pct - b.normalized_power_pct);
-              recommendedWorkoutId = safePool[0].id;
-              recommendedTargetDay = recommendedTargetDay || 'today';
-            } else if (violatesCap || violatesIntensity) {
-              recommendedWorkoutId = null;
+          // Physical arbitration guard on inline workout recommendation (existing calendar priority + 48h recovery + duration cap!)
+          const tomorrowYmdLocal = shiftYmdUtc(todayYmd, 1);
+          const courseQuery = detectCalendarCourseExecutionQuery({
+            userMessage: message,
+            todayPlannedTitle,
+            tomorrowWorkoutTitle,
+          });
+          const effectiveTargetDay: 'today' | 'tomorrow' =
+            recommendedTargetDay || courseQuery.targetDay;
+          const hadQualityPrevForTarget =
+            effectiveTargetDay === 'tomorrow'
+              ? didHaveQualityOnDate({
+                  dateYmd: todayYmd,
+                  activities: recentActivities,
+                  scheduledWorkouts,
+                  activePlan,
+                })
+              : Boolean(brainCtx.blockHighIntensity) ||
+                didHaveQualityOnDate({ dateYmd: todayYmd, activities: recentActivities }) ||
+                didHaveQualityOnDate({
+                  dateYmd: shiftYmdUtc(todayYmd, -1),
+                  activities: recentActivities,
+                });
+
+          const plannedObjForQuery =
+            courseQuery.targetDay === 'tomorrow' ? tomorrowWorkoutObj : todayPlannedWorkout;
+          const plannedTitleForQuery =
+            courseQuery.targetDay === 'tomorrow' ? tomorrowWorkoutTitle : todayPlannedTitle;
+          const hasBackToBackPlannedConflict =
+            courseQuery.isAskingExistingCourse &&
+            hadQualityPrevForTarget &&
+            isHighIntensityWorkout(plannedObjForQuery, plannedTitleForQuery);
+
+          if (courseQuery.isAskingExistingCourse && !hasBackToBackPlannedConflict) {
+            // Rider is asking how to execute their EXISTING safe calendar workout — never push a replacement card!
+            recommendedWorkoutId = null;
+            recommendedTargetDay = null;
+          } else if (hasBackToBackPlannedConflict) {
+            const pureZ2 = candidateWorkouts.find((w) => isPureAerobicWorkout(w)) || null;
+            recommendedWorkoutId = pureZ2 ? pureZ2.id : null;
+            recommendedTargetDay = pureZ2 ? courseQuery.targetDay : null;
+          } else {
+            const maxMinCap = effectiveTargetDay === 'today' ? brainCtx.effectiveMaxDurationMin : null;
+            const isSwapQuery = /还骑吗|咋安排|怎么安排|推荐|换.{0,6}课|排酸|只剩\s*\d{2}\s*分/i.test(message);
+            const pickedObj = recommendedWorkoutId
+              ? candidateWorkouts.find((w) => w.id === recommendedWorkoutId) || null
+              : null;
+            const violatesCap =
+              pickedObj && maxMinCap && pickedObj.duration_seconds > maxMinCap * 60 + 120;
+            const violatesIntensity =
+              pickedObj &&
+              (hadQualityPrevForTarget || (effectiveTargetDay === 'today' && brainCtx.blockHighIntensity)) &&
+              !isPureAerobicWorkout(pickedObj);
+            if (
+              violatesCap ||
+              violatesIntensity ||
+              (!recommendedWorkoutId &&
+                (brainCtx.blockHighIntensity || maxMinCap) &&
+                effectiveTargetDay === 'today' &&
+                isSwapQuery)
+            ) {
+              const safePool = candidateWorkouts.filter(
+                (w) =>
+                  (!maxMinCap || w.duration_seconds <= maxMinCap * 60 + 120) &&
+                  (!(hadQualityPrevForTarget || (effectiveTargetDay === 'today' && brainCtx.blockHighIntensity)) ||
+                    isPureAerobicWorkout(w))
+              );
+              if (safePool.length > 0) {
+                recommendedWorkoutId = safePool[0].id;
+                recommendedTargetDay = effectiveTargetDay;
+              } else if (violatesCap || violatesIntensity) {
+                recommendedWorkoutId = null;
+              }
             }
           }
+          void tomorrowYmdLocal;
 
           const rawMemNote =
             isPro && typeof parsed.memoryNoteToAppend === 'string'
@@ -4358,6 +4461,152 @@ export async function generateDailyCoachChatReply(params: {
     live: false,
     model: 'fallback-rule',
   };
+}
+
+export interface StepFunAsrResult {
+  ok: boolean;
+  text: string;
+  emptySpeech?: boolean;
+  code?: string;
+  error?: string;
+  durationMs?: number;
+}
+
+const AUDIO_MIME_TO_EXT: ReadonlyArray<{ match: RegExp; mime: string; ext: string }> = [
+  { match: /^audio\/(?:wav|wave|x-wav)\b/i, mime: 'audio/wav', ext: 'wav' },
+  { match: /^audio\/(?:mp4|x-m4a|m4a|aac)\b/i, mime: 'audio/mp4', ext: 'm4a' },
+  { match: /^audio\/(?:mpeg|mp3)\b/i, mime: 'audio/mpeg', ext: 'mp3' },
+  { match: /^audio\/ogg\b/i, mime: 'audio/ogg', ext: 'ogg' },
+  { match: /^audio\/flac\b/i, mime: 'audio/flac', ext: 'flac' },
+  { match: /^audio\/webm\b/i, mime: 'audio/webm', ext: 'webm' },
+];
+
+export function resolveSafeAudioFormat(rawContentType?: string | null): {
+  mimeType: string;
+  filename: string;
+} | null {
+  const ct = String(rawContentType || '').trim().toLowerCase();
+  if (!ct) return { mimeType: 'audio/wav', filename: 'voice.wav' };
+  for (const spec of AUDIO_MIME_TO_EXT) {
+    if (spec.match.test(ct)) {
+      return { mimeType: spec.mime, filename: `voice.${spec.ext}` };
+    }
+  }
+  return null;
+}
+
+/**
+ * Domestic StepFun ASR (`step-asr`) via OpenAI-compatible `/v1/audio/transcriptions`.
+ * Works reliably across domestic China browsers (Chrome, iOS Safari, WeChat, PWA) without Google Speech dependency.
+ */
+export async function transcribeStepFunAudio(params: {
+  audioBuffer: Buffer;
+  contentType?: string;
+  locale?: 'zh' | 'en';
+  timeoutMs?: number;
+}): Promise<StepFunAsrResult> {
+  const startedAt = Date.now();
+  const cfg = getServerConfig();
+  const isEn = params.locale === 'en';
+  if (!cfg.stepfunApiKey) {
+    return {
+      ok: false,
+      text: '',
+      code: 'asr_unconfigured',
+      error: isEn ? 'Voice recognition service is not configured.' : '语音识别服务暂未配置',
+    };
+  }
+
+  const format = resolveSafeAudioFormat(params.contentType);
+  if (!format) {
+    return {
+      ok: false,
+      text: '',
+      code: 'unsupported_audio_format',
+      error: isEn ? 'Unsupported audio format.' : '不支持的音频格式',
+    };
+  }
+
+  const asrModel = process.env.STEPFUN_ASR_MODEL || 'step-asr';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 15000);
+
+  try {
+    const fd = new FormData();
+    fd.append('model', asrModel);
+    fd.append('response_format', 'json');
+    fd.append(
+      'file',
+      new Blob([new Uint8Array(params.audioBuffer)], { type: format.mimeType }),
+      format.filename
+    );
+
+    const res = await fetch(`${cfg.stepfunBaseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.stepfunApiKey}`,
+      },
+      body: fd,
+      signal: controller.signal,
+    });
+
+    const rawText = await res.text();
+    let parsed: { text?: string; error?: { message?: string } } | null = null;
+    try {
+      parsed = JSON.parse(rawText) as { text?: string; error?: { message?: string } };
+    } catch {
+      parsed = null;
+    }
+
+    if (!res.ok) {
+      const errMsg = String(parsed?.error?.message || rawText || '').toLowerCase();
+      if (res.status === 400 && /no speech|empty audio|too short|silence/.test(errMsg)) {
+        return {
+          ok: true,
+          text: '',
+          emptySpeech: true,
+          durationMs: Date.now() - startedAt,
+        };
+      }
+      return {
+        ok: false,
+        text: '',
+        code: `asr_http_${res.status}`,
+        error: isEn
+          ? 'Voice recognition failed — please try again or type instead.'
+          : '语音识别失败，请重试或直接打字',
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
+    const transcript = String(parsed?.text || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 500);
+    return {
+      ok: true,
+      text: transcript,
+      emptySpeech: transcript.length === 0,
+      durationMs: Date.now() - startedAt,
+    };
+  } catch (err: unknown) {
+    const isAbort = (err as { name?: string })?.name === 'AbortError';
+    return {
+      ok: false,
+      text: '',
+      code: isAbort ? 'asr_timeout' : 'asr_network',
+      error: isAbort
+        ? isEn
+          ? 'Voice recognition timed out — try a shorter clip.'
+          : '语音识别超时，请缩短一点再试'
+        : isEn
+          ? 'Voice recognition is temporarily unavailable.'
+          : '语音识别暂时不可用，请稍后重试',
+      durationMs: Date.now() - startedAt,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export type { PlanChatMessage };

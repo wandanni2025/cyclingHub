@@ -1082,6 +1082,9 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       });
     }
     refreshEmpiricalBenchmarkForUser(userId);
+    // Best-effort sync upcoming 14d planned workouts from Intervals.icu so Daily Coach & Calendar stay aligned
+    const futureTo = new Date(nowChinaMs + 14 * 86400000).toISOString().slice(0, 10);
+    await importIcuCalendarEvents(userId, { from: newest, to: futureTo }).catch(() => null);
 
     const latestDate = yearRides[0] ? String(yearRides[0].start_date_local || '').slice(0, 10) : null;
     const staleDays =
