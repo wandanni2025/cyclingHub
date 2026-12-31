@@ -474,27 +474,70 @@ export function PeriodicReviewPanel({
                 )}
               </div>
 
-              {/* 3-Band Zone Distribution */}
-              <div className="space-y-2">
-                <div className="h-2.5 rounded-full bg-[#EFEFED] overflow-hidden flex">
-                  <div
-                    className="h-full bg-[#9CA3AF]"
-                    style={{ width: `${weekly.zoneDistribution.lowPct}%` }}
-                  />
-                  <div
-                    className="h-full bg-[#18181B]"
-                    style={{ width: `${weekly.zoneDistribution.thresholdPct}%` }}
-                  />
-                  <div
-                    className="h-full bg-[#D94E1F]"
-                    style={{ width: `${weekly.zoneDistribution.highPct}%` }}
-                  />
+              {/* 3-Band Power Zone Breakdown (self-explanatory horizontal rows) */}
+              <div className="space-y-3">
+                <div className="text-[11px] font-medium text-[#71717A]">
+                  {pick('本周功率强度分布', 'Intensity Distribution')}
                 </div>
-                <div className="flex items-center justify-between text-[11px] text-[#71717A] num-tabular">
-                  <span>Z1–Z2 {weekly.zoneDistribution.lowPct}%</span>
-                  <span>Z3–Z4 {weekly.zoneDistribution.thresholdPct}%</span>
-                  <span className="text-[#D94E1F]">Z5+ {weekly.zoneDistribution.highPct}%</span>
-                </div>
+                {[
+                  {
+                    key: 'low',
+                    label: pick('有氧耐力', 'Aerobic Base'),
+                    zones: 'Z1–Z2',
+                    pct: weekly.zoneDistribution.lowPct,
+                    sec:
+                      weekly.zoneDistribution.lowSec ??
+                      Math.round((weekly.durationSec * weekly.zoneDistribution.lowPct) / 100),
+                    color: '#3B82F6',
+                  },
+                  {
+                    key: 'threshold',
+                    label: pick('节奏与阈值', 'Tempo & Threshold'),
+                    zones: 'Z3–Z4',
+                    pct: weekly.zoneDistribution.thresholdPct,
+                    sec:
+                      weekly.zoneDistribution.thresholdSec ??
+                      Math.round((weekly.durationSec * weekly.zoneDistribution.thresholdPct) / 100),
+                    color: '#F59E0B',
+                  },
+                  {
+                    key: 'high',
+                    label: pick('高强度间歇', 'VO2 & Anaerobic'),
+                    zones: 'Z5+',
+                    pct: weekly.zoneDistribution.highPct,
+                    sec:
+                      weekly.zoneDistribution.highSec ??
+                      Math.round((weekly.durationSec * weekly.zoneDistribution.highPct) / 100),
+                    color: '#D94E1F',
+                  },
+                ].map((row) => (
+                  <div key={row.key} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: row.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="font-medium text-[#18181B]">{row.label}</span>
+                        <span className="text-[11px] text-[#A1A1AA] num-tabular">{row.zones}</span>
+                      </div>
+                      <span className="text-xs text-[#52525B] num-tabular shrink-0">
+                        {row.sec > 0 ? `${formatDuration(row.sec, locale)} · ` : ''}
+                        <strong className="font-semibold text-[#18181B]">{row.pct}%</strong>
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[#F2F2EE] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: row.pct > 0 ? `${Math.max(2, row.pct)}%` : '0%',
+                          backgroundColor: row.color,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
 
               {weekly.peakHighlights.length > 0 ? (
@@ -742,11 +785,27 @@ export function PeriodicReviewPanel({
                   </div>
                 </div>
 
-                <div className="bg-white rounded-[20px] p-6 space-y-3">
-                  <div className="h-3 rounded-full bg-[#EFEFED] overflow-hidden flex">
-                    <div className="h-full bg-[#9CA3AF]" style={{ width: `${weekly.zoneDistribution.lowPct}%` }} />
-                    <div className="h-full bg-[#18181B]" style={{ width: `${weekly.zoneDistribution.thresholdPct}%` }} />
-                    <div className="h-full bg-[#D94E1F]" style={{ width: `${weekly.zoneDistribution.highPct}%` }} />
+                <div className="bg-white rounded-[20px] p-6 space-y-4">
+                  <div className="space-y-2">
+                    <div className="h-3 rounded-full bg-[#EFEFED] overflow-hidden flex">
+                      <div className="h-full bg-[#3B82F6]" style={{ width: `${weekly.zoneDistribution.lowPct}%` }} />
+                      <div className="h-full bg-[#F59E0B]" style={{ width: `${weekly.zoneDistribution.thresholdPct}%` }} />
+                      <div className="h-full bg-[#D94E1F]" style={{ width: `${weekly.zoneDistribution.highPct}%` }} />
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-[#52525B] num-tabular">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[#3B82F6]" />
+                        {isEn ? 'Base Z1–Z2' : '有氧 Z1–Z2'} {weekly.zoneDistribution.lowPct}%
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
+                        {isEn ? 'Threshold Z3–Z4' : '阈值 Z3–Z4'} {weekly.zoneDistribution.thresholdPct}%
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[#D94E1F]" />
+                        {isEn ? 'High Z5+' : '高强 Z5+'} {weekly.zoneDistribution.highPct}%
+                      </span>
+                    </div>
                   </div>
                   <div className="text-base leading-relaxed text-[#27272A]">
                     {isEn ? weekly.focusSummaryEn : weekly.focusSummaryZh}

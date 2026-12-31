@@ -1743,6 +1743,9 @@ export interface WeeklyReviewPayload {
     lowPct: number;
     thresholdPct: number;
     highPct: number;
+    lowSec?: number;
+    thresholdSec?: number;
+    highSec?: number;
   };
   peakHighlights: Array<{
     labelZh: string;

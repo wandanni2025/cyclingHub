@@ -177,6 +177,33 @@ function summarizeWeekMetrics(params: {
   const elevationM = Math.round(weekActs.reduce((s, a) => s + (a.elevationM || 0), 0));
   const sum = cal.weekSummaries[0];
 
+  let lowSec = 0;
+  let thresholdSec = 0;
+  let highSec = 0;
+  for (const a of weekActs) {
+    if (a.zoneSeconds) {
+      lowSec += (a.zoneSeconds.Z1 || 0) + (a.zoneSeconds.Z2 || 0);
+      thresholdSec += (a.zoneSeconds.Z3 || 0) + (a.zoneSeconds.Z4 || 0);
+      highSec += (a.zoneSeconds.Z5 || 0) + (a.zoneSeconds.Z6 || 0) + (a.zoneSeconds.Z7 || 0);
+    } else {
+      const sec = a.movingSec || 0;
+      if (a.intensityFactor >= 0.9) {
+        lowSec += sec * 0.4;
+        thresholdSec += sec * 0.35;
+        highSec += sec * 0.25;
+      } else if (a.intensityFactor >= 0.78) {
+        lowSec += sec * 0.55;
+        thresholdSec += sec * 0.38;
+        highSec += sec * 0.07;
+      } else {
+        lowSec += sec * 0.85;
+        thresholdSec += sec * 0.13;
+        highSec += sec * 0.02;
+      }
+    }
+  }
+  const baseSplit = sum?.strainSplit || { lowPct: 0, thresholdPct: 0, highPct: 0 };
+
   return {
     cal,
     weekActs,
@@ -190,7 +217,12 @@ function summarizeWeekMetrics(params: {
     elevationM,
     completedPlannedCount,
     totalPlannedCount,
-    strainSplit: sum?.strainSplit || { lowPct: 0, thresholdPct: 0, highPct: 0 },
+    strainSplit: {
+      ...baseSplit,
+      lowSec: Math.round(lowSec),
+      thresholdSec: Math.round(thresholdSec),
+      highSec: Math.round(highSec),
+    },
   };
 }
 
