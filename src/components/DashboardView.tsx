@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActivityRecord,
   AppRoute,
   AthleteProfile,
   CoachBrainState,
+  CoachChatMessage,
+  CoachChatQuota,
   CoachMemoryProfile,
   DailyNutritionDashboard,
   FatigueDowngradeRecord,
   HexagonDimensionKey,
+  NutritionGoal,
   ScheduledWorkoutItem,
   StrengthActivityRecord,
   TrainingPlan,
@@ -51,6 +54,16 @@ interface DashboardViewProps {
   strengthActivities?: StrengthActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
+  initialNutritionToday?: DailyNutritionDashboard | null;
+  initialCoachChat?: {
+    date: string;
+    messages: CoachChatMessage[];
+    quota: CoachChatQuota;
+  } | null;
+  nutritionGoal?: NutritionGoal;
+  customDeficitKcal?: number | null;
+  dynamicDeficitProtectQuality?: boolean;
+  homepageReady?: boolean;
   catalogWorkouts?: Workout[];
   localDevAvailable?: boolean;
   icuConnected: boolean;
@@ -74,6 +87,7 @@ interface DashboardViewProps {
   onFatigueDowngradeUpdated?: (payload: FatigueDowngradeUpdatePayload) => void;
   onQuickSyncConnected?: () => Promise<void>;
   onQuickSyncLocalDev?: () => Promise<void>;
+  onUploadFit?: () => void;
   onCalendarChanged?: () => void;
   onNutritionChanged?: () => void;
   syncingReal?: boolean;
@@ -209,6 +223,12 @@ export function DashboardView({
   strengthActivities = [],
   scheduledWorkouts = [],
   activePlan = null,
+  initialNutritionToday = null,
+  initialCoachChat = null,
+  nutritionGoal = 'maintain',
+  customDeficitKcal = null,
+  dynamicDeficitProtectQuality = true,
+  homepageReady = false,
   catalogWorkouts = [],
   localDevAvailable = false,
   icuConnected,
@@ -232,6 +252,7 @@ export function DashboardView({
   onFatigueDowngradeUpdated,
   onQuickSyncConnected,
   onQuickSyncLocalDev,
+  onUploadFit,
   onCalendarChanged,
   onNutritionChanged,
   syncingReal = false,
@@ -240,14 +261,33 @@ export function DashboardView({
 }: DashboardViewProps) {
   const { locale, isEn, pick } = useI18n();
   const [gelSpec] = useFuelingSpec();
+  const todayYmd = getTodayYmdLocal();
   const [showAllActivities, setShowAllActivities] = useState(false);
-  const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(null);
+  const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(() => {
+    if (!authenticated || !profile) return null;
+    if (initialNutritionToday?.date === todayYmd && initialNutritionToday.budget) {
+      return initialNutritionToday;
+    }
+    return offlineCache.readNutritionSync(profile.id, todayYmd, true)?.dashboard || null;
+  });
   const [weeklyBanner, setWeeklyBanner] = useState<WeeklyReportBannerInfo | null>(null);
-  const [localDismissedWeeks, setLocalDismissedWeeks] = useState<string[]>([]);
+  const [localDismissedWeeks, setLocalDismissedWeeks] = useState<string[]>(() => {
+    if (!profile) return [];
+    try {
+      const saved = JSON.parse(
+        localStorage.getItem(`chub_dismissed_weekly_reports_v1_${profile.id}`) || '[]'
+      );
+      return Array.isArray(saved) ? saved.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [schedulingPersonalized, setSchedulingPersonalized] = useState(false);
   const [scheduleToast, setScheduleToast] = useState<string | null>(null);
   const safeActivities = useMemo(() => sanitizeClientActivities(activities), [activities]);
+  const latestActivityId = safeActivities[0]?.id || '';
+  const latestStrengthId = strengthActivities[0]?.id || '';
 
   const cachedRadarLimiter = useMemo(() => {
     if (!profile) return null;
@@ -277,8 +317,9 @@ export function DashboardView({
     profile && (profile.membership === 'pro' || profile.membership === 'pro_race')
   );
 
+  // Phase 2 lazy fetch: only run after Homepage first screen settles, and skip if cachedRadarLimiter already exists
   useEffect(() => {
-    if (!authenticated || !profile || !isPro) return;
+    if (!homepageReady || !authenticated || !profile || !isPro || cachedRadarLimiter) return;
     let cancelled = false;
     apiClient
       .getTrainingAudit30d()
@@ -294,11 +335,10 @@ export function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [authenticated, isPro, profile?.id, profile?.ftp, profile?.weightKg, safeActivities.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [homepageReady, authenticated, isPro, profile?.id, profile?.ftp, profile?.weightKg, latestActivityId, cachedRadarLimiter]);
 
   useEffect(() => {
     if (!authenticated || !profile) {
-      setNutritionToday(null);
       setWeeklyBanner(null);
       return;
     }
@@ -311,6 +351,7 @@ export function DashboardView({
     } catch {
       // ignore storage errors
     }
+    if (!homepageReady) return;
     let cancelled = false;
     apiClient
       .getWeeklyReportBanner()
@@ -321,7 +362,7 @@ export function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [authenticated, profile?.id, safeActivities.length, strengthActivities.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [homepageReady, authenticated, profile?.id, latestActivityId, latestStrengthId]);
 
   const showWeeklyBanner = useMemo(() => {
     if (!weeklyBanner || !weeklyBanner.shouldShow) return false;
@@ -368,22 +409,106 @@ export function DashboardView({
     }
   };
 
+  // Hydrate nutritionToday synchronously from /api/state or offlineCache; only call /api/nutrition/day on midnight rollover or post-mount metric changes
+  const nutritionParamSigRef = useRef<string | null>(null);
   useEffect(() => {
     if (!authenticated || !profile) {
       setNutritionToday(null);
+      nutritionParamSigRef.current = null;
       return;
     }
+    if (initialNutritionToday?.date === todayYmd && initialNutritionToday.budget) {
+      setNutritionToday(initialNutritionToday);
+      offlineCache.saveNutrition(profile.id, todayYmd, true, initialNutritionToday);
+    } else {
+      const cached = offlineCache.readNutritionSync(profile.id, todayYmd, true)?.dashboard || null;
+      if (cached) {
+        setNutritionToday((prev) => (prev?.date === todayYmd ? prev : cached));
+      }
+    }
+
+    const nextSig = `${profile.id}:${todayYmd}:${profile.weightKg}:${profile.ftp}:${profile.gender}:${latestActivityId}`;
+    const prevSig = nutritionParamSigRef.current;
+    nutritionParamSigRef.current = nextSig;
+
+    const alreadyFreshFromState =
+      initialNutritionToday?.date === todayYmd && Boolean(initialNutritionToday.budget);
+    if (prevSig === null && alreadyFreshFromState) {
+      return;
+    }
+    if (prevSig === nextSig && alreadyFreshFromState) {
+      return;
+    }
+
     let cancelled = false;
     apiClient
-      .getNutritionDay(getTodayYmdLocal(), 0, 0, true)
+      .getNutritionDay(todayYmd, 0, 0, true)
       .then((res) => {
-        if (!cancelled) setNutritionToday(res.dashboard);
+        if (!cancelled) {
+          setNutritionToday(res.dashboard);
+          offlineCache.saveNutrition(profile.id, todayYmd, true, res.dashboard);
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [authenticated, profile?.weightKg, profile?.ftp, profile?.gender, safeActivities.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [authenticated, profile?.id, profile?.weightKg, profile?.ftp, profile?.gender, latestActivityId, todayYmd, initialNutritionToday]);
+
+  // Zero-jump deterministic client kcal preview when localStorage has no entry for today yet (e.g. 00:01 AM rollover)
+  const fallbackKcalPreview = useMemo(() => {
+    if (!authenticated || !profile) return null;
+    const weight = Math.max(38, Number(profile.weightKg) || 65);
+    const ftpVal = Math.max(80, Number(profile.ftp) || 200);
+    const bmrNeat = Math.round(weight * (profile.gender === 'M' ? 31 : 29));
+    const todayRides = safeActivities.filter((a) => a.date === todayYmd);
+    let rideKj = todayRides.reduce((sum, a) => sum + (a.workKj || 0), 0);
+    let isQualityDay = todayRides.some((a) => a.countsAsQuality || a.movingSec >= 5400);
+    if (todayRides.length === 0) {
+      const appliedPlan = activePlan?.appliedToCalendar === true ? activePlan : null;
+      const planDay = appliedPlan?.days.find((d) => d.date === todayYmd) || null;
+      const schedToday = (scheduledWorkouts || []).filter(
+        (s) => s && s.date === todayYmd && s.status !== 'skipped'
+      );
+      if (planDay && planDay.dayType !== 'rest' && (planDay.nutrition?.trainingKj || 0) > 0) {
+        rideKj = Math.round(planDay.nutrition.trainingKj || 0);
+        isQualityDay = planDay.dayType === 'quality' || planDay.dayType === 'long';
+      } else if (schedToday.length > 0) {
+        for (const item of schedToday) {
+          const durSec = item.workout?.duration_seconds || 3600;
+          const npPct = item.workout?.normalized_power_pct || 0.7;
+          rideKj += Math.round((ftpVal * npPct * durSec) / 1000);
+          if (npPct >= 0.8 || durSec >= 5400) isQualityDay = true;
+        }
+      }
+    }
+    const rideKcal = Math.round(rideKj * 1.05);
+    let delta =
+      nutritionGoal === 'fat_loss'
+        ? customDeficitKcal ?? -350
+        : nutritionGoal === 'performance'
+          ? customDeficitKcal ?? 150
+          : 0;
+    if (nutritionGoal === 'fat_loss' && dynamicDeficitProtectQuality !== false && isQualityDay && delta < -150) {
+      delta = -150;
+    }
+    const targetKcal = Math.max(1200, bmrNeat + rideKcal + delta);
+    return {
+      targetKcal,
+      consumedKcal: 0,
+      remainingKcal: targetKcal,
+    };
+  }, [
+    authenticated,
+    profile,
+    safeActivities,
+    todayYmd,
+    activePlan,
+    scheduledWorkouts,
+    nutritionGoal,
+    customDeficitKcal,
+    dynamicDeficitProtectQuality,
+  ]);
 
   const workoutSlot = useMemo(() => {
     if (!authenticated || !profile) return null;
@@ -569,29 +694,12 @@ export function DashboardView({
   return (
     <div className="space-y-6">
       {/* Editorial Welcome Greeting */}
-      <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-0.5">
+      <section className="pt-0.5">
         <h1 className="font-editorial text-xl sm:text-2xl md:text-[28px] font-bold text-[#18181B] leading-snug">
           {isEn
             ? `Welcome back to CyclingHub, ${profile.nickname}`
             : `${profile.nickname}，欢迎来到骑行实验室`}
         </h1>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => onNavigate('radar')}
-            className="btn-surface h-8 px-3.5 rounded-[10px] text-xs font-medium"
-          >
-            {pick('六边形能力图', 'Power Radar')}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('calendar')}
-            className="btn-surface h-8 px-3.5 rounded-[10px] text-xs font-medium"
-          >
-            {pick('训练日历与私教', 'Calendar & Coach')}
-          </button>
-        </div>
       </section>
 
       {/* Weekly Report Instant-Dismiss Push Banner */}
@@ -714,43 +822,50 @@ export function DashboardView({
               {pick('记餐 ↗', 'Log ↗')}
             </span>
           </div>
-          {nutritionToday ? (
-            <>
-              <div className="mt-3 flex items-baseline gap-1 num-tabular">
-                <span
-                  className={`text-2xl sm:text-[28px] font-bold leading-none ${
-                    nutritionToday.remaining.kcal < 0 ? 'text-[#D94E1F]' : 'text-[#18181B]'
-                  }`}
-                >
-                  {nutritionToday.remaining.kcal >= 0
-                    ? nutritionToday.remaining.kcal.toLocaleString()
-                    : `+${Math.abs(nutritionToday.remaining.kcal).toLocaleString()}`}
-                </span>
-                <span className="text-xs text-[#8A8A93]">
-                  {nutritionToday.remaining.kcal >= 0
-                    ? pick('余', 'left')
-                    : pick('超', 'over')}
-                </span>
-              </div>
-              <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
-                {isEn
-                  ? `${nutritionToday.consumed.kcal} / ${nutritionToday.budget.targetKcal} kcal`
-                  : `已吃 ${nutritionToday.consumed.kcal} / ${nutritionToday.budget.targetKcal} kcal`}
-                {nutritionToday.dayActivities.length === 0 &&
-                nutritionToday.plannedRideEstimate &&
-                !nutritionToday.plannedRideEstimate.included
-                  ? pick(' · 待骑未计入', ' · Ride pending')
-                  : ''}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="mt-3 text-xl font-bold text-[#18181B] num-tabular">— kcal</div>
-              <div className="text-xs text-[#A1A1AA] mt-2">
-                {pick('点击记录饮食', 'Tap to log meals')}
-              </div>
-            </>
-          )}
+          {(() => {
+            const targetKcal = nutritionToday?.budget.targetKcal ?? fallbackKcalPreview?.targetKcal;
+            const consumedKcal = nutritionToday?.consumed.kcal ?? fallbackKcalPreview?.consumedKcal ?? 0;
+            const remainingKcal = nutritionToday?.remaining.kcal ?? fallbackKcalPreview?.remainingKcal;
+            if (targetKcal === undefined || remainingKcal === undefined) {
+              return (
+                <>
+                  <div className="mt-3 text-xl font-bold text-[#18181B] num-tabular">— kcal</div>
+                  <div className="text-xs text-[#A1A1AA] mt-2">
+                    {pick('点击记录饮食', 'Tap to log meals')}
+                  </div>
+                </>
+              );
+            }
+            return (
+              <>
+                <div className="mt-3 flex items-baseline gap-1 num-tabular">
+                  <span
+                    className={`text-2xl sm:text-[28px] font-bold leading-none ${
+                      remainingKcal < 0 ? 'text-[#D94E1F]' : 'text-[#18181B]'
+                    }`}
+                  >
+                    {remainingKcal >= 0
+                      ? remainingKcal.toLocaleString()
+                      : `+${Math.abs(remainingKcal).toLocaleString()}`}
+                  </span>
+                  <span className="text-xs text-[#8A8A93]">
+                    {remainingKcal >= 0 ? pick('余', 'left') : pick('超', 'over')}
+                  </span>
+                </div>
+                <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
+                  {isEn
+                    ? `${consumedKcal} / ${targetKcal} kcal`
+                    : `已吃 ${consumedKcal} / ${targetKcal} kcal`}
+                  {nutritionToday &&
+                  nutritionToday.dayActivities.length === 0 &&
+                  nutritionToday.plannedRideEstimate &&
+                  !nutritionToday.plannedRideEstimate.included
+                    ? pick(' · 待骑未计入', ' · Ride pending')
+                    : ''}
+                </div>
+              </>
+            );
+          })()}
         </button>
 
         <button
@@ -821,6 +936,7 @@ export function DashboardView({
         scheduledWorkouts={scheduledWorkouts}
         activePlan={activePlan}
         nutritionToday={nutritionToday}
+        initialCoachChat={initialCoachChat}
         wellnessRecent={wellnessRecent}
         coachMemory={coachMemory}
         coachBrain={coachBrain}
@@ -828,7 +944,7 @@ export function DashboardView({
         activeFatigueDowngrade={activeFatigueDowngrade}
         icuConnected={icuConnected}
         stravaConnected={stravaConnected}
-        todayYmd={getTodayYmdLocal()}
+        todayYmd={todayYmd}
         onOpenPro={onOpenPro}
         onSelectWorkout={onSelectWorkout}
         onMemoryUpdated={onMemoryUpdated}
@@ -838,6 +954,7 @@ export function DashboardView({
         onFatigueDowngradeUpdated={onFatigueDowngradeUpdated}
         onNutritionUpdated={(dash) => {
           setNutritionToday(dash);
+          offlineCache.saveNutrition(profile.id, dash.date || todayYmd, true, dash);
           onNutritionChanged?.();
         }}
         onGoConnect={() => onNavigate('connections')}
@@ -937,8 +1054,10 @@ export function DashboardView({
                 <StravaStubNoticeCard
                   skippedStravaStubs={icuSkippedStravaStubs}
                   surface="dashboard"
+                  embedded
                   syncing={syncingReal}
                   onResync={onQuickSyncConnected}
+                  onTriggerUpload={onUploadFit}
                   onGoConnections={() => onNavigate('connections')}
                 />
               </div>
