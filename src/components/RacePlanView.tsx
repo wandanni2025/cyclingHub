@@ -2726,17 +2726,9 @@ export function RacePlanView({
             {goalMode === 'improvement' && (
               <div className="space-y-3.5">
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] text-[#A1A1AA]">
-                      {pick('选择突破维度', 'Target dimension')}
-                    </span>
-                    {ab?.limiter && (
-                      <span className="text-[10.5px] text-[#D94E1F]">
-                        {pick('诊断短板：', 'Detected limiter: ')}
-                        {isEn ? getDimensionLabel(ab.limiter.key, 'en', true) : ab.limiter.shortLabel}
-                      </span>
-                    )}
-                  </div>
+                  <span className="block text-[11px] text-[#A1A1AA] mb-1.5">
+                    {pick('选择突破维度', 'Target dimension')}
+                  </span>
                   <div className="grid grid-cols-2 gap-1.5">
                     {LIMITER_OPTIONS.map((opt) => {
                       const isPrimaryLim = ab?.limiter.key === opt.key;
@@ -3004,43 +2996,9 @@ export function RacePlanView({
             {/* Shared Essential Control: Available Riding Days + Progressive Disclosure for Advanced Options */}
             <div className="space-y-3 pt-3 border-t border-[#F2F2EE]">
                   <div>
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <span className="text-[11px] text-[#A1A1AA]">
-                        {pick('可骑日', 'Riding days')}
-                        {hp &&
-                        JSON.stringify([...availableDays].sort()) ===
-                          JSON.stringify([...hp.inferredAvailableDays].sort())
-                          ? pick('（已贴合近 90 天习惯）', ' (matches 90d habit)')
-                          : ''}
-                      </span>
-                      {hp &&
-                        hp.inferredAvailableDays.length >= 2 &&
-                        (JSON.stringify([...availableDays].sort()) !==
-                          JSON.stringify([...hp.inferredAvailableDays].sort()) ||
-                          Math.abs(weeklyHours - hp.typicalWeeklyHours) >= 1.5) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              analytics.track('plan_use_90d_habit_click', {
-                                typicalHours: hp.typicalWeeklyHours,
-                                dayCount: hp.inferredAvailableDays.length,
-                              });
-                              userTouchedScheduleRef.current = true;
-                              setAvailableDays(hp.inferredAvailableDays);
-                              if (hp.typicalWeeklyHours >= 3) {
-                                setWeeklyHours(
-                                  Math.min(22, Math.max(4, Math.round(hp.typicalWeeklyHours * 2) / 2))
-                                );
-                              }
-                            }}
-                            className="text-[11px] font-medium text-[#D94E1F] hover:opacity-80 touch-manipulation"
-                          >
-                            {isEn
-                              ? `Use 90d habit (${hp.typicalWeeklyHours}h)`
-                              : `按 90 天习惯填充 (${hp.typicalWeeklyHours}h)`}
-                          </button>
-                        )}
-                    </div>
+                    <span className="block text-[11px] text-[#A1A1AA] mb-1.5">
+                      {pick('可骑日', 'Riding days')}
+                    </span>
                     <div className="grid grid-cols-7 gap-1">
                       {WEEKDAY_LABELS.map(([num, , shortLabel, enInitial]) => (
                         <button
