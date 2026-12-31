@@ -118,14 +118,44 @@ export function CoachPreChatExtras({
   };
 
   const payoff = nutritionToday?.weeklyPayoff;
-  const payoffAffirm = payoff
-    ? isEn
-      ? payoff.coachAffirmationEn
-      : payoff.coachAffirmationZh
-    : '';
-  const showPayoff = Boolean(
-    payoff && (payoff.activeRecordDays7d >= 1 || payoff.rides7d >= 1) && payoffAffirm
-  );
+  const compactPayoffParts = useMemo(() => {
+    if (!payoff || (payoff.activeRecordDays7d < 1 && payoff.rides7d < 1)) return [];
+    const parts: Array<{ text: string; emphasize?: boolean }> = [];
+    if (payoff.activeRecordDays7d > 0) {
+      parts.push({
+        text: isEn
+          ? `${payoff.unlocked5d ? '✓ ' : ''}7d ${payoff.activeRecordDays7d}/${payoff.milestoneTargetDays}`
+          : `${payoff.unlocked5d ? '✓ ' : ''}近 7 天 ${payoff.activeRecordDays7d}/${payoff.milestoneTargetDays} 天`,
+        emphasize: payoff.unlocked5d,
+      });
+    } else if (payoff.rides7d > 0) {
+      parts.push({
+        text: isEn
+          ? `7d · ${payoff.rides7d} ride${payoff.rides7d === 1 ? '' : 's'}`
+          : `近 7 天 ${payoff.rides7d} 场`,
+      });
+    }
+
+    const rawHeadline = isEn ? payoff.headlineEn : payoff.headlineZh;
+    const rawSegments = rawHeadline
+      .split(' · ')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(1); // drop redundant first segment ("近 7 天已打卡 N 天" / "N/7d logged")
+
+    for (const seg of rawSegments) {
+      const cleaned = isEn
+        ? seg.replace(/\s*\(~[^)]*pure fat\)/i, '').replace(/\s*banked$/i, '')
+        : seg
+            .replace(/^累计干净缺口\s*/, '缺口 ')
+            .replace(/（≈\s*\d+g\s*纯脂）/, '')
+            .replace(/^累计做功\s*/, '');
+      const isHighlight = /新高|PR|PB|突破|效率/i.test(cleaned);
+      parts.push({ text: cleaned, emphasize: isHighlight });
+    }
+    return parts;
+  }, [payoff, isEn]);
+  const showPayoff = compactPayoffParts.length > 0;
 
   return (
     <>
@@ -202,51 +232,31 @@ export function CoachPreChatExtras({
         </div>
       )}
 
-      {/* 7-Day Effort, Training Wins & Emotional Payoff Strip */}
+      {/* Quiet Single-Line 7-Day Telemetry (Zero-Noise Editorial Hairline) */}
       {showPayoff && payoff && (
-        <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+        <div className="pt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[#71717A] num-tabular">
+          <span
+            aria-hidden="true"
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              payoff.unlocked5d ? 'bg-[#16A34A]' : 'bg-[#D4D4D8]'
+            }`}
+          />
+          {compactPayoffParts.map((part, idx) => (
+            <span key={`${idx}_${part.text}`} className="inline-flex items-center gap-2">
+              {idx > 0 && <span className="text-[#D4D4D8]">·</span>}
               <span
-                className={`px-2 py-0.5 rounded-md font-semibold num-tabular shrink-0 ${
-                  payoff.unlocked5d
-                    ? 'bg-[#EEFDF3] text-[#15803D]'
-                    : payoff.activeRecordDays7d === 0
-                      ? 'bg-[#FFF6ED] text-[#C2410C]'
-                      : 'bg-white text-[#52525B]'
-                }`}
+                className={
+                  part.emphasize
+                    ? payoff.unlocked5d && idx === 0
+                      ? 'font-medium text-[#15803D]'
+                      : 'font-medium text-[#18181B]'
+                    : undefined
+                }
               >
-                {payoff.unlocked5d
-                  ? pick('✓ 本周吃练兑现', '✓ Weekly Payoff')
-                  : payoff.activeRecordDays7d === 0
-                    ? pick('✦ 本周训练高光', '✦ Training Highlight')
-                    : pick(
-                        `${payoff.activeRecordDays7d}/5 天吃练进度`,
-                        `${payoff.activeRecordDays7d}/5d streak`
-                      )}
+                {part.text}
               </span>
-              <span className="text-[#52525B] font-medium num-tabular">
-                {isEn ? payoff.headlineEn : payoff.headlineZh}
-              </span>
-            </div>
-            {payoff.activeRecordDays7d > 0 && (
-              <div className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
-                {[1, 2, 3, 4, 5].map((step) => (
-                  <span
-                    key={step}
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      step <= payoff.activeRecordDays7d
-                        ? payoff.unlocked5d
-                          ? 'bg-[#15803D]'
-                          : 'bg-[#18181B]'
-                        : 'bg-[#D4D4D8]'
-                    }`}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-          <p className="text-xs text-[#3F3F46] leading-relaxed line-clamp-2">{payoffAffirm}</p>
+            </span>
+          ))}
         </div>
       )}
     </>
