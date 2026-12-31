@@ -192,6 +192,7 @@ import {
   extractDeterministicMemoryOps,
 } from './coach/brain/memoryBus.ts';
 import { buildWeeklyEffortPayoffSummary } from '../src/utils/coachOnboardingPayoff.ts';
+import { sanitizeFuelPantry } from '../src/utils/multiGelPlanner.ts';
 import {
   buildMicronutrientPluginMemoryOps,
   buildNutritionPluginMemoryOps,
@@ -2350,11 +2351,34 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, customFoods: st.customFoods || [] }, allowOrigin);
     }
 
+    if (req.method === 'PUT' && pathname === '/api/nutrition/fuel-pantry') {
+      const body = await readJsonBody<{ items?: unknown }>(req);
+      if (!Array.isArray(body.items)) {
+        return sendJson(res, 400, { error: '无效的补给柜数据' }, allowOrigin);
+      }
+      const cleanItems = sanitizeFuelPantry(body.items);
+      const st = getUserState(uid);
+      st.customFuelPantry = cleanItems;
+      saveUserState(uid, st);
+      trackServerEvent('server_nutrition_fuel_pantry_save', {
+        userId: uid,
+        path: pathname,
+        props: {
+          count: cleanItems.length,
+          inStockCount: cleanItems.filter((p) => p.inStock).length,
+          hasCaffeine: cleanItems.some((p) => p.inStock && p.caffeineMg > 0),
+        },
+      });
+      return sendJson(res, 200, { ok: true, customFuelPantry: cleanItems }, allowOrigin);
+    }
+
     if (req.method === 'POST' && pathname === '/api/nutrition/meals') {
       const body = await readJsonBody<{
         date?: string;
         slot?: MealSlot;
         rawText?: string;
+        structuredItems?: FoodItemEstimate[];
+        aiNote?: string;
         extraKj?: number;
         extraMin?: number;
         includePlanned?: boolean;
@@ -2370,6 +2394,84 @@ const server = http.createServer(async (req, res) => {
 
       const st = getUserState(uid);
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+
+      // Fast deterministic path for structured exact entries (e.g. Multi-Gel Mix 1-tap log)
+      if (Array.isArray(body.structuredItems) && body.structuredItems.length > 0) {
+        const cleanItems: FoodItemEstimate[] = body.structuredItems
+          .slice(0, 20)
+          .map((raw) => {
+            const name = String(raw?.name || '').trim().slice(0, 40);
+            if (!name) return null;
+            const carbG = Math.max(0, Math.min(500, Math.round((Number(raw?.carbG) || 0) * 10) / 10));
+            const proteinG = Math.max(0, Math.min(300, Math.round((Number(raw?.proteinG) || 0) * 10) / 10));
+            const fatG = Math.max(0, Math.min(200, Math.round((Number(raw?.fatG) || 0) * 10) / 10));
+            const rawKcal = Number(raw?.kcal);
+            const kcal =
+              Number.isFinite(rawKcal) && rawKcal >= 0
+                ? Math.min(3000, Math.round(rawKcal))
+                : Math.round(carbG * 4 + proteinG * 4 + fatG * 9);
+            return {
+              name,
+              portion: String(raw?.portion || (isEn ? '1 srv' : '1份')).trim().slice(0, 20),
+              kcal,
+              carbG,
+              proteinG,
+              fatG,
+              source: 'custom' as const,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+
+        if (cleanItems.length === 0) {
+          return sendJson(res, 400, { error: isEn ? 'No valid items provided' : '无有效补给明细' }, allowOrigin);
+        }
+
+        const entry: MealLogEntry = {
+          id: `meal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          date: dateYmd,
+          slot,
+          rawText: rawText.slice(0, 120),
+          items: cleanItems,
+          totalKcal: cleanItems.reduce((s, i) => s + i.kcal, 0),
+          carbG: Math.round(cleanItems.reduce((s, i) => s + i.carbG, 0) * 10) / 10,
+          proteinG: Math.round(cleanItems.reduce((s, i) => s + i.proteinG, 0) * 10) / 10,
+          fatG: Math.round(cleanItems.reduce((s, i) => s + i.fatG, 0) * 10) / 10,
+          aiNote: String(body.aiNote || '').trim().slice(0, 140) || undefined,
+          createdAt: new Date().toISOString(),
+        };
+        if (!st.nutritionLogs) st.nutritionLogs = {};
+        if (!st.nutritionLogs[dateYmd]) st.nutritionLogs[dateYmd] = [];
+        st.nutritionLogs[dateYmd].unshift(entry);
+        saveUserState(uid, st);
+
+        trackServerEvent('server_nutrition_meal_log', {
+          userId: uid,
+          path: pathname,
+          props: {
+            slot,
+            customMatchedCount: cleanItems.length,
+            itemCount: cleanItems.length,
+            totalKcal: entry.totalKcal,
+            structured: true,
+            isPro,
+          },
+        });
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            meal: entry,
+            dashboard: buildNutritionDashboardForDate(
+              dateYmd,
+              body.extraKj || 0,
+              body.extraMin || 0,
+              Boolean(body.includePlanned)
+            ),
+          },
+          allowOrigin
+        );
+      }
 
       // Priority 1: Resolve against user's saved custom foods/combos first (exact, instant, 0 tokens).
       // For offline/Free fallback, strip trailing save-combo commands before matching.

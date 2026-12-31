@@ -5,6 +5,7 @@ import type {
   AthleteProfile,
   CoachBrainState,
   CoachMemoryProfile,
+  CustomFuelProduct,
   HexagonDimensionKey,
   TrainingPlan,
   Workout,
@@ -52,6 +53,9 @@ const ConnectionsView = lazyWithRetry(() =>
 );
 const NutritionView = lazyWithRetry(() =>
   import('./components/NutritionView').then((m) => ({ default: m.NutritionView }))
+);
+const GelPantryPlannerCard = lazyWithRetry(() =>
+  import('./components/GelPantryPlannerCard').then((m) => ({ default: m.GelPantryPlannerCard }))
 );
 const ActivityDetailModal = lazyWithRetry(() =>
   import('./components/ActivityDetailModal').then((m) => ({ default: m.ActivityDetailModal }))
@@ -276,6 +280,8 @@ function App() {
   const [showFtpEstimator, setShowFtpEstimator] = useState(false);
   const [nutritionDate, setNutritionDate] = useState<string | undefined>(undefined);
   const [nutritionRefreshKey, setNutritionRefreshKey] = useState(0);
+  const [gelMixTargetWorkout, setGelMixTargetWorkout] = useState<Workout | null>(null);
+  const [gelPlannerFocusNonce, setGelPlannerFocusNonce] = useState(0);
   const [calendarRefreshKey, setCalendarRefreshKey] = useState(0);
   const [calendarFocusReq, setCalendarFocusReq] = useState<{ date: string; nonce: number } | null>(
     null
@@ -339,6 +345,7 @@ function App() {
         void CalendarHubView.preload();
       } else if (target === 'nutrition') {
         void NutritionView.preload();
+        void GelPantryPlannerCard.preload();
       } else if (target === 'connections') {
         void ConnectionsView.preload();
       }
@@ -778,6 +785,37 @@ function App() {
     setSelectedWorkout(null);
     setShowCustomForm(true);
   }, []);
+
+  const handleCustomizeGelMix = useCallback(
+    (w: Workout) => {
+      setGelMixTargetWorkout(w);
+      setGelPlannerFocusNonce((n) => n + 1);
+      setSelectedWorkout(null);
+      setSelectedWorkoutDate(undefined);
+      navigate('nutrition', 'workout_modal_gel_mix');
+    },
+    [navigate]
+  );
+
+  const handleFuelPantrySynced = useCallback((items: CustomFuelProduct[]) => {
+    setAppState((prev) => (prev ? { ...prev, customFuelPantry: items } : prev));
+  }, []);
+
+  const todayPlannedWorkout = useMemo(() => {
+    const now = new Date();
+    const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    const scheduledMatch = (appState?.scheduledWorkouts || []).find(
+      (s) => s && s.date === todayYmd && s.status !== 'skipped' && s.workout
+    );
+    if (scheduledMatch?.workout) return scheduledMatch.workout;
+    const planMatch =
+      appState?.activePlan?.appliedToCalendar === true
+        ? appState.activePlan.days.find((d) => d.date === todayYmd && d.workout)
+        : undefined;
+    return planMatch?.workout || null;
+  }, [appState?.scheduledWorkouts, appState?.activePlan]);
 
   const handleProfileUpdated = useCallback((p: AthleteProfile) => {
     setAppState((prev) => (prev ? { ...prev, profile: p } : prev));
@@ -1598,20 +1636,37 @@ function App() {
                     initialGoal={appState?.nutritionGoal}
                     initialCustomDeficit={appState?.customDeficitKcal}
                     initialDynamicProtect={appState?.dynamicDeficitProtectQuality}
+                    serverPantry={appState?.customFuelPantry}
+                    initialTargetWorkout={gelMixTargetWorkout}
+                    todayPlannedWorkout={todayPlannedWorkout}
+                    focusGelPlannerNonce={gelPlannerFocusNonce}
                     refreshKey={nutritionRefreshKey}
+                    onClearTargetWorkout={() => setGelMixTargetWorkout(null)}
+                    onPantrySynced={handleFuelPantrySynced}
                     onBrainUpdated={handleBrainUpdated}
                     onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
                   />
                 ) : (
-                  <AuthGateCard
-                    title={pick('每日营养与热量', 'Daily Fueling & Macros')}
-                    description={pick(
-                      '按体重与当日骑行千焦计算热量余额，一句话快速记餐。',
-                      'Calculate daily energy balance from body weight and ride kJ, and log meals in seconds.'
-                    )}
-                    onLogin={() => openAuthModal('auth_gate_nutrition')}
-                    onBrowseLibrary={() => navigate('library', 'auth_gate')}
-                  />
+                  <div className="space-y-6">
+                    <GelPantryPlannerCard
+                      authenticated={false}
+                      ftp={activeFtp}
+                      weightKg={profile?.weightKg || 65}
+                      initialTargetWorkout={gelMixTargetWorkout}
+                      focusNonce={gelPlannerFocusNonce}
+                      onClearTargetWorkout={() => setGelMixTargetWorkout(null)}
+                      onRequireAuth={() => openAuthModal('nutrition_gel_log_meal')}
+                    />
+                    <AuthGateCard
+                      title={pick('每日营养与热量', 'Daily Fueling & Macros')}
+                      description={pick(
+                        '按体重与当日骑行千焦计算热量余额，一句话快速记餐。',
+                        'Calculate daily energy balance from body weight and ride kJ, and log meals in seconds.'
+                      )}
+                      onLogin={() => openAuthModal('auth_gate_nutrition')}
+                      onBrowseLibrary={() => navigate('library', 'auth_gate')}
+                    />
+                  </div>
                 )}
               </Suspense>
             </div>
@@ -1857,6 +1912,7 @@ function App() {
           authenticated={isAuthenticated}
           icuConnected={isAuthenticated && (oauth.connected || Boolean(appState?.connections.icu.connected))}
           scheduledWorkouts={appState?.scheduledWorkouts || []}
+          customFuelPantry={appState?.customFuelPantry}
           onClose={() => {
             setSelectedWorkout(null);
             setSelectedWorkoutDate(undefined);
@@ -1866,6 +1922,7 @@ function App() {
           onCopyAndEdit={handleCopyAndEdit}
           onGoConnect={() => (isAuthenticated ? navigate('connections', 'workout_modal') : openAuthModal('workout_modal'))}
           onGoCalendar={() => navigate('calendar', 'workout_modal')}
+          onCustomizeGelMix={handleCustomizeGelMix}
           onRequireAuth={() => openAuthModal('workout_modal_schedule')}
           onScheduled={refreshBackendState}
         />

@@ -872,6 +872,24 @@ export interface CustomFoodItem {
   updatedAt: string;
 }
 
+export type CustomFuelProductKind =
+  | 'isotonic_gel'
+  | 'high_carb_gel'
+  | 'caffeine_gel'
+  | 'drink_mix'
+  | 'solid_bar';
+
+export interface CustomFuelProduct {
+  id: string;
+  name: string;
+  kind: CustomFuelProductKind;
+  carbG: number;
+  kcal: number;
+  sodiumMg: number;
+  caffeineMg: number;
+  inStock: boolean;
+}
+
 export interface MealLogEntry {
   id: string;
   date: string; // YYYY-MM-DD

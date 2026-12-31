@@ -11,8 +11,10 @@ import type {
   CoachChatScheduledCalendar,
   CoachMemoryProfile,
   CustomFoodItem,
+  CustomFuelProduct,
   DailyNutritionDashboard,
   FatigueDowngradeRecord,
+  FoodItemEstimate,
   FtpEstimateReport,
   FtpSyncResponse,
   FtpSyncTargetsStatus,
@@ -126,6 +128,7 @@ export interface ClientAppState {
   nutritionGoal?: NutritionGoal;
   customDeficitKcal?: number | null;
   dynamicDeficitProtectQuality?: boolean;
+  customFuelPantry?: CustomFuelProduct[];
   syncStatus?: {
     running: boolean;
     providers: Array<'icu' | 'strava'>;
@@ -801,6 +804,8 @@ export const apiClient = {
     date: string;
     slot: MealSlot;
     rawText: string;
+    structuredItems?: FoodItemEstimate[];
+    aiNote?: string;
     extraKj?: number;
     extraMin?: number;
     includePlanned?: boolean;
@@ -860,6 +865,12 @@ export const apiClient = {
     apiFetch<{ ok: boolean; customFoods: CustomFoodItem[] }>('/api/nutrition/custom-foods', {
       method: 'DELETE',
       body: JSON.stringify({ foodId }),
+    }),
+
+  saveFuelPantry: (items: CustomFuelProduct[]) =>
+    apiFetch<{ ok: boolean; customFuelPantry: CustomFuelProduct[] }>('/api/nutrition/fuel-pantry', {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
     }),
 
   // ── Platform Connections & Sync ───────────────────────

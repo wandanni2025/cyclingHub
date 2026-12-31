@@ -2,6 +2,17 @@
  * Deterministic verification suite for CyclingHub training science engines.
  * Run with: npx tsx server/engines/__tests__/verifyEngines.ts
  */
+import {
+  buildMultiGelMealLogPayload,
+  buildPresetTargetWorkout,
+  detectMainIntervalOffsetMin,
+  getDefaultFuelPantry,
+  MAX_SAFE_CAFFEINE_MG,
+  planMultiGelMix,
+  readFuelPantry,
+  sanitizeFuelPantry,
+  writeFuelPantry,
+} from '../../../src/utils/multiGelPlanner.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -7037,5 +7048,137 @@ await (async () => {
   );
 }
 
+// ── 69. Custom Fuel Pantry & Free Multi-Gel Mix Planner Engine ─────────
+{
+  const defaultsZh = getDefaultFuelPantry('zh');
+  assert.equal(defaultsZh.length, 6);
+  assert.equal(defaultsZh.filter((p) => p.inStock).length, 3);
+
+  // Sanitization auto-computes kcal = carbG * 4 when missing & clamps bounds
+  const sanitized = sanitizeFuelPantry([
+    { id: 'my_gel', name: '自制糖盐胶', kind: 'isotonic_gel', carbG: 32, kcal: 0, sodiumMg: 9999, caffeineMg: -5, inStock: true },
+    { id: 'my_gel', name: '重复ID', kind: 'isotonic_gel', carbG: 20, kcal: 80, sodiumMg: 0, caffeineMg: 0, inStock: true },
+    { name: '   ', kind: 'isotonic_gel', carbG: 20, kcal: 80, sodiumMg: 0, caffeineMg: 0, inStock: true },
+  ]);
+  assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].kcal, 128);
+  assert.equal(sanitized[0].sodiumMg, 2000);
+  assert.equal(sanitized[0].caffeineMg, 0);
+
+  // Storage read/write round-trip
+  const memStore = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memStore.get(k) ?? null,
+    setItem: (k: string, v: string) => { memStore.set(k, v); },
+  };
+  writeFuelPantry(sanitized, mockStorage);
+  const loadedPantry = readFuelPantry('zh', mockStorage);
+  assert.equal(loadedPantry.length, 1);
+  assert.equal(loadedPantry[0].id, 'my_gel');
+
+  // Short easy ride -> hydration only, no gels needed
+  const easy45 = buildPresetTargetWorkout(45, 'endurance', 'zh');
+  const easyPlan = planMultiGelMix({ workout: easy45, pantry: defaultsZh, ftp: 220, weightKg: 65, locale: 'zh' });
+  assert.equal(easyPlan.needsCarbs, false);
+  assert.equal(easyPlan.items.length, 0);
+
+  // Empty pantry -> graceful empty state
+  const sst2h = buildPresetTargetWorkout(120, 'sweetspot_threshold', 'zh');
+  const emptyPlan = planMultiGelMix({
+    workout: sst2h,
+    pantry: defaultsZh.map((p) => ({ ...p, inStock: false })),
+    ftp: 250,
+    weightKg: 68,
+    locale: 'zh',
+  });
+  assert.equal(emptyPlan.needsCarbs, true);
+  assert.equal(emptyPlan.emptyPantry, true);
+  assert.equal(emptyPlan.items.length, 0);
+
+  // Multi-fuel mix on 2h SST/Threshold with default pantry (mix + isotonic + caffeine)
+  const mix2h = planMultiGelMix({ workout: sst2h, pantry: defaultsZh, ftp: 250, weightKg: 68, locale: 'zh' });
+  assert.equal(mix2h.needsCarbs, true);
+  assert.ok(mix2h.items.length >= 2, 'Should combine multiple active fuel items');
+  assert.ok(mix2h.items.some((i) => i.product.kind === 'drink_mix'), 'Should allocate drink mix base');
+  assert.ok(mix2h.items.some((i) => i.product.kind === 'caffeine_gel'), 'Should include caffeine gel for >=90m high intensity');
+  assert.ok(mix2h.totalCaffeineMg > 0 && mix2h.totalCaffeineMg <= MAX_SAFE_CAFFEINE_MG);
+  assert.equal(mix2h.totalCarbG, mix2h.items.reduce((s, i) => s + i.totalCarbG, 0));
+  assert.equal(mix2h.totalKcal, mix2h.items.reduce((s, i) => s + i.totalKcal, 0));
+  assert.equal(mix2h.totalSodiumMg, mix2h.items.reduce((s, i) => s + i.totalSodiumMg, 0));
+  assert.ok(mix2h.caffeineSafetyNote && mix2h.caffeineSafetyNote.includes('19:00'));
+  assert.ok(mix2h.previewLabel.length > 0 && mix2h.packSummary.length > 0);
+  assert.ok(Math.abs(mix2h.totalCarbG - mix2h.targetCarbG) <= 20, `Mix ${mix2h.totalCarbG}g should closely track target ${mix2h.targetCarbG}g`);
+
+  // Structured workout blocks: caffeine gel timed ~25-30m before main interval at 55'
+  const blockedWorkout = {
+    id: 'blk_test_1',
+    name: 'Late Threshold 2x15',
+    duration_seconds: 110 * 60,
+    normalized_power_pct: 0.87,
+    category: 'threshold',
+    blocks: [
+      { type: 'Warmup', duration: 15 * 60, powerLow: 0.5, powerHigh: 0.7 },
+      { type: 'SteadyState', duration: 40 * 60, power: 0.68 },
+      { type: 'SteadyState', duration: 15 * 60, power: 0.96 },
+      { type: 'SteadyState', duration: 10 * 60, power: 0.55 },
+      { type: 'SteadyState', duration: 15 * 60, power: 0.96 },
+      { type: 'Cooldown', duration: 15 * 60, powerLow: 0.65, powerHigh: 0.45 },
+    ],
+  };
+  assert.equal(detectMainIntervalOffsetMin(blockedWorkout), 55);
+  const blkPlan = planMultiGelMix({ workout: blockedWorkout, pantry: defaultsZh, ftp: 250, weightKg: 68, locale: 'zh' });
+  const cafStep = blkPlan.timeline.find((s) => s.role === 'caffeine_boost');
+  assert.ok(cafStep && cafStep.minute !== null);
+  assert.ok(cafStep.minute >= 25 && cafStep.minute <= 32, `Caffeine gel expected ~28', got ${cafStep.minute}'`);
+
+  // Long ride (>= 150m) with solid bar stocked places solid bar in first 45-60m, and keeps caffeine <= 200mg on 4h ride
+  const fullPantry = defaultsZh.map((p) => ({ ...p, inStock: true }));
+  const long4h = buildPresetTargetWorkout(240, 'endurance', 'zh');
+  const longPlan = planMultiGelMix({ workout: long4h, pantry: fullPantry, ftp: 260, weightKg: 70, locale: 'zh' });
+  const barStep = longPlan.timeline.find((s) => s.role === 'solid_base');
+  assert.ok(barStep && barStep.minute !== null && barStep.minute <= 60, 'Solid bar must be scheduled inside first 60m');
+  assert.ok(longPlan.totalCaffeineMg <= MAX_SAFE_CAFFEINE_MG, `4h caffeine ${longPlan.totalCaffeineMg}mg must stay <= 200mg`);
+  assert.ok(longPlan.items.some((i) => i.product.kind === 'high_carb_gel'), 'Long ride >=60g/h should prioritize dual-source high-carb gel');
+
+  // Extreme >200mg single caffeine gel must be blocked automatically
+  const extremeCafPantry = [
+    { id: 'caf_250', name: '超浓咖啡因胶', kind: 'caffeine_gel' as const, carbG: 25, kcal: 100, sodiumMg: 50, caffeineMg: 250, inStock: true },
+    { id: 'iso_25', name: '25g 等渗胶', kind: 'isotonic_gel' as const, carbG: 25, kcal: 100, sodiumMg: 100, caffeineMg: 0, inStock: true },
+  ];
+  const blockedCafPlan = planMultiGelMix({ workout: sst2h, pantry: extremeCafPantry, ftp: 240, weightKg: 65, locale: 'zh' });
+  assert.equal(blockedCafPlan.totalCaffeineMg, 0);
+  assert.equal(blockedCafPlan.caffeineBlockedByCap, true);
+  assert.ok(blockedCafPlan.caffeineSafetyNote && blockedCafPlan.caffeineSafetyNote.includes('200mg'));
+
+  // Single-gel-only degradation fallback (caffeine-only pantry still respects <= 200mg cap)
+  const onlyCafPantry = [
+    { id: 'caf_100', name: 'Caf 100', kind: 'caffeine_gel' as const, carbG: 25, kcal: 100, sodiumMg: 55, caffeineMg: 100, inStock: true },
+  ];
+  const onlyCaf4h = planMultiGelMix({ workout: long4h, pantry: onlyCafPantry, ftp: 250, weightKg: 68, locale: 'zh' });
+  assert.ok(onlyCaf4h.totalCaffeineMg <= MAX_SAFE_CAFFEINE_MG);
+  assert.ok(onlyCaf4h.items.length === 1 && onlyCaf4h.items[0].count <= 2);
+
+  // Single isotonic gel only
+  const onlyIsoPantry = [
+    { id: 'iso_only', name: '单品等渗胶', kind: 'isotonic_gel' as const, carbG: 25, kcal: 100, sodiumMg: 100, caffeineMg: 0, inStock: true },
+  ];
+  const onlyIsoPlan = planMultiGelMix({ workout: sst2h, pantry: onlyIsoPantry, ftp: 240, weightKg: 65, locale: 'zh' });
+  assert.equal(onlyIsoPlan.items.length, 1);
+  assert.ok(onlyIsoPlan.items[0].count >= 3);
+
+  // 1-tap meal log payload matches plan totals exactly
+  const mealPayload = buildMultiGelMealLogPayload(mix2h, sst2h.name, 'zh');
+  assert.equal(mealPayload.slot, 'ride_fuel');
+  assert.equal(
+    mealPayload.structuredItems.reduce((s, i) => s + i.kcal, 0),
+    mix2h.totalKcal
+  );
+  assert.equal(
+    mealPayload.structuredItems.reduce((s, i) => s + i.carbG, 0),
+    mix2h.totalCarbG
+  );
+  assert.ok(mealPayload.aiNote.includes(`${mix2h.totalCaffeineMg}mg`));
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 68 TRAINING SCIENCE, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT, SCHEDULED WORKOUT IDEMPOTENT DEDUP & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 69 TRAINING SCIENCE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT, SCHEDULED WORKOUT IDEMPOTENT DEDUP & E2E REGRESSION ASSERTIONS PASSED!');

@@ -17,6 +17,7 @@ import type {
   CoachChatMessage,
   CoachMemoryProfile,
   CustomFoodItem,
+  CustomFuelProduct,
   FatigueDowngradeRecord,
   MealLogEntry,
   MicronutrientKey,
@@ -122,6 +123,7 @@ export interface UserTenantState {
   nutritionLogs: Record<string, MealLogEntry[]>;
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   customFoods?: CustomFoodItem[];
+  customFuelPantry?: CustomFuelProduct[];
   coachMemory?: CoachMemoryProfile;
   coachBrain?: CoachBrainState;
   dismissedFatigueTriggerKeys?: string[];
@@ -872,6 +874,19 @@ export function mergeUserAccounts(userIdA: string, userIdB: string): StoredUserA
       seenFoodNames.add(f.name.trim().toLowerCase());
     }
   }
+  if (Array.isArray(absorbed.state.customFuelPantry) && absorbed.state.customFuelPantry.length > 0) {
+    if (!Array.isArray(survivor.state.customFuelPantry)) {
+      survivor.state.customFuelPantry = [...absorbed.state.customFuelPantry];
+    } else {
+      const seenFuelIds = new Set(survivor.state.customFuelPantry.map((f) => f.id));
+      for (const f of absorbed.state.customFuelPantry) {
+        if (f?.id && !seenFuelIds.has(f.id)) {
+          survivor.state.customFuelPantry.push(f);
+          seenFuelIds.add(f.id);
+        }
+      }
+    }
+  }
   if (!survivor.state.nutritionLogs) survivor.state.nutritionLogs = {};
   for (const [dateKey, entries] of Object.entries(absorbed.state.nutritionLogs || {})) {
     const cur = survivor.state.nutritionLogs[dateKey] || [];
@@ -1474,6 +1489,7 @@ export function getSafeClientState(userId: string) {
     nutritionGoal: st.nutritionGoal || 'maintain',
     customDeficitKcal: st.customDeficitKcal ?? null,
     dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
+    ...(Array.isArray(st.customFuelPantry) ? { customFuelPantry: st.customFuelPantry } : {}),
     orders: st.orders.slice(0, 10),
   };
 }

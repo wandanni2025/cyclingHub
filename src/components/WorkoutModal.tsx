@@ -1,9 +1,18 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
-import { Workout, ScheduledWorkoutItem, formatDuration, getIntensityLevel, expandBlocks } from '../types';
+import {
+  Workout,
+  ScheduledWorkoutItem,
+  type CustomFuelProduct,
+  formatDuration,
+  getIntensityLevel,
+  expandBlocks,
+} from '../types';
 import { findScheduledWorkoutOnDate } from '../utils/scheduledWorkoutDedup';
 import { useI18n, localizeWorkoutName, localizeWorkoutDescription } from '../i18n';
 import { useFuelingSpec } from '../hooks/useFuelingSpec';
+import { useFuelPantry } from '../hooks/useFuelPantry';
 import { calculateOnBikeFueling, type FuelingGelSpec } from '../utils/onBikeFueling';
+import { planMultiGelMix } from '../utils/multiGelPlanner';
 import { WorkoutBarChart, ZoneDistribution } from './WorkoutBarChart';
 import { BlockList } from './BlockList';
 import { syncToIntervals } from '../services/intervalsSync';
@@ -33,12 +42,14 @@ interface WorkoutModalProps {
   authenticated?: boolean;
   icuConnected?: boolean;
   scheduledWorkouts?: ScheduledWorkoutItem[];
+  customFuelPantry?: CustomFuelProduct[];
   onClose: () => void;
   isFavorite: boolean;
   onToggleFavorite: (id: string) => void;
   onCopyAndEdit?: (workout: Workout) => void;
   onGoConnect?: () => void;
   onGoCalendar?: () => void;
+  onCustomizeGelMix?: (workout: Workout) => void;
   onRequireAuth?: () => void;
   onScheduled?: () => void;
 }
@@ -51,16 +62,23 @@ export function WorkoutModal({
   authenticated = false,
   icuConnected = false,
   scheduledWorkouts = [],
+  customFuelPantry,
   onClose,
   isFavorite,
   onToggleFavorite,
   onCopyAndEdit,
   onGoCalendar,
+  onCustomizeGelMix,
   onRequireAuth,
   onScheduled,
 }: WorkoutModalProps) {
   const { locale, isEn, pick } = useI18n();
   const [gelSpec, setGelSpec] = useFuelingSpec();
+  const { pantry } = useFuelPantry({
+    authenticated,
+    serverPantry: customFuelPantry,
+    locale,
+  });
   const [hydrated, setHydrated] = useState<Workout>(workout);
   const [loadingDetail, setLoadingDetail] = useState(workout.blocks.length === 0);
   const [scheduling, setScheduling] = useState(false);
@@ -106,6 +124,17 @@ export function WorkoutModal({
         locale,
       }),
     [hydrated, ftp, weightKg, gelSpec, locale]
+  );
+  const mixPreview = useMemo(
+    () =>
+      planMultiGelMix({
+        workout: hydrated,
+        pantry,
+        ftp,
+        weightKg,
+        locale,
+      }),
+    [hydrated, pantry, ftp, weightKg, locale]
   );
 
   useEffect(() => {
@@ -355,47 +384,79 @@ export function WorkoutModal({
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 space-y-5">
           {hydrated.duration_seconds > 0 && (
-            <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    fueling.needsCarbs ? 'bg-[#D94E1F]' : 'bg-[#71717A]'
-                  }`}
-                />
-                <span className="text-[#71717A] shrink-0">{pick('车上补给', 'On-bike')}</span>
-                <span className="font-medium text-[#18181B]">{fueling.modalSummary}</span>
+            <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      fueling.needsCarbs ? 'bg-[#D94E1F]' : 'bg-[#71717A]'
+                    }`}
+                  />
+                  <span className="text-[#71717A] shrink-0">{pick('车上补给', 'On-bike')}</span>
+                  <span className="font-medium text-[#18181B]">{fueling.modalSummary}</span>
+                </div>
+                {fueling.needsCarbs && (
+                  <div
+                    className="inline-flex items-center rounded-lg bg-white p-0.5 gap-0.5 shrink-0"
+                    role="group"
+                    aria-label={pick('补给规格', 'Fueling spec')}
+                  >
+                    {(
+                      [
+                        { key: '25g', labelZh: '25g胶', labelEn: '25g', titleZh: '每根能量胶约 25g 碳水', titleEn: '25g carbs per gel' },
+                        { key: '30g', labelZh: '30g胶', labelEn: '30g', titleZh: '每根能量胶约 30g 碳水', titleEn: '30g carbs per gel' },
+                        { key: 'drink_mix', labelZh: '碳水粉', labelEn: 'Mix', titleZh: '每份运动饮粉约 40g 碳水', titleEn: '40g carbs per drink-mix scoop' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = gelSpec === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          aria-pressed={active}
+                          title={isEn ? opt.titleEn : opt.titleZh}
+                          onClick={() => handleFuelingSpecChange(opt.key)}
+                          className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors num-tabular ${
+                            active
+                              ? 'bg-[#18181B] text-white'
+                              : 'text-[#71717A] hover:text-[#18181B]'
+                          }`}
+                        >
+                          {isEn ? opt.labelEn : opt.labelZh}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
+
               {fueling.needsCarbs && (
-                <div
-                  className="inline-flex items-center rounded-lg bg-white p-0.5 gap-0.5 shrink-0"
-                  role="group"
-                  aria-label={pick('补给规格', 'Fueling spec')}
-                >
-                  {(
-                    [
-                      { key: '25g', labelZh: '25g胶', labelEn: '25g', titleZh: '每根能量胶约 25g 碳水', titleEn: '25g carbs per gel' },
-                      { key: '30g', labelZh: '30g胶', labelEn: '30g', titleZh: '每根能量胶约 30g 碳水', titleEn: '30g carbs per gel' },
-                      { key: 'drink_mix', labelZh: '碳水粉', labelEn: 'Mix', titleZh: '每份运动饮粉约 40g 碳水', titleEn: '40g carbs per drink-mix scoop' },
-                    ] as const
-                  ).map((opt) => {
-                    const active = gelSpec === opt.key;
-                    return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        aria-pressed={active}
-                        title={isEn ? opt.titleEn : opt.titleZh}
-                        onClick={() => handleFuelingSpecChange(opt.key)}
-                        className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors num-tabular ${
-                          active
-                            ? 'bg-[#18181B] text-white'
-                            : 'text-[#71717A] hover:text-[#18181B]'
-                        }`}
-                      >
-                        {isEn ? opt.labelEn : opt.labelZh}
-                      </button>
-                    );
-                  })}
+                <div className="pt-2 border-t border-[#EAEAE4] flex flex-wrap items-center justify-between gap-2">
+                  {mixPreview.inStockCount >= 2 && mixPreview.items.length > 0 ? (
+                    <span className="text-[11px] text-[#52525B] num-tabular">
+                      {pick('混搭建议：', 'Mix: ')}
+                      <strong className="text-[#18181B] font-medium">{mixPreview.previewLabel}</strong>
+                    </span>
+                  ) : (
+                    <span />
+                  )}
+                  {onCustomizeGelMix && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        analytics.track('workout_to_nutrition_gel_click', {
+                          workoutId: hydrated.id,
+                          durationSec: hydrated.duration_seconds,
+                          totalCarbG: mixPreview.totalCarbG,
+                        });
+                        onClose();
+                        onCustomizeGelMix(hydrated);
+                      }}
+                      className="text-[11px] font-semibold text-[#D94E1F] hover:opacity-80 transition-opacity shrink-0"
+                    >
+                      {pick('去营养页定制多胶混搭 →', 'Customize Gel Mix →')}
+                    </button>
+                  )}
                 </div>
               )}
             </div>

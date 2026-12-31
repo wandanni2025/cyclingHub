@@ -7,6 +7,7 @@ import type {
   AthleteProfile,
   CoachBrainState,
   CustomFoodItem,
+  CustomFuelProduct,
   DailyNutritionBudget,
   DailyNutritionDashboard,
   FoodItemEstimate,
@@ -17,8 +18,10 @@ import type {
   NutritionGoal,
   RaceCarbLoadDay,
   RaceCarbLoadPlan,
+  Workout,
 } from '../types';
 import { formatDuration } from '../types';
+import { GelPantryPlannerCard } from './GelPantryPlannerCard';
 import {
   buildCustomFoodPayloadFromItem,
   normalizeFoodNameKey,
@@ -38,7 +41,13 @@ interface NutritionViewProps {
   initialGoal?: NutritionGoal;
   initialCustomDeficit?: number | null;
   initialDynamicProtect?: boolean;
+  serverPantry?: CustomFuelProduct[];
+  initialTargetWorkout?: Workout | null;
+  todayPlannedWorkout?: Workout | null;
+  focusGelPlannerNonce?: number;
   refreshKey?: number;
+  onClearTargetWorkout?: () => void;
+  onPantrySynced?: (items: CustomFuelProduct[]) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onOpenPro: (trigger?: string) => void;
 }
@@ -421,7 +430,13 @@ export function NutritionView({
   initialGoal,
   initialCustomDeficit,
   initialDynamicProtect,
+  serverPantry,
+  initialTargetWorkout,
+  todayPlannedWorkout,
+  focusGelPlannerNonce = 0,
   refreshKey = 0,
+  onClearTargetWorkout,
+  onPantrySynced,
   onBrainUpdated,
   onOpenPro,
 }: NutritionViewProps) {
@@ -2292,6 +2307,23 @@ export function NutritionView({
           </div>
         </section>
       ) : null}
+
+      <GelPantryPlannerCard
+        authenticated
+        ftp={profile.ftp}
+        weightKg={profile.weightKg}
+        selectedDate={selectedDate}
+        extraKj={extraKj}
+        extraMin={effectiveExtraMin}
+        includePlanned={includePlanned}
+        serverPantry={serverPantry}
+        initialTargetWorkout={initialTargetWorkout}
+        todayPlannedWorkout={todayPlannedWorkout}
+        focusNonce={focusGelPlannerNonce}
+        onClearTargetWorkout={onClearTargetWorkout}
+        onPantrySynced={onPantrySynced}
+        onMealLogged={(nextDashboard) => setDashboard(nextDashboard)}
+      />
     </div>
   );
 }
