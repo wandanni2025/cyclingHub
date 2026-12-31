@@ -103,7 +103,7 @@ export function buildWeeklyReportEmailHtml(params: {
     /\/+$/,
     ''
   );
-  const ctaUrl = `${baseUrl}/calendar?tab=review&period=weekly&week=${encodeURIComponent(report.weekKey)}&utm_source=weekly_email`;
+  const ctaUrl = `${baseUrl}/calendar?tab=review&period=weekly&week=${encodeURIComponent(report.weekKey)}`;
   const rangeLabel = report.labelZh.replace(/^周报\s*·\s*/, '');
   const hours = (report.durationSec / 3600).toFixed(1);
   const completionText =
@@ -206,6 +206,7 @@ async function sendViaResend(params: {
   subject: string;
   html: string;
   text: string;
+  unsubscribeUrl: string;
 }): Promise<void> {
   const apiKey = (process.env.RESEND_API_KEY || '').trim();
   const resp = await fetch('https://api.resend.com/emails', {
@@ -220,6 +221,11 @@ async function sendViaResend(params: {
       subject: params.subject,
       html: params.html,
       text: params.text,
+      headers: {
+        'List-Unsubscribe': `<${params.unsubscribeUrl}>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        'List-Id': 'CyclingHub Weekly Report <weekly.mail.cycline.top>',
+      },
     }),
     signal: AbortSignal.timeout(15_000),
   });
@@ -235,6 +241,7 @@ async function sendViaSmtpTls(params: {
   subject: string;
   html: string;
   text: string;
+  unsubscribeUrl: string;
 }): Promise<void> {
   const host = String(process.env.SMTP_HOST || '').trim();
   const port = Number(process.env.SMTP_PORT || 465);
@@ -248,6 +255,9 @@ async function sendViaSmtpTls(params: {
     `To: <${params.to}>`,
     `Subject: ${encodeMimeHeader(params.subject)}`,
     `Date: ${new Date().toUTCString()}`,
+    `List-Unsubscribe: <${params.unsubscribeUrl}>`,
+    `List-Unsubscribe-Post: List-Unsubscribe=One-Click`,
+    `List-Id: CyclingHub Weekly Report <weekly.mail.cycline.top>`,
     `MIME-Version: 1.0`,
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
     ``,
@@ -370,10 +380,24 @@ export async function sendWeeklyReportEmail(params: {
     appBaseUrl: params.appBaseUrl,
   });
   if (status.provider === 'resend') {
-    await sendViaResend({ from: status.from, to: params.to, subject, html, text });
+    await sendViaResend({
+      from: status.from,
+      to: params.to,
+      subject,
+      html,
+      text,
+      unsubscribeUrl: params.unsubscribeUrl,
+    });
     return { provider: 'resend' };
   }
-  await sendViaSmtpTls({ from: status.from, to: params.to, subject, html, text });
+  await sendViaSmtpTls({
+    from: status.from,
+    to: params.to,
+    subject,
+    html,
+    text,
+    unsubscribeUrl: params.unsubscribeUrl,
+  });
   return { provider: 'smtp' };
 }
 

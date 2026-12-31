@@ -1446,8 +1446,8 @@ const server = http.createServer(async (req, res) => {
       );
     }
 
-    // ── Public One-Click Weekly Email Unsubscribe (HMAC-SHA256 verified, no login required) ──
-    if (req.method === 'GET' && pathname === '/api/reports/weekly/unsubscribe') {
+    // ── Public One-Click Weekly Email Unsubscribe (HMAC-SHA256 verified, GET + RFC 8058 POST, no login required) ──
+    if ((req.method === 'GET' || req.method === 'POST') && pathname === '/api/reports/weekly/unsubscribe') {
       const targetUid = String(parsedUrl.searchParams.get('uid') || '').trim();
       const sig = String(parsedUrl.searchParams.get('sig') || '').trim();
       const appUrl = `${(process.env.PUBLIC_APP_URL || 'https://hub.cycline.top').replace(/\/+$/, '')}/calendar?tab=review`;
