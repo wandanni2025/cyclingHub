@@ -840,20 +840,32 @@ function App() {
     setAppState((prev) => (prev ? { ...prev, customFuelPantry: items } : prev));
   }, []);
 
-  const todayPlannedWorkout = useMemo(() => {
+  const calendarFuelTargets = useMemo(() => {
     const now = new Date();
     const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
       now.getDate()
     ).padStart(2, '0')}`;
-    const scheduledMatch = (appState?.scheduledWorkouts || []).find(
-      (s) => s && s.date === todayYmd && s.status !== 'skipped' && s.workout
-    );
-    if (scheduledMatch?.workout) return scheduledMatch.workout;
-    const planMatch =
-      appState?.activePlan?.appliedToCalendar === true
-        ? appState.activePlan.days.find((d) => d.date === todayYmd && d.workout)
-        : undefined;
-    return planMatch?.workout || null;
+    const entries: Array<{ id: string; date: string; workout: Workout }> = [];
+    const seen = new Set<string>();
+    for (const s of appState?.scheduledWorkouts || []) {
+      if (!s || !s.workout || s.status === 'skipped' || s.status === 'completed') continue;
+      if (s.date < todayYmd) continue;
+      const key = `${s.date}|${(s.workout.name || s.title || '').trim().toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ id: s.id, date: s.date, workout: s.workout });
+    }
+    if (appState?.activePlan?.appliedToCalendar === true) {
+      for (const d of appState.activePlan.days || []) {
+        if (!d || !d.workout || d.dayType === 'rest' || d.date < todayYmd) continue;
+        const key = `${d.date}|${(d.workout.name || d.title || '').trim().toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        entries.push({ id: `plan_${d.date}_${d.workout.id}`, date: d.date, workout: d.workout });
+      }
+    }
+    entries.sort((a, b) => a.date.localeCompare(b.date));
+    return entries.slice(0, 6);
   }, [appState?.scheduledWorkouts, appState?.activePlan]);
 
   const handleProfileUpdated = useCallback((p: AthleteProfile) => {
@@ -1696,10 +1708,11 @@ function App() {
                     initialDynamicProtect={appState?.dynamicDeficitProtectQuality}
                     serverPantry={appState?.customFuelPantry}
                     initialTargetWorkout={gelMixTargetWorkout}
-                    todayPlannedWorkout={todayPlannedWorkout}
+                    calendarWorkouts={calendarFuelTargets}
                     focusGelPlannerNonce={gelPlannerFocusNonce}
                     refreshKey={nutritionRefreshKey}
                     onClearTargetWorkout={() => setGelMixTargetWorkout(null)}
+                    onOpenCalendar={() => navigate('calendar', 'nutrition_gel_calendar')}
                     onPantrySynced={handleFuelPantrySynced}
                     onBrainUpdated={handleBrainUpdated}
                     onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
@@ -1711,8 +1724,10 @@ function App() {
                       ftp={activeFtp}
                       weightKg={profile?.weightKg || 65}
                       initialTargetWorkout={gelMixTargetWorkout}
+                      calendarWorkouts={[]}
                       focusNonce={gelPlannerFocusNonce}
                       onClearTargetWorkout={() => setGelMixTargetWorkout(null)}
+                      onOpenCalendar={() => navigate('calendar', 'nutrition_gel_calendar')}
                       onRequireAuth={() => openAuthModal('nutrition_gel_log_meal')}
                     />
                     <AuthGateCard

@@ -12,14 +12,16 @@ import { apiClient } from '../services/apiClient';
 import { useFuelPantry } from '../hooks/useFuelPantry';
 import {
   buildMultiGelMealLogPayload,
-  buildPresetTargetWorkout,
-  formatPresetDuration,
   getFuelKindLabel,
   hasRedundantSpecInName,
   planMultiGelMix,
-  QUICK_DURATION_OPTIONS,
-  type QuickMixIntensity,
 } from '../utils/multiGelPlanner';
+
+export interface CalendarFuelTarget {
+  id: string;
+  date: string; // YYYY-MM-DD
+  workout: Workout;
+}
 
 interface GelPantryPlannerCardProps {
   authenticated: boolean;
@@ -31,9 +33,10 @@ interface GelPantryPlannerCardProps {
   includePlanned?: boolean;
   serverPantry?: CustomFuelProduct[];
   initialTargetWorkout?: Workout | null;
-  todayPlannedWorkout?: Pick<Workout, 'id' | 'name' | 'duration_seconds' | 'normalized_power_pct' | 'category'> | null;
+  calendarWorkouts?: CalendarFuelTarget[];
   focusNonce?: number;
   onClearTargetWorkout?: () => void;
+  onOpenCalendar?: () => void;
   onPantrySynced?: (items: CustomFuelProduct[]) => void;
   onMealLogged?: (dashboard: DailyNutritionDashboard) => void;
   onRequireAuth?: () => void;
@@ -47,11 +50,10 @@ const FUEL_KIND_OPTIONS: CustomFuelProductKind[] = [
   'solid_bar',
 ];
 
-const INTENSITY_OPTIONS: Array<{ id: QuickMixIntensity; labelZh: string; labelEn: string }> = [
-  { id: 'endurance', labelZh: '有氧耐力', labelEn: 'Endurance' },
-  { id: 'sweetspot_threshold', labelZh: '甜区阈值', labelEn: 'SST / Threshold' },
-  { id: 'vo2_sprint', labelZh: 'VO2max冲刺', labelEn: 'VO2max / Sprint' },
-];
+function formatCalendarChipDate(ymd: string, todayYmd: string, isEn: boolean): string {
+  if (ymd === todayYmd) return isEn ? 'Today' : '今日';
+  return ymd.slice(5).replace('-', '/');
+}
 
 export function GelPantryPlannerCard({
   authenticated,
@@ -63,9 +65,10 @@ export function GelPantryPlannerCard({
   includePlanned = false,
   serverPantry,
   initialTargetWorkout,
-  todayPlannedWorkout,
+  calendarWorkouts = [],
   focusNonce = 0,
   onClearTargetWorkout,
+  onOpenCalendar,
   onPantrySynced,
   onMealLogged,
   onRequireAuth,
@@ -79,12 +82,15 @@ export function GelPantryPlannerCard({
     onServerSynced: onPantrySynced,
   });
 
+  const todayYmd = useMemo(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+  }, []);
+
   const [customWorkout, setCustomWorkout] = useState<Workout | null>(initialTargetWorkout || null);
-  const [useTodayPlanned, setUseTodayPlanned] = useState<boolean>(
-    !initialTargetWorkout && Boolean(todayPlannedWorkout)
-  );
-  const [durationMin, setDurationMin] = useState<number>(120);
-  const [intensity, setIntensity] = useState<QuickMixIntensity>('sweetspot_threshold');
+  const [selectedCalId, setSelectedCalId] = useState<string | null>(null);
   const [highlighted, setHighlighted] = useState(false);
 
   const [showManage, setShowManage] = useState(false);
@@ -104,7 +110,6 @@ export function GelPantryPlannerCard({
   useEffect(() => {
     if (initialTargetWorkout) {
       setCustomWorkout(initialTargetWorkout);
-      setUseTodayPlanned(false);
       setLogStatus(null);
     }
   }, [initialTargetWorkout]);
@@ -123,21 +128,35 @@ export function GelPantryPlannerCard({
     };
   }, [focusNonce]);
 
+  const activeCalendarEntry = useMemo<CalendarFuelTarget | null>(() => {
+    if (calendarWorkouts.length === 0) return null;
+    if (selectedCalId) {
+      const hit = calendarWorkouts.find((c) => c.id === selectedCalId);
+      if (hit) return hit;
+    }
+    if (selectedDate) {
+      const onDate = calendarWorkouts.find((c) => c.date === selectedDate);
+      if (onDate) return onDate;
+    }
+    return calendarWorkouts[0];
+  }, [calendarWorkouts, selectedCalId, selectedDate]);
+
   const activeTarget = useMemo(() => {
     if (customWorkout) return customWorkout;
-    if (useTodayPlanned && todayPlannedWorkout) return todayPlannedWorkout;
-    return buildPresetTargetWorkout(durationMin, intensity, locale);
-  }, [customWorkout, useTodayPlanned, todayPlannedWorkout, durationMin, intensity, locale]);
+    return activeCalendarEntry?.workout || null;
+  }, [customWorkout, activeCalendarEntry]);
 
   const mixPlan = useMemo(
     () =>
-      planMultiGelMix({
-        workout: activeTarget,
-        pantry,
-        ftp,
-        weightKg,
-        locale,
-      }),
+      activeTarget
+        ? planMultiGelMix({
+            workout: activeTarget,
+            pantry,
+            ftp,
+            weightKg,
+            locale,
+          })
+        : null,
     [activeTarget, pantry, ftp, weightKg, locale]
   );
 
@@ -231,52 +250,20 @@ export function GelPantryPlannerCard({
     setLogStatus(null);
   };
 
-  const handleSelectDuration = (min: number) => {
-    setCustomWorkout(null);
-    setUseTodayPlanned(false);
-    setDurationMin(min);
-    setLogStatus(null);
-    analytics.track('nutrition_gel_mix_target_change', {
-      mode: 'preset',
-      durationMin: min,
-      intensity,
-    });
-  };
-
-  const handleSelectIntensity = (next: QuickMixIntensity) => {
-    setCustomWorkout(null);
-    setUseTodayPlanned(false);
-    setIntensity(next);
-    setLogStatus(null);
-    analytics.track('nutrition_gel_mix_target_change', {
-      mode: 'preset',
-      durationMin,
-      intensity: next,
-    });
-  };
-
   const handleLogMixToMeals = async () => {
-    if (!mixPlan.needsCarbs || mixPlan.items.length === 0) return;
+    if (!mixPlan || !activeTarget || !mixPlan.needsCarbs || mixPlan.items.length === 0) return;
     if (!authenticated) {
       onRequireAuth?.();
       return;
     }
-    const todayYmd =
-      selectedDate ||
-      `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(
-        new Date().getDate()
-      ).padStart(2, '0')}`;
-    const targetName = customWorkout
-      ? localizeWorkoutName(customWorkout.name, locale)
-      : useTodayPlanned && todayPlannedWorkout
-        ? localizeWorkoutName(todayPlannedWorkout.name, locale)
-        : activeTarget.name;
+    const logDate = selectedDate || activeCalendarEntry?.date || todayYmd;
+    const targetName = localizeWorkoutName(activeTarget.name, locale);
     const payload = buildMultiGelMealLogPayload(mixPlan, targetName, locale);
     setLogging(true);
     setLogStatus(null);
     try {
       const res = await apiClient.logNutritionMeal({
-        date: todayYmd,
+        date: logDate,
         slot: payload.slot,
         rawText: payload.rawText,
         structuredItems: payload.structuredItems,
@@ -293,8 +280,8 @@ export function GelPantryPlannerCard({
       setLogStatus({
         tone: 'ok',
         text: pick(
-          `✓ 已记入 ${todayYmd}（+${mixPlan.totalKcal} kcal · ${mixPlan.totalCarbG}g 碳水）`,
-          `✓ Logged to ${todayYmd} (+${mixPlan.totalKcal} kcal · ${mixPlan.totalCarbG}g carbs)`
+          `✓ 已记入 ${logDate}（+${mixPlan.totalKcal} kcal · ${mixPlan.totalCarbG}g 碳水）`,
+          `✓ Logged to ${logDate} (+${mixPlan.totalKcal} kcal · ${mixPlan.totalCarbG}g carbs)`
         ),
       });
     } catch (err: any) {
@@ -527,107 +514,97 @@ export function GelPantryPlannerCard({
         )}
       </div>
 
-      {/* Target Selector Bar (segmented-track matching NutritionView) */}
-      <div className="pt-4 border-t border-[#F2F2EE] flex flex-wrap items-center justify-between gap-2.5">
-        {customWorkout ? (
-          <div className="flex items-center gap-2 flex-wrap text-xs">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
-            <span className="font-medium text-[#18181B]">
-              {localizeWorkoutName(customWorkout.name, locale)}
-            </span>
-            <span className="text-[#71717A] num-tabular">
-              {formatDuration(customWorkout.duration_seconds, locale)} · NP {Math.round(customWorkout.normalized_power_pct * 100)}%
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setCustomWorkout(null);
-                onClearTargetWorkout?.();
-                setLogStatus(null);
-                analytics.track('nutrition_gel_mix_target_change', {
-                  mode: 'clear_workout',
-                  durationMin,
-                  intensity,
-                });
-              }}
-              className="text-[11px] text-[#71717A] hover:text-[#18181B]"
-            >
-              {pick('× 切回自选', '× Presets')}
-            </button>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            {todayPlannedWorkout && (
+      {/* Calendar-Driven Target Selector Bar (no manual duration/intensity presets) */}
+      {(customWorkout || calendarWorkouts.length > 0) && (
+        <div className="pt-4 border-t border-[#F2F2EE] flex flex-wrap items-center justify-between gap-2.5">
+          {customWorkout ? (
+            <div className="flex items-center gap-2 flex-wrap text-xs">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+              <span className="font-medium text-[#18181B]">
+                {localizeWorkoutName(customWorkout.name, locale)}
+              </span>
+              <span className="text-[#71717A] num-tabular">
+                {formatDuration(customWorkout.duration_seconds, locale)} · NP {Math.round(customWorkout.normalized_power_pct * 100)}%
+              </span>
               <button
                 type="button"
                 onClick={() => {
-                  setUseTodayPlanned(true);
+                  setCustomWorkout(null);
+                  onClearTargetWorkout?.();
                   setLogStatus(null);
                   analytics.track('nutrition_gel_mix_target_change', {
-                    mode: 'today_planned',
-                    workoutId: todayPlannedWorkout.id,
+                    mode: 'clear_workout',
                   });
                 }}
-                className={`px-2.5 py-1.5 rounded-lg text-xs transition-colors truncate max-w-[200px] ${
-                  useTodayPlanned ? 'chip-selected' : 'chip-selectable'
-                }`}
+                className="text-[11px] text-[#71717A] hover:text-[#18181B]"
               >
-                {pick('今日：', 'Today: ')}
-                {localizeWorkoutName(todayPlannedWorkout.name, locale)}
+                {calendarWorkouts.length > 0
+                  ? pick('× 切回日历课表', '× Calendar')
+                  : pick('× 清除', '× Clear')}
               </button>
-            )}
-
-            <div className="segmented-track inline-flex items-center p-[3px] rounded-[9px] gap-0.5">
-              {QUICK_DURATION_OPTIONS.map((min) => {
-                const active = !useTodayPlanned && durationMin === min;
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {calendarWorkouts.map((item) => {
+                const active = activeCalendarEntry?.id === item.id;
+                const dateTag = formatCalendarChipDate(item.date, todayYmd, isEn);
                 return (
                   <button
-                    key={min}
+                    key={item.id}
                     type="button"
-                    onClick={() => handleSelectDuration(min)}
-                    className={`px-2.5 py-1 rounded-[7px] text-xs num-tabular transition-colors ${
-                      active ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+                    aria-pressed={active}
+                    onClick={() => {
+                      setSelectedCalId(item.id);
+                      setLogStatus(null);
+                      analytics.track('nutrition_gel_mix_target_change', {
+                        mode: 'calendar_planned',
+                        workoutId: item.workout.id,
+                        date: item.date,
+                      });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs transition-colors truncate max-w-[240px] num-tabular ${
+                      active ? 'chip-selected' : 'chip-selectable'
                     }`}
                   >
-                    {formatPresetDuration(min, locale)}
+                    {dateTag}：{localizeWorkoutName(item.workout.name, locale)}
                   </button>
                 );
               })}
             </div>
+          )}
 
-            <div className="segmented-track inline-flex items-center p-[3px] rounded-[9px] gap-0.5">
-              {INTENSITY_OPTIONS.map((opt) => {
-                const active = !useTodayPlanned && intensity === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleSelectIntensity(opt.id)}
-                    className={`px-2.5 py-1 rounded-[7px] text-xs transition-colors ${
-                      active ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
-                    }`}
-                  >
-                    {isEn ? opt.labelEn : opt.labelZh}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        <span className="text-[11px] text-[#A1A1AA] num-tabular shrink-0">
-          {mixPlan.needsCarbs
-            ? pick(
-                `目标 ~${mixPlan.targetCarbG}g · ${mixPlan.bottles} 壶`,
-                `Target ~${mixPlan.targetCarbG}g · ${mixPlan.bottles} btl`
-              )
-            : pick(`${mixPlan.bottles} 壶`, `${mixPlan.bottles} btl`)}
-        </span>
-      </div>
+          {mixPlan && (
+            <span className="text-[11px] text-[#A1A1AA] num-tabular shrink-0">
+              {mixPlan.needsCarbs
+                ? pick(
+                    `目标 ~${mixPlan.targetCarbG}g · ${mixPlan.bottles} 壶`,
+                    `Target ~${mixPlan.targetCarbG}g · ${mixPlan.bottles} btl`
+                  )
+                : pick(`${mixPlan.bottles} 壶`, `${mixPlan.bottles} btl`)}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Single Flat Editorial Output Panel (zero nested boxes, zero borders) */}
       <div className="rounded-2xl bg-[#F7F7F5] p-4 sm:p-5 space-y-3.5">
-        {!mixPlan.needsCarbs ? (
+        {!mixPlan ? (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-[#52525B]">
+              {pick('日历暂无待骑课表', 'No workouts scheduled on your calendar')}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                analytics.track('nutrition_gel_go_calendar', { authenticated });
+                onOpenCalendar?.();
+              }}
+              className="btn-primary h-8.5 px-4 rounded-[9px] text-xs font-medium shrink-0 self-start sm:self-auto"
+            >
+              {pick('前往日历添加课表 →', 'Schedule on Calendar →')}
+            </button>
+          </div>
+        ) : !mixPlan.needsCarbs ? (
           <div className="text-xs font-medium text-[#18181B] num-tabular">{mixPlan.packSummary}</div>
         ) : mixPlan.emptyPantry ? (
           <div className="text-xs text-[#71717A]">

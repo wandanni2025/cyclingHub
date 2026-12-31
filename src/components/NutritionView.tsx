@@ -22,7 +22,7 @@ import type {
   Workout,
 } from '../types';
 import { formatDuration } from '../types';
-import { GelPantryPlannerCard } from './GelPantryPlannerCard';
+import { GelPantryPlannerCard, type CalendarFuelTarget } from './GelPantryPlannerCard';
 import {
   buildCustomFoodPayloadFromItem,
   normalizeFoodNameKey,
@@ -44,10 +44,11 @@ interface NutritionViewProps {
   initialDynamicProtect?: boolean;
   serverPantry?: CustomFuelProduct[];
   initialTargetWorkout?: Workout | null;
-  todayPlannedWorkout?: Workout | null;
+  calendarWorkouts?: CalendarFuelTarget[];
   focusGelPlannerNonce?: number;
   refreshKey?: number;
   onClearTargetWorkout?: () => void;
+  onOpenCalendar?: () => void;
   onPantrySynced?: (items: CustomFuelProduct[]) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onOpenPro: (trigger?: string) => void;
@@ -449,10 +450,11 @@ export function NutritionView({
   initialDynamicProtect,
   serverPantry,
   initialTargetWorkout,
-  todayPlannedWorkout,
+  calendarWorkouts = [],
   focusGelPlannerNonce = 0,
   refreshKey = 0,
   onClearTargetWorkout,
+  onOpenCalendar,
   onPantrySynced,
   onBrainUpdated,
   onOpenPro,
@@ -2377,9 +2379,10 @@ export function NutritionView({
         includePlanned={includePlanned}
         serverPantry={serverPantry}
         initialTargetWorkout={initialTargetWorkout}
-        todayPlannedWorkout={todayPlannedWorkout}
+        calendarWorkouts={calendarWorkouts}
         focusNonce={focusGelPlannerNonce}
         onClearTargetWorkout={onClearTargetWorkout}
+        onOpenCalendar={onOpenCalendar}
         onPantrySynced={onPantrySynced}
         onMealLogged={(nextDashboard) => setDashboard(nextDashboard)}
       />
