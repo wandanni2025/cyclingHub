@@ -14,12 +14,17 @@ import type {
   ActivityRecord,
   CoachBrainState,
   CoachMemoryProfile,
+  CustomFuelProduct,
   DailyNutritionDashboard,
   MealLogEntry,
   MicronutrientLogEntry,
   StrengthActivityRecord,
   WellnessSnapshot,
 } from '../../../src/types.ts';
+import {
+  formatFuelPantryBriefLine,
+  resolveEffectiveFuelPantry,
+} from '../tools/fuelPantryTools.ts';
 import { buildAthleteDossier, type AthleteDossier } from './athleteDossier.ts';
 import { ensureCoachBrain } from './memoryBus.ts';
 import {
@@ -69,6 +74,7 @@ export function compileCoachContext(params: {
   nutritionLogs?: Record<string, MealLogEntry[]>;
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   todayDashboard?: DailyNutritionDashboard | null;
+  customFuelPantry?: CustomFuelProduct[] | null;
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
   userText?: string;
@@ -204,11 +210,24 @@ export function compileCoachContext(params: {
   // Global Facts: surface dietary/nutrition & goal preferences first (critical for nutrition & fueling safety!)
   const factEntries = Object.values(brain.facts || {});
   const dietaryAndGoalFacts = factEntries.filter(
-    (f) => f.category === 'diet_micronutrient' || f.category === 'goal' || f.key.startsWith('diet.')
+    (f) =>
+      f.key !== 'diet.fuel_pantry' &&
+      (f.category === 'diet_micronutrient' || f.category === 'goal' || f.key.startsWith('diet.'))
   );
   const otherFacts = factEntries.filter(
     (f) => !(f.category === 'diet_micronutrient' || f.category === 'goal' || f.key.startsWith('diet.'))
   );
+  const brainPantryItems = brain.facts?.['diet.fuel_pantry']?.structuredValue?.items;
+  const effectivePantry = resolveEffectiveFuelPantry(
+    params.customFuelPantry,
+    brainPantryItems,
+    params.locale === 'en' ? 'en' : 'zh'
+  );
+  if (effectivePantry.length > 0) {
+    zhLines.push(
+      `【车上补给柜（已接入 get_fuel_pantry / plan_on_bike_fueling 工具，涉及具体骑行/比赛/长课吃胶补水时请优先调工具精确排布，严禁凭空编造根数或突破 200mg 咖啡因上限）】：${formatFuelPantryBriefLine(effectivePantry, 'zh')}`
+    );
+  }
   if (dietaryAndGoalFacts.length > 0) {
     zhLines.push(
       `【用户饮食禁忌、偏好与个性化营养诉求（必须严格遵守，严禁推荐忌口/过敏食材）】：${dietaryAndGoalFacts
@@ -265,6 +284,11 @@ export function compileCoachContext(params: {
     for (const c of activeCorrections.slice(0, 4)) {
       enLines.push(`- ${c.verifiedTruth} (retracted: ${c.retractedClaim})`);
     }
+  }
+  if (effectivePantry.length > 0) {
+    enLines.push(
+      `[On-Bike Gel Pantry — use plan_on_bike_fueling / get_fuel_pantry tools for exact gel/bottle counts & <=200mg safe caffeine timing]: ${formatFuelPantryBriefLine(effectivePantry, 'en')}`
+    );
   }
   if (dietaryAndGoalFacts.length > 0) {
     enLines.push(

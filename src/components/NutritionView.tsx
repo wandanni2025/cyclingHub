@@ -27,6 +27,7 @@ import {
   buildCustomFoodPayloadFromItem,
   normalizeFoodNameKey,
 } from '../utils/customFoodFromMealItem';
+import { writeFuelPantry } from '../utils/multiGelPlanner';
 import {
   buildPendingSupplementReminders,
   getMicroReminderMeta,
@@ -49,6 +50,7 @@ interface NutritionViewProps {
   refreshKey?: number;
   onClearTargetWorkout?: () => void;
   onOpenCalendar?: () => void;
+  onOpenLibrary?: () => void;
   onPantrySynced?: (items: CustomFuelProduct[]) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onOpenPro: (trigger?: string) => void;
@@ -455,6 +457,7 @@ export function NutritionView({
   refreshKey = 0,
   onClearTargetWorkout,
   onOpenCalendar,
+  onOpenLibrary,
   onPantrySynced,
   onBrainUpdated,
   onOpenPro,
@@ -997,6 +1000,13 @@ export function NutritionView({
       setAiAdvice(res.advice);
       setAiSavedMemories(res.memorySavedSummaries || []);
       setDashboard(res.dashboard);
+      if (Array.isArray(res.customFuelPantry)) {
+        writeFuelPantry(res.customFuelPantry);
+        onPantrySynced?.(res.customFuelPantry);
+      }
+      if (res.coachBrain) {
+        onBrainUpdated?.(res.coachBrain);
+      }
       if (!customQ) setAiQuestion('');
     } catch (err: any) {
       analytics.track('nutrition_ai_advice', { isQuickQuestion: Boolean(customQ), isPro: true, ok: false });
@@ -2383,7 +2393,9 @@ export function NutritionView({
         focusNonce={focusGelPlannerNonce}
         onClearTargetWorkout={onClearTargetWorkout}
         onOpenCalendar={onOpenCalendar}
+        onOpenLibrary={onOpenLibrary}
         onPantrySynced={onPantrySynced}
+        onBrainUpdated={onBrainUpdated}
         onMealLogged={(nextDashboard) => setDashboard(nextDashboard)}
       />
     </div>

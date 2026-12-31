@@ -105,11 +105,18 @@ import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
 import {
+  buildFuelPantryPluginMemoryOps,
   buildStrengthSyncPluginMemoryOps,
   buildSubjectiveFeelPluginMemoryOps,
   detectAndParseMicronutrientLog,
   detectAndParseStrengthLog,
 } from '../../coach/plugins/index.ts';
+import {
+  createFuelPantryToolRuntime,
+  FUEL_PANTRY_ALL_TOOLS,
+  FUEL_PANTRY_READ_TOOLS,
+  resolveEffectiveFuelPantry,
+} from '../../coach/tools/fuelPantryTools.ts';
 import {
   buildFallbackCalendarOpsIfNeeded,
   buildHabitAndRecoverySafeCandidates,
@@ -7796,5 +7803,109 @@ await (async () => {
   );
 }
 
+// ── 76. Gel Pantry -> Global Coach Brain Sync & Universal AI Coach Toolset ──
+{
+  const customPantry = [
+    { id: 'g1', name: '迈胜等渗胶', kind: 'isotonic_gel' as const, carbG: 25, kcal: 100, sodiumMg: 120, caffeineMg: 0, inStock: true },
+    { id: 'g2', name: 'Maurten Caf 100', kind: 'caffeine_gel' as const, carbG: 25, kcal: 100, sodiumMg: 55, caffeineMg: 100, inStock: true },
+    { id: 'g3', name: '宝矿力碳水粉', kind: 'drink_mix' as const, carbG: 40, kcal: 160, sodiumMg: 300, caffeineMg: 0, inStock: true },
+    { id: 'g4', name: '固态能量棒', kind: 'solid_bar' as const, carbG: 35, kcal: 155, sodiumMg: 120, caffeineMg: 0, inStock: false },
+  ];
+
+  // (a) Plugin writes structured `diet.fuel_pantry` fact into Global Coach Brain
+  const ops = buildFuelPantryPluginMemoryOps(customPantry);
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].op, 'upsert_fact');
+  const committed = commitGlobalMemoryOps({
+    brain: ensureCoachBrain(null, null),
+    legacyMemory: null,
+    ops,
+    todayYmd: '2026-12-31',
+  });
+  const pantryFact = committed.brain.facts['diet.fuel_pantry'];
+  assert.ok(pantryFact);
+  assert.ok(pantryFact.summaryZh.includes('迈胜等渗胶'));
+  assert.ok(pantryFact.summaryZh.includes('Maurten Caf 100'));
+  assert.equal((pantryFact.structuredValue?.items as unknown[]).length, 4);
+
+  // (b) Unified compileCoachContext exposes pantry to ALL AI surfaces even when only stored in brain
+  const compiled = compileCoachContext({
+    surface: 'plan_intake',
+    todayYmd: '2026-12-31',
+    ftp: 250,
+    weightKg: 68,
+    activities: [],
+    coachBrain: committed.brain,
+    locale: 'zh',
+  });
+  assert.ok(compiled.promptBriefZh.includes('迈胜等渗胶'));
+  assert.ok(compiled.promptBriefZh.includes('plan_on_bike_fueling'));
+  assert.ok(compiled.promptBriefEn.includes('Maurten Caf 100'));
+
+  // (c) Universal tool runtime: read-only surface blocks update_fuel_pantry, allows get & plan
+  const roRuntime = createFuelPantryToolRuntime({
+    pantry: resolveEffectiveFuelPantry(null, pantryFact.structuredValue?.items, 'zh'),
+    ftp: 250,
+    weightKg: 68,
+    locale: 'zh',
+    allowWrite: false,
+  });
+  assert.equal(roRuntime.tools.length, FUEL_PANTRY_READ_TOOLS.length);
+  const readRes = roRuntime.execute('get_fuel_pantry', {});
+  assert.equal(readRes.ok, true);
+  assert.equal(readRes.activeCount, 3);
+  const planRes = roRuntime.execute('plan_on_bike_fueling', {
+    durationMin: 180,
+    intensity: 'sweetspot_threshold',
+    workoutName: '四明山 3h 拉练',
+  });
+  assert.equal(planRes.ok, true);
+  assert.equal(planRes.needsCarbs, true);
+  assert.ok(Number(planRes.totalCarbG) >= 120);
+  assert.ok(Number(planRes.totalCaffeineMg) <= MAX_SAFE_CAFFEINE_MG);
+  const blockedWrite = roRuntime.execute('update_fuel_pantry', {
+    action: 'upsert',
+    name: '自制糖盐水',
+    carbG: 60,
+  });
+  assert.equal(blockedWrite.ok, false);
+  assert.equal(roRuntime.wasMutated(), false);
+
+  // (d) Write-enabled runtime (Daily Coach Chat / Nutrition Advisor): upsert + toggle + delete
+  const rwRuntime = createFuelPantryToolRuntime({
+    pantry: customPantry,
+    ftp: 250,
+    weightKg: 68,
+    locale: 'zh',
+    allowWrite: true,
+  });
+  assert.equal(rwRuntime.tools.length, FUEL_PANTRY_ALL_TOOLS.length);
+  const added = rwRuntime.execute('update_fuel_pantry', {
+    action: 'upsert',
+    name: 'SiS Beta 双源胶',
+    carbG: 40,
+    sodiumMg: 50,
+  });
+  assert.equal(added.ok, true);
+  assert.equal(rwRuntime.wasMutated(), true);
+  assert.equal(rwRuntime.getPantry().length, 5);
+  assert.ok(rwRuntime.getPantry().some((p) => p.name === 'SiS Beta 双源胶' && p.kind === 'high_carb_gel'));
+
+  const toggled = rwRuntime.execute('update_fuel_pantry', {
+    action: 'toggle',
+    name: 'Maurten Caf 100',
+    inStock: false,
+  });
+  assert.equal(toggled.ok, true);
+  assert.equal(rwRuntime.getPantry().find((p) => p.id === 'g2')?.inStock, false);
+
+  const deleted = rwRuntime.execute('update_fuel_pantry', {
+    action: 'delete',
+    name: '固态能量棒',
+  });
+  assert.equal(deleted.ok, true);
+  assert.equal(rwRuntime.getPantry().length, 4);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 75 TRAINING SCIENCE, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 76 TRAINING SCIENCE, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

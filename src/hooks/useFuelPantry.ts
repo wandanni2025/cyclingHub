@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CustomFuelProduct } from '../types';
+import type { CoachBrainState, CustomFuelProduct } from '../types';
 import { apiClient } from '../services/apiClient';
 import {
   FUEL_PANTRY_EVENT,
@@ -15,6 +15,7 @@ interface UseFuelPantryOptions {
   serverPantry?: CustomFuelProduct[];
   locale?: 'zh' | 'en';
   onServerSynced?: (items: CustomFuelProduct[]) => void;
+  onBrainSynced?: (brain: CoachBrainState) => void;
 }
 
 /**
@@ -23,7 +24,7 @@ interface UseFuelPantryOptions {
  * - Authenticated users: hydrated from server UserState (`customFuelPantry`) and synced via PUT /api/nutrition/fuel-pantry.
  */
 export function useFuelPantry(opts: UseFuelPantryOptions = {}) {
-  const { authenticated = false, serverPantry, locale = 'zh', onServerSynced } = opts;
+  const { authenticated = false, serverPantry, locale = 'zh', onServerSynced, onBrainSynced } = opts;
   const [pantry, setPantryState] = useState<CustomFuelProduct[]>(() => {
     if (authenticated && Array.isArray(serverPantry)) {
       return sanitizeFuelPantry(serverPantry);
@@ -80,6 +81,9 @@ export function useFuelPantry(opts: UseFuelPantryOptions = {}) {
           if (Array.isArray(res.customFuelPantry)) {
             onServerSynced?.(res.customFuelPantry);
           }
+          if (res.coachBrain) {
+            onBrainSynced?.(res.coachBrain);
+          }
         } catch {
           // Keep optimistic local copy even if offline/transient error
         } finally {
@@ -88,7 +92,7 @@ export function useFuelPantry(opts: UseFuelPantryOptions = {}) {
       }
       return clean;
     },
-    [authenticated, onServerSynced]
+    [authenticated, onServerSynced, onBrainSynced]
   );
 
   const toggleInStock = useCallback(

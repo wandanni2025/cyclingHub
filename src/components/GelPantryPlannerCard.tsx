@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  CoachBrainState,
   CustomFuelProduct,
   CustomFuelProductKind,
   DailyNutritionDashboard,
@@ -37,7 +38,9 @@ interface GelPantryPlannerCardProps {
   focusNonce?: number;
   onClearTargetWorkout?: () => void;
   onOpenCalendar?: () => void;
+  onOpenLibrary?: () => void;
   onPantrySynced?: (items: CustomFuelProduct[]) => void;
+  onBrainUpdated?: (brain: CoachBrainState) => void;
   onMealLogged?: (dashboard: DailyNutritionDashboard) => void;
   onRequireAuth?: () => void;
 }
@@ -69,7 +72,9 @@ export function GelPantryPlannerCard({
   focusNonce = 0,
   onClearTargetWorkout,
   onOpenCalendar,
+  onOpenLibrary,
   onPantrySynced,
+  onBrainUpdated,
   onMealLogged,
   onRequireAuth,
 }: GelPantryPlannerCardProps) {
@@ -80,6 +85,7 @@ export function GelPantryPlannerCard({
     serverPantry,
     locale,
     onServerSynced: onPantrySynced,
+    onBrainSynced: onBrainUpdated,
   });
 
   const todayYmd = useMemo(() => {
@@ -93,7 +99,6 @@ export function GelPantryPlannerCard({
   const [selectedCalId, setSelectedCalId] = useState<string | null>(null);
   const [highlighted, setHighlighted] = useState(false);
 
-  const [showManage, setShowManage] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -298,7 +303,7 @@ export function GelPantryPlannerCard({
     <section
       id="gel-pantry-planner"
       ref={cardRef}
-      className={`bg-white rounded-[20px] p-6 sm:p-8 space-y-5 transition-shadow duration-500 ${
+      className={`bg-white rounded-[20px] p-5 sm:p-6 space-y-3 transition-shadow duration-500 ${
         highlighted ? 'ring-1 ring-[#D4D4CE]' : ''
       }`}
     >
@@ -337,16 +342,19 @@ export function GelPantryPlannerCard({
           </button>
           <button
             type="button"
-            onClick={() => setShowManage((v) => !v)}
-            className="text-[#71717A] hover:text-[#18181B] transition-colors"
+            onClick={() => {
+              resetDefaults();
+              setLogStatus(null);
+            }}
+            className="text-[#A1A1AA] hover:text-[#18181B] transition-colors"
           >
-            {showManage ? pick('完成', 'Done') : pick('管理', 'Manage')}
+            {pick('重置预设', 'Reset')}
           </button>
         </div>
       </div>
 
-      {/* Pantry Chip Selector (matches Micronutrient quiet stone chips) */}
-      <div className="space-y-3">
+      {/* Pantry Chips: direct 1-tap toggle, edit & delete on every item (including defaults) */}
+      <div className="space-y-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           {pantry.map((item) => {
             const { hideCarb, hideCaf } = hasRedundantSpecInName(
@@ -354,15 +362,19 @@ export function GelPantryPlannerCard({
               item.carbG,
               item.caffeineMg
             );
+            const isEditingThis = showForm && editingId === item.id;
             return (
-              <div key={item.id} className="inline-flex items-center">
+              <div
+                key={item.id}
+                className={`inline-flex items-center rounded-lg text-xs transition-colors num-tabular ${
+                  item.inStock ? 'chip-selected' : 'chip-selectable'
+                } ${isEditingThis ? 'ring-1 ring-[#18181B]/25' : ''}`}
+              >
                 <button
                   type="button"
                   aria-pressed={item.inStock}
                   onClick={() => handleToggleProduct(item)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs transition-colors num-tabular ${
-                    showManage ? 'rounded-l-lg' : 'rounded-lg'
-                  } ${item.inStock ? 'chip-selected' : 'chip-selectable'}`}
+                  className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5"
                 >
                   {item.inStock && <span className="text-[10.5px] leading-none">✓</span>}
                   <span>{item.name}</span>
@@ -381,44 +393,43 @@ export function GelPantryPlannerCard({
                     </span>
                   )}
                 </button>
-                {showManage && (
-                  <div className="inline-flex items-center bg-[#F4F4F0] rounded-r-lg px-2 h-[30px] gap-2 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => openEditForm(item)}
-                      className="text-[#71717A] hover:text-[#18181B]"
-                    >
-                      {pick('改', 'Edit')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteProduct(item)}
-                      className="text-[#A1A1AA] hover:text-[#D94E1F]"
-                    >
-                      {pick('删', 'Del')}
-                    </button>
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() => openEditForm(item)}
+                  aria-label={pick(`修改 ${item.name}`, `Edit ${item.name}`)}
+                  title={pick('修改', 'Edit')}
+                  className="px-1 py-1.5 text-[#A1A1AA] hover:text-[#18181B] transition-colors"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    className="w-3 h-3"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L5.4 12.8l-3 .8.8-3 8.1-8.1Z" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteProduct(item)}
+                  aria-label={pick(`删除 ${item.name}`, `Delete ${item.name}`)}
+                  title={pick('删除', 'Delete')}
+                  className="pl-0.5 pr-2 py-1.5 text-[#A1A1AA] hover:text-[#D94E1F] leading-none transition-colors"
+                >
+                  ×
+                </button>
               </div>
             );
           })}
-          {showManage && (
-            <button
-              type="button"
-              onClick={() => {
-                resetDefaults();
-                setLogStatus(null);
-              }}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] text-[#71717A] hover:text-[#18181B]"
-            >
-              {pick('恢复默认', 'Reset')}
-            </button>
-          )}
         </div>
 
-        {/* Inline Add / Edit Form (flat borderless style matching Custom Foods) */}
+        {/* Inline Add / Edit Form */}
         {showForm && (
-          <form onSubmit={handleSaveForm} className="p-4 rounded-2xl bg-[#F7F7F5] space-y-3 text-xs">
+          <form onSubmit={handleSaveForm} className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-2.5 text-xs">
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
               <input
                 type="text"
@@ -514,9 +525,9 @@ export function GelPantryPlannerCard({
         )}
       </div>
 
-      {/* Calendar-Driven Target Selector Bar (no manual duration/intensity presets) */}
+      {/* Calendar / Library Workout Target Selector */}
       {(customWorkout || calendarWorkouts.length > 0) && (
-        <div className="pt-4 border-t border-[#F2F2EE] flex flex-wrap items-center justify-between gap-2.5">
+        <div className="pt-3 border-t border-[#F2F2EE] flex flex-wrap items-center justify-between gap-2">
           {customWorkout ? (
             <div className="flex items-center gap-2 flex-wrap text-xs">
               <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
@@ -566,7 +577,9 @@ export function GelPantryPlannerCard({
                       active ? 'chip-selected' : 'chip-selectable'
                     }`}
                   >
-                    {dateTag}：{localizeWorkoutName(item.workout.name, locale)}
+                    {dateTag}
+                    {isEn ? ': ' : '：'}
+                    {localizeWorkoutName(item.workout.name, locale)}
                   </button>
                 );
               })}
@@ -586,23 +599,37 @@ export function GelPantryPlannerCard({
         </div>
       )}
 
-      {/* Single Flat Editorial Output Panel (zero nested boxes, zero borders) */}
-      <div className="rounded-2xl bg-[#F7F7F5] p-4 sm:p-5 space-y-3.5">
+      {/* Flat Output Panel */}
+      <div className="rounded-2xl bg-[#F7F7F5] p-4 space-y-2.5">
         {!mixPlan ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="text-xs text-[#52525B]">
               {pick('日历暂无待骑课表', 'No workouts scheduled on your calendar')}
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                analytics.track('nutrition_gel_go_calendar', { authenticated });
-                onOpenCalendar?.();
-              }}
-              className="btn-primary h-8.5 px-4 rounded-[9px] text-xs font-medium shrink-0 self-start sm:self-auto"
-            >
-              {pick('前往日历添加课表 →', 'Schedule on Calendar →')}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {onOpenLibrary && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    analytics.track('nutrition_gel_go_library', { authenticated });
+                    onOpenLibrary();
+                  }}
+                  className="bg-white hover:bg-[#EAEAE4] text-[#18181B] h-8 px-3 rounded-[9px] text-xs font-medium transition-colors"
+                >
+                  {pick('去课表库选课', 'Browse Library')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('nutrition_gel_go_calendar', { authenticated });
+                  onOpenCalendar?.();
+                }}
+                className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium"
+              >
+                {pick('前往日历排课 →', 'Schedule on Calendar →')}
+              </button>
+            </div>
           </div>
         ) : !mixPlan.needsCarbs ? (
           <div className="text-xs font-medium text-[#18181B] num-tabular">{mixPlan.packSummary}</div>
@@ -612,12 +639,11 @@ export function GelPantryPlannerCard({
           </div>
         ) : (
           <>
-            {/* Pack List + Exact Telemetry */}
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <div className="text-sm font-semibold text-[#18181B] num-tabular">
                 {mixPlan.packSummary}
               </div>
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#71717A] num-tabular">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[#71717A] num-tabular">
                 <span>
                   <strong className="text-[#18181B] font-medium">{mixPlan.totalCarbG}g</strong>{' '}
                   {pick('碳水', 'carbs')}
@@ -645,9 +671,8 @@ export function GelPantryPlannerCard({
               </div>
             </div>
 
-            {/* Borderless Hairline Fueling Timeline */}
             {mixPlan.timeline.length > 0 && (
-              <div className="divide-y divide-[#ECECE7] pt-1">
+              <div className="divide-y divide-[#ECECE7]">
                 {mixPlan.timeline.map((step) => {
                   const isCaf = step.role === 'caffeine_boost';
                   const stepName =
@@ -657,7 +682,7 @@ export function GelPantryPlannerCard({
                   return (
                     <div
                       key={step.id}
-                      className="flex items-center justify-between gap-3 py-2 text-xs num-tabular"
+                      className="flex items-center justify-between gap-3 py-1.5 text-xs num-tabular"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <span
@@ -682,8 +707,7 @@ export function GelPantryPlannerCard({
               </div>
             )}
 
-            {/* Footer: quiet safety note / log feedback + single flat action */}
-            <div className="pt-3 border-t border-[#ECECE7] flex flex-wrap items-center justify-between gap-3">
+            <div className="pt-2.5 border-t border-[#ECECE7] flex flex-wrap items-center justify-between gap-2.5">
               <div className="text-[11px] num-tabular">
                 {logStatus ? (
                   <span className={logStatus.tone === 'ok' ? 'text-[#15803D] font-medium' : 'text-[#B42318]'}>
@@ -700,7 +724,7 @@ export function GelPantryPlannerCard({
                 type="button"
                 disabled={logging || mixPlan.items.length === 0}
                 onClick={handleLogMixToMeals}
-                className="bg-white hover:bg-[#EAEAE4] text-[#18181B] h-8.5 px-3.5 rounded-[9px] text-xs font-medium transition-colors shrink-0 disabled:opacity-50"
+                className="bg-white hover:bg-[#EAEAE4] text-[#18181B] h-8 px-3.5 rounded-[9px] text-xs font-medium transition-colors shrink-0 disabled:opacity-50"
               >
                 {logging
                   ? pick('记入中…', 'Logging…')

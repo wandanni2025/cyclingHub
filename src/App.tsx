@@ -17,6 +17,7 @@ import { useFilters } from './hooks/useFilters';
 import { useIntervalsOAuth } from './hooks/useIntervalsOAuth';
 import { useFavorites } from './hooks/useFavorites';
 import { useCustomWorkouts } from './hooks/useCustomWorkouts';
+import { useFuelPantry } from './hooks/useFuelPantry';
 import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
 import { analytics } from './services/analytics';
 import { offlineCache, sanitizeClientAppState } from './services/offlineCache';
@@ -911,6 +912,18 @@ function App() {
     setAppState((prev) => (prev ? { ...prev, coachBrain } : prev));
   }, []);
 
+  const { pantry: sharedFuelPantry } = useFuelPantry({
+    authenticated: isAuthenticated,
+    serverPantry: appState?.customFuelPantry,
+    locale,
+    onServerSynced: handleFuelPantrySynced,
+    onBrainSynced: handleBrainUpdated,
+  });
+  const activeFuelPantryCount = useMemo(
+    () => sharedFuelPantry.filter((p) => p.inStock).length,
+    [sharedFuelPantry]
+  );
+
   const handleActivityUpdated = useCallback((updated: ActivityRecord) => {
     setSelectedActivity((prev) => (prev && prev.id === updated.id ? updated : prev));
     setAppState((prev) => {
@@ -1574,6 +1587,24 @@ function App() {
                   </div>
                   <button
                     type="button"
+                    onPointerEnter={() => void GelPantryPlannerCard.preload()}
+                    onClick={() => {
+                      analytics.track('library_gel_pantry_click', {
+                        activeCount: activeFuelPantryCount,
+                        authenticated: isAuthenticated,
+                      });
+                      setGelPlannerFocusNonce((n) => n + 1);
+                      navigate('nutrition', 'library_gel_pantry');
+                    }}
+                    className="btn-surface px-3.5 py-2 text-xs font-medium rounded-xl shrink-0 num-tabular"
+                  >
+                    {pick(
+                      activeFuelPantryCount > 0 ? `补给柜 · ${activeFuelPantryCount}` : '补给柜',
+                      activeFuelPantryCount > 0 ? `Pantry · ${activeFuelPantryCount}` : 'Pantry'
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     onPointerEnter={() => void CustomWorkoutForm.preload()}
                     onClick={() => {
                       analytics.track('custom_workout_open', { mode: 'new' });
@@ -1650,6 +1681,8 @@ function App() {
                           <WorkoutCard
                             workout={w}
                             ftp={activeFtp}
+                            weightKg={profile?.weightKg || 65}
+                            pantry={sharedFuelPantry}
                             onSelect={(sel) => openWorkout(sel, 'library')}
                             isFavorite={isFavorite(w.id)}
                             onToggleFavorite={(id) => handleToggleFavoriteTracked(id, 'library_card')}
@@ -1713,6 +1746,7 @@ function App() {
                     refreshKey={nutritionRefreshKey}
                     onClearTargetWorkout={() => setGelMixTargetWorkout(null)}
                     onOpenCalendar={() => navigate('calendar', 'nutrition_gel_calendar')}
+                    onOpenLibrary={() => navigate('library', 'nutrition_gel_library')}
                     onPantrySynced={handleFuelPantrySynced}
                     onBrainUpdated={handleBrainUpdated}
                     onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
@@ -1728,6 +1762,7 @@ function App() {
                       focusNonce={gelPlannerFocusNonce}
                       onClearTargetWorkout={() => setGelMixTargetWorkout(null)}
                       onOpenCalendar={() => navigate('calendar', 'nutrition_gel_calendar')}
+                      onOpenLibrary={() => navigate('library', 'nutrition_gel_library')}
                       onRequireAuth={() => openAuthModal('nutrition_gel_log_meal')}
                     />
                     <AuthGateCard

@@ -1,6 +1,7 @@
-import { memo } from 'react';
-import { Workout, formatDuration, getIntensityLevel } from '../types';
+import { memo, useMemo } from 'react';
+import { Workout, type CustomFuelProduct, formatDuration, getIntensityLevel } from '../types';
 import { localizeWorkoutName, translateWorkoutCategory, useI18n } from '../i18n';
+import { planMultiGelMix } from '../utils/multiGelPlanner';
 import { WorkoutBarChart } from './WorkoutBarChart';
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -23,6 +24,8 @@ const CATEGORY_LABELS: Record<string, string> = {
 interface WorkoutCardProps {
   workout: Workout;
   ftp: number;
+  weightKg?: number;
+  pantry?: CustomFuelProduct[];
   onSelect: (w: Workout) => void;
   isFavorite: boolean;
   onToggleFavorite: (id: string) => void;
@@ -32,7 +35,9 @@ interface WorkoutCardProps {
 
 export const WorkoutCard = memo(function WorkoutCard({
   workout,
-  ftp: _ftp,
+  ftp,
+  weightKg = 65,
+  pantry,
   onSelect,
   isFavorite,
   onToggleFavorite,
@@ -42,6 +47,18 @@ export const WorkoutCard = memo(function WorkoutCard({
   const { locale, isEn, pick } = useI18n();
   const intensity = getIntensityLevel(workout.normalized_power_pct);
   const npPct = Math.round(workout.normalized_power_pct * 100);
+  const fuelBadge = useMemo(() => {
+    if (!pantry || pantry.length === 0 || workout.duration_seconds < 3600) return null;
+    const plan = planMultiGelMix({
+      workout,
+      pantry,
+      ftp,
+      weightKg,
+      locale,
+    });
+    if (!plan.needsCarbs || plan.items.length === 0) return null;
+    return plan.previewLabel;
+  }, [workout, pantry, ftp, weightKg, locale]);
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -113,11 +130,19 @@ export const WorkoutCard = memo(function WorkoutCard({
             {pick('自定义', 'Custom')}
           </span>
         )}
-        <span className="px-2 py-0.5 bg-[#F4F4F0] text-[#71717A] text-[10px] rounded-md">
+        <span className="px-2 py-0.5 bg-[#F4F4F0] text-[#71717A] text-[10px] rounded-md shrink-0">
           {isEn
             ? translateWorkoutCategory(workout.category, 'en')
             : CATEGORY_LABELS[workout.category] || workout.category}
         </span>
+        {fuelBadge && !isCustom && (
+          <span
+            className="ml-auto text-[10.5px] text-[#71717A] num-tabular truncate"
+            title={fuelBadge}
+          >
+            {fuelBadge}
+          </span>
+        )}
         {isCustom && onDeleteCustom && (
           <button
             onClick={(e) => {

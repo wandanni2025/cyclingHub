@@ -207,12 +207,19 @@ import {
   buildFallbackCalendarOpsIfNeeded,
   buildHabitAndRecoverySafeCandidates,
   buildPersonalWeekHabitBlueprint,
+  buildPureSteadyZ2Workout,
+  buildStructuredWorkoutFromTitleSpec,
   detectCalendarCourseExecutionQuery,
+  evaluateDayIntensityEligibility,
   executeCoachCalendarOps,
+  extractExplicitTodayPlannedMin,
   formatPlannedWorkoutDetailForCoach,
   getIsoWeekday,
+  getMondayOfWeek,
   isHighIntensityWorkout,
   isPureAerobicWorkout,
+  resolveHabitTargetDurationMin,
+  shiftYmdUtc,
 } from './coach/calendarOps.ts';
 import {
   commitGlobalMemoryOps,
@@ -222,6 +229,7 @@ import {
 import { buildWeeklyEffortPayoffSummary } from '../src/utils/coachOnboardingPayoff.ts';
 import { sanitizeFuelPantry } from '../src/utils/multiGelPlanner.ts';
 import {
+  buildFuelPantryPluginMemoryOps,
   buildMicronutrientPluginMemoryOps,
   buildNutritionPluginMemoryOps,
   buildRideReviewPluginMemoryOps,
@@ -2435,6 +2443,14 @@ const server = http.createServer(async (req, res) => {
       const cleanItems = sanitizeFuelPantry(body.items);
       const st = getUserState(uid);
       st.customFuelPantry = cleanItems;
+      const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const committed = commitGlobalMemoryOps({
+        brain: ensureCoachBrain(st.coachBrain, st.coachMemory),
+        legacyMemory: st.coachMemory,
+        ops: buildFuelPantryPluginMemoryOps(cleanItems),
+        todayYmd,
+      });
+      st.coachBrain = committed.brain;
       saveUserState(uid, st);
       trackServerEvent('server_nutrition_fuel_pantry_save', {
         userId: uid,
@@ -2445,7 +2461,12 @@ const server = http.createServer(async (req, res) => {
           hasCaffeine: cleanItems.some((p) => p.inStock && p.caffeineMg > 0),
         },
       });
-      return sendJson(res, 200, { ok: true, customFuelPantry: cleanItems }, allowOrigin);
+      return sendJson(
+        res,
+        200,
+        { ok: true, customFuelPantry: cleanItems, coachBrain: st.coachBrain },
+        allowOrigin
+      );
     }
 
     if (req.method === 'POST' && pathname === '/api/nutrition/meals') {
@@ -2884,12 +2905,25 @@ const server = http.createServer(async (req, res) => {
         tomorrowWorkoutSummary,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         coachBrain: st.coachBrain,
+        customFuelPantry: st.customFuelPantry,
         activities: st.activities,
         wellnessRecent: st.wellnessRecent,
         nutritionLogs: st.nutritionLogs,
         micronutrientLogs: st.micronutrientLogs,
         locale,
       });
+
+      if (advice.updatedFuelPantry) {
+        st.customFuelPantry = advice.updatedFuelPantry;
+        brainDirty = true;
+      }
+      if (advice.toolCallsUsed?.length) {
+        trackServerEvent('server_coach_tool_fuel_pantry', {
+          userId: uid,
+          path: pathname,
+          props: { surface: 'nutrition_advice', tools: advice.toolCallsUsed },
+        });
+      }
 
       // Track B: Commit any long-tail dietary preference extracted by the LLM into the ONE Global Coach Brain!
       if (advice.memoryOps && advice.memoryOps.length > 0) {
@@ -2931,7 +2965,14 @@ const server = http.createServer(async (req, res) => {
       return sendJson(
         res,
         200,
-        { ok: true, advice: advice.text, dashboard, memorySavedSummaries: uniqueSavedSummaries },
+        {
+          ok: true,
+          advice: advice.text,
+          dashboard,
+          memorySavedSummaries: uniqueSavedSummaries,
+          ...(advice.updatedFuelPantry ? { customFuelPantry: st.customFuelPantry } : {}),
+          ...(brainDirty ? { coachBrain: st.coachBrain } : {}),
+        },
         allowOrigin
       );
     }
@@ -3841,6 +3882,7 @@ const server = http.createServer(async (req, res) => {
         wellnessRecent: st.wellnessRecent,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         coachBrain: st.coachBrain,
+        customFuelPantry: st.customFuelPantry,
         sameDayCalendarSummary,
         nextDayCalendarSummary,
         todayYmd,
@@ -4019,7 +4061,23 @@ const server = http.createServer(async (req, res) => {
       const ops: CoachMemoryOp[] = [];
       let replyText = '';
       let recommendedWorkout: Workout | null = null;
-      const catalog = loadServerWorkoutCatalog();
+      const onboardingBlueprint = buildPersonalWeekHabitBlueprint({
+        todayYmd,
+        activities: st.activities || [],
+        strengthActivities: st.strengthActivities || [],
+        coachBrain: brain,
+        coachMemory: st.coachMemory || null,
+      });
+      const tomOnboardingElig = evaluateDayIntensityEligibility({
+        targetDateYmd: tomorrowYmd,
+        todayYmd,
+        activities: st.activities || [],
+        scheduledWorkouts: st.scheduledWorkouts || [],
+        activePlan: st.activePlan || null,
+        blueprint: onboardingBlueprint,
+      });
+      const tomHabitMin = resolveHabitTargetDurationMin(onboardingBlueprint, tomorrowYmd);
+      const isTomHabitRest = Boolean(onboardingBlueprint.days[getIsoWeekday(tomorrowYmd)]?.isHabitualRest);
 
       if (body.focus === 'boost_ftp') {
         st.nutritionGoal = 'maintain';
@@ -4035,18 +4093,35 @@ const server = http.createServer(async (req, res) => {
           confidence: 'confirmed',
           sourcePlugin: 'coach:onboarding',
         });
-        const hit =
-          catalog.find(
-            (w) =>
-              w.duration_seconds >= 3000 &&
-              w.duration_seconds <= 4200 &&
-              w.normalized_power_pct >= 0.8 &&
-              w.normalized_power_pct <= 0.89
-          ) || null;
-        recommendedWorkout = hit ? hydrateWorkoutServerSide(hit) : null;
-        replyText = isEn
-          ? `All set! Your next 4 weeks are focused on raising FTP and threshold endurance, and your daily nutrition is set to balanced calories (no calorie deficit) so every interval session recovers cleanly. Here is a great starter sweet-spot workout you can schedule for tomorrow.`
-          : `设好了！接下来 4 周我们主攻提升 FTP 与阈值耐力，日常饮食已同步调成「热量平衡（不刻意节食）」来保证训练恢复。给你挑了一节很适合起步的甜区阈值课，点下面按钮就能排进明天日历。`;
+        if (!tomOnboardingElig.allowHighIntensity) {
+          recommendedWorkout = isTomHabitRest
+            ? null
+            : buildPureSteadyZ2Workout({
+                durationMin: tomHabitMin,
+                isPostQuality: true,
+                locale,
+              });
+          replyText = isEn
+            ? `All set! Your next 4 weeks are focused on raising FTP and threshold endurance with balanced maintenance fueling. Since you just completed heavy training load, ${
+                isTomHabitRest
+                  ? 'keep tomorrow as your habitual rest day and hit your next threshold workout fresh after 48h recovery!'
+                  : `start tomorrow with a ${tomHabitMin}m steady low-Z2 aerobic ride before hitting your next threshold session after 48h recovery.`
+              }`
+            : `设好了！接下来 4 周我们主攻提升 FTP 与阈值耐力，日常饮食已调成「热量平衡」保恢复。看到你刚完成高负荷训练，${
+                isTomHabitRest
+                  ? '明天先按你的习惯彻底休息回血，等恢复满 48 小时后再上重点阈值课！'
+                  : `明天不宜连上强度，先给你配了一节贴合你日常习惯时长的 ${tomHabitMin} 分钟低强度稳态有氧过渡，恢复满 48 小时后再上重点阈值课。`
+              }`;
+        } else {
+          recommendedWorkout = buildStructuredWorkoutFromTitleSpec({
+            rawTitle: isEn ? 'Sweet Spot & Threshold 3×12m' : '甜区阈值推进 3×12分',
+            durationMin: tomHabitMin,
+            focus: 'sweetspot',
+          });
+          replyText = isEn
+            ? `All set! Your next 4 weeks are focused on raising FTP and threshold endurance with balanced calories. Here is a ${tomHabitMin}m 3×12m sweet-spot & threshold session matched to your habitual ride duration.`
+            : `设好了！接下来 4 周我们主攻提升 FTP 与阈值耐力，日常饮食已调成「热量平衡」来保证训练恢复。按你平时的骑行时长习惯配了一节 ${tomHabitMin} 分钟「甜区阈值推进 3×12分」，点下面按钮就能排进明天日历。`;
+        }
       } else if (body.focus === 'watts_safe_fat_loss') {
         st.nutritionGoal = 'fat_loss';
         st.customDeficitKcal = null; // standard -350 kcal
@@ -4073,15 +4148,13 @@ const server = http.createServer(async (req, res) => {
             sourcePlugin: 'coach:onboarding',
           }
         );
-        const hit =
-          catalog.find(
-            (w) =>
-              w.duration_seconds >= 3000 &&
-              w.duration_seconds <= 4200 &&
-              w.normalized_power_pct >= 0.63 &&
-              w.normalized_power_pct <= 0.73
-          ) || null;
-        recommendedWorkout = hit ? hydrateWorkoutServerSide(hit) : null;
+        recommendedWorkout = isTomHabitRest
+          ? null
+          : buildPureSteadyZ2Workout({
+              durationMin: tomHabitMin,
+              isPostQuality: !tomOnboardingElig.allowHighIntensity,
+              locale,
+            });
         replyText = isEn
           ? `All set! Periodized Fat Loss is now active (target ${targetWeightKg} kg): rest & easy days run a gentle 350 kcal high-protein deficit, while hard interval days automatically restore full carbs so your power stays strong. Just tell me what you ate in one sentence anytime!`
           : `设好了！已帮你开启「保功率减重」（阶段目标 ${targetWeightKg} kg）：休息日和轻松骑行日每天少吃约 350 千卡、提高蛋白温和减脂；遇到高强度训练日自动补足碳水，不饿掉功率。平时吃完饭在下面随口说一句就能记下来。`;
@@ -4354,6 +4427,7 @@ const server = http.createServer(async (req, res) => {
         strengthActivities: st.strengthActivities,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         coachBrain: st.coachBrain,
+        customFuelPantry: st.customFuelPantry,
         todayPlannedTitle: todayPlanTitle,
         todayPlannedPurpose: todayPlanPurpose,
         quickTags,
@@ -4757,6 +4831,7 @@ const server = http.createServer(async (req, res) => {
         nutritionLogs: st.nutritionLogs,
         micronutrientLogs: st.micronutrientLogs,
         customFoods: st.customFoods || [],
+        customFuelPantry: st.customFuelPantry,
         scheduledWorkouts: st.scheduledWorkouts || [],
         activePlan: st.activePlan || null,
         dashboard: nutritionBefore,
@@ -5118,11 +5193,14 @@ const server = http.createServer(async (req, res) => {
       // Plugin: Bidirectional Training Calendar Scheduler (single-day & full-week scheduling / clearing)
       let scheduledCalendarPayload: import('../src/types.ts').CoachChatScheduledCalendar | null = null;
       if (!isReminderOnlyTurn && resolvedIntent !== 'meal_log' && !loggedMealPayload) {
+        const explicitTodayMinOverride = extractExplicitTodayPlannedMin(userMessage);
         const effectiveCalOps = buildFallbackCalendarOpsIfNeeded({
           userMessage,
           existingOps: llmOut.calendarOps || [],
           todayYmd: dateYmd,
           activities: st.activities || [],
+          scheduledWorkouts: st.scheduledWorkouts || [],
+          activePlan: st.activePlan || null,
           strengthActivities: st.strengthActivities || [],
           coachBrain: st.coachBrain,
           coachMemory: st.coachMemory,
@@ -5133,9 +5211,11 @@ const server = http.createServer(async (req, res) => {
             ops: effectiveCalOps,
             todayYmd: dateYmd,
             scheduledWorkouts: st.scheduledWorkouts || [],
+            recentActivities: st.activities || [],
             activePlan: st.activePlan || null,
             catalog,
             hydrateWorkout: hydrateWorkoutServerSide,
+            explicitTodayMinOverride,
           });
           if (calExec.receipt) {
             st.scheduledWorkouts = calExec.nextScheduledWorkouts;
@@ -5147,36 +5227,64 @@ const server = http.createServer(async (req, res) => {
             recommendedTargetDate = null;
             updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
 
-            const rawDatesKey = (llmOut.calendarOps || [])
-              .filter((o) => o.action === 'schedule')
-              .map((o) => o.date)
+            const rawSchedSignature = (llmOut.calendarOps || [])
+              .map((o) => `${o.action}:${o.date}:${o.focus || ''}`)
               .join(',');
-            const effDatesKey = effectiveCalOps
-              .filter((o) => o.action === 'schedule')
-              .map((o) => o.date)
-              .join(',');
-            const datesRepairedByHabitGuard =
-              rawDatesKey.length > 0 && rawDatesKey !== effDatesKey;
+            const effSchedSignature = [
+              ...calExec.receipt.clearedDates.map((d) => `clear:${d}:`),
+              ...calExec.receipt.addedItems.map((a) => `schedule:${a.date}:${a.category}`),
+            ].join(',');
+            const opsSynthesizedOrRepaired =
+              (llmOut.calendarOps || []).length === 0 || rawSchedSignature !== effSchedSignature;
 
-            if ((!llmOut.live || datesRepairedByHabitGuard) && calExec.receipt.addedItems.length >= 2) {
+            if (!llmOut.live || opsSynthesizedOrRepaired) {
               const wdZh = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
               const wdEn = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
               const added = calExec.receipt.addedItems;
-              const totalHrs =
-                Math.round((added.reduce((s, x) => s + x.durationMin, 0) / 60) * 10) / 10;
+              const clearedTom = calExec.receipt.clearedDates.includes(tomorrowYmd);
               const qualityDays = added.filter(
                 (x) =>
                   x.category === 'threshold' ||
                   x.category === 'sweetspot' ||
                   x.category === 'vo2max'
               );
-              const qLabelsZh = qualityDays.map((x) => wdZh[getIsoWeekday(x.date)]).join('、');
-              const qLabelsEn = qualityDays.map((x) => wdEn[getIsoWeekday(x.date)]).join(' & ');
-              const allDaysZh = added.map((x) => wdZh[getIsoWeekday(x.date)]).join('、');
-              const allDaysEn = added.map((x) => wdEn[getIsoWeekday(x.date)]).join('/');
-              replyText = isEn
-                ? `Matched your habitual riding rhythm (${allDaysEn}, ~${totalHrs}h total) and scheduled ${added.length} workouts directly onto your Calendar${qLabelsEn ? ` — placing focused quality work on ${qLabelsEn} (>=48h apart)` : ''} while keeping your usual rest days and weekend endurance intact.`
-                : `已严格按你平时的作息与时长习惯（${allDaysZh}骑行，共约 ${totalHrs} 小时，保留你习惯的休息日）直接排进下周训练日历：重点强度放在${qLabelsZh || '周中'}（留足 48 小时以上恢复），其余天数保持稳态有氧与周末长骑。`;
+              const qLabelsZh = qualityDays.map((x) => `${wdZh[getIsoWeekday(x.date)]}「${x.title}」`).join('、');
+              const qLabelsEn = qualityDays.map((x) => `${wdEn[getIsoWeekday(x.date)]} "${x.title}"`).join(' & ');
+
+              if (clearedTom) {
+                const tomWdZh = wdZh[getIsoWeekday(tomorrowYmd)];
+                const tomWdEn = wdEn[getIsoWeekday(tomorrowYmd)];
+                const followZh =
+                  added.length > 0
+                    ? `重点课顺延到恢复满血后的${qLabelsZh || added.map((x) => `${wdZh[getIsoWeekday(x.date)]}「${x.title}」`).join('、')}${
+                        added.length >= 2 && added[added.length - 1].category === 'endurance'
+                          ? `，${wdZh[getIsoWeekday(added[added.length - 1].date)]}保留纯稳态有氧长骑`
+                          : ''
+                      }。`
+                    : '等身体把这波连续负荷彻底消化完再上下一堂强度课。';
+                const followEn =
+                  added.length > 0
+                    ? `Shifted your key session to fresh legs on ${qLabelsEn || added.map((x) => wdEn[getIsoWeekday(x.date)]).join('/')}.`
+                    : 'Let your legs absorb this multi-day block before the next hard session.';
+                replyText = isEn
+                  ? `Stacking hard intervals right after yesterday’s threshold and today’s long aerobic ride is way too much fatigue — I cleared tomorrow (${tomWdEn}) to full rest on your Calendar. ${followEn}`
+                  : `昨天刚顶完高强度课、今天再骑长距离有氧，连续负荷已经吃满了，明天绝不能再硬接强度课！已直接帮你在训练日历里把明天（${tomWdZh}）撤成彻底休息，${followZh}`;
+              } else if (added.length >= 2) {
+                const nextMonYmd = shiftYmdUtc(getMondayOfWeek(dateYmd), 7);
+                const isNextWk = added.every((x) => x.date >= nextMonYmd);
+                const scopeZh = isNextWk ? '下周训练日历' : '接下来几天的训练日历';
+                const totalHrs =
+                  Math.round((added.reduce((s, x) => s + x.durationMin, 0) / 60) * 10) / 10;
+                const allDaysZh = added.map((x) => wdZh[getIsoWeekday(x.date)]).join('、');
+                const allDaysEn = added.map((x) => wdEn[getIsoWeekday(x.date)]).join('/');
+                const qDayNamesZh = qualityDays.map((x) => wdZh[getIsoWeekday(x.date)]).join('、');
+                const qDayNamesEn = qualityDays.map((x) => wdEn[getIsoWeekday(x.date)]).join(' & ');
+                replyText = isEn
+                  ? `Matched your habitual riding rhythm (${allDaysEn}, ~${totalHrs}h total, keeping your usual rest days untouched) and scheduled ${added.length} workouts onto your Calendar${qDayNamesEn ? ` — placing focused quality work on ${qDayNamesEn} after full recovery` : ''}.`
+                  : `已严格按你的习惯节奏与连续负荷恢复状态（${allDaysZh}骑行，共约 ${totalHrs} 小时，避开你的固定休息日）排进${scopeZh}：${
+                      qDayNamesZh ? `重点强度放在恢复充分的${qDayNamesZh}，` : ''
+                    }其余天数保持稳态纯有氧与长距离耐力。`;
+              }
             }
 
             trackServerEvent('server_coach_chat_calendar_schedule', {
@@ -5461,6 +5569,19 @@ const server = http.createServer(async (req, res) => {
         );
       }
       let memorySavedSummaries: string[] = [];
+      if (llmOut.updatedFuelPantry) {
+        st.customFuelPantry = llmOut.updatedFuelPantry;
+      }
+      if (llmOut.fuelPantryToolCalls?.length) {
+        trackServerEvent('server_coach_tool_fuel_pantry', {
+          userId: uid,
+          path: pathname,
+          props: {
+            surface: 'daily_chat',
+            tools: llmOut.fuelPantryToolCalls.map((t) => t.name),
+          },
+        });
+      }
       const curBrain = ensureCoachBrain(st.coachBrain, st.coachMemory);
       curBrain.initialIcebreakerSeen = true;
       if (pendingOps.length > 0) {
@@ -5555,6 +5676,7 @@ const server = http.createServer(async (req, res) => {
           ...(scheduledCalendarPayload ? { scheduledWorkouts: st.scheduledWorkouts || [] } : {}),
           nutritionDashboard: updatedDashboard,
           coachBrain: st.coachBrain,
+          ...(llmOut.updatedFuelPantry ? { customFuelPantry: st.customFuelPantry } : {}),
           ...(loggedStrengthPayload ? { strengthActivities: st.strengthActivities || [] } : {}),
           ...(updatedMemory ? { coachMemory: updatedMemory } : {}),
         },
@@ -6087,6 +6209,7 @@ const server = http.createServer(async (req, res) => {
         activePlan: st.activePlan,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         coachBrain: st.coachBrain,
+        customFuelPantry: st.customFuelPantry,
         audit,
         gpxRecommendations,
         locale,
@@ -6128,6 +6251,7 @@ const server = http.createServer(async (req, res) => {
         strengthActivities: st.strengthActivities,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         coachBrain: st.coachBrain,
+        customFuelPantry: st.customFuelPantry,
         locale,
       });
 
@@ -6400,7 +6524,7 @@ const server = http.createServer(async (req, res) => {
 
       if (body.withAiBrief !== false) {
         const [brief, bespokeOps] = await Promise.all([
-          generateRaceCoachBrief(plan, audit90d, locale),
+          generateRaceCoachBrief(plan, audit90d, locale, st.customFuelPantry),
           composeCustomWorkoutsForPlan(plan, audit90d, locale),
         ]);
         if (bespokeOps.length > 0) {
@@ -6489,7 +6613,7 @@ const server = http.createServer(async (req, res) => {
         profile: st.profile,
         empiricalPool: getEmpiricalPool(),
       });
-      const brief = await generateRaceCoachBrief(planSnapshot, audit90d, locale);
+      const brief = await generateRaceCoachBrief(planSnapshot, audit90d, locale, st.customFuelPantry);
 
       // Re-read state after async LLM call so concurrent edits/regenerations are never clobbered
       const latestSt = getUserState(uid);

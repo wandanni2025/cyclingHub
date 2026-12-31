@@ -6,12 +6,15 @@
 import type {
   ActivityRecord,
   CoachMemoryOp,
+  CustomFuelProduct,
   DailyNutritionDashboard,
   MealLogEntry,
   MicronutrientKey,
   MicronutrientLogEntry,
   StrengthActivityRecord,
 } from '../../../src/types.ts';
+import { sanitizeFuelPantry } from '../../../src/utils/multiGelPlanner.ts';
+import { formatFuelPantryBriefLine } from '../tools/fuelPantryTools.ts';
 import type { AthleteDossier } from '../brain/athleteDossier.ts';
 import {
   analyzeRideBiomechanics,
@@ -592,4 +595,30 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
   }
 
   return { feelNum, rpeNum, ops, coachingEchoZh, coachingEchoEn };
+}
+
+/**
+ * Plugin: Gel / Fuel Pantry -> persists the rider's exact on-bike fueling inventory
+ * into the ONE Global Coach Brain (`diet.fuel_pantry`) so every AI surface and tool call
+ * knows their exact gels, drink mixes, carb grams, sodium, and caffeine specs.
+ */
+export function buildFuelPantryPluginMemoryOps(pantry: CustomFuelProduct[]): CoachMemoryOp[] {
+  const clean = sanitizeFuelPantry(pantry);
+  const activeCount = clean.filter((p) => p.inStock).length;
+  return [
+    {
+      op: 'upsert_fact',
+      key: 'diet.fuel_pantry',
+      category: 'diet_micronutrient',
+      summaryZh: formatFuelPantryBriefLine(clean, 'zh'),
+      summaryEn: formatFuelPantryBriefLine(clean, 'en'),
+      structuredValue: {
+        activeCount,
+        totalCount: clean.length,
+        items: clean,
+      },
+      confidence: 'confirmed',
+      sourcePlugin: 'plugin:fuel-pantry',
+    },
+  ];
 }

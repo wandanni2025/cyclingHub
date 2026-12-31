@@ -339,6 +339,7 @@ export const apiClient = {
       scheduledWorkouts?: ScheduledWorkoutItem[];
       nutritionDashboard?: DailyNutritionDashboard | null;
       coachBrain?: CoachBrainState;
+      customFuelPantry?: CustomFuelProduct[];
       coachMemory?: CoachMemoryProfile;
       strengthActivities?: StrengthActivityRecord[];
     }>('/api/coach/chat', {
@@ -865,6 +866,8 @@ export const apiClient = {
       advice: string;
       dashboard: DailyNutritionDashboard;
       memorySavedSummaries?: string[];
+      customFuelPantry?: CustomFuelProduct[];
+      coachBrain?: CoachBrainState;
     }>('/api/nutrition/ai-advice', {
       method: 'POST',
       body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
@@ -894,10 +897,13 @@ export const apiClient = {
     }),
 
   saveFuelPantry: (items: CustomFuelProduct[]) =>
-    apiFetch<{ ok: boolean; customFuelPantry: CustomFuelProduct[] }>('/api/nutrition/fuel-pantry', {
-      method: 'PUT',
-      body: JSON.stringify({ items }),
-    }),
+    apiFetch<{ ok: boolean; customFuelPantry: CustomFuelProduct[]; coachBrain?: CoachBrainState }>(
+      '/api/nutrition/fuel-pantry',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ items }),
+      }
+    ),
 
   // ── Platform Connections & Sync ───────────────────────
   syncWorkoutToIcu: (workout: Workout, date: string, confirmed: boolean, existingEventId?: string) =>

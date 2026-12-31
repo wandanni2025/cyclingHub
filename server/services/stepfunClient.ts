@@ -25,6 +25,7 @@ import type {
   CoachMemoryOp,
   CoachMemoryProfile,
   CustomFoodItem,
+  CustomFuelProduct,
   DailyNutritionDashboard,
   FoodItemEstimate,
   GpxSpecialtyRecommendation,
@@ -49,6 +50,14 @@ import type {
 import { computeRecoveryCapacityProfile } from '../../src/utils/coachOpeningHook.ts';
 import { compileCoachContext } from '../coach/brain/contextCompiler.ts';
 import { extractDeterministicMemoryOps } from '../coach/brain/memoryBus.ts';
+import { buildFuelPantryPluginMemoryOps } from '../coach/plugins/index.ts';
+import {
+  createFuelPantryToolRuntime,
+  formatFuelPantryBriefLine,
+  resolveEffectiveFuelPantry,
+  type FuelPantryToolInvocation,
+  type StepFunToolDef,
+} from '../coach/tools/fuelPantryTools.ts';
 import {
   buildPersonalWeekHabitBlueprint,
   detectCalendarCourseExecutionQuery,
@@ -84,11 +93,22 @@ import {
   stripMealCommandWrapper,
 } from '../engines/coachChat.ts';
 
+interface ChatCompletionToolCall {
+  id: string;
+  type?: 'function';
+  function: {
+    name: string;
+    arguments?: string;
+  };
+}
+
 interface ChatCompletionResponse {
   choices?: Array<{
     message?: {
-      content?: string;
+      role?: string;
+      content?: string | null;
       reasoning_content?: string;
+      tool_calls?: ChatCompletionToolCall[];
     };
   }>;
 }
@@ -100,7 +120,10 @@ export async function callStepFunChat(params: {
   maxTokens?: number;
   timeoutMs?: number;
   reasoningEffort?: 'low' | 'medium' | 'high';
-}): Promise<{ text: string; model: string; live: boolean }> {
+  tools?: StepFunToolDef[];
+  onToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
+  maxToolRounds?: number;
+}): Promise<{ text: string; model: string; live: boolean; toolCallsUsed?: string[] }> {
   const cfg = getServerConfig();
   const model = params.model || cfg.stepfunModel;
 
@@ -111,15 +134,9 @@ export async function callStepFunChat(params: {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 22000);
   const supportsReasoningEffort = /^step-(?:3|5|r)/i.test(model);
-  const basePayload = {
-    model,
-    messages: [
-      { role: 'system', content: params.system },
-      { role: 'user', content: params.user },
-    ],
-    max_tokens: params.maxTokens ?? 2400,
-    temperature: 0.35,
-  };
+  const hasTools = Boolean(params.tools && params.tools.length > 0 && params.onToolCall);
+  const maxToolRounds = Math.max(0, Math.min(3, params.maxToolRounds ?? 2));
+  const toolCallsUsed: string[] = [];
 
   try {
     const fetchOnce = async (payload: Record<string, unknown>) =>
@@ -133,31 +150,106 @@ export async function callStepFunChat(params: {
         signal: controller.signal,
       });
 
-    const initialPayload = supportsReasoningEffort
-      ? { ...basePayload, reasoning_effort: params.reasoningEffort ?? 'low' }
-      : basePayload;
+    const messages: Array<Record<string, unknown>> = [
+      { role: 'system', content: params.system },
+      { role: 'user', content: params.user },
+    ];
+    let toolsActive = hasTools;
 
-    let resp = await fetchOnce(initialPayload);
-    if (resp.status === 400 && supportsReasoningEffort) {
-      resp = await fetchOnce(basePayload);
+    for (let round = 0; round <= maxToolRounds; round++) {
+      const basePayload: Record<string, unknown> = {
+        model,
+        messages,
+        max_tokens: params.maxTokens ?? 2400,
+        temperature: 0.35,
+      };
+      if (toolsActive && round < maxToolRounds && params.tools?.length) {
+        basePayload.tools = params.tools;
+        basePayload.tool_choice = 'auto';
+      }
+
+      const initialPayload = supportsReasoningEffort
+        ? { ...basePayload, reasoning_effort: params.reasoningEffort ?? 'low' }
+        : basePayload;
+
+      let resp = await fetchOnce(initialPayload);
+      if (resp.status === 400 && supportsReasoningEffort) {
+        resp = await fetchOnce(basePayload);
+      }
+      // Graceful fallback if upstream provider rejects OpenAI `tools`
+      if (resp.status === 400 && basePayload.tools) {
+        toolsActive = false;
+        const { tools: _t, tool_choice: _tc, ...withoutTools } = basePayload;
+        resp = await fetchOnce(
+          supportsReasoningEffort
+            ? { ...withoutTools, reasoning_effort: params.reasoningEffort ?? 'low' }
+            : withoutTools
+        );
+      }
+
+      // Resilient jittered backoff on transient 429 / 5xx bursts during concurrent user traffic
+      for (let attempt = 0; attempt < 2 && (resp.status === 429 || resp.status >= 502); attempt++) {
+        const waitMs = (attempt === 0 ? 550 : 1200) + Math.floor(Math.random() * 350);
+        await new Promise((r) => setTimeout(r, waitMs));
+        resp = await fetchOnce(initialPayload);
+      }
+
+      if (!resp.ok) {
+        return { text: '', model: 'fallback-rule', live: false };
+      }
+
+      const json = (await resp.json()) as ChatCompletionResponse;
+      const msg = json.choices?.[0]?.message;
+      const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+
+      if (toolCalls.length > 0 && params.onToolCall && round < maxToolRounds) {
+        messages.push({
+          role: 'assistant',
+          content: msg?.content ?? '',
+          tool_calls: toolCalls,
+        });
+        for (const tc of toolCalls.slice(0, 4)) {
+          const fnName = tc?.function?.name || '';
+          let parsedArgs: Record<string, unknown> = {};
+          if (typeof tc?.function?.arguments === 'string' && tc.function.arguments.trim()) {
+            try {
+              const raw = JSON.parse(tc.function.arguments);
+              if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                parsedArgs = raw as Record<string, unknown>;
+              }
+            } catch {
+              parsedArgs = {};
+            }
+          }
+          let toolResult: unknown;
+          try {
+            toolResult = await params.onToolCall(fnName, parsedArgs);
+            if (fnName) toolCallsUsed.push(fnName);
+          } catch (toolErr: any) {
+            toolResult = { ok: false, error: toolErr?.message || 'Tool execution error' };
+          }
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id || `call_${round}_${toolCallsUsed.length}`,
+            content: JSON.stringify(toolResult),
+          });
+        }
+        continue;
+      }
+
+      const content = String(msg?.content || '').trim();
+      if (!content) {
+        return { text: '', model: 'fallback-rule', live: false };
+      }
+      return {
+        text: content,
+        model,
+        live: true,
+        ...(toolCallsUsed.length > 0 ? { toolCallsUsed } : {}),
+      };
     }
 
-    // Resilient jittered backoff on transient 429 / 5xx bursts during concurrent user traffic
-    for (let attempt = 0; attempt < 2 && (resp.status === 429 || resp.status >= 502); attempt++) {
-      const waitMs = (attempt === 0 ? 550 : 1200) + Math.floor(Math.random() * 350);
-      await new Promise((r) => setTimeout(r, waitMs));
-      resp = await fetchOnce(initialPayload);
-    }
-
-    if (!resp.ok) {
-      return { text: '', model: 'fallback-rule', live: false };
-    }
-    const json = (await resp.json()) as ChatCompletionResponse;
-    const content = (json.choices?.[0]?.message?.content || '').trim();
-    if (!content) {
-      return { text: '', model: 'fallback-rule', live: false };
-    }
-    return { text: content, model, live: true };
+    return { text: '', model: 'fallback-rule', live: false };
   } catch {
     return { text: '', model: 'fallback-rule', live: false };
   } finally {
@@ -365,9 +457,20 @@ export function fallbackParseEnglishMeal(rawText: string): FoodItemEstimate[] {
 export async function generateRaceCoachBrief(
   plan: TrainingPlan,
   audit30d?: TrainingAudit30d,
-  locale: 'zh' | 'en' = 'zh'
-): Promise<{ text: string; model: string; live: boolean }> {
+  locale: 'zh' | 'en' = 'zh',
+  customFuelPantry?: CustomFuelProduct[] | null
+): Promise<{ text: string; model: string; live: boolean; toolCallsUsed?: string[] }> {
   const isEn = locale === 'en';
+  const effectivePantry = resolveEffectiveFuelPantry(customFuelPantry, null, locale);
+  const pantryRuntime = createFuelPantryToolRuntime({
+    pantry: effectivePantry,
+    ftp: plan.input.ftp,
+    weightKg: plan.input.weightKg,
+    locale,
+    allowWrite: false,
+  });
+  const pantryLine =
+    effectivePantry.length > 0 ? formatFuelPantryBriefLine(effectivePantry, locale) : '';
   const phaseSummary = plan.phases
     .map((p) => (isEn ? `${p.phase} (${p.weeks}w)` : `${p.label}(${p.weeks}周)：${p.focus}`))
     .join(isEn ? ', ' : '；');
@@ -391,9 +494,12 @@ export async function generateRaceCoachBrief(
           formatEnAuditSummary(audit30d),
           plan.input.coachNotes ? `Athlete notes: ${plan.input.coachNotes}` : '',
           matchedLibraryNames ? `Core workouts: ${matchedLibraryNames}` : '',
+          pantryLine,
         ]
           .filter(Boolean)
           .join('\n'),
+        tools: pantryRuntime.tools,
+        onToolCall: pantryRuntime.execute,
       });
       if (resFreeEn.live && resFreeEn.text) return resFreeEn;
       return {
@@ -414,6 +520,7 @@ export async function generateRaceCoachBrief(
       plan.input.coachNotes ? `Athlete constraints: ${plan.input.coachNotes}` : '',
       matchedLibraryNames ? `Key workouts scheduled: ${matchedLibraryNames}.` : '',
       `Long rides (>=3h fuelling rule): ${longDays} days.`,
+      pantryLine,
       'Give 3 concise English bullet points (130–190 words total): 1) Key periodization priorities referencing 90d baseline, limiters, and GPX climbs if present; 2) Hard/easy recovery discipline (max 2 quality sessions, replace rather than stack group rides); 3) Fuelling (kJ-based, 60–90 g/h carbs on long rides) and taper execution. Do not fabricate metrics.',
     ]
       .filter(Boolean)
@@ -422,6 +529,8 @@ export async function generateRaceCoachBrief(
     const resEn = await callStepFunChat({
       system: `You are a senior CyclingHub power-based cycling coach following Coggan / Intervals.icu methodology: continuous power windows, max two quality sessions per week (replace rather than stack), and kJ-matched carbohydrate fuelling. ${EN_ONLY_GUARD}`,
       user: userPromptEn,
+      tools: pantryRuntime.tools,
+      onToolCall: pantryRuntime.execute,
     });
     if (resEn.live && resEn.text) return resEn;
     return {
@@ -441,9 +550,12 @@ export async function generateRaceCoachBrief(
         audit30d ? formatAudit30dForPrompt(audit30d) : '',
         plan.input.coachNotes ? `车手诉求：${plan.input.coachNotes}` : '',
         matchedLibraryNames ? `本周核心课表：${matchedLibraryNames}` : '',
+        pantryLine,
       ]
         .filter(Boolean)
         .join('\n'),
+      tools: pantryRuntime.tools,
+      onToolCall: pantryRuntime.execute,
     });
     if (resFree.live && resFree.text) return resFree;
     return {
@@ -464,6 +576,7 @@ export async function generateRaceCoachBrief(
     plan.input.coachNotes ? `用户在对话中明确的个人诉求与约束：${plan.input.coachNotes}` : '',
     matchedLibraryNames ? `已优先从 CyclingHub 950+ 精选课表库匹配的代表课表：${matchedLibraryNames}。` : '',
     `包含 ≥3h 长骑营养日：${longDays} 天。`,
+    pantryLine,
     plan.dynamicAdjustmentAlert ? `近期动态调课提醒：${plan.dynamicAdjustmentAlert.suggestedAction}` : '',
     '请先结合用户【近 90 天训练量趋势、六维强弱项短板】以及（若有）【GPX 路书各爬坡分段的坡度与预计耗时】，用 3 条简明中文要点（总共 210–290 字）给出：1) 基于近 90 天底盘与短板/GPX 地形的核心周期发力点（优先点名上面已匹配出的具体课程名称，若有 GPX 路书请明确点出关键坡段里程与应对策略）；2) 周末长骑/团练与周中质量课的恢复平衡纪律（最多两次质量刺激不叠加）；3) 营养补碳与减量/复测周执行要点。语气专业克制，不要编造未提供的数据。',
   ]
@@ -474,6 +587,8 @@ export async function generateRaceCoachBrief(
     system:
       '你是 CyclingHub 资深功率训练学骑行教练，遵循连续时间窗分析、两质量刺激不叠加、长骑按实做功 kJ 补给原则。回答精炼、专业、直接可执行。',
     user: userPrompt,
+    tools: pantryRuntime.tools,
+    onToolCall: pantryRuntime.execute,
   });
 
   if (res.live && res.text) return res;
@@ -754,12 +869,20 @@ export async function generateNutritionAiAdvice(params: {
   tomorrowWorkoutSummary?: string | null;
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
+  customFuelPantry?: CustomFuelProduct[] | null;
   activities?: ActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   nutritionLogs?: Record<string, MealLogEntry[]>;
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   locale?: 'zh' | 'en';
-}): Promise<{ text: string; model: string; live: boolean; memoryOps?: CoachMemoryOp[] }> {
+}): Promise<{
+  text: string;
+  model: string;
+  live: boolean;
+  memoryOps?: CoachMemoryOp[];
+  updatedFuelPantry?: CustomFuelProduct[];
+  toolCallsUsed?: string[];
+}> {
   const {
     dashboard,
     weightKg,
@@ -769,6 +892,7 @@ export async function generateNutritionAiAdvice(params: {
     tomorrowWorkoutSummary,
     coachMemory,
     coachBrain,
+    customFuelPantry,
     activities = [],
     wellnessRecent,
     nutritionLogs,
@@ -790,11 +914,25 @@ export async function generateNutritionAiAdvice(params: {
     nutritionLogs,
     micronutrientLogs,
     todayDashboard: dashboard,
+    customFuelPantry,
     coachMemory,
     coachBrain,
     userText: `${question || ''} ${tomorrowWorkoutSummary || ''} ${dashboard.plannedWorkoutTitle || ''}`,
     todayPlannedTitle: dashboard.plannedWorkoutTitle || null,
     locale,
+  });
+
+  const effectivePantry = resolveEffectiveFuelPantry(
+    customFuelPantry,
+    brainCtx.brain.facts?.['diet.fuel_pantry']?.structuredValue?.items,
+    locale
+  );
+  const pantryRuntime = createFuelPantryToolRuntime({
+    pantry: effectivePantry,
+    ftp,
+    weightKg: safeW,
+    locale,
+    allowWrite: true,
   });
 
   const nowChina = new Date(Date.now() + 8 * 3600_000);
@@ -890,12 +1028,25 @@ export async function generateNutritionAiAdvice(params: {
         .filter(Boolean)
         .join('\n'),
       maxTokens: 1600,
-      timeoutMs: 16000,
+      timeoutMs: 18000,
       reasoningEffort: 'low',
+      tools: pantryRuntime.tools,
+      onToolCall: pantryRuntime.execute,
     });
     if (resEn.live && resEn.text) {
       const parsedEn = parseAndStripNutritionMemoryTrailer(resEn.text);
-      return { text: parsedEn.text, model: resEn.model, live: true, memoryOps: parsedEn.memoryOps };
+      const mergedOps = [
+        ...(parsedEn.memoryOps || []),
+        ...(pantryRuntime.wasMutated() ? buildFuelPantryPluginMemoryOps(pantryRuntime.getPantry()) : []),
+      ];
+      return {
+        text: parsedEn.text,
+        model: resEn.model,
+        live: true,
+        ...(mergedOps.length > 0 ? { memoryOps: mergedOps } : {}),
+        ...(pantryRuntime.wasMutated() ? { updatedFuelPantry: pantryRuntime.getPantry() } : {}),
+        ...(resEn.toolCallsUsed?.length ? { toolCallsUsed: resEn.toolCallsUsed } : {}),
+      };
     }
 
     const remKcal = dashboard.remaining.kcal;
@@ -1028,17 +1179,25 @@ export async function generateNutritionAiAdvice(params: {
     system: systemPrompt,
     user: userPrompt,
     maxTokens: 2400,
-    timeoutMs: 22000,
+    timeoutMs: 24000,
     reasoningEffort: 'low',
+    tools: pantryRuntime.tools,
+    onToolCall: pantryRuntime.execute,
   });
 
   if (res.live && res.text) {
     const parsedZh = parseAndStripNutritionMemoryTrailer(res.text);
+    const mergedOps = [
+      ...(parsedZh.memoryOps || []),
+      ...(pantryRuntime.wasMutated() ? buildFuelPantryPluginMemoryOps(pantryRuntime.getPantry()) : []),
+    ];
     return {
       text: sanitizeRideReviewText(parsedZh.text),
       model: res.model,
       live: true,
-      memoryOps: parsedZh.memoryOps,
+      ...(mergedOps.length > 0 ? { memoryOps: mergedOps } : {}),
+      ...(pantryRuntime.wasMutated() ? { updatedFuelPantry: pantryRuntime.getPantry() } : {}),
+      ...(res.toolCallsUsed?.length ? { toolCallsUsed: res.toolCallsUsed } : {}),
     };
   }
 
@@ -1131,11 +1290,12 @@ export async function generateSingleRideAiReview(params: {
   wellnessRecent?: WellnessSnapshot[];
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
+  customFuelPantry?: CustomFuelProduct[] | null;
   sameDayCalendarSummary?: string | null;
   nextDayCalendarSummary?: string | null;
   todayYmd?: string;
   locale?: 'zh' | 'en';
-}): Promise<{ text: string; model: string; live: boolean }> {
+}): Promise<{ text: string; model: string; live: boolean; toolCallsUsed?: string[] }> {
   const {
     activity: a,
     ftp,
@@ -1146,6 +1306,7 @@ export async function generateSingleRideAiReview(params: {
     wellnessRecent,
     coachMemory,
     coachBrain,
+    customFuelPantry,
     sameDayCalendarSummary,
     nextDayCalendarSummary,
     locale = 'zh',
@@ -1162,10 +1323,22 @@ export async function generateSingleRideAiReview(params: {
     gender,
     activities: allActivities && allActivities.length > 0 ? allActivities : [a],
     wellnessRecent,
+    customFuelPantry,
     coachMemory,
     coachBrain,
     focusActivity: a,
     locale,
+  });
+  const pantryRuntime = createFuelPantryToolRuntime({
+    pantry: resolveEffectiveFuelPantry(
+      customFuelPantry,
+      brainCtx.brain.facts?.['diet.fuel_pantry']?.structuredValue?.items,
+      locale
+    ),
+    ftp: safeFtp,
+    weightKg: safeW,
+    locale,
+    allowWrite: false,
   });
   const avgWatts = Number(a.avgWatts || 0);
   const npWatts = Number(a.npWatts || 0);
@@ -1330,6 +1503,8 @@ export async function generateSingleRideAiReview(params: {
       maxTokens: 1600,
       timeoutMs: 22000,
       reasoningEffort: 'low',
+      tools: pantryRuntime.tools,
+      onToolCall: pantryRuntime.execute,
     });
     if (resEn.live && resEn.text) {
       return { ...resEn, text: sanitizeRideReviewText(resEn.text) };
@@ -1405,6 +1580,8 @@ export async function generateSingleRideAiReview(params: {
     maxTokens: 1600,
     timeoutMs: 22000,
     reasoningEffort: 'low',
+    tools: pantryRuntime.tools,
+    onToolCall: pantryRuntime.execute,
   });
 
   if (res.live && res.text) {
@@ -1484,6 +1661,7 @@ export async function chatForRacePlanIntake(params: {
   activePlan?: TrainingPlan | null;
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
+  customFuelPantry?: CustomFuelProduct[] | null;
   audit?: TrainingAudit30d;
   gpxRecommendations?: GpxSpecialtyRecommendation[];
   locale?: 'zh' | 'en';
@@ -1513,10 +1691,22 @@ export async function chatForRacePlanIntake(params: {
     activities: params.recentActivities,
     wellnessRecent: params.wellnessRecent,
     strengthActivities: params.strengthActivities,
+    customFuelPantry: params.customFuelPantry,
     coachMemory: params.coachMemory,
     coachBrain: params.coachBrain,
     userText: latestUserForBrain,
     locale: isEn ? 'en' : 'zh',
+  });
+  const intakePantryRuntime = createFuelPantryToolRuntime({
+    pantry: resolveEffectiveFuelPantry(
+      params.customFuelPantry,
+      brainCtx.brain.facts?.['diet.fuel_pantry']?.structuredValue?.items,
+      isEn ? 'en' : 'zh'
+    ),
+    ftp: params.ftp,
+    weightKg: params.weightKg,
+    locale: isEn ? 'en' : 'zh',
+    allowWrite: false,
   });
 
   const gpx = params.currentInput.gpxProfile || null;
@@ -1669,6 +1859,8 @@ export async function chatForRacePlanIntake(params: {
     maxTokens: 3200,
     timeoutMs: 28000,
     reasoningEffort: 'low',
+    tools: intakePantryRuntime.tools,
+    onToolCall: intakePantryRuntime.execute,
   });
 
   const validTypes: RaceType[] = ['climb', 'gran_fondo', 'lake_endurance', 'criterium'];
@@ -2260,6 +2452,7 @@ export async function generateTodayCoachDecision(params: {
   strengthActivities?: StrengthActivityRecord[];
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
+  customFuelPantry?: CustomFuelProduct[] | null;
   todayPlannedTitle?: string | null;
   todayPlannedPurpose?: string | null;
   quickTags: string[];
@@ -2285,12 +2478,24 @@ export async function generateTodayCoachDecision(params: {
     activities: params.recentActivities,
     wellnessRecent: params.wellnessRecent,
     strengthActivities: params.strengthActivities,
+    customFuelPantry: params.customFuelPantry,
     coachMemory: params.coachMemory,
     coachBrain: params.coachBrain,
     userText: signalStr,
     availableMin: params.availableMin,
     todayPlannedTitle: params.todayPlannedTitle,
     locale: isEn ? 'en' : 'zh',
+  });
+  const todayPantryRuntime = createFuelPantryToolRuntime({
+    pantry: resolveEffectiveFuelPantry(
+      params.customFuelPantry,
+      brainCtx.brain.facts?.['diet.fuel_pantry']?.structuredValue?.items,
+      isEn ? 'en' : 'zh'
+    ),
+    ftp: params.ftp,
+    weightKg: params.weightKg,
+    locale: isEn ? 'en' : 'zh',
+    allowWrite: false,
   });
 
   const audit30d = buildLast30DaysAudit(params.recentActivities, params.ftp, params.weightKg);
@@ -2392,6 +2597,8 @@ export async function generateTodayCoachDecision(params: {
     maxTokens: 3200,
     timeoutMs: 28000,
     reasoningEffort: 'low',
+    tools: todayPantryRuntime.tools,
+    onToolCall: todayPantryRuntime.execute,
   });
 
   const byId = new Map(params.candidates.map((w) => [w.id, w]));
@@ -2872,6 +3079,7 @@ export async function reviseTrainingPlanWithAi(params: {
   strengthActivities?: StrengthActivityRecord[];
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
+  customFuelPantry?: CustomFuelProduct[] | null;
   todayYmd?: string;
   locale?: 'zh' | 'en';
 }): Promise<{
@@ -2893,10 +3101,22 @@ export async function reviseTrainingPlanWithAi(params: {
     activities: params.activities || [],
     wellnessRecent: params.wellnessRecent,
     strengthActivities: params.strengthActivities,
+    customFuelPantry: params.customFuelPantry,
     coachMemory: params.coachMemory,
     coachBrain: params.coachBrain,
     userText: feedback,
     locale,
+  });
+  const revisePantryRuntime = createFuelPantryToolRuntime({
+    pantry: resolveEffectiveFuelPantry(
+      params.customFuelPantry,
+      brainCtx.brain.facts?.['diet.fuel_pantry']?.structuredValue?.items,
+      locale
+    ),
+    ftp,
+    weightKg,
+    locale,
+    allowWrite: false,
   });
   const focusWeek = Math.max(1, Math.min(plan.totalWeeks, params.selectedWeek || 1));
   const defaultLongMin = Math.max(120, Math.min(210, Math.round((plan.input.weeklyHours * 0.38 * 60) / 15) * 15));
@@ -3033,6 +3253,8 @@ export async function reviseTrainingPlanWithAi(params: {
     maxTokens: 3200,
     timeoutMs: 28000,
     reasoningEffort: 'low',
+    tools: revisePantryRuntime.tools,
+    onToolCall: revisePantryRuntime.execute,
   });
 
   const validDates = new Set(plan.days.map((d) => d.date));
@@ -3795,6 +4017,8 @@ export interface DailyCoachChatLlmOutput {
   memoryNoteToAppend: string | null;
   memoryPatch?: Partial<CoachMemoryProfile> | null;
   memoryOps?: CoachMemoryOp[];
+  updatedFuelPantry?: CustomFuelProduct[];
+  fuelPantryToolCalls?: FuelPantryToolInvocation[];
   live: boolean;
   model: string;
 }
@@ -3933,6 +4157,7 @@ export async function generateDailyCoachChatReply(params: {
   nutritionLogs?: Record<string, MealLogEntry[]>;
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   customFoods?: CustomFoodItem[];
+  customFuelPantry?: CustomFuelProduct[] | null;
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
   dashboard: DailyNutritionDashboard | null;
@@ -3962,6 +4187,7 @@ export async function generateDailyCoachChatReply(params: {
     nutritionLogs,
     micronutrientLogs,
     customFoods,
+    customFuelPantry,
     scheduledWorkouts,
     activePlan,
     dashboard,
@@ -3999,12 +4225,25 @@ export async function generateDailyCoachChatReply(params: {
     nutritionLogs,
     micronutrientLogs,
     todayDashboard: dashboard,
+    customFuelPantry,
     coachMemory,
     coachBrain,
     userText: message,
     localHour,
     todayPlannedTitle,
     locale,
+  });
+
+  const chatPantryRuntime = createFuelPantryToolRuntime({
+    pantry: resolveEffectiveFuelPantry(
+      customFuelPantry,
+      brainCtx.brain.facts?.['diet.fuel_pantry']?.structuredValue?.items,
+      locale
+    ),
+    ftp,
+    weightKg,
+    locale,
+    allowWrite: true,
   });
 
   const rawChatRecovery = computeRecoveryCapacityProfile(recentActivities, todayYmd, ftp);
@@ -4259,6 +4498,8 @@ export async function generateDailyCoachChatReply(params: {
     maxTokens: 4000,
     timeoutMs: 34000,
     reasoningEffort: 'low',
+    tools: chatPantryRuntime.tools,
+    onToolCall: chatPantryRuntime.execute,
   });
 
   if (res.live && res.text) {
@@ -4409,7 +4650,13 @@ export async function generateDailyCoachChatReply(params: {
             existingOps: detNonHeuristicOps,
             sourcePlugin: 'brain:daily-chat',
           });
-          const mergedOps: CoachMemoryOp[] = [...detNonHeuristicOps, ...llmActionMemoryOps];
+          const mergedOps: CoachMemoryOp[] = [
+            ...detNonHeuristicOps,
+            ...llmActionMemoryOps,
+            ...(chatPantryRuntime.wasMutated()
+              ? buildFuelPantryPluginMemoryOps(chatPantryRuntime.getPantry())
+              : []),
+          ];
           const mergedLegacyPatch: Partial<CoachMemoryProfile> = { ...detMem.legacyPatch };
           if (rawMemNote) {
             mergedLegacyPatch.customNotes = mergedLegacyPatch.customNotes
@@ -4433,6 +4680,12 @@ export async function generateDailyCoachChatReply(params: {
             memoryNoteToAppend: rawMemNote || null,
             memoryPatch: hasMemoryPatch ? mergedLegacyPatch : null,
             memoryOps: mergedOps.length > 0 ? mergedOps : undefined,
+            ...(chatPantryRuntime.wasMutated()
+              ? { updatedFuelPantry: chatPantryRuntime.getPantry() }
+              : {}),
+            ...(chatPantryRuntime.getInvocations().length > 0
+              ? { fuelPantryToolCalls: chatPantryRuntime.getInvocations() }
+              : {}),
             live: true,
             model: rescued.mode === 'strict_json' ? res.model : `${res.model}+${rescued.mode}`,
           };

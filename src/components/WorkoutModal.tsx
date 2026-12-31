@@ -393,11 +393,22 @@ export function WorkoutModal({
                     }`}
                   />
                   <span className="text-[#71717A] shrink-0">{pick('车上补给', 'On-bike')}</span>
-                  <span className="font-medium text-[#18181B]">{fueling.modalSummary}</span>
+                  {fueling.needsCarbs && mixPreview.inStockCount >= 1 && mixPreview.items.length > 0 ? (
+                    <span className="font-medium text-[#18181B]">
+                      {mixPreview.packSummary}
+                      <span className="text-[#71717A] font-normal">
+                        {' '}
+                        · {mixPreview.totalCarbG}g · {mixPreview.bottles} {pick('壶', 'btl')}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="font-medium text-[#18181B]">{fueling.modalSummary}</span>
+                  )}
                 </div>
-                {fueling.needsCarbs && (
+
+                {fueling.needsCarbs && mixPreview.inStockCount === 0 && (
                   <div
-                    className="inline-flex items-center rounded-lg bg-white p-0.5 gap-0.5 shrink-0"
+                    className="segmented-track inline-flex items-center rounded-lg p-0.5 gap-0.5 shrink-0"
                     role="group"
                     aria-label={pick('补给规格', 'Fueling spec')}
                   >
@@ -416,9 +427,9 @@ export function WorkoutModal({
                           aria-pressed={active}
                           title={isEn ? opt.titleEn : opt.titleZh}
                           onClick={() => handleFuelingSpecChange(opt.key)}
-                          className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors num-tabular ${
+                          className={`px-2 py-1 rounded-md text-[11px] transition-colors num-tabular ${
                             active
-                              ? 'bg-[#18181B] text-white'
+                              ? 'segmented-btn-active'
                               : 'text-[#71717A] hover:text-[#18181B]'
                           }`}
                         >
@@ -428,14 +439,35 @@ export function WorkoutModal({
                     })}
                   </div>
                 )}
+
+                {!fueling.needsCarbs && onCustomizeGelMix && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      analytics.track('workout_to_nutrition_gel_click', {
+                        workoutId: hydrated.id,
+                        durationSec: hydrated.duration_seconds,
+                        totalCarbG: 0,
+                      });
+                      onClose();
+                      onCustomizeGelMix(hydrated);
+                    }}
+                    className="text-[11px] font-medium text-[#71717A] hover:text-[#D94E1F] transition-colors shrink-0"
+                  >
+                    {pick('补给柜 →', 'Gel Pantry →')}
+                  </button>
+                )}
               </div>
 
               {fueling.needsCarbs && (
-                <div className="pt-2 border-t border-[#EAEAE4] flex flex-wrap items-center justify-between gap-2">
-                  {mixPreview.inStockCount >= 2 && mixPreview.items.length > 0 ? (
-                    <span className="text-[11px] text-[#52525B] num-tabular">
-                      {pick('混搭建议：', 'Mix: ')}
-                      <strong className="text-[#18181B] font-medium">{mixPreview.previewLabel}</strong>
+                <div className="pt-2 border-t border-[#ECECE7] flex flex-wrap items-center justify-between gap-2">
+                  {mixPreview.timeline.length > 0 ? (
+                    <span className="text-[11px] text-[#71717A] num-tabular truncate min-w-0">
+                      {mixPreview.timeline
+                        .slice(0, 4)
+                        .map((s) => `${s.timingLabel} ${s.product.name}`)
+                        .join(' · ')}
+                      {mixPreview.timeline.length > 4 ? ' …' : ''}
                     </span>
                   ) : (
                     <span />
@@ -452,9 +484,9 @@ export function WorkoutModal({
                         onClose();
                         onCustomizeGelMix(hydrated);
                       }}
-                      className="text-[11px] font-semibold text-[#D94E1F] hover:opacity-80 transition-opacity shrink-0"
+                      className="text-[11px] font-medium text-[#D94E1F] hover:opacity-80 transition-opacity shrink-0"
                     >
-                      {pick('去营养页定制多胶混搭 →', 'Customize Gel Mix →')}
+                      {pick('定制多胶混搭 →', 'Customize Mix →')}
                     </button>
                   )}
                 </div>

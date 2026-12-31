@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
 import { useI18n } from '../../i18n';
+import { writeFuelPantry } from '../../utils/multiGelPlanner';
 import type { CoachOpeningChip, CoachOpeningHook } from '../../utils/coachOpeningHook';
 import type {
   CoachBrainState,
@@ -219,6 +220,9 @@ export function useCoachChatSession({
           action: 'schedule',
         });
         onCalendarChanged?.();
+      }
+      if (Array.isArray(res.customFuelPantry)) {
+        writeFuelPantry(res.customFuelPantry);
       }
       if (res.coachBrain) {
         onBrainUpdated?.(res.coachBrain);
