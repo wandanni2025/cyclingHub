@@ -124,15 +124,15 @@ export function CoachPreChatExtras({
     if (payoff.activeRecordDays7d > 0) {
       parts.push({
         text: isEn
-          ? `${payoff.unlocked5d ? '✓ ' : ''}7d ${payoff.activeRecordDays7d}/${payoff.milestoneTargetDays}`
-          : `${payoff.unlocked5d ? '✓ ' : ''}近 7 天 ${payoff.activeRecordDays7d}/${payoff.milestoneTargetDays} 天`,
+          ? `${payoff.unlocked5d ? '✓ ' : ''}Last 7d · ${payoff.activeRecordDays7d}d logged`
+          : `${payoff.unlocked5d ? '✓ ' : ''}近 7 天已记 ${payoff.activeRecordDays7d} 天`,
         emphasize: payoff.unlocked5d,
       });
     } else if (payoff.rides7d > 0) {
       parts.push({
         text: isEn
-          ? `7d · ${payoff.rides7d} ride${payoff.rides7d === 1 ? '' : 's'}`
-          : `近 7 天 ${payoff.rides7d} 场`,
+          ? `Last 7d · ${payoff.rides7d} ride${payoff.rides7d === 1 ? '' : 's'}`
+          : `近 7 天骑行 ${payoff.rides7d} 场`,
       });
     }
 
