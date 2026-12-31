@@ -38,7 +38,7 @@ export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProd
     return [
       {
         id: 'preset_iso_25',
-        name: 'Isotonic Gel 25g',
+        name: 'Isotonic Gel',
         kind: 'isotonic_gel',
         carbG: 25,
         kcal: 100,
@@ -48,7 +48,7 @@ export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProd
       },
       {
         id: 'preset_caf_30_75',
-        name: 'Caffeine Gel 30g',
+        name: 'Caffeine Gel',
         kind: 'caffeine_gel',
         carbG: 30,
         kcal: 120,
@@ -58,7 +58,7 @@ export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProd
       },
       {
         id: 'preset_mix_40',
-        name: 'Electrolyte Carb Mix 40g',
+        name: 'Electrolyte Mix',
         kind: 'drink_mix',
         carbG: 40,
         kcal: 160,
@@ -68,7 +68,7 @@ export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProd
       },
       {
         id: 'preset_hc_40',
-        name: 'SiS Beta Fuel Gel 40g',
+        name: 'SiS Beta Gel',
         kind: 'high_carb_gel',
         carbG: 40,
         kcal: 160,
@@ -88,7 +88,7 @@ export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProd
       },
       {
         id: 'preset_solid_bar_35',
-        name: 'Solid Energy Bar 35g',
+        name: 'Energy Bar',
         kind: 'solid_bar',
         carbG: 35,
         kcal: 155,
@@ -102,7 +102,7 @@ export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProd
   return [
     {
       id: 'preset_iso_25',
-      name: '25g 等渗胶',
+      name: '等渗胶',
       kind: 'isotonic_gel',
       carbG: 25,
       kcal: 100,
@@ -112,7 +112,7 @@ export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProd
     },
     {
       id: 'preset_caf_30_75',
-      name: '30g 咖啡因胶 (75mg)',
+      name: '咖啡因胶',
       kind: 'caffeine_gel',
       carbG: 30,
       kcal: 120,
@@ -122,7 +122,7 @@ export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProd
     },
     {
       id: 'preset_mix_40',
-      name: '40g 电解质碳水粉',
+      name: '电解质碳水粉',
       kind: 'drink_mix',
       carbG: 40,
       kcal: 160,
@@ -163,10 +163,37 @@ export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProd
   ];
 }
 
+const LEGACY_PRESET_NAME_MAP: Record<string, Record<string, string>> = {
+  preset_iso_25: { '25g 等渗胶': '等渗胶', 'Isotonic Gel 25g': 'Isotonic Gel' },
+  preset_caf_30_75: { '30g 咖啡因胶 (75mg)': '咖啡因胶', 'Caffeine Gel 30g': 'Caffeine Gel' },
+  preset_mix_40: { '40g 电解质碳水粉': '电解质碳水粉', 'Electrolyte Carb Mix 40g': 'Electrolyte Mix' },
+  preset_hc_40: { 'SiS Beta Fuel Gel 40g': 'SiS Beta Gel' },
+  preset_solid_bar_35: { 'Solid Energy Bar 35g': 'Energy Bar' },
+};
+
+export function hasRedundantSpecInName(name: string, carbG: number, caffeineMg: number): {
+  hideCarb: boolean;
+  hideCaf: boolean;
+} {
+  const lower = String(name || '').toLowerCase();
+  const hideCarb = new RegExp(`(?:^|[^0-9])${carbG}\\s*g(?:$|[^a-z])`, 'i').test(lower);
+  const hideCaf =
+    caffeineMg > 0 &&
+    (new RegExp(`(?:^|[^0-9])${caffeineMg}\\s*mg`, 'i').test(lower) ||
+      new RegExp(`caf\\s*${caffeineMg}(?:$|[^0-9])`, 'i').test(lower));
+  return { hideCarb, hideCaf };
+}
+
 export function sanitizeFuelProduct(raw: unknown): CustomFuelProduct | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
-  const name = String(obj.name || '').trim().slice(0, 32);
+  const rawId = String(obj.id || '').trim().slice(0, 64);
+  const id =
+    rawId && /^[a-zA-Z0-9_-]+$/.test(rawId)
+      ? rawId
+      : `fuel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const rawName = String(obj.name || '').trim().slice(0, 32);
+  const name = LEGACY_PRESET_NAME_MAP[id]?.[rawName] || rawName;
   if (!name) return null;
 
   const rawKind = String(obj.kind || 'isotonic_gel') as CustomFuelProductKind;
@@ -180,12 +207,6 @@ export function sanitizeFuelProduct(raw: unknown): CustomFuelProduct | null {
       : Math.round(carbG * 4);
   const sodiumMg = Math.max(0, Math.min(2000, Math.round(Number(obj.sodiumMg) || 0)));
   const caffeineMg = Math.max(0, Math.min(400, Math.round(Number(obj.caffeineMg) || 0)));
-
-  const rawId = String(obj.id || '').trim().slice(0, 64);
-  const id =
-    rawId && /^[a-zA-Z0-9_-]+$/.test(rawId)
-      ? rawId
-      : `fuel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
   return {
     id,
@@ -380,6 +401,7 @@ export interface MultiGelTimelineStep {
   minute: number | null; // null = sip throughout ride
   timingLabel: string;
   product: CustomFuelProduct;
+  count?: number;
   role: 'drink_mix' | 'solid_base' | 'caffeine_boost' | 'carb_fill';
   note: string;
 }
@@ -889,11 +911,12 @@ export function planMultiGelMix(input: MultiGelPlanInput): MultiGelMixPlan {
         minute: null,
         timingLabel: locale === 'en' ? 'All ride' : '全程',
         product: it.product,
+        count: it.count,
         role: 'drink_mix',
         note:
           locale === 'en'
-            ? `${it.count} ${getFuelUnitLabel('drink_mix', it.count, locale)} in ${formatBottleCount(base.bottles)} ${base.bottles === 1 ? 'bottle' : 'bottles'} · sip every 10–15'`
-            : `${it.count} 份溶入 ${formatBottleCount(base.bottles)} 壶水 · 每 10–15' 小口匀饮`,
+            ? `In ${formatBottleCount(base.bottles)} ${base.bottles === 1 ? 'btl' : 'btls'}`
+            : `溶入 ${formatBottleCount(base.bottles)} 壶`,
       });
     }
   }
@@ -909,10 +932,7 @@ export function planMultiGelMix(input: MultiGelPlanInput): MultiGelMixPlan {
           timingLabel: `${at}'`,
           product: it.product,
           role: 'solid_base',
-          note:
-            locale === 'en'
-              ? 'Early solid base + 2 sips water'
-              : '前半程固态垫底 · 配两口水',
+          note: locale === 'en' ? 'Early base' : '前半程垫底',
         });
       }
     }
@@ -948,11 +968,11 @@ export function planMultiGelMix(input: MultiGelPlanInput): MultiGelMixPlan {
           note:
             mainIntervalMin !== null && mainIntervalMin >= 35
               ? locale === 'en'
-                ? `${it.product.caffeineMg}mg caf · ~27' pre-main effort`
-                : `含 ${it.product.caffeineMg}mg 咖啡因 · 主间歇前起效`
+                ? 'Pre-effort'
+                : '主间歇前'
               : locale === 'en'
-                ? `${it.product.caffeineMg}mg caf · late-ride focus`
-                : `含 ${it.product.caffeineMg}mg 咖啡因 · 后程发力`,
+                ? 'Late focus'
+                : '后程发力',
         });
       }
     }
@@ -993,14 +1013,7 @@ export function planMultiGelMix(input: MultiGelPlanInput): MultiGelMixPlan {
         timingLabel: `${at}'`,
         product: prod,
         role: 'carb_fill',
-        note:
-          prod.kind === 'high_carb_gel'
-            ? locale === 'en'
-              ? `${prod.carbG}g dual-source carbs + water`
-              : `${prod.carbG}g 双源碳水 · 配两口水`
-            : locale === 'en'
-              ? `${prod.carbG}g isotonic carbs`
-              : `${prod.carbG}g 等渗快速供能`,
+        note: `${prod.carbG}g`,
       });
     });
   }
@@ -1015,9 +1028,7 @@ export function planMultiGelMix(input: MultiGelPlanInput): MultiGelMixPlan {
   const packSummary = items
     .map((it) => {
       const unit = getFuelUnitLabel(it.product.kind, it.count, locale);
-      return locale === 'en'
-        ? `${it.count} ${unit} ${it.product.name} (${it.totalCarbG}g)`
-        : `${it.count} ${unit} ${it.product.name} (${it.totalCarbG}g)`;
+      return `${it.count} ${unit} ${it.product.name}`;
     })
     .join(' + ');
 
@@ -1033,13 +1044,13 @@ export function planMultiGelMix(input: MultiGelPlanInput): MultiGelMixPlan {
   if (totalCaffeineMg > 0) {
     caffeineSafetyNote =
       locale === 'en'
-        ? `${totalCaffeineMg}mg caffeine (≤${MAX_SAFE_CAFFEINE_MG}mg cap) · swap to caffeine-free after 19:00`
-        : `含 ${totalCaffeineMg} mg 咖啡因（上限 ${MAX_SAFE_CAFFEINE_MG}mg）· 晚间 19:00 后训练建议换无咖啡因款`;
+        ? 'Swap to caffeine-free after 19:00'
+        : '19:00 后训练建议换无咖啡因款';
   } else if (caffeineBlockedByCap) {
     caffeineSafetyNote =
       locale === 'en'
-        ? `Single caffeine gel exceeds ${MAX_SAFE_CAFFEINE_MG}mg safety cap — skipped automatically`
-        : `已勾选咖啡因胶单份超过 ${MAX_SAFE_CAFFEINE_MG}mg 安全上限，已自动跳过`;
+        ? `Skipped caffeine gel >${MAX_SAFE_CAFFEINE_MG}mg cap`
+        : `单份咖啡因超 ${MAX_SAFE_CAFFEINE_MG}mg 上限已跳过`;
   }
 
   return {

@@ -7,6 +7,7 @@ import {
   buildPresetTargetWorkout,
   detectMainIntervalOffsetMin,
   getDefaultFuelPantry,
+  hasRedundantSpecInName,
   MAX_SAFE_CAFFEINE_MG,
   planMultiGelMix,
   readFuelPantry,
@@ -7081,6 +7082,16 @@ await (async () => {
   const defaultsZh = getDefaultFuelPantry('zh');
   assert.equal(defaultsZh.length, 6);
   assert.equal(defaultsZh.filter((p) => p.inStock).length, 3);
+  assert.equal(defaultsZh[0].name, '等渗胶');
+  assert.equal(defaultsZh[1].name, '咖啡因胶');
+
+  // Legacy preset names auto-migrate cleanly without duplicate specs
+  const migratedLegacy = sanitizeFuelPantry([
+    { id: 'preset_caf_30_75', name: '30g 咖啡因胶 (75mg)', kind: 'caffeine_gel', carbG: 30, kcal: 120, sodiumMg: 100, caffeineMg: 75, inStock: true },
+  ]);
+  assert.equal(migratedLegacy[0].name, '咖啡因胶');
+  assert.deepEqual(hasRedundantSpecInName('Maurten Caf 100', 25, 100), { hideCarb: false, hideCaf: true });
+  assert.deepEqual(hasRedundantSpecInName('30g 咖啡因胶 (75mg)', 30, 75), { hideCarb: true, hideCaf: true });
 
   // Sanitization auto-computes kcal = carbG * 4 when missing & clamps bounds
   const sanitized = sanitizeFuelPantry([
@@ -7158,6 +7169,7 @@ await (async () => {
   const cafStep = blkPlan.timeline.find((s) => s.role === 'caffeine_boost');
   assert.ok(cafStep && cafStep.minute !== null);
   assert.ok(cafStep.minute >= 25 && cafStep.minute <= 32, `Caffeine gel expected ~28', got ${cafStep.minute}'`);
+  assert.ok(!cafStep.note.includes('mg'), `Caffeine timeline note should not repeat caffeine mg: ${cafStep.note}`);
 
   // Long ride (>= 150m) with solid bar stocked places solid bar in first 45-60m, and keeps caffeine <= 200mg on 4h ride
   const fullPantry = defaultsZh.map((p) => ({ ...p, inStock: true }));
