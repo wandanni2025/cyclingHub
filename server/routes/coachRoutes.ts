@@ -217,6 +217,7 @@ import {
   resolveHabitTargetDurationMin,
   shiftYmdUtc,
 } from '../coach/calendarOps.ts';
+import { resolveCalendarDay } from '../coach/calendarDay.ts';
 import { syncIcuWellnessRecent } from '../services/overseasRelay.ts';
 import {
   buildMemoryOpFromCoachNote,
@@ -738,16 +739,18 @@ export async function handleCoachRoutes(ctx: AuthedApiRequestContext): Promise<b
       }>(req);
       const locale = resolveRequestLocale(req, parsedUrl, body);
       const todayYmd = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-      const schedToday = (st.scheduledWorkouts || []).find(
-        (s) => s && s.date === todayYmd && s.status !== 'skipped'
-      );
-      const appliedPlanDay =
-        st.activePlan?.appliedToCalendar === true
-          ? st.activePlan.days.find((d) => d.date === todayYmd) || null
-          : null;
-      const todayPlanTitle = schedToday?.title || appliedPlanDay?.title || null;
+      const calToday = resolveCalendarDay({
+        date: todayYmd,
+        scheduledWorkouts: st.scheduledWorkouts,
+        activePlan: st.activePlan,
+      });
+      // Keep applied rest days visible to the decision card ("今天计划休息") — drafts never count.
+      const todayPlanTitle = calToday.title || (calToday.isRestDay ? calToday.planDay?.title || null : null);
       const todayPlanPurpose =
-        schedToday?.notes || schedToday?.workout?.description?.slice(0, 100) || appliedPlanDay?.purpose || null;
+        calToday.scheduled?.notes ||
+        calToday.scheduled?.workout?.description?.slice(0, 100) ||
+        calToday.planDay?.purpose ||
+        null;
       const quickTags = Array.isArray(body.quickTags) ? body.quickTags.map(String).slice(0, 8) : [];
       const note = String(body.note || '').trim().slice(0, 300);
 

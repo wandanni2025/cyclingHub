@@ -224,6 +224,7 @@ import {
   resolveHabitTargetDurationMin,
   shiftYmdUtc,
 } from '../coach/calendarOps.ts';
+import { resolveCalendarDay } from '../coach/calendarDay.ts';
 import {
   buildMemoryOpFromCoachNote,
   commitGlobalMemoryOps,
@@ -443,64 +444,37 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         }
       }
 
-      const schedToday = (st.scheduledWorkouts || []).find(
-        (s) => s && s.date === dateYmd && s.status !== 'skipped'
-      );
-      const schedTomorrow = (st.scheduledWorkouts || []).find(
-        (s) => s && s.date === tomorrowYmd && s.status !== 'skipped'
-      );
-      const planTodayApplied =
-        st.activePlan?.appliedToCalendar === true
-          ? st.activePlan.days.find((d) => d.date === dateYmd && d.dayType !== 'rest') || null
-          : null;
-      const planTomorrowApplied =
-        st.activePlan?.appliedToCalendar === true
-          ? st.activePlan.days.find((d) => d.date === tomorrowYmd && d.dayType !== 'rest') || null
-          : null;
-      const planTodayDraft =
-        !schedToday && !planTodayApplied && Array.isArray(st.activePlan?.days)
-          ? st.activePlan!.days.find((d) => d.date === dateYmd && d.dayType !== 'rest') || null
-          : null;
-      const planTomorrowDraft =
-        !schedTomorrow && !planTomorrowApplied && Array.isArray(st.activePlan?.days)
-          ? st.activePlan!.days.find((d) => d.date === tomorrowYmd && d.dayType !== 'rest') || null
-          : null;
-      const planToday = planTodayApplied || planTodayDraft;
-      const planTomorrow = planTomorrowApplied || planTomorrowDraft;
+      const calToday = resolveCalendarDay({
+        date: dateYmd,
+        scheduledWorkouts: st.scheduledWorkouts,
+        activePlan: st.activePlan,
+      });
+      const calTomorrow = resolveCalendarDay({
+        date: tomorrowYmd,
+        scheduledWorkouts: st.scheduledWorkouts,
+        activePlan: st.activePlan,
+      });
 
-      const todayPlannedTitle = schedToday?.title || planToday?.title || schedToday?.workout?.name || planToday?.workout?.name || null;
-      const todayPlannedWorkout = schedToday?.workout
-        ? hydrateWorkoutServerSide(schedToday.workout)
-        : planToday?.workout
-          ? hydrateWorkoutServerSide(planToday.workout)
-          : null;
+      const todayPlannedTitle = calToday.title;
+      const todayPlannedWorkout = calToday.workout ? hydrateWorkoutServerSide(calToday.workout) : null;
       const todayPlannedSummary = formatPlannedWorkoutDetailForCoach({
         title: todayPlannedTitle,
         workout: todayPlannedWorkout,
-        dayType: planToday?.dayType || null,
-        notes: schedToday?.notes || planToday?.coachNote || null,
-        isDraftPlan: Boolean(planTodayDraft && !schedToday),
+        dayType: calToday.dayType,
+        notes: calToday.notes,
+        isDraftPlan: false,
         ftp: st.profile.ftp,
         locale,
       });
 
-      const tomorrowWorkoutTitle =
-        schedTomorrow?.title ||
-        planTomorrow?.title ||
-        schedTomorrow?.workout?.name ||
-        planTomorrow?.workout?.name ||
-        null;
-      const tomorrowWorkoutObj = schedTomorrow?.workout
-        ? hydrateWorkoutServerSide(schedTomorrow.workout)
-        : planTomorrow?.workout
-          ? hydrateWorkoutServerSide(planTomorrow.workout)
-          : null;
+      const tomorrowWorkoutTitle = calTomorrow.title;
+      const tomorrowWorkoutObj = calTomorrow.workout ? hydrateWorkoutServerSide(calTomorrow.workout) : null;
       const tomorrowWorkoutSummary = formatPlannedWorkoutDetailForCoach({
         title: tomorrowWorkoutTitle,
         workout: tomorrowWorkoutObj,
-        dayType: planTomorrow?.dayType || null,
-        notes: schedTomorrow?.notes || planTomorrow?.coachNote || null,
-        isDraftPlan: Boolean(planTomorrowDraft && !schedTomorrow),
+        dayType: calTomorrow.dayType,
+        notes: calTomorrow.notes,
+        isDraftPlan: false,
         ftp: st.profile.ftp,
         locale,
       });

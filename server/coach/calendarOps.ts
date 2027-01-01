@@ -29,6 +29,7 @@ import {
   reconcileWorkoutTitleWithBlocks,
 } from '../engines/racePlanEngine.ts';
 import { dedupeScheduledWorkouts } from '../../src/utils/scheduledWorkoutDedup.ts';
+import { listAppliedPlanWorkoutDays } from './calendarDay.ts';
 import {
   isConsultativeSingleDayAdjustQuery,
   resolvePendingAbChoice,
@@ -510,16 +511,13 @@ export function formatUpcoming14dCalendarForPrompt(params: {
   }
 
   const planByDate = new Map<string, { title: string; min: number; ifPct: number }>();
-  if (activePlan?.appliedToCalendar === true && Array.isArray(activePlan.days)) {
-    for (const d of activePlan.days) {
-      if (!d || d.date < todayYmd || d.date > nextSun) continue;
-      if (d.dayType === 'rest' || !d.workout || overriddenDates.has(d.date)) continue;
-      planByDate.set(d.date, {
-        title: d.title || d.workout.name,
-        min: Math.round((d.workout.duration_seconds || 0) / 60),
-        ifPct: Math.round((d.workout.normalized_power_pct || 0.65) * 100),
-      });
-    }
+  for (const d of listAppliedPlanWorkoutDays(activePlan)) {
+    if (d.date < todayYmd || d.date > nextSun || overriddenDates.has(d.date) || !d.workout) continue;
+    planByDate.set(d.date, {
+      title: d.title || d.workout.name,
+      min: Math.round((d.workout.duration_seconds || 0) / 60),
+      ifPct: Math.round((d.workout.normalized_power_pct || 0.65) * 100),
+    });
   }
 
   const strengthByDate = new Map<string, StrengthActivityRecord[]>();
@@ -942,10 +940,7 @@ export function buildFallbackCalendarOpsIfNeeded(params: {
   //    present Plan A vs Plan B first and wait for their choice instead of mutating calendar unprompted!
   const hasTodayPlanned =
     scheduledWorkouts.some((s) => s && s.status === 'planned' && s.date === params.todayYmd) ||
-    Boolean(
-      activePlan?.appliedToCalendar === true &&
-        activePlan.days?.some((d) => d.date === params.todayYmd && d.dayType !== 'rest' && Boolean(d.workout))
-    );
+    listAppliedPlanWorkoutDays(activePlan).some((d) => d.date === params.todayYmd);
   if (
     isConsultativeSingleDayAdjustQuery({
       userMessage: msg,
@@ -1489,13 +1484,7 @@ export function executeCoachCalendarOps(params: {
   const previousItems = (scheduledWorkouts || []).filter(shouldReplaceItem);
   const untouchedItems = (scheduledWorkouts || []).filter((item) => !shouldReplaceItem(item));
 
-  const appliedPlanDates = new Set<string>(
-    activePlan?.appliedToCalendar === true && Array.isArray(activePlan.days)
-      ? activePlan.days
-          .filter((d) => d && d.dayType !== 'rest' && Boolean(d.workout))
-          .map((d) => d.date)
-      : []
-  );
+  const appliedPlanDates = new Set<string>(listAppliedPlanWorkoutDays(activePlan).map((d) => d.date));
 
   const nowIso = new Date().toISOString();
   const usedIds = new Set<string>();
