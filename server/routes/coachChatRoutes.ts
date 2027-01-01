@@ -211,7 +211,6 @@ import {
   buildPersonalWeekHabitBlueprint,
   buildPureSteadyZ2Workout,
   buildStructuredWorkoutFromTitleSpec,
-  detectCalendarCourseExecutionQuery,
   detectRestPeriodMode,
   evaluateDayIntensityEligibility,
   executeCoachCalendarOps,
@@ -507,11 +506,6 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         locale,
       });
       const candidateWorkouts = safeCandidatePack.candidates;
-      const courseQuery = detectCalendarCourseExecutionQuery({
-        userMessage,
-        todayPlannedTitle,
-        tomorrowWorkoutTitle,
-      });
 
       const startedAt = Date.now();
       const athleteName = formatCoachCallName(
@@ -547,6 +541,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         coachBrain: st.coachBrain,
         history,
         candidateWorkouts,
+        catalogWorkouts: catalog,
         locale,
       });
 
@@ -865,40 +860,22 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         recommendedWorkout = det.recommendedWorkout;
         recommendedTargetDate = det.recommendedTargetDate;
       } else if (llmOut.recommendedWorkoutId) {
-        const plannedObjForQuery =
-          courseQuery.targetDay === 'tomorrow' ? tomorrowWorkoutObj : todayPlannedWorkout;
-        const plannedTitleForQuery =
-          courseQuery.targetDay === 'tomorrow' ? tomorrowWorkoutTitle : todayPlannedTitle;
-        const hasBackToBackConflict =
-          courseQuery.isAskingExistingCourse &&
-          safeCandidatePack.hadQualityPrevDay &&
-          isHighIntensityWorkout(plannedObjForQuery, plannedTitleForQuery);
-        const suppressUnsolicitedCard =
-          courseQuery.isAskingExistingCourse && !hasBackToBackConflict;
-
-        const asksForWorkout =
-          !suppressUnsolicitedCard &&
-          (resolvedIntent === 'workout_recommend' ||
-            resolvedIntent === 'plan_adjust' ||
-            hasBackToBackConflict ||
-            /课|练|骑|训练|换课|排课|排酸|酸痛|加班|压缩|明天|workout|ride|train|plan|sore/i.test(
-              userMessage
-            ));
+        // The model decided the recommendation after querying the calendar tools itself — trust its
+        // pick and its date (any day, not just today/tomorrow). Only skip the card on utility turns.
         const isLightUtilityTurn =
           isReminderOnlyTurn ||
           resolvedIntent === 'meal_log' ||
           Boolean(llmOut.saveCustomFood);
-        if (asksForWorkout && !isLightUtilityTurn) {
-          let picked =
-            candidateWorkouts.find((w) => w.id === llmOut.recommendedWorkoutId) || null;
-          if (picked && safeCandidatePack.hadQualityPrevDay && !isPureAerobicWorkout(picked)) {
-            picked = safeCandidatePack.primaryCandidate;
-          }
+        if (!isLightUtilityTurn) {
+          const pool = catalog.length > 0 ? catalog : candidateWorkouts;
+          const picked =
+            pool.find((w) => w.id === llmOut.recommendedWorkoutId) ||
+            candidateWorkouts.find((w) => w.id === llmOut.recommendedWorkoutId) ||
+            null;
           recommendedWorkout = picked;
           recommendedTargetDate = picked
-            ? llmOut.recommendedTargetDay === 'tomorrow' || safeCandidatePack.targetDay === 'tomorrow'
-              ? tomorrowYmd
-              : dateYmd
+            ? llmOut.recommendedTargetDate ||
+              (llmOut.recommendedTargetDay === 'tomorrow' ? tomorrowYmd : dateYmd)
             : null;
         }
       }

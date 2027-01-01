@@ -581,7 +581,7 @@ export function formatUpcoming14dCalendarForPrompt(params: {
 
 export function sanitizeLlmCalendarOps(raw: unknown, todayYmd: string): LlmCalendarOp[] {
   if (!Array.isArray(raw)) return [];
-  const maxYmd = shiftYmdUtc(todayYmd, 21);
+  const maxYmd = shiftYmdUtc(todayYmd, 45);
   const byDate = new Map<string, LlmCalendarOp>();
 
   for (const item of raw.slice(0, 14)) {

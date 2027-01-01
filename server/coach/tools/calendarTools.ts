@@ -1,0 +1,420 @@
+/**
+ * Universal AI Coach Calendar Tools.
+ *
+ * The rider talks about days in natural language ("明天没空", "后天怎么练", "周六"), so the model —
+ * not a regex — resolves the intent to a concrete `YYYY-MM-DD` date and calls these tools.
+ * Tools accept ANY date (past for review, future up to +45d for planning).
+ *
+ * Read tools are always safe. Write tools (`schedule_workout`, `clear_calendar_day`) never mutate
+ * state directly: they return an `LlmCalendarOp` proposal that the chat route applies through the
+ * existing sanitize + execute + ICU-sync + undo pipeline.
+ *
+ * Physiology guards are enforced here as data (48h intensity spacing, no high-intensity on a day
+ * whose recovery window is closed) — the model gets the reason and adapts, instead of being
+ * silently overridden downstream.
+ */
+import type {
+  ActivityRecord,
+  ScheduledWorkoutItem,
+  TrainingPlan,
+  Workout,
+} from '../../../src/types.ts';
+import {
+  getIsoWeekday,
+  ISO_WD_EN,
+  ISO_WD_ZH,
+  resolveHabitTargetDurationMin,
+  type PersonalWeekHabitBlueprint,
+} from '../../../src/utils/coachScheduleArbitrator.ts';
+import {
+  evaluateDayIntensityEligibility,
+  isPureAerobicWorkout,
+  shiftYmdUtc,
+  type CalendarOpFocus,
+  type LlmCalendarOp,
+} from '../calendarOps.ts';
+import { resolveCalendarDay } from '../calendarDay.ts';
+import type { StepFunToolDef } from './fuelPantryTools.ts';
+
+const HIGH_INTENSITY_FOCUSES = new Set<CalendarOpFocus>([
+  'tempo',
+  'sweetspot',
+  'threshold',
+  'vo2max',
+  'anaerobic',
+  'sprint',
+]);
+
+export const TOOL_GET_CALENDAR_DAY: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'get_calendar_day',
+    description:
+      'Read what is actually on the rider’s training calendar for ONE date (any date, past or future, YYYY-MM-DD): scheduled session title/workout/duration, rest-day flag, whether high-intensity is physiologically allowed that day (48h recovery guard + reason), and the rider’s habitual ride duration for that weekday. Call this before answering anything about what is planned on a day, or before scheduling.',
+    parameters: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'Target date as YYYY-MM-DD.' },
+      },
+      required: ['date'],
+    },
+  },
+};
+
+export const TOOL_LIST_CALENDAR_DAYS: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'list_calendar_days',
+    description:
+      'Read the rider’s calendar + recovery eligibility for a range of consecutive days (e.g. next week, or this weekend). Returns one compact entry per day.',
+    parameters: {
+      type: 'object',
+      properties: {
+        startDate: { type: 'string', description: 'First date as YYYY-MM-DD.' },
+        days: { type: 'number', description: 'Number of days (1–14). Defaults to 7.' },
+      },
+      required: ['startDate'],
+    },
+  },
+};
+
+export const TOOL_PICK_WORKOUT_FOR_DATE: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'pick_workout_for_date',
+    description:
+      'Return 3–5 concrete candidate workouts from the catalog that are SAFE and habit-appropriate for a specific date (already filtered by the 48h recovery guard and the rider’s habitual duration for that weekday). Use the returned `id` in `recommendedWorkoutId` when recommending a session.',
+    parameters: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'Target date as YYYY-MM-DD.' },
+        durationMin: {
+          type: 'number',
+          description: 'Optional desired duration in minutes; defaults to the rider’s habitual duration for that weekday.',
+        },
+        focus: {
+          type: 'string',
+          description: 'Optional preferred session focus, e.g. recovery / endurance / sweetspot / threshold / vo2max.',
+        },
+      },
+      required: ['date'],
+    },
+  },
+};
+
+export const TOOL_SCHEDULE_WORKOUT: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'schedule_workout',
+    description:
+      'Write a workout onto the rider’s training calendar for a specific date — ONLY when the rider explicitly asked you to arrange, move, adjust or plan that session. Refuses high-intensity focus on a date whose recovery window is closed and returns the physiological reason.',
+    parameters: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'Target date as YYYY-MM-DD.' },
+        focus: {
+          type: 'string',
+          enum: ['recovery', 'endurance', 'tempo', 'sweetspot', 'threshold', 'vo2max', 'anaerobic', 'sprint'],
+          description: 'Session focus.',
+        },
+        durationMin: { type: 'number', description: 'Duration in minutes (25–300).' },
+        title: { type: 'string', description: 'Optional short session title.' },
+        note: { type: 'string', description: 'Optional short coach note (<=12 words).' },
+      },
+      required: ['date', 'focus', 'durationMin'],
+    },
+  },
+};
+
+export const TOOL_CLEAR_CALENDAR_DAY: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'clear_calendar_day',
+    description:
+      'Clear (cancel / turn into a rest day) whatever is scheduled on a specific date — ONLY when the rider explicitly asked to cancel, skip or move off that day.',
+    parameters: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'Date to clear as YYYY-MM-DD.' },
+      },
+      required: ['date'],
+    },
+  },
+};
+
+export const CALENDAR_DAILY_COACH_TOOLS: StepFunToolDef[] = [
+  TOOL_GET_CALENDAR_DAY,
+  TOOL_LIST_CALENDAR_DAYS,
+  TOOL_PICK_WORKOUT_FOR_DATE,
+  TOOL_SCHEDULE_WORKOUT,
+  TOOL_CLEAR_CALENDAR_DAY,
+];
+
+export interface CalendarToolInvocation {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface CalendarToolRuntime {
+  tools: StepFunToolDef[];
+  execute: (name: string, args: Record<string, unknown>) => Record<string, unknown>;
+  getProposedOps: () => LlmCalendarOp[];
+  getInvocations: () => CalendarToolInvocation[];
+  /** Dates the model asked about (so the route can resolve its recommendation date). */
+  getQueriedDates: () => string[];
+}
+
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function safeYmd(raw: unknown): string | null {
+  const s = String(raw || '').trim().slice(0, 10);
+  return YMD_RE.test(s) ? s : null;
+}
+
+function diffDays(a: string, b: string): number {
+  const ma = Date.parse(`${a}T00:00:00Z`);
+  const mb = Date.parse(`${b}T00:00:00Z`);
+  if (!Number.isFinite(ma) || !Number.isFinite(mb)) return 0;
+  return Math.round((ma - mb) / 86400000);
+}
+
+export function createCalendarToolRuntime(params: {
+  todayYmd: string;
+  scheduledWorkouts?: ScheduledWorkoutItem[] | null;
+  activePlan?: TrainingPlan | null;
+  recentActivities?: ActivityRecord[];
+  blueprint?: PersonalWeekHabitBlueprint | null;
+  catalog?: Workout[];
+  locale?: 'zh' | 'en';
+  allowWrite?: boolean;
+}): CalendarToolRuntime {
+  const locale = params.locale === 'en' ? 'en' : 'zh';
+  const isEn = locale === 'en';
+  const todayYmd = params.todayYmd;
+  const maxYmd = shiftYmdUtc(todayYmd, 45);
+  const scheduledWorkouts = params.scheduledWorkouts || [];
+  const activePlan = params.activePlan || null;
+  const recentActivities = params.recentActivities || [];
+  const blueprint = params.blueprint || null;
+  const catalog = params.catalog || [];
+  const allowWrite = params.allowWrite !== false;
+
+  const invocations: CalendarToolInvocation[] = [];
+  const proposedOps: LlmCalendarOp[] = [];
+  const queriedDates: string[] = [];
+
+  const weekdayLabel = (date: string): string => {
+    const wd = getIsoWeekday(date);
+    return (isEn ? ISO_WD_EN : ISO_WD_ZH)[wd] || '';
+  };
+
+  const eligibilityFor = (date: string) =>
+    evaluateDayIntensityEligibility({
+      targetDateYmd: date,
+      todayYmd,
+      activities: recentActivities,
+      scheduledWorkouts,
+      activePlan,
+      blueprint,
+    });
+
+  const habitMinFor = (date: string): number => {
+    if (!blueprint) return 90;
+    return resolveHabitTargetDurationMin(blueprint, date);
+  };
+
+  const describeDay = (date: string) => {
+    const cal = resolveCalendarDay({ date, scheduledWorkouts, activePlan });
+    const elig = eligibilityFor(date);
+    const w = cal.workout;
+    return {
+      date,
+      weekday: weekdayLabel(date),
+      daysFromToday: diffDays(date, todayYmd),
+      onCalendar: cal.hasPlannedWorkout,
+      isRestDay: cal.isRestDay,
+      planned: cal.hasPlannedWorkout
+        ? {
+            title: cal.title,
+            focus: cal.dayType || null,
+            durationMin: w ? Math.round((w.duration_seconds || 0) / 60) : null,
+            ifPct: w ? Math.round((w.normalized_power_pct || 0) * 100) : null,
+            notes: cal.notes || null,
+          }
+        : null,
+      allowHighIntensity: elig.allowHighIntensity,
+      recoveryReason: elig.reason,
+      recommendRest: elig.recommendRest,
+      habitDurationMin: habitMinFor(date),
+    };
+  };
+
+  const scoreForFocus = (w: Workout, focus: string): number => {
+    const hay = `${w.name || ''} ${w.category || ''}`.toLowerCase();
+    const map: Record<string, RegExp> = {
+      recovery: /recovery|恢复|排酸|z1|easy/i,
+      endurance: /endurance|有氧|z2|steady/i,
+      tempo: /tempo|节奏/i,
+      sweetspot: /sweet\s*spot|甜区|\bsst\b/i,
+      threshold: /threshold|阈值/i,
+      vo2max: /vo2|最大摄氧|间歇/i,
+      anaerobic: /anaerobic|无氧/i,
+      sprint: /sprint|冲刺/i,
+    };
+    const re = map[focus];
+    return re && re.test(hay) ? 1 : 0;
+  };
+
+  const execute = (name: string, args: Record<string, unknown>): Record<string, unknown> => {
+    invocations.push({ name, args });
+
+    if (name === 'get_calendar_day') {
+      const date = safeYmd(args.date);
+      if (!date) return { ok: false, error: 'date must be YYYY-MM-DD' };
+      if (!queriedDates.includes(date)) queriedDates.push(date);
+      return { ok: true, ...describeDay(date) };
+    }
+
+    if (name === 'list_calendar_days') {
+      const start = safeYmd(args.startDate) || todayYmd;
+      const rawDays = Number(args.days);
+      const count = Number.isFinite(rawDays) ? Math.max(1, Math.min(14, Math.round(rawDays))) : 7;
+      const days = [] as ReturnType<typeof describeDay>[];
+      for (let i = 0; i < count; i++) {
+        const d = shiftYmdUtc(start, i);
+        if (!queriedDates.includes(d)) queriedDates.push(d);
+        days.push(describeDay(d));
+      }
+      return { ok: true, startDate: start, count, days };
+    }
+
+    if (name === 'pick_workout_for_date') {
+      const date = safeYmd(args.date);
+      if (!date) return { ok: false, error: 'date must be YYYY-MM-DD' };
+      if (!queriedDates.includes(date)) queriedDates.push(date);
+      const elig = eligibilityFor(date);
+      const rawMin = Number(args.durationMin);
+      const targetMin = Number.isFinite(rawMin) && rawMin >= 20
+        ? Math.round(rawMin)
+        : habitMinFor(date);
+      const focus = String(args.focus || '').trim().toLowerCase();
+
+      let pool = catalog.filter((w) => w && w.id && (w.duration_seconds || 0) >= 900);
+      if (!elig.allowHighIntensity) pool = pool.filter((w) => isPureAerobicWorkout(w));
+      if (!pool.length) pool = catalog.filter((w) => w && w.id);
+
+      const scored = pool
+        .map((w) => {
+          const min = Math.round((w.duration_seconds || 0) / 60);
+          const durationPenalty = Math.abs(min - targetMin) / Math.max(30, targetMin);
+          const focusBonus = focus ? scoreForFocus(w, focus) * 0.6 : 0;
+          return { w, min, score: durationPenalty - focusBonus };
+        })
+        .sort((a, b) => a.score - b.score)
+        .slice(0, 5);
+
+      return {
+        ok: true,
+        date,
+        weekday: weekdayLabel(date),
+        targetDurationMin: targetMin,
+        habitDurationMin: habitMinFor(date),
+        allowHighIntensity: elig.allowHighIntensity,
+        recoveryReason: elig.reason,
+        candidates: scored.map(({ w, min }) => ({
+          id: w.id,
+          name: w.name,
+          category: w.category || null,
+          durationMin: min,
+          ifPct: Math.round((w.normalized_power_pct || 0) * 100),
+          pureAerobic: isPureAerobicWorkout(w),
+        })),
+      };
+    }
+
+    if (name === 'schedule_workout' || name === 'clear_calendar_day') {
+      if (!allowWrite) {
+        return {
+          ok: false,
+          error: isEn
+            ? 'Calendar writing is disabled for this turn (advisory question only) — answer with advice and offer to schedule if the rider confirms.'
+            : '本轮是咨询式提问，不能直接改日历 —— 先给建议，等车手确认后再排课。',
+        };
+      }
+      const date = safeYmd(args.date);
+      if (!date) return { ok: false, error: 'date must be YYYY-MM-DD' };
+      if (date < todayYmd) {
+        return { ok: false, error: isEn ? 'Cannot schedule in the past.' : '不能排到过去的日期。' };
+      }
+      if (date > maxYmd) {
+        return {
+          ok: false,
+          error: isEn
+            ? `Date too far ahead (max ${maxYmd}).`
+            : `日期太远了（最多排到 ${maxYmd}）。`,
+        };
+      }
+
+      if (name === 'clear_calendar_day') {
+        const op: LlmCalendarOp = { action: 'clear', date };
+        proposedOps.push(op);
+        return { ok: true, proposedOp: op, date, weekday: weekdayLabel(date) };
+      }
+
+      const focusRaw = String(args.focus || 'endurance').trim().toLowerCase() as CalendarOpFocus;
+      const focus: CalendarOpFocus = (
+        ['recovery', 'endurance', 'tempo', 'sweetspot', 'threshold', 'vo2max', 'anaerobic', 'sprint'] as CalendarOpFocus[]
+      ).includes(focusRaw)
+        ? focusRaw
+        : 'endurance';
+      const elig = eligibilityFor(date);
+      if (HIGH_INTENSITY_FOCUSES.has(focus) && !elig.allowHighIntensity) {
+        return {
+          ok: false,
+          error: isEn
+            ? `High-intensity focus "${focus}" blocked on ${date}: recovery window is closed (${elig.reason}). Use endurance or recovery, or pick a later date.`
+            : `${date} 的恢复窗口未打开（${elig.reason}），不能排 ${focus} 这类强度课。可以改排有氧/恢复，或换到更晚的日期。`,
+          date,
+          allowHighIntensity: false,
+          recoveryReason: elig.reason,
+          suggestedFocus: 'endurance',
+          habitDurationMin: habitMinFor(date),
+        };
+      }
+      const rawMin = Number(args.durationMin);
+      const durationMin = Number.isFinite(rawMin)
+        ? Math.max(25, Math.min(300, Math.round(rawMin / 5) * 5))
+        : habitMinFor(date);
+      const title = String(args.title || '').trim().slice(0, 44);
+      const note = String(args.note || '').trim().slice(0, 90);
+      const op: LlmCalendarOp = {
+        action: 'schedule',
+        date,
+        focus,
+        durationMin,
+        ...(title ? { title } : {}),
+        ...(note ? { note } : {}),
+      };
+      proposedOps.push(op);
+      return {
+        ok: true,
+        proposedOp: op,
+        date,
+        weekday: weekdayLabel(date),
+        note: isEn
+          ? 'Queued for the calendar — it will be written on this turn.'
+          : '已排入本轮待写入队列，会在这一轮写进日历。',
+      };
+    }
+
+    return { ok: false, error: `unknown calendar tool: ${name}` };
+  };
+
+  return {
+    tools: CALENDAR_DAILY_COACH_TOOLS,
+    execute,
+    getProposedOps: () => proposedOps.slice(),
+    getInvocations: () => invocations.slice(),
+    getQueriedDates: () => queriedDates.slice(),
+  };
+}

@@ -221,6 +221,7 @@ import {
   isPureAerobicWorkout,
   sanitizeLlmCalendarOps,
 } from '../../coach/calendarOps.ts';
+import { createCalendarToolRuntime } from '../../coach/tools/calendarTools.ts';
 import {
   buildMemoryOpsFromLlmActions,
   buildMicronutrientEntriesFromLlmLogs,
@@ -12043,6 +12044,128 @@ await (async () => {
     if (prevDir91 === undefined) delete process.env.DATA_DIR;
     else process.env.DATA_DIR = prevDir91;
   }
+}
+
+// ── Universal AI Coach calendar tools: model-resolved dates, no regex day guessing ──
+{
+  const todayYmd = '2026-03-10'; // Tuesday
+  const dayAfterYmd = '2026-03-12'; // "后天"
+  const satYmd = '2026-03-14';
+
+  const catalog: any[] = [
+    { id: 'w_z2_90', name: 'Z2 Endurance 90m', category: 'Endurance', duration_seconds: 5400, normalized_power_pct: 0.65 },
+    { id: 'w_thr_60', name: 'Threshold 3x12m', category: 'Threshold', duration_seconds: 3600, normalized_power_pct: 0.95 },
+    { id: 'w_z2_150', name: 'Z2 Long Ride 150m', category: 'Endurance', duration_seconds: 9000, normalized_power_pct: 0.63 },
+  ];
+
+  // 1) An UNAPPLIED draft plan must never look like something on the calendar (the "2h Z1" bug).
+  const draftPlan: any = {
+    appliedToCalendar: false,
+    days: [{ date: dayAfterYmd, dayType: 'endurance', title: '2 小时 Z1', workout: catalog[0] }],
+  };
+  const draftRt = createCalendarToolRuntime({
+    todayYmd,
+    scheduledWorkouts: [],
+    activePlan: draftPlan,
+    recentActivities: [],
+    catalog,
+  });
+  const draftDay: any = draftRt.execute('get_calendar_day', { date: dayAfterYmd });
+  assert.equal(draftDay.ok, true);
+  assert.equal(draftDay.onCalendar, false);
+  assert.equal(draftDay.planned, null);
+
+  // 2) An APPLIED plan day counts, and rest days are reported as rest.
+  const appliedPlan: any = {
+    appliedToCalendar: true,
+    days: [
+      { date: dayAfterYmd, dayType: 'endurance', title: '2 小时 Z1', workout: catalog[0] },
+      { date: satYmd, dayType: 'rest', title: '休息日' },
+    ],
+  };
+  const appliedRt = createCalendarToolRuntime({
+    todayYmd,
+    scheduledWorkouts: [],
+    activePlan: appliedPlan,
+    recentActivities: [],
+    catalog,
+  });
+  const appliedDay: any = appliedRt.execute('get_calendar_day', { date: dayAfterYmd });
+  assert.equal(appliedDay.onCalendar, true);
+  assert.equal(appliedDay.planned.title, '2 小时 Z1');
+  const restDay: any = appliedRt.execute('get_calendar_day', { date: satYmd });
+  assert.equal(restDay.isRestDay, true);
+  assert.equal(restDay.onCalendar, false);
+
+  // 3) ANY date can be scheduled — "后天" is no longer impossible.
+  const sched: any = appliedRt.execute('schedule_workout', {
+    date: dayAfterYmd,
+    focus: 'endurance',
+    durationMin: 90,
+  });
+  assert.equal(sched.ok, true);
+  const ops = appliedRt.getProposedOps();
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].action, 'schedule');
+  assert.equal(ops[0].date, dayAfterYmd);
+  assert.equal(ops[0].focus, 'endurance');
+
+  // 4) Clearing a day proposes a clear op (still applied through the normal pipeline).
+  const cleared: any = appliedRt.execute('clear_calendar_day', { date: satYmd });
+  assert.equal(cleared.ok, true);
+  assert.equal(appliedRt.getProposedOps().length, 2);
+  assert.equal(appliedRt.getProposedOps()[1].action, 'clear');
+
+  // 5) Dates in the past are refused; the queried dates are exposed for the route.
+  const pastDate: any = appliedRt.execute('schedule_workout', {
+    date: '2026-03-01',
+    focus: 'endurance',
+    durationMin: 60,
+  });
+  assert.equal(pastDate.ok, false);
+  assert.ok(appliedRt.getQueriedDates().includes(dayAfterYmd));
+
+  // 6) 48h recovery guard: a quality session the day before blocks high-intensity focus on the target
+  //    day, and the tool explains why instead of silently overwriting the model's choice.
+  const guardRt = createCalendarToolRuntime({
+    todayYmd,
+    scheduledWorkouts: [
+      {
+        id: 'sched_quality_prev',
+        date: '2026-03-11',
+        title: '阈值 3×12分钟',
+        status: 'planned',
+        workout: catalog[1],
+      } as any,
+    ],
+    activePlan: null,
+    recentActivities: [],
+    catalog,
+  });
+  const blocked: any = guardRt.execute('schedule_workout', {
+    date: dayAfterYmd,
+    focus: 'threshold',
+    durationMin: 60,
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.allowHighIntensity, false);
+  assert.equal(guardRt.getProposedOps().length, 0);
+  const pickedForGuardedDay: any = guardRt.execute('pick_workout_for_date', { date: dayAfterYmd });
+  assert.equal(pickedForGuardedDay.ok, true);
+  assert.ok(pickedForGuardedDay.candidates.length > 0);
+  assert.ok(pickedForGuardedDay.candidates.every((c: any) => c.pureAerobic === true));
+
+  // 7) Candidate picking honours the requested duration and returns catalog ids.
+  const freeRt = createCalendarToolRuntime({
+    todayYmd,
+    scheduledWorkouts: [],
+    activePlan: null,
+    recentActivities: [],
+    catalog,
+  });
+  const picked: any = freeRt.execute('pick_workout_for_date', { date: dayAfterYmd, durationMin: 150 });
+  assert.equal(picked.ok, true);
+  assert.equal(picked.candidates[0].id, 'w_z2_150');
 }
 
 resetMultiUserDbCache();
