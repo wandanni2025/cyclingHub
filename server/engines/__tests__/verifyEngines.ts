@@ -207,7 +207,6 @@ import {
   buildRestPeriodWeekScheduleOps,
   buildStructuredWorkoutFromTitleSpec,
   detectRestPeriodMode,
-  detectCalendarCourseExecutionQuery,
   doesWorkoutMatchTitleSpec,
   evaluateDayIntensityEligibility,
   executeCoachCalendarOps,
@@ -3078,7 +3077,10 @@ await (async () => {
       });
       assert.equal(chatSegmentNoGpx.extractedPatch.goalMode, 'race', 'Brushing a climb segment PR must route to race/segment mode');
       assert.equal(chatSegmentNoGpx.recommendGpxUpload, true, 'Segment/race intent without GPX MUST proactively recommend uploading GPX');
-      assert.ok(chatSegmentNoGpx.reply.includes('GPX'), `Coach reply must mention GPX context enrichment, got: ${chatSegmentNoGpx.reply}`);
+      assert.ok(
+        /gpx/i.test(chatSegmentNoGpx.reply),
+        `Coach reply must mention GPX context enrichment, got: ${chatSegmentNoGpx.reply}`
+      );
 
       const chatRaceWithGpx = await chatForRacePlanIntake({
         messages: [{ role: 'user', content: '这场我想冲个人 PB 成绩，每周能练 8 小时' }],
@@ -8062,13 +8064,6 @@ await (async () => {
     isPostQuality: true,
     customTitle: '长有氧耐力 | 2小时30分',
   });
-  const cqExisting = detectCalendarCourseExecutionQuery({
-    userMessage: '明天课程我需要注意什么》',
-    tomorrowWorkoutTitle: tomorrowPlannedZ2.name,
-  });
-  assert.equal(cqExisting.isAskingExistingCourse, true, 'Must detect rider is asking about tomorrow’s scheduled course');
-  assert.equal(cqExisting.targetDay, 'tomorrow');
-
   const plannedSummary = formatPlannedWorkoutDetailForCoach({
     title: tomorrowPlannedZ2.name,
     workout: tomorrowPlannedZ2,
@@ -8085,6 +8080,7 @@ await (async () => {
     userMessage: '明天课程我需要注意什么》',
     todayYmd: '2026-12-30',
     tomorrowYmd: '2026-12-31',
+    targetDateYmd: '2026-12-31',
     catalog: [jordanSweetSpot],
     hydrateWorkout: (w) => w,
     blueprint: bp68,

@@ -1690,46 +1690,6 @@ export function formatPlannedWorkoutDetailForCoach(params: {
 }
 
 /**
- * Distinguishes whether the rider is asking how to execute / what to watch out for on an EXISTING
- * scheduled calendar workout (e.g. "明天课程我需要注意什么》") versus asking for a new/replacement workout.
- */
-export function detectCalendarCourseExecutionQuery(params: {
-  userMessage: string;
-  todayPlannedTitle?: string | null;
-  tomorrowWorkoutTitle?: string | null;
-}): {
-  targetDay: 'today' | 'tomorrow';
-  wantsReplacementOrNew: boolean;
-  asksCourseExecution: boolean;
-  isAskingExistingCourse: boolean;
-} {
-  const msg = params.userMessage.trim();
-  const targetsTomorrow = /明天|明日|明早|明晚|tomorrow/i.test(msg);
-  const targetDay: 'today' | 'tomorrow' = targetsTomorrow ? 'tomorrow' : 'today';
-
-  const wantsReplacementOrNew =
-    /推荐|换.{0,6}课|改.{0,6}课|重排|换掉|替代|骑什么|练什么|排一节|加一节|安排.{0,8}课|recommend|suggest a workout|swap|replace|what should i ride/i.test(
-      msg
-    );
-
-  const asksCourseExecution =
-    !wantsReplacementOrNew &&
-    /(?:明天|明日|明早|今天|今日|今晚|日历).{0,10}(?:的|里|那节|这节)?(?:课程|课表|课|训练|有氧|长骑|耐力|阈值|间歇)?.{0,10}(?:注意|留意|怎么骑|怎么配|怎么执行|要点|细节|重点|讲究|补给|配速|功率|心率|看什么|骑法)|(?:课程|这节课|那节课).{0,8}(?:注意|怎么骑|要点|重点)|(?:what to watch|precaution|tips|how to ride|how should i ride|notes for).{0,20}(?:tomorrow|today|scheduled|planned|workout|ride)/i.test(
-      msg
-    );
-
-  const existingTitle =
-    targetDay === 'tomorrow' ? params.tomorrowWorkoutTitle : params.todayPlannedTitle;
-
-  return {
-    targetDay,
-    wantsReplacementOrNew,
-    asksCourseExecution,
-    isAskingExistingCourse: asksCourseExecution && Boolean(existingTitle),
-  };
-}
-
-/**
  * Selects candidate workouts strictly matched to:
  * 1. The rider's habitual duration on the target weekday (`blueprint.days[wd].typicalMin`, or explicit requested duration), AND
  * 2. The 48-hour intensity spacing law: if `prevDate` (today when recommending for tomorrow, or yesterday/earlier today when recommending for today)
@@ -1740,6 +1700,13 @@ export function buildHabitAndRecoverySafeCandidates(params: {
   userMessage: string;
   todayYmd: string;
   tomorrowYmd: string;
+  /**
+   * Target date resolved by the MODEL (calendar tools) or the caller. Defaults to today —
+   * relative days ("明天"/"后天"/"周六") are never regex-guessed here.
+   */
+  targetDateYmd?: string | null;
+  /** Duration the model read out of the rider's message (regex only as fallback). */
+  explicitRequestedMin?: number | null;
   catalog: Workout[];
   hydrateWorkout: (w: Workout) => Workout;
   blueprint: PersonalWeekHabitBlueprint;
@@ -1772,9 +1739,9 @@ export function buildHabitAndRecoverySafeCandidates(params: {
     locale = 'zh',
   } = params;
 
-  const targetsTomorrow = /明天|明日|明早|明晚|tomorrow/i.test(userMessage);
-  const targetDay: 'today' | 'tomorrow' = targetsTomorrow ? 'tomorrow' : 'today';
-  const targetDateYmd = targetDay === 'tomorrow' ? tomorrowYmd : todayYmd;
+  // Target date comes from the model / caller. No regex day-guessing.
+  const targetDateYmd = params.targetDateYmd || todayYmd;
+  const targetDay: 'today' | 'tomorrow' = targetDateYmd === tomorrowYmd ? 'tomorrow' : 'today';
   const prevDateYmd = shiftYmdUtc(targetDateYmd, -1);
   const explicitTodayMinOverride = extractExplicitTodayPlannedMin(userMessage);
 
@@ -1790,20 +1757,22 @@ export function buildHabitAndRecoverySafeCandidates(params: {
 
   const hadQualityPrevDay =
     !eligibility.allowHighIntensity ||
-    (targetDay === 'tomorrow'
-      ? didHaveQualityOnDate({
-          dateYmd: todayYmd,
-          activities,
-          scheduledWorkouts,
-          activePlan,
-        })
-      : Boolean(blockHighIntensityToday) ||
-        didHaveQualityOnDate({ dateYmd: todayYmd, activities }) ||
-        didHaveQualityOnDate({ dateYmd: prevDateYmd, activities }));
+    didHaveQualityOnDate({
+      dateYmd: prevDateYmd,
+      activities,
+      scheduledWorkouts,
+      activePlan,
+    }) ||
+    (targetDateYmd === todayYmd &&
+      (Boolean(blockHighIntensityToday) || didHaveQualityOnDate({ dateYmd: todayYmd, activities })));
 
   // Honor explicit user-requested duration ONLY when it refers to the target workout (never confuse "可是我今天要骑3小时" with requesting a 3h ride tomorrow!)
+  const modelRequestedMin =
+    typeof params.explicitRequestedMin === 'number' && Number.isFinite(params.explicitRequestedMin)
+      ? Math.max(30, Math.min(300, Math.round(params.explicitRequestedMin)))
+      : null;
   const durationRefersOnlyToToday =
-    targetDay === 'tomorrow' && explicitTodayMinOverride !== null && !/明天.{0,8}\d/.test(userMessage);
+    targetDateYmd !== todayYmd && explicitTodayMinOverride !== null && !/明天.{0,8}\d/.test(userMessage);
   const explicitMinM = !durationRefersOnlyToToday
     ? userMessage.match(/(\d{2,3})\s*(?:分钟|min|m\b)/i)
     : null;
@@ -1811,13 +1780,15 @@ export function buildHabitAndRecoverySafeCandidates(params: {
     !durationRefersOnlyToToday && !explicitMinM
       ? userMessage.match(/(\d(?:\.\d)?)\s*(?:小时|h\b)/i)
       : null;
-  let targetHabitMin = explicitMinM
-    ? Math.max(30, Math.min(240, Number(explicitMinM[1])))
-    : explicitHrM
-      ? Math.max(30, Math.min(300, Math.round(Number(explicitHrM[1]) * 60)))
-      : resolveHabitTargetDurationMin(blueprint, targetDateYmd);
+  let targetHabitMin = modelRequestedMin
+    ? modelRequestedMin
+    : explicitMinM
+      ? Math.max(30, Math.min(240, Number(explicitMinM[1])))
+      : explicitHrM
+        ? Math.max(30, Math.min(300, Math.round(Number(explicitHrM[1]) * 60)))
+        : resolveHabitTargetDurationMin(blueprint, targetDateYmd);
 
-  if (targetDay === 'today' && effectiveMaxDurationMin && targetHabitMin > effectiveMaxDurationMin) {
+  if (targetDateYmd === todayYmd && effectiveMaxDurationMin && targetHabitMin > effectiveMaxDurationMin) {
     targetHabitMin = Math.max(30, effectiveMaxDurationMin);
   }
 

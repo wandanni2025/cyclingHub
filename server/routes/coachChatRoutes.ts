@@ -493,6 +493,9 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         coachBrain: st.coachBrain || null,
         coachMemory: effectiveMemoryForHabit,
       });
+      // Fallback candidate pool (used only when the catalog is missing) + habit/recovery context
+      // numbers. The target date is decided by the MODEL via the calendar tools, so this pool is
+      // built for today and never regex-guesses "明天/后天".
       const safeCandidatePack = buildHabitAndRecoverySafeCandidates({
         userMessage,
         todayYmd: dateYmd,
@@ -572,7 +575,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           !isReminderOnlyTurn &&
           (!llmOut.mealLog || llmOut.mealLog.items.length === 0) &&
           detectFalseMealLogClaim(llmOut.reply) &&
-          (detectMealLogIntent(userMessage) || mealRef.matched)
+          (llmOut.intent === 'meal_log' || detectMealLogIntent(userMessage) || mealRef.matched)
       );
       const shouldAutoLogMeal = llmOut.live
         ? Boolean(
@@ -1070,30 +1073,41 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         resolvedIntent !== 'meal_log' &&
         !loggedMealPayload
       ) {
-        const explicitTodayMinOverride = extractExplicitTodayPlannedMin(userMessage);
+        // The model reads the rider's own minute cap / rest-period state out of the message; the
+        // regexes below stay only as the fallback when the model didn't state it.
+        const explicitTodayMinOverride =
+          llmOut.todayMinOverride ?? extractExplicitTodayPlannedMin(userMessage);
         const recentUserMsgs = history
           .filter((m) => m.role === 'user')
           .slice(-4)
           .map((m) => m.content);
-        const restModeForTurn = detectRestPeriodMode({
+        const restModeByRegex = detectRestPeriodMode({
           userMessage,
           recentUserMessages: recentUserMsgs,
           coachBrain: st.coachBrain,
           coachMemory: st.coachMemory,
         });
-        const effectiveCalOps = buildFallbackCalendarOpsIfNeeded({
-          userMessage,
-          recentUserMessages: recentUserMsgs,
-          existingOps: llmOut.calendarOps || [],
-          todayYmd: dateYmd,
-          activities: st.activities || [],
-          scheduledWorkouts: st.scheduledWorkouts || [],
-          activePlan: st.activePlan || null,
-          strengthActivities: st.strengthActivities || [],
-          coachBrain: st.coachBrain,
-          coachMemory: st.coachMemory,
-          locale,
-        });
+        const restModeForTurn =
+          llmOut.restPeriodDeclared && !restModeByRegex.isRestPeriod
+            ? { ...restModeByRegex, isRestPeriod: true, keepShortIntensity: true }
+            : restModeByRegex;
+        const effectiveCalOps =
+          // Model said this is a consultative turn -> never fall back to regex-built ops.
+          llmOut.consultativeOnly === true
+            ? []
+            : buildFallbackCalendarOpsIfNeeded({
+                userMessage,
+                recentUserMessages: recentUserMsgs,
+                existingOps: llmOut.calendarOps || [],
+                todayYmd: dateYmd,
+                activities: st.activities || [],
+                scheduledWorkouts: st.scheduledWorkouts || [],
+                activePlan: st.activePlan || null,
+                strengthActivities: st.strengthActivities || [],
+                coachBrain: st.coachBrain,
+                coachMemory: st.coachMemory,
+                locale,
+              });
         if (effectiveCalOps.length > 0) {
           const calExec = executeCoachCalendarOps({
             ops: effectiveCalOps,

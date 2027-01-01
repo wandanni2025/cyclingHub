@@ -210,7 +210,6 @@ import {
   buildPersonalWeekHabitBlueprint,
   buildPureSteadyZ2Workout,
   buildStructuredWorkoutFromTitleSpec,
-  detectCalendarCourseExecutionQuery,
   evaluateDayIntensityEligibility,
   executeCoachCalendarOps,
   extractExplicitTodayPlannedMin,

@@ -73,7 +73,6 @@ import {
 } from '../tools/fuelPantryTools.ts';
 import {
   buildPersonalWeekHabitBlueprint,
-  detectCalendarCourseExecutionQuery,
   didHaveQualityOnDate,
   evaluateDayIntensityEligibility,
   extractExplicitTodayPlannedMin,
