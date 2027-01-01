@@ -11,7 +11,10 @@ import {
   StravaStubNoticeCard,
   StravaStubPartialNoticeBar,
   shouldShowPartialStravaStubNotice,
+  type BatchUploadDispatchOptions,
+  type BatchUploadDispatchResult,
 } from './StravaStubNoticeCard';
+import { runBatchFitUpload } from '../utils/batchFitUpload';
 import { SyncFaqCard } from './SyncFaqCard';
 import { SwissFilterDropdown } from './SwissFilterDropdown';
 import {
@@ -27,7 +30,13 @@ interface ConnectionsViewProps {
   stravaAtCapacity?: boolean;
   fitUploadNonce?: number;
   onRegisterFitUploader?: (fn: (() => void) | null) => void;
-  onIcuStubRescue?: (info: { skippedStravaStubs: number; surface: 'connections' }) => void;
+  onIcuStubRescue?: (info: {
+    skippedStravaStubs: number;
+    validRides?: number;
+    zwiftDirectSync?: boolean | null;
+    garminDirectSync?: boolean | null;
+    surface: 'connections';
+  }) => void;
   icuOauth: {
     connected: boolean;
     athlete: { id: string; name: string; ftp?: number } | null;
@@ -243,6 +252,7 @@ export function ConnectionsView({
   const icuConnected = icuOauth.connected || appState.connections.icu.connected;
   const icuSkippedStravaStubs = appState.connections.icu.skippedStravaStubs ?? 0;
   const icuZwiftDirectSync = appState.connections.icu.zwiftDirectSync ?? null;
+  const icuGarminDirectSync = appState.connections.icu.garminDirectSync ?? null;
   const hasZwiftDirectRides = appState.activities.some((a) => a.originProvider === 'icu_zwift');
   const zwiftOrVirtualCount = appState.activities.filter(
     (a) => a.originProvider === 'icu_zwift' || a.sportType === 'VirtualRide'
@@ -566,235 +576,64 @@ export function ConnectionsView({
     window.location.href = `https://www.strava.com/oauth/authorize?${params.toString()}`;
   };
 
-  const handleBatchFitUpload = async (inputFiles: FileList | File[]) => {
+  const handleBatchFitUpload = async (
+    inputFiles: FileList | File[],
+    opts?: {
+      mode?: 'fit_zip' | 'zwift_folder';
+      trackRescueInline?: boolean;
+      onProgress?: (progress: BatchFitProgress) => void;
+    }
+  ): Promise<BatchUploadDispatchResult> => {
     const rawFiles = Array.from(inputFiles || []);
-    if (rawFiles.length === 0) return;
+    if (rawFiles.length === 0) {
+      return { ok: false, added: 0, updated: 0, duplicates: 0, skipped: 0, errors: 0, total: 0 };
+    }
 
-    const startedAt = Date.now();
     setUploadingFit(true);
     setStatusMsg(null);
-
     try {
-      const queue: Array<File | { name: string; bytes: Uint8Array }> = [];
-      const preErrors: Array<{ name: string; detail: string }> = [];
-      let zipCount = 0;
-      let zipFitCount = 0;
-
-      for (const f of rawFiles) {
-        if (/\.zip$/i.test(f.name)) {
-          zipCount++;
-          try {
-            const ab = await f.arrayBuffer();
-            const { extractFitFilesFromZip } = await import('../utils/zipExtract');
-            const extracted = await extractFitFilesFromZip(ab, locale);
-            zipFitCount += extracted.files.length;
-            for (const entry of extracted.files) {
-              queue.push(entry);
-            }
-            for (const errMsg of extracted.skippedErrors) {
-              preErrors.push({ name: f.name, detail: errMsg });
-            }
-            if (extracted.files.length === 0) {
-              preErrors.push({
-                name: f.name,
-                detail: pick('压缩包内未找到 .fit / .fit.gz 文件', 'No .fit / .fit.gz files found inside ZIP'),
-              });
-            }
-          } catch (err: any) {
-            preErrors.push({ name: f.name, detail: err?.message || pick('ZIP 解压失败', 'ZIP extraction failed') });
-          }
-        } else if (/\.fit(?:\.gz)?$/i.test(f.name)) {
-          queue.push(f);
-        } else {
-          preErrors.push({
-            name: f.name,
-            detail: pick('仅支持 .fit / .fit.gz 或 .zip 格式', 'Only .fit, .fit.gz, or .zip files are supported'),
-          });
-        }
-      }
-
-      if (queue.length === 0) {
-        setStatusMsg({
-          type: 'err',
-          text:
-            preErrors[0]?.detail ||
-            pick(
-              '未检测到可解析的 .fit 文件，请重新选择 .fit / .fit.gz 或 .zip 压缩包',
-              'No parseable .fit files found. Please select .fit, .fit.gz, or .zip files.'
-            ),
-        });
-        return;
-      }
-
-      analytics.track('fit_upload_start', {
-        fileCount: queue.length,
-        zipCount,
+      const res = await runBatchFitUpload(rawFiles, {
+        locale,
         surface: 'connections',
-      });
-
-      const progress: BatchFitProgress = {
-        running: true,
-        total: queue.length,
-        done: 0,
-        added: 0,
-        updated: 0,
-        duplicates: 0,
-        skipped: 0,
-        noPowerCount: 0,
-        errors: preErrors.length,
-        zipExtractedInfo:
-          zipCount > 0
-            ? pick(
-                `已从 ${zipCount} 个 .zip 压缩包提取 ${zipFitCount} 个 .fit 历史记录（本地解压，并发解析）`,
-                `Extracted ${zipFitCount} .fit ride${zipFitCount === 1 ? '' : 's'} from ${zipCount} .zip archive${zipCount === 1 ? '' : 's'} (local unzip, parallel parse)`
-              )
-            : undefined,
-        items: preErrors.map((e) => ({ name: e.name, status: 'error' as const, detail: e.detail })),
-      };
-      setBatchProgress({ ...progress, items: [...progress.items] });
-
-      const isBatch = queue.length > 1;
-      const concurrency = isBatch ? 3 : 1;
-      let nextIdx = 0;
-
-      await Promise.all(
-        Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-          while (nextIdx < queue.length) {
-            const cur = queue[nextIdx++];
-            try {
-              const res = await apiClient.uploadFitFile(cur, { skipBenchmark: isBatch, batch: isBatch });
-              if (res.skipped) {
-                progress.skipped++;
-                const skipLabel =
-                  res.skipReason === 'fit_non_cycling'
-                    ? pick('已跳过 · 非骑行运动', 'Skipped · Non-cycling')
-                    : res.skipReason === 'fit_too_short'
-                      ? pick('已跳过 · <10s 碎片', 'Skipped · <10s fragment')
-                      : pick('已跳过 · 配置/课表', 'Skipped · Config / workout');
-                progress.items.push({ name: cur.name, status: 'skipped', detail: skipLabel });
-              } else if (res.duplicate) {
-                progress.duplicates++;
-                progress.items.push({
-                  name: cur.name,
-                  status: 'duplicate',
-                  detail: pick('已存在 · SHA 去重', 'Exists · Deduplicated'),
-                });
-              } else if (res.activity) {
-                const np = Math.round(res.activity.npWatts || 0);
-                if (np <= 0) progress.noPowerCount++;
-                const metricTag =
-                  np > 0
-                    ? `${np}W NP`
-                    : res.activity.avgHr
-                      ? pick(`心率 ${res.activity.avgHr}bpm`, `HR ${res.activity.avgHr} bpm`)
-                      : pick(`${res.activity.distanceKm || 0}km 里程`, `${res.activity.distanceKm || 0} km ride`);
-                if ((res.added || 0) > 0) {
-                  progress.added++;
-                  progress.items.push({
-                    name: cur.name,
-                    status: 'added',
-                    detail: pick(`新增 · ${metricTag}`, `Added · ${metricTag}`),
-                  });
-                } else {
-                  progress.updated++;
-                  progress.items.push({
-                    name: cur.name,
-                    status: 'updated',
-                    detail: pick(`更新 · ${metricTag}`, `Updated · ${metricTag}`),
-                  });
-                }
-              }
-            } catch (err: any) {
-              const errCat = analytics.classifyError(err);
-              if (errCat === 'fit_too_short' || errCat === 'fit_non_activity' || errCat === 'fit_non_cycling') {
-                progress.skipped++;
-                const skipLabel =
-                  errCat === 'fit_non_cycling'
-                    ? pick('已跳过 · 非骑行运动', 'Skipped · Non-cycling')
-                    : errCat === 'fit_too_short'
-                      ? pick('已跳过 · <10s 碎片', 'Skipped · <10s fragment')
-                      : pick('已跳过 · 配置/课表', 'Skipped · Config / workout');
-                progress.items.push({ name: cur.name, status: 'skipped', detail: skipLabel });
-              } else {
-                progress.errors++;
-                const shortErr = String(err?.message || pick('解析失败', 'Parse failed'))
-                  .replace(/^FIT 解析失败:\s*/, '')
-                  .slice(0, 26);
-                progress.items.push({ name: cur.name, status: 'error', detail: shortErr });
-              }
-            } finally {
-              progress.done++;
-              setBatchProgress({ ...progress, items: [...progress.items] });
-            }
-          }
-        })
-      );
-
-      if (isBatch && (progress.added > 0 || progress.updated > 0)) {
-        await apiClient.refreshEmpiricalBenchmark().catch(() => {});
-      }
-
-      progress.running = false;
-      setBatchProgress({ ...progress, items: [...progress.items] });
-      analytics.track(
-        'fit_upload_success',
-        {
-          total: progress.total,
-          added: progress.added,
-          updated: progress.updated,
-          duplicates: progress.duplicates,
-          skipped: progress.skipped,
-          noPowerCount: progress.noPowerCount,
-          errors: progress.errors,
+        mode: opts?.mode ?? 'fit_zip',
+        trackRescueInline: opts?.trackRescueInline,
+        onProgress: (p) => {
+          setBatchProgress(p);
+          opts?.onProgress?.(p);
         },
-        Date.now() - startedAt
-      );
-      onStateRefresh();
-
-      if (progress.added + progress.updated > 0) {
-        const noPowerHint =
-          progress.noPowerCount > 0
-            ? pick(
-                `；含 ${progress.noPowerCount} 场无功率心率/里程记录（已计入训练量与热量消耗）`,
-                `; includes ${progress.noPowerCount} HR/GPS ride${progress.noPowerCount === 1 ? '' : 's'} without power (counted toward volume & kcal)`
-              )
-            : '';
-        setStatusMsg({
-          type: 'ok',
-          text: isEn
-            ? `Import complete: ${progress.added} added${progress.updated ? `, ${progress.updated} updated` : ''}${progress.duplicates ? `, ${progress.duplicates} duplicates skipped` : ''}${progress.skipped ? `, ${progress.skipped} non-cycling/short skipped` : ''}${progress.errors ? `, ${progress.errors} failed` : ''} (dates normalized${noPowerHint}).`
-            : `导入完成：新增 ${progress.added} 场${progress.updated ? `、更新 ${progress.updated} 场` : ''}${progress.duplicates ? `、去重跳过 ${progress.duplicates} 场` : ''}${progress.skipped ? `、自动过滤碎片/非骑行 ${progress.skipped} 个` : ''}${progress.errors ? `、损坏 ${progress.errors} 个` : ''}（已校准 UTC+8 日期${noPowerHint}）`,
-        });
-      } else if (progress.duplicates > 0) {
-        setStatusMsg({
-          type: 'ok',
-          text: pick(
-            `全部 ${progress.duplicates} 个骑行文件已在你的历史记录中（已自动按文件指纹去重，无需重复导入）。`,
-            `All ${progress.duplicates} ride file${progress.duplicates === 1 ? '' : 's'} are already in your history (automatically deduplicated by SHA hash).`
-          ),
-        });
-      } else if (progress.skipped > 0 && progress.errors === 0) {
-        setStatusMsg({
-          type: 'ok',
-          text: pick(
-            `已扫描 ${progress.skipped} 个文件，均为非骑行运动或 <10 秒误触碎片，已自动过滤。`,
-            `Scanned ${progress.skipped} file${progress.skipped === 1 ? '' : 's'} — all were non-cycling activities or <10s fragments and were skipped.`
-          ),
-        });
-      } else {
-        setStatusMsg({
-          type: 'err',
-          text:
-            progress.items.find((x) => x.status === 'error')?.detail ||
-            pick(
-              '文件解析失败，请确认上传的是有效的码表 .fit / .zip 文件。',
-              'Failed to parse file(s). Please verify these are valid bike-computer .fit / .zip exports.'
-            ),
-        });
+      });
+      setStatusMsg(res.statusMessage);
+      if (res.added + res.updated > 0) {
+        onStateRefresh();
       }
+      return {
+        ok: res.ok,
+        added: res.added,
+        updated: res.updated,
+        duplicates: res.duplicates,
+        skipped: res.skipped,
+        errors: res.errors,
+        total: res.total,
+        statusMessage: res.statusMessage,
+      };
     } finally {
       setUploadingFit(false);
     }
+  };
+
+  const handleZwiftFolderUpload = async (inputFiles: FileList | File[]) => {
+    await handleBatchFitUpload(inputFiles, { mode: 'zwift_folder' });
+  };
+
+  const handleInlineStubBatchUpload = async (
+    files: File[],
+    options?: BatchUploadDispatchOptions
+  ): Promise<BatchUploadDispatchResult> => {
+    return handleBatchFitUpload(files, {
+      mode: options?.mode ?? 'fit_zip',
+      trackRescueInline: options?.trackRescueInline,
+      onProgress: options?.onProgress,
+    });
   };
 
   const handleConnectIcuKey = async () => {
@@ -852,14 +691,32 @@ export function ConnectionsView({
       const skippedStubs = Number(res.sync.skippedStravaStubs ?? 0);
       const totalReal = Number(res.sync.totalReal ?? 0);
       const fetchedCount = Number(res.sync.fetched ?? 0);
-      if (totalReal === 0 && fetchedCount === 0 && skippedStubs > 0) {
-        onIcuStubRescue?.({ skippedStravaStubs: skippedStubs, surface: 'connections' });
+      const addedCount = Number(res.sync.added ?? 0);
+      const detectedZwift = res.sync.zwiftDirectSync ?? icuZwiftDirectSync;
+      const detectedGarmin = res.sync.garminDirectSync ?? icuGarminDirectSync;
+      if (
+        skippedStubs > 0 &&
+        ((totalReal === 0 && fetchedCount === 0) || (addedCount === 0 && totalReal <= 3 && skippedStubs >= 10))
+      ) {
+        onIcuStubRescue?.({
+          skippedStravaStubs: skippedStubs,
+          validRides: totalReal,
+          zwiftDirectSync: detectedZwift,
+          garminDirectSync: detectedGarmin,
+          surface: 'connections',
+        });
         setStatusMsg({
           type: 'ok',
-          text: pick(
-            `已跳过 ${skippedStubs} 条 Strava 无功率占位记录，当前有效骑行 0 场。`,
-            `Skipped ${skippedStubs} Strava placeholder stubs without power (0 valid rides).`
-          ),
+          text:
+            totalReal > 0
+              ? pick(
+                  `已同步 ${totalReal} 场 · 跳过 ${skippedStubs} 条 Strava 无功率占位记录。`,
+                  `${totalReal} valid ride${totalReal === 1 ? '' : 's'} · skipped ${skippedStubs} Strava stubs.`
+                )
+              : pick(
+                  `已跳过 ${skippedStubs} 条 Strava 无功率占位记录，当前有效骑行 0 场。`,
+                  `Skipped ${skippedStubs} Strava placeholder stubs without power (0 valid rides).`
+                ),
         });
       } else if (res.sync.added === 0 && res.sync.streamFetched === 0 && res.sync.fetched > 0 && latestDate && staleDays >= 14) {
         setStatusMsg({
@@ -1331,9 +1188,12 @@ export function ConnectionsView({
         <StravaStubNoticeCard
           skippedStravaStubs={icuSkippedStravaStubs}
           surface="connections"
+          zwiftDirectSync={icuZwiftDirectSync}
+          garminDirectSync={icuGarminDirectSync}
           syncing={syncingIcu}
           onResync={handleSyncIcu}
           onTriggerUpload={() => fitFileInputRef.current?.click()}
+          onBatchUploadFiles={handleInlineStubBatchUpload}
           onConnectStrava={
             !appState.connections.strava.connected && !stravaAtCapacity ? handleStravaConnect : undefined
           }
@@ -1350,6 +1210,18 @@ export function ConnectionsView({
             validRides={appState.activities.length}
             skippedStravaStubs={icuSkippedStravaStubs}
             surface="connections"
+            onOpenRescue={
+              onIcuStubRescue
+                ? () =>
+                    onIcuStubRescue({
+                      skippedStravaStubs: icuSkippedStravaStubs,
+                      validRides: appState.activities.length,
+                      zwiftDirectSync: icuZwiftDirectSync,
+                      garminDirectSync: icuGarminDirectSync,
+                      surface: 'connections',
+                    })
+                : undefined
+            }
             onUploadFit={() => fitFileInputRef.current?.click()}
           />
         )
@@ -1360,7 +1232,10 @@ export function ConnectionsView({
         <EcosystemPlatformsGrid
           uploadingFit={uploadingFit}
           batchProgress={batchProgress}
-          onUploadFiles={handleBatchFitUpload}
+          onUploadFiles={(files) => {
+            void handleBatchFitUpload(files, { mode: 'fit_zip' });
+          }}
+          onUploadZwiftFolder={handleZwiftFolderUpload}
           onGoLibrary={onGoLibrary}
           onOpenStravaZipGuide={() => openStravaArchiveGuide('batch_upload_header')}
           icuConnected={icuConnected}

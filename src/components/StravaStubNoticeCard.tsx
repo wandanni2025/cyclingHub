@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { analytics } from '../services/analytics';
 import {
@@ -7,6 +7,8 @@ import {
   safeShowModal,
   useDialogCompatOutsideDismiss,
 } from '../utils/dialogCompat';
+import { supportsDirectoryPicker } from '../utils/zipExtract';
+import type { BatchFitProgress } from './EcosystemPlatformsGrid';
 
 function useDialogLightDismissFallback(
   ref: React.RefObject<HTMLDialogElement | null>,
@@ -235,6 +237,7 @@ interface StravaStubPartialNoticeBarProps {
   skippedStravaStubs: number;
   surface: 'dashboard' | 'connections';
   onUploadFit: () => void;
+  onOpenRescue?: () => void;
 }
 
 function getPartialDismissKey(userId: string): string {
@@ -247,6 +250,7 @@ export function StravaStubPartialNoticeBar({
   skippedStravaStubs,
   surface,
   onUploadFit,
+  onOpenRescue,
 }: StravaStubPartialNoticeBarProps) {
   const { isEn, pick } = useI18n();
   const [dismissed, setDismissed] = useState<boolean>(() => {
@@ -297,7 +301,11 @@ export function StravaStubPartialNoticeBar({
   };
 
   return (
-    <div className="bg-white rounded-[14px] px-5 py-3 flex items-center justify-between gap-3 text-left flex-wrap text-xs">
+    <div
+      className={`${
+        surface === 'dashboard' ? 'bg-[#FAF9F6] px-4' : 'bg-white px-5'
+      } rounded-[14px] py-3 flex items-center justify-between gap-3 text-left flex-wrap text-xs`}
+    >
       <span className="text-[#71717A] inline-flex items-center gap-2">
         <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
         {isEn ? (
@@ -313,6 +321,23 @@ export function StravaStubPartialNoticeBar({
         )}
       </span>
       <div className="flex items-center gap-3 shrink-0">
+        {onOpenRescue ? (
+          <button
+            type="button"
+            onClick={() => {
+              analytics.track('strava_stub_partial_notice_click', {
+                surface,
+                action: 'open_rescue',
+                validRides,
+                skippedStravaStubs,
+              });
+              onOpenRescue();
+            }}
+            className="text-xs font-medium text-[#D94E1F] hover:text-[#C24116] transition-colors"
+          >
+            {pick('补回历史', 'Backfill History')}
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() => {
@@ -710,14 +735,582 @@ export function StravaStubResolutionPaths({
   );
 }
 
+export type IcuStubRescueTab = 'zwift' | 'headunit' | 'strava_zip';
+
+export function resolveDefaultStubRescueTab(params: {
+  zwiftDirectSync?: boolean | null;
+  garminDirectSync?: boolean | null;
+}): IcuStubRescueTab {
+  if (params.zwiftDirectSync === true) return 'zwift';
+  if (params.garminDirectSync === true) return 'headunit';
+  return 'zwift';
+}
+
+export interface BatchUploadDispatchOptions {
+  mode: 'fit_zip' | 'zwift_folder';
+  surface: 'dashboard' | 'radar' | 'connections';
+  trackRescueInline?: boolean;
+  onProgress?: (progress: BatchFitProgress) => void;
+}
+
+export interface BatchUploadDispatchResult {
+  ok: boolean;
+  added: number;
+  updated: number;
+  duplicates: number;
+  skipped: number;
+  errors: number;
+  total: number;
+  statusMessage?: { type: 'ok' | 'err'; text: string };
+}
+
+interface IcuStubDeviceRescuePanelProps {
+  skippedStravaStubs: number;
+  surface: 'dashboard' | 'radar' | 'connections';
+  zwiftDirectSync?: boolean | null;
+  garminDirectSync?: boolean | null;
+  syncing?: boolean;
+  inDialog?: boolean;
+  onResync?: () => void;
+  onOpenSettings?: () => void;
+  onFallbackUploadClick?: () => void;
+  onBatchUploadFiles?: (
+    files: File[],
+    options?: BatchUploadDispatchOptions
+  ) => Promise<BatchUploadDispatchResult>;
+  onUploadCompleted?: (result: BatchUploadDispatchResult) => void;
+}
+
+const RESCUE_TABS: Array<{ id: IcuStubRescueTab; labelZh: string; labelEn: string }> = [
+  { id: 'zwift', labelZh: 'Zwift / 室内台', labelEn: 'Zwift / Indoor' },
+  { id: 'headunit', labelZh: '佳明 / 高驰 / Wahoo', labelEn: 'Garmin / COROS / Wahoo' },
+  { id: 'strava_zip', labelZh: '纯 Strava 导出包', labelEn: 'Strava Archive (.ZIP)' },
+];
+
+function IcuStubDeviceRescuePanel({
+  skippedStravaStubs,
+  surface,
+  zwiftDirectSync = null,
+  garminDirectSync = null,
+  syncing = false,
+  inDialog = false,
+  onResync,
+  onOpenSettings,
+  onFallbackUploadClick,
+  onBatchUploadFiles,
+  onUploadCompleted,
+}: IcuStubDeviceRescuePanelProps) {
+  const { isEn, pick } = useI18n();
+  const baseId = useId();
+  const canPickFolder = useMemo(() => supportsDirectoryPicker(), []);
+  const [activeTab, setActiveTab] = useState<IcuStubRescueTab>(() =>
+    resolveDefaultStubRescueTab({ zwiftDirectSync, garminDirectSync })
+  );
+  const [dragging, setDragging] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<BatchFitProgress | null>(null);
+  const [uploadFeedback, setUploadFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const tabBtnRefs = useRef<Partial<Record<IcuStubRescueTab, HTMLButtonElement | null>>>({});
+
+  // Sync default tab when detection flags hydrate
+  useEffect(() => {
+    setActiveTab(resolveDefaultStubRescueTab({ zwiftDirectSync, garminDirectSync }));
+  }, [zwiftDirectSync, garminDirectSync]);
+
+  const handleSelectTab = (next: IcuStubRescueTab) => {
+    if (next === activeTab) return;
+    setActiveTab(next);
+    analytics.track('icu_stub_rescue_tab_switch', {
+      tab: next,
+      zwiftDirectSync: zwiftDirectSync ?? null,
+      garminDirectSync: garminDirectSync ?? null,
+    });
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = RESCUE_TABS.findIndex((t) => t.id === activeTab);
+    if (idx < 0) return;
+    let nextIdx = idx;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % RESCUE_TABS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + RESCUE_TABS.length) % RESCUE_TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = RESCUE_TABS.length - 1;
+    else return;
+    e.preventDefault();
+    const nextTab = RESCUE_TABS[nextIdx].id;
+    tabBtnRefs.current[nextTab]?.focus();
+  };
+
+  const dispatchInlineUpload = async (rawFiles: FileList | File[], mode: 'fit_zip' | 'zwift_folder') => {
+    const fileArr = Array.from(rawFiles || []);
+    if (fileArr.length === 0) return;
+    if (!onBatchUploadFiles) {
+      onFallbackUploadClick?.();
+      return;
+    }
+    setUploading(true);
+    setUploadFeedback(null);
+    setUploadProgress(null);
+    try {
+      const res = await onBatchUploadFiles(fileArr, {
+        mode,
+        surface,
+        trackRescueInline: inDialog,
+        onProgress: (p) => setUploadProgress(p),
+      });
+      if (res.statusMessage) {
+        setUploadFeedback(res.statusMessage);
+      }
+      onUploadCompleted?.(res);
+    } catch (err: any) {
+      setUploadFeedback({
+        type: 'err',
+        text: err?.message || pick('导入失败，请稍后重试', 'Import failed. Please try again.'),
+      });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const progressPct =
+    uploadProgress && uploadProgress.total > 0
+      ? Math.min(100, Math.round((uploadProgress.done / uploadProgress.total) * 100))
+      : 0;
+
+  const renderInlineDropzone = (variant: 'zwift' | 'strava_zip') => {
+    const promptText =
+      variant === 'strava_zip'
+        ? pick('拖入 Strava .ZIP 压缩包，或点击选择文件', 'Drop Strava .ZIP archive here, or click to select')
+        : pick('或直接拖入 / 选择 .FIT / .fit.gz / .ZIP 文件', 'Or drop / select .FIT, .fit.gz, or .ZIP files');
+    const acceptAttr = '.fit,.FIT,.gz,.GZ,.zip,.ZIP';
+
+    return (
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!uploading) setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          if (!uploading && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            void dispatchInlineUpload(e.dataTransfer.files, 'fit_zip');
+          }
+        }}
+        className={`rounded-2xl border border-dashed transition-colors ${
+          dragging
+            ? 'border-[#D94E1F] bg-[#FFF8F5]'
+            : 'border-[#DCDCD6] hover:border-[#D94E1F]/60 bg-[#FAF9F6]'
+        }`}
+      >
+        <label
+          className={`flex items-center justify-between gap-3 px-4 py-3.5 text-xs ${
+            uploading ? 'pointer-events-none opacity-65' : 'cursor-pointer'
+          }`}
+        >
+          <span className="text-[#52525B] font-medium truncate">
+            {uploading && uploadProgress
+              ? pick(
+                  `正在导入 (${uploadProgress.done}/${uploadProgress.total})…`,
+                  `Importing (${uploadProgress.done}/${uploadProgress.total})…`
+                )
+              : promptText}
+          </span>
+          <span className="btn-surface bg-white h-8 px-3 rounded-[9px] text-xs font-medium inline-flex items-center shrink-0">
+            {uploading ? pick('解析中…', 'Parsing…') : pick('选择文件', 'Choose Files')}
+          </span>
+          <input
+            type="file"
+            multiple
+            accept={acceptAttr}
+            className="hidden"
+            disabled={uploading}
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                void dispatchInlineUpload(e.target.files, 'fit_zip');
+              }
+              e.target.value = '';
+            }}
+          />
+        </label>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-3.5 text-left">
+      {/* Direct factual diagnosis line */}
+      {zwiftDirectSync === true && skippedStravaStubs >= 1 ? (
+        <div className="rounded-2xl bg-[#FAF9F6] px-4 py-3 text-xs sm:text-[13px] text-[#18181B] leading-relaxed flex items-start gap-2.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 shrink-0" />
+          <span className="font-medium num-tabular">
+            {pick(
+              `你已开启 Zwift 直连（以后新骑会自动同步），但 Zwift 不回补这 ${skippedStravaStubs} 场历史记录。`,
+              `Zwift direct sync is on (future rides will auto-sync), but Zwift does not backfill these ${skippedStravaStubs} past rides.`
+            )}
+          </span>
+        </div>
+      ) : garminDirectSync === true && skippedStravaStubs >= 1 ? (
+        <div className="rounded-2xl bg-[#FAF9F6] px-4 py-3 text-xs sm:text-[13px] text-[#18181B] leading-relaxed flex items-start gap-2.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 shrink-0" />
+          <span className="font-medium num-tabular">
+            {pick(
+              `已开启 Garmin 直连，但历史 ${skippedStravaStubs} 场尚未回补；在 ICU 点 Download old data 或直接导入文件即可补齐。`,
+              `Garmin direct sync is on, but ${skippedStravaStubs} past rides are not backfilled yet — click Download old data on ICU or import files below.`
+            )}
+          </span>
+        </div>
+      ) : (
+        <p className="text-xs sm:text-[13px] text-[#52525B] leading-relaxed">
+          {pick(
+            'Strava 政策禁止 Intervals.icu 转发其来源活动，重同步仍为 0 场。按设备直接导入：',
+            'Strava blocks Intervals.icu from forwarding Strava-sourced activities, so re-syncing stays at 0.'
+          )}
+        </p>
+      )}
+
+      {/* 3-Tab Device Router (Modern Web Guidance accessible single-row tablist) */}
+      <div
+        role="tablist"
+        aria-label={pick('按设备选择导入方式', 'Choose import path by device')}
+        onKeyDown={handleTabKeyDown}
+        className="flex items-center gap-4 sm:gap-5 border-b border-[#EFEFED] overflow-x-auto no-scrollbar"
+      >
+        {RESCUE_TABS.map((tab) => {
+          const selected = tab.id === activeTab;
+          const tabId = `${baseId}-tab-${tab.id}`;
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabBtnRefs.current[tab.id] = el;
+              }}
+              id={tabId}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => handleSelectTab(tab.id)}
+              className={`relative flex-none pb-2.5 text-xs sm:text-[13px] font-medium whitespace-nowrap transition-colors ${
+                selected
+                  ? 'text-[#18181B] after:content-[""] after:absolute after:inset-x-0 after:bottom-0 after:border-b-2 after:border-[#D94E1F]'
+                  : 'text-[#71717A] hover:text-[#18181B]'
+              }`}
+            >
+              {isEn ? tab.labelEn : tab.labelZh}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Active Tab Panel */}
+      {activeTab === 'zwift' && (
+        <div
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-zwift`}
+          className="space-y-3"
+        >
+          {canPickFolder && (
+            <div className="hidden sm:flex items-center justify-between gap-4 rounded-2xl bg-[#FAF9F6] p-4">
+              <div className="min-w-0 space-y-1">
+                <div className="text-[13px] font-semibold text-[#18181B]">
+                  {pick('从 Zwift 本地目录一键导入全部历史', 'Import All Rides from Local Zwift Folder')}
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-mono text-[#71717A]">
+                  <code className="bg-white px-2 py-0.5 rounded-md text-[#18181B]">
+                    {pick('文稿/Zwift/Activities', 'Documents/Zwift/Activities')}
+                  </code>
+                  {!isEn && <span>Documents/Zwift/Activities</span>}
+                </div>
+              </div>
+              <label
+                className={`btn-primary h-10 px-4 rounded-xl text-[13px] font-semibold shrink-0 inline-flex items-center justify-center ${
+                  uploading ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
+                <span>
+                  {uploading
+                    ? pick('导入中…', 'Importing…')
+                    : pick('一键选 Zwift 文件夹导入', 'Select Zwift Folder')}
+                </span>
+                <input
+                  type="file"
+                  multiple
+                  {...({ webkitdirectory: '', directory: '' } as any)}
+                  className="hidden"
+                  disabled={uploading}
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files.length > 0) {
+                      void dispatchInlineUpload(e.target.files, 'zwift_folder');
+                    }
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+          )}
+
+          {/* Mobile note (directory picker requires desktop browser) */}
+          <div className={`${canPickFolder ? 'sm:hidden' : ''} rounded-2xl bg-[#FAF9F6] p-3.5 flex items-center justify-between gap-3 text-xs text-[#52525B]`}>
+            <span className="leading-relaxed">
+              {pick(
+                '电脑端可直接选 Documents/Zwift/Activities 目录批量导入；手机端可用 Strava .ZIP 导出包。',
+                'On desktop, select Documents/Zwift/Activities directly; on mobile, import a Strava .ZIP archive.'
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => handleSelectTab('strava_zip')}
+              className="text-[#D94E1F] font-semibold shrink-0"
+            >
+              {pick('导出 .ZIP →', '.ZIP →')}
+            </button>
+          </div>
+
+          {renderInlineDropzone('zwift')}
+
+          {zwiftDirectSync !== true && (
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5 text-xs text-[#71717A]">
+              <span>{pick('以后新骑自动同步：', 'Auto-sync future rides:')}</span>
+              <a
+                href="https://intervals.icu/settings"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  analytics.track('strava_stub_open_icu_settings', { surface, path: 'zwift_tab' });
+                  onOpenSettings?.();
+                }}
+                className="font-medium text-[#18181B] hover:text-[#D94E1F] transition-colors"
+              >
+                {pick('Intervals.icu Settings → Zwift ↗', 'Intervals.icu Settings → Zwift ↗')}
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'headunit' && (
+        <div
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-headunit`}
+          className="space-y-3"
+        >
+          <ol className="rounded-2xl bg-[#FAF9F6] p-4 space-y-2.5 text-xs sm:text-[13px] text-[#3F3F46] leading-relaxed">
+            <li className="flex items-start gap-2">
+              <span className="font-semibold text-[#18181B] num-tabular shrink-0">1.</span>
+              <span>
+                {isEn ? (
+                  <>
+                    Open{' '}
+                    <a
+                      href="https://intervals.icu/settings"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={onOpenSettings}
+                      className="font-semibold text-[#18181B] underline underline-offset-2 hover:text-[#D94E1F]"
+                    >
+                      Intervals.icu Settings ↗
+                    </a>{' '}
+                    and connect Garmin / COROS / Wahoo
+                    {garminDirectSync === true ? ' (Garmin already linked)' : ''}.
+                  </>
+                ) : (
+                  <>
+                    打开{' '}
+                    <a
+                      href="https://intervals.icu/settings"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={onOpenSettings}
+                      className="font-semibold text-[#18181B] underline underline-offset-2 hover:text-[#D94E1F]"
+                    >
+                      Intervals.icu Settings ↗
+                    </a>{' '}
+                    绑定佳明 / 高驰 / Wahoo 直连
+                    {garminDirectSync === true ? '（已检测到 Garmin 直连）' : ''}。
+                  </>
+                )}
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <span className="font-semibold text-[#18181B] num-tabular shrink-0">2.</span>
+              <span>
+                {isEn ? (
+                  <>
+                    Click <strong className="text-[#18181B]">Download old data</strong> inside that device connection to backfill history, then re-sync ICU below.
+                  </>
+                ) : (
+                  <>
+                    务必点开对应设备的 <strong className="text-[#18181B]">Download old data（下载旧活动）</strong> 补回历史，完成后点下方重同步。
+                  </>
+                )}
+              </span>
+            </li>
+          </ol>
+
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <a
+              href="https://intervals.icu/settings"
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                analytics.track('strava_stub_open_icu_settings', { surface, path: 'headunit_tab' });
+                onOpenSettings?.();
+              }}
+              className="btn-primary h-10 px-4 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1"
+            >
+              {pick('打开 Intervals.icu Settings ↗', 'Open Intervals.icu Settings ↗')}
+            </a>
+            {onResync && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={onResync}
+                className="btn-surface h-10 px-4 rounded-xl text-xs font-medium disabled:opacity-50"
+              >
+                {syncing ? pick('同步中…', 'Syncing…') : pick('重同步 ICU', 'Re-sync ICU')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'strava_zip' && (
+        <div
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-strava_zip`}
+          className="space-y-3"
+        >
+          <div className="rounded-2xl bg-[#FAF9F6] p-4 space-y-3">
+            <ol className="space-y-2 text-xs sm:text-[13px] text-[#3F3F46] leading-relaxed">
+              <li className="flex items-start gap-2">
+                <span className="font-semibold text-[#18181B] num-tabular shrink-0">1.</span>
+                <span>
+                  {isEn ? (
+                    <>
+                      Open Strava’s export page and click Step 2 <strong className="text-[#18181B]">Request Your Archive</strong> (does not delete your account).
+                    </>
+                  ) : (
+                    <>
+                      打开 Strava 官方数据导出页，点第 2 步 <strong className="text-[#18181B]">Request Your Archive</strong>（不会删除账号）。
+                    </>
+                  )}
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="font-semibold text-[#18181B] num-tabular shrink-0">2.</span>
+                <span>
+                  {isEn ? (
+                    <>
+                      Download the <code className="font-mono text-[#18181B]">.zip</code> from email in 5–15 min and drop it below <strong className="text-[#18181B]">without unzipping</strong>.
+                    </>
+                  ) : (
+                    <>
+                      5–15 分钟收邮件下载 <code className="font-mono text-[#18181B]">.zip</code>，<strong className="text-[#18181B]">不用解压</strong>，直接拖进下方上传区。
+                    </>
+                  )}
+                </span>
+              </li>
+            </ol>
+
+            <a
+              href="https://www.strava.com/athlete/delete_your_account"
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => analytics.track('strava_archive_guide_open', { source: 'icu_stub_rescue_tab' })}
+              className="btn-primary h-9 px-4 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1"
+            >
+              {pick('前往 Strava 官方数据导出页 ↗', 'Open Strava Export Page ↗')}
+            </a>
+          </div>
+
+          {renderInlineDropzone('strava_zip')}
+        </div>
+      )}
+
+      {/* Live Inline Batch Upload Progress Bar */}
+      {uploadProgress && uploadProgress.total > 0 && (
+        <div className="rounded-2xl bg-[#F7F7F5] p-3.5 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="inline-flex items-center gap-2 font-semibold text-[#18181B] num-tabular">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  uploadProgress.running ? 'bg-[#D94E1F] animate-pulse' : 'bg-[#22C55E]'
+                }`}
+              />
+              {uploadProgress.running
+                ? pick(
+                    `解析入库中 (${uploadProgress.done}/${uploadProgress.total})…`,
+                    `Importing (${uploadProgress.done}/${uploadProgress.total})…`
+                  )
+                : pick(
+                    `导入完成 (${uploadProgress.total} 个文件)`,
+                    `Import complete (${uploadProgress.total} files)`
+                  )}
+            </span>
+            <span className="text-[11px] text-[#71717A] num-tabular">
+              {pick('新增', 'Added')} <strong className="text-[#18181B]">{uploadProgress.added}</strong>
+              {uploadProgress.duplicates > 0 ? (
+                <>
+                  {' '}· {pick('去重', 'Dupes')} <strong className="text-[#18181B]">{uploadProgress.duplicates}</strong>
+                </>
+              ) : null}
+              {uploadProgress.skipped > 0 ? (
+                <>
+                  {' '}· {pick('过滤', 'Skipped')} <strong className="text-[#71717A]">{uploadProgress.skipped}</strong>
+                </>
+              ) : null}
+              {uploadProgress.errors > 0 ? (
+                <>
+                  {' '}· {pick('失败', 'Errors')} <strong className="text-[#D94E1F]">{uploadProgress.errors}</strong>
+                </>
+              ) : null}
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-[#E7E7E2] overflow-hidden">
+            <div
+              className={`h-full transition-all duration-200 ${
+                uploadProgress.running ? 'bg-[#D94E1F]' : 'bg-[#22C55E]'
+              }`}
+              style={{ width: `${Math.max(4, progressPct)}%` }}
+            />
+          </div>
+          {uploadProgress.zipExtractedInfo && (
+            <div className="text-[11px] text-[#71717A]">{uploadProgress.zipExtractedInfo}</div>
+          )}
+        </div>
+      )}
+
+      {uploadFeedback && (
+        <div
+          className={`px-3.5 py-2.5 rounded-xl text-xs leading-relaxed ${
+            uploadFeedback.type === 'ok'
+              ? 'bg-[#EEFDF3] text-[#15803D]'
+              : 'bg-[#FEF2F0] text-[#B42318]'
+          }`}
+        >
+          {uploadFeedback.text}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface StravaStubNoticeCardProps {
   skippedStravaStubs: number;
   surface: 'dashboard' | 'connections';
   embedded?: boolean;
+  zwiftDirectSync?: boolean | null;
+  garminDirectSync?: boolean | null;
   syncing?: boolean;
   onResync?: () => void;
   onGoConnections?: () => void;
   onTriggerUpload?: () => void;
+  onBatchUploadFiles?: (
+    files: File[],
+    options?: BatchUploadDispatchOptions
+  ) => Promise<BatchUploadDispatchResult>;
   onConnectStrava?: () => void;
 }
 
@@ -725,10 +1318,13 @@ export function StravaStubNoticeCard({
   skippedStravaStubs,
   surface,
   embedded = false,
+  zwiftDirectSync = null,
+  garminDirectSync = null,
   syncing = false,
   onResync,
   onGoConnections,
   onTriggerUpload,
+  onBatchUploadFiles,
   onConnectStrava,
 }: StravaStubNoticeCardProps) {
   const { pick } = useI18n();
@@ -750,44 +1346,39 @@ export function StravaStubNoticeCard({
       className={
         embedded
           ? 'space-y-3.5 text-left'
-          : 'bg-white rounded-[20px] p-4 sm:p-6 space-y-3.5 text-left'
+          : 'bg-white rounded-[20px] p-5 sm:p-6 space-y-3.5 text-left'
       }
     >
-      <div className="space-y-1.5">
-        <div className="flex items-start justify-between gap-3 flex-wrap">
-          <h3 className="text-sm sm:text-[15px] font-semibold text-[#18181B] num-tabular flex items-center gap-2">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
-            <span>
-              {pick(
-                `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
-                `${skippedStravaStubs} Strava ${skippedStravaStubs === 1 ? 'stub' : 'stubs'} · 0 valid rides`
-              )}
-            </span>
-          </h3>
-          {onConnectStrava && (
-            <button
-              type="button"
-              onClick={onConnectStrava}
-              className="text-xs font-medium text-[#71717A] hover:text-[#18181B] shrink-0"
-            >
-              {pick('直连 Strava', 'Connect Strava')}
-            </button>
-          )}
-        </div>
-        <p className="text-xs text-[#52525B] leading-relaxed">
-          {pick(
-            'Strava API 政策禁止 Intervals.icu 向第三方转发 Strava 来源活动，因此这些骑行只显示无功率空占位。',
-            "Strava's API policy prevents Intervals.icu from forwarding Strava-sourced activities to third-party apps, so those rides appear as empty placeholders without power data."
-          )}
-        </p>
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <h3 className="text-sm sm:text-[15px] font-semibold text-[#18181B] num-tabular flex items-center gap-2">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+          <span>
+            {pick(
+              `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
+              `${skippedStravaStubs} Strava ${skippedStravaStubs === 1 ? 'stub' : 'stubs'} · 0 valid rides`
+            )}
+          </span>
+        </h3>
+        {onConnectStrava && (
+          <button
+            type="button"
+            onClick={onConnectStrava}
+            className="text-xs font-medium text-[#71717A] hover:text-[#18181B] shrink-0"
+          >
+            {pick('直连 Strava', 'Connect Strava')}
+          </button>
+        )}
       </div>
 
-      <StravaStubResolutionPaths
-        surface={surface}
+      <IcuStubDeviceRescuePanel
         skippedStravaStubs={skippedStravaStubs}
+        surface={surface}
+        zwiftDirectSync={zwiftDirectSync}
+        garminDirectSync={garminDirectSync}
         syncing={syncing}
         onResync={onResync}
-        onUploadFit={handleUpload}
+        onFallbackUploadClick={handleUpload}
+        onBatchUploadFiles={onBatchUploadFiles}
       />
     </div>
   );
@@ -796,25 +1387,37 @@ export function StravaStubNoticeCard({
 interface IcuStubRescueDialogProps {
   open: boolean;
   skippedStravaStubs: number;
+  validRides?: number;
   surface: 'dashboard' | 'radar' | 'connections';
+  zwiftDirectSync?: boolean | null;
+  garminDirectSync?: boolean | null;
   syncing?: boolean;
   onResync?: () => void;
-  onUploadFitZip: () => void;
+  onUploadFitZip?: () => void;
+  onBatchUploadFiles?: (
+    files: File[],
+    options?: BatchUploadDispatchOptions
+  ) => Promise<BatchUploadDispatchResult>;
   onClose: () => void;
 }
 
 export function IcuStubRescueDialog({
   open,
   skippedStravaStubs,
+  validRides = 0,
   surface,
+  zwiftDirectSync = null,
+  garminDirectSync = null,
   syncing = false,
   onResync,
   onUploadFitZip,
+  onBatchUploadFiles,
   onClose,
 }: IcuStubRescueDialogProps) {
   const { pick } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const actionTakenRef = useRef(false);
+  const autoCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -826,14 +1429,30 @@ export function IcuStubRescueDialog({
         analytics.track('icu_stub_resync_rescue_open', {
           surface,
           skippedStravaStubs,
+          zwiftDirectSync: zwiftDirectSync ?? null,
+          garminDirectSync: garminDirectSync ?? null,
         });
       }
     } else {
+      if (autoCloseTimerRef.current) {
+        clearTimeout(autoCloseTimerRef.current);
+        autoCloseTimerRef.current = null;
+      }
       safeCloseDialog(dialog);
     }
-  }, [open, surface, skippedStravaStubs]);
+  }, [open, surface, skippedStravaStubs, zwiftDirectSync, garminDirectSync]);
+
+  useEffect(() => {
+    return () => {
+      if (autoCloseTimerRef.current) clearTimeout(autoCloseTimerRef.current);
+    };
+  }, []);
 
   const handleDismiss = useCallback(() => {
+    if (autoCloseTimerRef.current) {
+      clearTimeout(autoCloseTimerRef.current);
+      autoCloseTimerRef.current = null;
+    }
     if (!actionTakenRef.current) {
       actionTakenRef.current = true;
       analytics.track('icu_stub_resync_rescue_action', {
@@ -861,7 +1480,7 @@ export function IcuStubRescueDialog({
       onClose={() => {
         if (open) handleDismiss();
       }}
-      className="m-auto w-[min(94vw,39rem)] max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain rounded-[22px] border-0 bg-white p-0 text-[#18181B] shadow-2xl"
+      className="m-auto w-[min(94vw,40rem)] max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain rounded-[22px] border-0 bg-white p-0 text-[#18181B] shadow-2xl"
     >
       <div className="px-5 sm:px-6 pt-5 pb-3 flex items-start justify-between gap-3">
         <h1
@@ -870,10 +1489,15 @@ export function IcuStubRescueDialog({
         >
           <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
           <span>
-            {pick(
-              `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
-              `${skippedStravaStubs} Strava ${skippedStravaStubs === 1 ? 'stub' : 'stubs'} · 0 valid rides`
-            )}
+            {validRides > 0
+              ? pick(
+                  `已同步 ${validRides} 场 · ${skippedStravaStubs} 条 Strava 空占位`,
+                  `${validRides} synced · ${skippedStravaStubs} Strava stubs`
+                )
+              : pick(
+                  `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
+                  `${skippedStravaStubs} Strava ${skippedStravaStubs === 1 ? 'stub' : 'stubs'} · 0 valid rides`
+                )}
           </span>
         </h1>
         <button
@@ -886,19 +1510,14 @@ export function IcuStubRescueDialog({
         </button>
       </div>
 
-      <div className="px-5 sm:px-6 pb-5 space-y-3.5">
-        <p className="text-xs sm:text-[13px] text-[#52525B] leading-relaxed">
-          {pick(
-            'Strava API 政策禁止 Intervals.icu 向第三方转发 Strava 来源活动，重复同步仍只显示无功率空占位。',
-            "Strava's API policy prevents Intervals.icu from forwarding Strava-sourced activities to third-party apps, so re-syncing still returns empty placeholders without power data."
-          )}
-        </p>
-
-        <StravaStubResolutionPaths
-          surface={surface}
+      <div className="px-5 sm:px-6 pb-6">
+        <IcuStubDeviceRescuePanel
           skippedStravaStubs={skippedStravaStubs}
-          compact
+          surface={surface}
+          zwiftDirectSync={zwiftDirectSync}
+          garminDirectSync={garminDirectSync}
           syncing={syncing}
+          inDialog
           onResync={
             onResync
               ? () => {
@@ -920,16 +1539,36 @@ export function IcuStubRescueDialog({
               skippedStravaStubs,
             });
           }}
-          onUploadFit={() => {
+          onFallbackUploadClick={
+            onUploadFitZip
+              ? () => {
+                  actionTakenRef.current = true;
+                  analytics.track('icu_stub_resync_rescue_action', {
+                    action: 'upload_fit_zip',
+                    surface,
+                    skippedStravaStubs,
+                  });
+                  safeCloseDialog(dialogRef.current);
+                  onClose();
+                  onUploadFitZip();
+                }
+              : undefined
+          }
+          onBatchUploadFiles={onBatchUploadFiles}
+          onUploadCompleted={(res) => {
             actionTakenRef.current = true;
-            analytics.track('icu_stub_resync_rescue_action', {
-              action: 'upload_fit_zip',
-              surface,
-              skippedStravaStubs,
-            });
-            safeCloseDialog(dialogRef.current);
-            onClose();
-            onUploadFitZip();
+            if (res.added + res.updated > 0) {
+              analytics.track('icu_stub_resync_rescue_action', {
+                action: 'inline_upload_success',
+                surface,
+                skippedStravaStubs,
+                added: res.added,
+              });
+              autoCloseTimerRef.current = setTimeout(() => {
+                safeCloseDialog(dialogRef.current);
+                onClose();
+              }, 900);
+            }
           }}
         />
       </div>

@@ -316,7 +316,12 @@ import {
   encodeZwoBytes,
   inspectFitWorkoutPlan,
 } from '../../../src/services/workoutExport.ts';
-import { extractFitFilesFromZip } from '../../../src/utils/zipExtract.ts';
+import {
+  extractFitFilesFromFileList,
+  extractFitFilesFromZip,
+  MAX_DIRECTORY_FIT_FILES,
+} from '../../../src/utils/zipExtract.ts';
+import { resolveDefaultStubRescueTab } from '../../../src/components/StravaStubNoticeCard.tsx';
 import { resolveDashboardWorkoutSlot } from '../../../src/utils/personalizedWorkoutPicker.ts';
 import { shiftYmdUtc } from '../../../src/utils/coachScheduleArbitrator.ts';
 import {
@@ -14366,6 +14371,105 @@ await (async () => {
   assert.equal(unsortedOut!.timeline[unsortedOut!.timeline.length - 1].minuteLabel, '全程');
 }
 
+// 99. Zwift Directory Filter (extractFitFilesFromFileList) + Stub Rescue Tab Router + Wellness CTL/ATL/TSB Backfill for 0-Ride / Sparse ICU Users
+{
+  const dirSample = [
+    { name: 'inProgressActivity.fit', size: 12000, lastModified: 999999, webkitRelativePath: 'Activities/inProgressActivity.fit' },
+    { name: 'inProgressActivity_backup.fit', size: 4000, lastModified: 999998, webkitRelativePath: 'Activities/inProgressActivity_backup.fit' },
+    { name: 'empty_ride.fit', size: 0, lastModified: 999997, webkitRelativePath: 'Activities/empty_ride.fit' },
+    { name: '._2026-12-30.fit', size: 4096, lastModified: 999996, webkitRelativePath: 'Activities/._2026-12-30.fit' },
+    { name: 'ride_macos.fit', size: 50000, lastModified: 999995, webkitRelativePath: '__MACOSX/Activities/ride_macos.fit' },
+    { name: '.DS_Store', size: 6148, lastModified: 999994, webkitRelativePath: 'Activities/.DS_Store' },
+    { name: 'prefs.xml', size: 2048, lastModified: 999993, webkitRelativePath: 'Zwift/prefs.xml' },
+    { name: 'sweetspot.zwo', size: 1024, lastModified: 999992, webkitRelativePath: 'Workouts/sweetspot.zwo' },
+    { name: '2026-12-01-19-00-00.fit', size: 84000, lastModified: 1000, webkitRelativePath: 'Activities/2026-12-01-19-00-00.fit' },
+    { name: '2026-12-28-20-00-00.FIT.GZ', size: 32000, lastModified: 5000, webkitRelativePath: 'Activities/2026-12-28-20-00-00.FIT.GZ' },
+    { name: '2026-12-15-18-30-00.fit', size: 65000, lastModified: 3000, webkitRelativePath: 'Activities/2026-12-15-18-30-00.fit' },
+  ];
+  const filteredDir = extractFitFilesFromFileList(dirSample);
+  assert.equal(filteredDir.files.length, 3, 'Must keep only valid non-empty .fit / .fit.gz files');
+  assert.equal(filteredDir.files[0].name, '2026-12-28-20-00-00.FIT.GZ', 'Must sort newest lastModified first');
+  assert.equal(filteredDir.files[1].name, '2026-12-15-18-30-00.fit');
+  assert.equal(filteredDir.files[2].name, '2026-12-01-19-00-00.fit');
+  assert.equal(filteredDir.skippedTempOrEmpty, 3, 'Must skip inProgressActivity*.fit and 0-byte .fit');
+  assert.equal(filteredDir.skippedNonFit, 5, 'Must skip __MACOSX, dotfiles, xml, zwo');
+  assert.equal(filteredDir.truncatedCount, 0);
+
+  // Cap enforcement (default 400 newest)
+  const manyFits = Array.from({ length: MAX_DIRECTORY_FIT_FILES + 25 }, (_, i) => ({
+    name: `ride_${String(i).padStart(4, '0')}.fit`,
+    size: 50000,
+    lastModified: 1_700_000_000_000 + i * 1000,
+  }));
+  const capped = extractFitFilesFromFileList(manyFits);
+  assert.equal(capped.files.length, MAX_DIRECTORY_FIT_FILES);
+  assert.equal(capped.truncatedCount, 25);
+  assert.equal(capped.files[0].name, `ride_${String(MAX_DIRECTORY_FIT_FILES + 24).padStart(4, '0')}.fit`);
+
+  // Device router default tab selection
+  assert.equal(resolveDefaultStubRescueTab({ zwiftDirectSync: true, garminDirectSync: false }), 'zwift');
+  assert.equal(resolveDefaultStubRescueTab({ zwiftDirectSync: true, garminDirectSync: true }), 'zwift');
+  assert.equal(resolveDefaultStubRescueTab({ zwiftDirectSync: false, garminDirectSync: true }), 'headunit');
+  assert.equal(resolveDefaultStubRescueTab({ zwiftDirectSync: null, garminDirectSync: null }), 'zwift');
+
+  // Plan 2: 0-ride ICU rider (e.g. 18w骑圆) with real wellnessRecent ctl=44.7, atl=27.8
+  const zeroRideRec = computeRecoveryCapacityProfile([], '2026-12-30', 210, [
+    { date: '2026-12-29', ctl: 43.9, atl: 29.1 },
+    { date: '2026-12-30', ctl: 44.7, atl: 27.8 },
+  ]);
+  assert.equal(zeroRideRec.load.ctl, 45, '0-ride rider must backfill CTL=45 from recent ICU wellness');
+  assert.equal(zeroRideRec.load.atl, 28, '0-ride rider must backfill ATL=28 from recent ICU wellness');
+  assert.equal(zeroRideRec.load.tsb, 17, '0-ride rider must backfill TSB=+17 from recent ICU wellness');
+  assert.equal(zeroRideRec.load.hasEnoughLoadHistory, true);
+  assert.equal(zeroRideRec.load.formPct, 38);
+  assert.equal(zeroRideRec.load.acwr, 0.62);
+  assert.equal(zeroRideRec.recoveryTier, 'moderate');
+  assert.equal(zeroRideRec.readinessZone, 'fresh');
+  assert.equal(zeroRideRec.z2EnduranceNextDaySafe, true);
+
+  // Sparse 1-ride ICU rider (e.g. kaoya) with real wellnessRecent ctl=95.2, atl=72.8 within 7 days
+  const sparseRideRec = computeRecoveryCapacityProfile([sampleActivity], '2026-12-30', 250, [
+    { date: '2026-12-28', ctl: 95.2, atl: 72.8 },
+  ]);
+  assert.equal(sparseRideRec.load.ctl, 95);
+  assert.equal(sparseRideRec.load.atl, 73);
+  assert.equal(sparseRideRec.load.tsb, 22);
+  assert.equal(sparseRideRec.load.hasEnoughLoadHistory, true);
+  assert.equal(sparseRideRec.recoveryTier, 'high');
+  assert.equal(sparseRideRec.readinessZone, 'fresh');
+
+  // High fatigue from wellness-only backfill must still flag high_fatigue safely
+  const fatiguedZeroRideRec = computeRecoveryCapacityProfile([], '2026-12-30', 210, [
+    { date: '2026-12-30', ctl: 50, atl: 70 },
+  ]);
+  assert.equal(fatiguedZeroRideRec.load.tsb, -20);
+  assert.equal(fatiguedZeroRideRec.load.formPct, -40);
+  assert.equal(fatiguedZeroRideRec.readinessZone, 'high_fatigue');
+  assert.equal(fatiguedZeroRideRec.z2EnduranceNextDaySafe, false);
+
+  // Stale wellness (>7d old) must NOT backfill
+  const staleWellnessRec = computeRecoveryCapacityProfile([], '2026-12-30', 210, [
+    { date: '2026-12-15', ctl: 55, atl: 40 },
+  ]);
+  assert.equal(staleWellnessRec.load.ctl, 0);
+  assert.equal(staleWellnessRec.load.hasEnoughLoadHistory, false);
+  assert.equal(staleWellnessRec.readinessZone, 'unknown');
+
+  // Normal rider (>=5 rides with real computed CTL > 0) must keep normal activity-based calculation unchanged
+  const normalActs99: ActivityRecord[] = [25, 20, 15, 10, 5, 2].map((d) => ({
+    ...sampleActivity,
+    id: `norm99_${d}`,
+    date: shiftYmdUtc('2026-12-30', -d),
+    tss: 80,
+  }));
+  const normalWithoutW = computeRecoveryCapacityProfile(normalActs99, '2026-12-30', 205);
+  const normalWithW = computeRecoveryCapacityProfile(normalActs99, '2026-12-30', 205, [
+    { date: '2026-12-30', ctl: 99, atl: 99 },
+  ]);
+  assert.equal(normalWithW.load.ctl, normalWithoutW.load.ctl, 'Normal >=5-ride rider must NOT be overwritten by fallback');
+  assert.equal(normalWithW.load.tsb, normalWithoutW.load.tsb);
+}
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 98 TRAINING SCIENCE, 7-CLASS FUEL TAXONOMY (0G COFFEE LIQUID / CHEW / OAT BAR / MANTOU) + EVENING CAF LOCK + 1:1 TIMELINE PARITY, SEMANTIC REAL-FOOD FUELING TIMING (ZERO-根 + LONG-Z2 + LLM DRINK-MIX DEDUP), THIN-BRAIN FUNCTION ACTION TOOLS + 1S THUMBS FEEDBACK FLYWHEEL (STEP 3/3), WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 99 TRAINING SCIENCE, ZWIFT DIRECTORY IMPORT + ICU STUB RESCUE + WELLNESS CTL/ATL/TSB BACKFILL, 7-CLASS FUEL TAXONOMY (0G COFFEE LIQUID / CHEW / OAT BAR / MANTOU) + EVENING CAF LOCK + 1:1 TIMELINE PARITY, SEMANTIC REAL-FOOD FUELING TIMING (ZERO-根 + LONG-Z2 + LLM DRINK-MIX DEDUP), THIN-BRAIN FUNCTION ACTION TOOLS + 1S THUMBS FEEDBACK FLYWHEEL (STEP 3/3), WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

@@ -42,9 +42,17 @@ import {
   type Locale,
 } from '../i18n';
 import { computeRecoveryCapacityProfile, diffDaysYmd } from '../utils/coachOpeningHook';
+import {
+  shouldShowPartialStravaStubNotice,
+  type BatchUploadDispatchOptions,
+  type BatchUploadDispatchResult,
+} from './StravaStubNoticeCard';
 
 const StravaStubNoticeCard = lazyWithRetry(() =>
   import('./StravaStubNoticeCard').then((m) => ({ default: m.StravaStubNoticeCard }))
+);
+const StravaStubPartialNoticeBar = lazyWithRetry(() =>
+  import('./StravaStubNoticeCard').then((m) => ({ default: m.StravaStubPartialNoticeBar }))
 );
 const WellnessStatusModal = lazyWithRetry(() =>
   import('./WellnessStatusModal').then((m) => ({ default: m.WellnessStatusModal }))
@@ -91,6 +99,8 @@ interface DashboardViewProps {
   localDevAvailable?: boolean;
   icuConnected: boolean;
   icuSkippedStravaStubs?: number;
+  icuZwiftDirectSync?: boolean | null;
+  icuGarminDirectSync?: boolean | null;
   stravaConnected: boolean;
   featuredWorkout?: Workout;
   totalCatalogCount?: number;
@@ -114,6 +124,11 @@ interface DashboardViewProps {
   onQuickSyncConnected?: () => Promise<void>;
   onQuickSyncLocalDev?: () => Promise<void>;
   onUploadFit?: () => void;
+  onBatchUploadFiles?: (
+    files: File[],
+    options?: BatchUploadDispatchOptions
+  ) => Promise<BatchUploadDispatchResult>;
+  onOpenStubRescue?: () => void;
   onCalendarChanged?: () => void;
   onNutritionChanged?: () => void;
   onNutritionTodayUpdated?: (dashboard: DailyNutritionDashboard) => void;
@@ -270,6 +285,8 @@ export function DashboardView({
   localDevAvailable = false,
   icuConnected,
   icuSkippedStravaStubs = 0,
+  icuZwiftDirectSync = null,
+  icuGarminDirectSync = null,
   stravaConnected,
   featuredWorkout,
   totalCatalogCount = 956,
@@ -293,6 +310,8 @@ export function DashboardView({
   onQuickSyncConnected,
   onQuickSyncLocalDev,
   onUploadFit,
+  onBatchUploadFiles,
+  onOpenStubRescue,
   onCalendarChanged,
   onNutritionChanged,
   onNutritionTodayUpdated,
@@ -846,9 +865,14 @@ export function DashboardView({
   const visibleActivities = showAllActivities ? safeActivities : safeActivities.slice(0, 8);
   const hasSourceOrRides = safeActivities.length > 0 || icuConnected || stravaConnected;
 
-  const recoveryCap = computeRecoveryCapacityProfile(safeActivities, todayYmd, profile.ftp);
-  const loadMetrics = recoveryCap.load;
   const wellnessList = Array.isArray(wellnessRecent) ? wellnessRecent : [];
+  const recoveryCap = computeRecoveryCapacityProfile(
+    safeActivities,
+    todayYmd,
+    profile.ftp,
+    wellnessList
+  );
+  const loadMetrics = recoveryCap.load;
   const latestBiometricSnap = [...wellnessList]
     .filter(
       (w) =>
@@ -946,8 +970,12 @@ export function DashboardView({
   }
   const hasAnyBiometric = Boolean(heroBiometricVal);
   if (hasAnyBiometric && subBiometricParts.length === 0 && loadMetrics.hasEnoughLoadHistory) {
-    subBiometricParts.push(`TSB ${loadMetrics.tsb >= 0 ? `+${loadMetrics.tsb}` : loadMetrics.tsb}`);
+    subBiometricParts.push(
+      `CTL ${loadMetrics.ctl} · TSB ${loadMetrics.tsb >= 0 ? `+${loadMetrics.tsb}` : loadMetrics.tsb}`
+    );
   }
+  const showWellnessLoadSubline =
+    loadMetrics.hasEnoughLoadHistory && safeActivities.length < 5 && loadMetrics.tss3d === 0;
 
   const cachedRadarReport = !riderPersona
     ? offlineCache.readRadarSync(profile.id, {
@@ -1159,7 +1187,9 @@ export function DashboardView({
           <div className="flex items-center justify-between gap-1 w-full">
             <span className="text-xs text-[#A1A1AA]">{pick('今日状态', 'Body Status')}</span>
             <span className="text-[11px] text-[#A1A1AA] group-hover:text-[#18181B] transition-colors">
-              {hasAnyBiometric ? pick('详情 ↗', 'Details ↗') : pick('记录 ↗', 'Log ↗')}
+              {hasAnyBiometric || loadMetrics.hasEnoughLoadHistory
+                ? pick('详情 ↗', 'Details ↗')
+                : pick('记录 ↗', 'Log ↗')}
             </span>
           </div>
           {hasAnyBiometric ? (
@@ -1200,9 +1230,11 @@ export function DashboardView({
             {hasAnyBiometric
               ? subBiometricParts.join(' · ')
               : loadMetrics.hasEnoughLoadHistory
-                ? isEn
-                  ? `CTL ${loadMetrics.ctl} · 3d ${loadMetrics.tss3d} TSS`
-                  : `CTL ${loadMetrics.ctl} · 近3日 ${loadMetrics.tss3d} TSS`
+                ? showWellnessLoadSubline
+                  ? `CTL ${loadMetrics.ctl} · ATL ${loadMetrics.atl}`
+                  : isEn
+                    ? `CTL ${loadMetrics.ctl} · 3d ${loadMetrics.tss3d} TSS`
+                    : `CTL ${loadMetrics.ctl} · 近3日 ${loadMetrics.tss3d} TSS`
                 : pick('HRV · 睡眠 · 静息心率', 'HRV · Sleep · Resting HR')}
           </div>
         </button>
@@ -1502,9 +1534,12 @@ export function DashboardView({
                     skippedStravaStubs={icuSkippedStravaStubs}
                     surface="dashboard"
                     embedded
+                    zwiftDirectSync={icuZwiftDirectSync}
+                    garminDirectSync={icuGarminDirectSync}
                     syncing={syncingReal}
                     onResync={onQuickSyncConnected}
                     onTriggerUpload={onUploadFit}
+                    onBatchUploadFiles={onBatchUploadFiles}
                     onGoConnections={() => onNavigate('connections')}
                   />
                 </Suspense>
@@ -1539,6 +1574,25 @@ export function DashboardView({
             )
           ) : (
             <>
+              {shouldShowPartialStravaStubNotice({
+                icuConnected,
+                stravaConnected,
+                validRides: safeActivities.length,
+                skippedStravaStubs: icuSkippedStravaStubs,
+              }) && (
+                <div className="pt-3">
+                  <Suspense fallback={null}>
+                    <StravaStubPartialNoticeBar
+                      userId={profile.id}
+                      validRides={safeActivities.length}
+                      skippedStravaStubs={icuSkippedStravaStubs}
+                      surface="dashboard"
+                      onOpenRescue={onOpenStubRescue}
+                      onUploadFit={() => (onUploadFit ? onUploadFit() : onNavigate('connections'))}
+                    />
+                  </Suspense>
+                </div>
+              )}
               <div className="divide-y divide-[#F2F2EE]">
                 {visibleActivities.map((act) => {
                   const rideWins = detectRideExecutionWins(act, safeActivities, profile.ftp).wins.slice(0, 1);

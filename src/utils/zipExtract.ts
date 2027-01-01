@@ -10,10 +10,110 @@ export interface ExtractedZipFitFile {
   bytes: Uint8Array;
 }
 
+export interface FitDirectoryFileLike {
+  name: string;
+  size?: number;
+  lastModified?: number;
+  webkitRelativePath?: string;
+}
+
+export interface FilteredFitFileListResult<T extends FitDirectoryFileLike = File> {
+  files: T[];
+  totalScanned: number;
+  skippedNonFit: number;
+  skippedTempOrEmpty: number;
+  truncatedCount: number;
+}
+
 const MAX_SCAN_ENTRIES = 20000;
 const MAX_FIT_FILES = 1200;
+export const MAX_DIRECTORY_FIT_FILES = 400;
 const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 450 * 1024 * 1024;
+
+/**
+ * Recursively filters a FileList / File[] (e.g. from <input type="file" webkitdirectory multiple>)
+ * down to valid .fit / .fit.gz activity files:
+ * - Ignores non-.fit/.fit.gz files, dotfiles, and macOS __MACOSX / ._ metadata
+ * - Ignores Zwift inProgressActivity.fit / temp files and 0-byte empty files
+ * - Sorts newest-first by lastModified (tie-breaking by filename descending)
+ * - Caps at maxFiles (default 400) to protect browser memory
+ */
+export function extractFitFilesFromFileList<T extends FitDirectoryFileLike = File>(
+  files: ArrayLike<T> | Iterable<T> | null | undefined,
+  maxFiles = MAX_DIRECTORY_FIT_FILES
+): FilteredFitFileListResult<T> {
+  const raw = files ? Array.from(files) : [];
+  let skippedNonFit = 0;
+  let skippedTempOrEmpty = 0;
+  const candidates: Array<{ file: T; baseName: string; lastModified: number }> = [];
+
+  for (const file of raw) {
+    if (!file || typeof file.name !== 'string') continue;
+    const relPath = String(file.webkitRelativePath || file.name).replace(/\\/g, '/');
+    const baseName = relPath.split('/').pop() || file.name;
+    const lowerBase = baseName.toLowerCase();
+
+    if (
+      !baseName ||
+      relPath.includes('__MACOSX/') ||
+      baseName.startsWith('._') ||
+      baseName.startsWith('.')
+    ) {
+      skippedNonFit++;
+      continue;
+    }
+
+    if (!/\.fit(?:\.gz)?$/i.test(lowerBase)) {
+      skippedNonFit++;
+      continue;
+    }
+
+    const isTempOrInProgress =
+      /^inprogressactivity(?:\b|_|\.)/i.test(lowerBase) ||
+      /^temp[._-]/i.test(lowerBase) ||
+      /\.tmp\.fit(?:\.gz)?$/i.test(lowerBase);
+    const isEmpty = typeof file.size === 'number' && file.size <= 0;
+    if (isTempOrInProgress || isEmpty) {
+      skippedTempOrEmpty++;
+      continue;
+    }
+
+    candidates.push({
+      file,
+      baseName,
+      lastModified:
+        typeof file.lastModified === 'number' && Number.isFinite(file.lastModified)
+          ? file.lastModified
+          : 0,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    const timeDiff = b.lastModified - a.lastModified;
+    if (timeDiff !== 0) return timeDiff;
+    return b.baseName.localeCompare(a.baseName);
+  });
+
+  const safeCap = Math.max(1, Math.floor(maxFiles || MAX_DIRECTORY_FIT_FILES));
+  const truncatedCount = Math.max(0, candidates.length - safeCap);
+  const selected = candidates.slice(0, safeCap).map((c) => c.file);
+
+  return {
+    files: selected,
+    totalScanned: raw.length,
+    skippedNonFit,
+    skippedTempOrEmpty,
+    truncatedCount,
+  };
+}
+
+export function supportsDirectoryPicker(): boolean {
+  if (typeof document === 'undefined' || typeof navigator === 'undefined') return false;
+  if (/iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent || '')) return false;
+  const input = document.createElement('input');
+  return 'webkitdirectory' in input;
+}
 
 interface ZipFitHeaderCandidate {
   baseName: string;

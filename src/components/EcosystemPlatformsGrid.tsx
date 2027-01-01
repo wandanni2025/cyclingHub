@@ -1,4 +1,4 @@
-import { type RefObject, useState } from 'react';
+import { type RefObject, useMemo, useState } from 'react';
 import { useI18n } from '../i18n';
 import { analytics } from '../services/analytics';
 import {
@@ -8,6 +8,7 @@ import {
   savePreferredEcosystem,
   type EcosystemId,
 } from '../services/deviceEcosystems';
+import { supportsDirectoryPicker } from '../utils/zipExtract';
 
 export type { EcosystemId };
 
@@ -35,6 +36,7 @@ interface EcosystemPlatformsGridProps {
   uploadingFit: boolean;
   batchProgress?: BatchFitProgress | null;
   onUploadFiles: (files: FileList | File[]) => void;
+  onUploadZwiftFolder?: (files: FileList | File[]) => void;
   onGoLibrary?: () => void;
   onOpenStravaZipGuide?: () => void;
   icuConnected?: boolean;
@@ -50,6 +52,7 @@ export function EcosystemPlatformsGrid({
   uploadingFit,
   batchProgress,
   onUploadFiles,
+  onUploadZwiftFolder,
   onGoLibrary,
   onOpenStravaZipGuide,
   icuConnected = false,
@@ -64,6 +67,7 @@ export function EcosystemPlatformsGrid({
   const [selectedId, setSelectedId] = useState<EcosystemId | null>(() => readPreferredEcosystem());
   const [dragging, setDragging] = useState(false);
   const [showBatchDetails, setShowBatchDetails] = useState(false);
+  const canPickFolder = useMemo(() => supportsDirectoryPicker(), []);
 
   const selectedRaw = DEVICE_ECOSYSTEMS.find((e) => e.id === selectedId) || null;
   const selected = selectedRaw ? getLocalizedEcosystem(selectedRaw, locale) : null;
@@ -97,12 +101,17 @@ export function EcosystemPlatformsGrid({
           <h3 className="text-[15px] sm:text-base font-semibold text-[#18181B] tracking-tight">
             {pick('.FIT / .ZIP 批量原文件直传', 'Batch .FIT / .ZIP File Upload')}
           </h3>
-          <p className="text-xs sm:text-[13px] text-[#8A8A93] mt-1.5 leading-relaxed">
-            {pick(
-              '多选 .fit / .fit.gz 或拖入 .zip 历史压缩包 · 支持功率流与纯心率/GPS骑行 · UTC+8 校准去重',
-              'Select multiple .fit / .fit.gz files or drop a .zip archive · Supports power streams & HR/GPS rides · Auto deduplication'
-            )}
-          </p>
+          {canPickFolder && onUploadZwiftFolder && (
+            <div className="hidden sm:flex items-center gap-1.5 mt-1.5 text-[11px] text-[#8A8A93]">
+              <span>{pick('Zwift 目录：', 'Zwift folder:')}</span>
+              <code className="font-mono text-[#52525B] bg-[#F7F7F5] px-1.5 py-0.5 rounded">
+                {pick('文稿/Zwift/Activities', 'Documents/Zwift/Activities')}
+              </code>
+              {!isEn && (
+                <code className="font-mono text-[#8A8A93]">Documents/Zwift/Activities</code>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -114,6 +123,29 @@ export function EcosystemPlatformsGrid({
             >
               {pick('Strava 导出 .ZIP 图解', 'Strava .ZIP Guide')}
             </button>
+          )}
+          {canPickFolder && onUploadZwiftFolder && (
+            <label
+              title={pick('文稿/Zwift/Activities · Documents/Zwift/Activities', 'Documents/Zwift/Activities')}
+              className={`hidden sm:inline-flex btn-surface h-9 px-3.5 rounded-[10px] text-xs font-medium shrink-0 items-center justify-center ${
+                uploadingFit ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+              }`}
+            >
+              <span>{pick('选 Zwift 目录导入', 'Import Zwift Folder')}</span>
+              <input
+                type="file"
+                multiple
+                {...({ webkitdirectory: '', directory: '' } as any)}
+                className="hidden"
+                disabled={uploadingFit}
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onUploadZwiftFolder(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+            </label>
           )}
           <label className="btn-primary h-9 px-4.5 rounded-[10px] text-[13px] font-medium cursor-pointer shrink-0 inline-flex items-center justify-center">
             {uploadingFit
@@ -373,6 +405,30 @@ export function EcosystemPlatformsGrid({
                     </>
                   )}
                 </p>
+                {zwiftBoundOnIcu && canPickFolder && onUploadZwiftFolder && (
+                  <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                    <label
+                      className={`hidden sm:inline-flex btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium items-center justify-center ${
+                        uploadingFit ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                      }`}
+                    >
+                      <span>{pick('选 Zwift 目录导入', 'Import Zwift Folder')}</span>
+                      <input
+                        type="file"
+                        multiple
+                        {...({ webkitdirectory: '', directory: '' } as any)}
+                        className="hidden"
+                        disabled={uploadingFit}
+                        onChange={(e) => {
+                          if (e.target.files && e.target.files.length > 0) {
+                            onUploadZwiftFolder(e.target.files);
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
                 {!zwiftBoundOnIcu && (
                   <div className="flex items-center gap-2 flex-wrap pt-0.5">
                     <a

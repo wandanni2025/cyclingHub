@@ -241,23 +241,118 @@ export function computeTrainingLoadMetrics(
   };
 }
 
+function findRecentWellnessLoad(
+  wellnessRecent: WellnessSnapshot[] | undefined,
+  todayYmd: string
+): {
+  ctl: number;
+  atl: number;
+  tsb: number;
+  formPct: number | null;
+  acwr: number | null;
+} | null {
+  if (!Array.isArray(wellnessRecent) || wellnessRecent.length === 0) return null;
+  const latest = [...wellnessRecent]
+    .filter((w) => {
+      if (!w || typeof w.date !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(w.date)) return false;
+      const age = diffDaysYmd(todayYmd, w.date.slice(0, 10));
+      if (age < -1 || age > 7) return false;
+      return typeof w.ctl === 'number' && Number.isFinite(w.ctl) && w.ctl > 0;
+    })
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
+  if (!latest || typeof latest.ctl !== 'number') return null;
+
+  const rawCtl = latest.ctl;
+  const rawAtl =
+    typeof latest.atl === 'number' && Number.isFinite(latest.atl) && latest.atl >= 0
+      ? latest.atl
+      : 0;
+  const ctl = Math.round(rawCtl);
+  const atl = Math.round(rawAtl);
+  const tsb = Math.round(rawCtl - rawAtl);
+  const formPct = rawCtl >= 5 ? Math.round(((rawCtl - rawAtl) / rawCtl) * 100) : null;
+  const acwr = rawCtl >= 5 ? Math.round((rawAtl / rawCtl) * 100) / 100 : null;
+  return { ctl, atl, tsb, formPct, acwr };
+}
+
 /**
  * Calibrates fatigue & next-day recovery readiness strictly against THIS rider's own 90-day fitness,
  * working TSB envelope, habitual ride duration, and empirical post-quality absorption history.
+ * When activity history is empty or sparse (<5 rides) or computed CTL is 0 (e.g. Strava-stub-only ICU),
+ * falls back to recent (<=7d) official Intervals.icu wellness CTL/ATL so fitness & readiness stay accurate.
  */
 export function computeRecoveryCapacityProfile(
   activities: ActivityRecord[],
   todayYmd: string,
-  ftp = 200
+  ftp = 200,
+  wellnessRecent?: WellnessSnapshot[]
 ): RecoveryCapacityProfile {
-  const load = computeTrainingLoadMetrics(activities, todayYmd, ftp);
+  const rawLoad = computeTrainingLoadMetrics(activities, todayYmd, ftp);
   const todayMs = parseYmdUtcMs(todayYmd);
+  const validActCount = Array.isArray(activities)
+    ? activities.filter((a) => !isEmptyStubActivity(a)).length
+    : 0;
+  const shouldBackfillFromWellness =
+    Number.isFinite(todayMs) && (rawLoad.ctl <= 0 || validActCount < 5);
+  const wellnessFallback = shouldBackfillFromWellness
+    ? findRecentWellnessLoad(wellnessRecent, todayYmd)
+    : null;
+  const load: TrainingLoadMetrics = wellnessFallback
+    ? {
+        ...rawLoad,
+        ctl: wellnessFallback.ctl,
+        atl: wellnessFallback.atl,
+        tsb: wellnessFallback.tsb,
+        formPct: wellnessFallback.formPct,
+        acwr: wellnessFallback.acwr,
+        hasEnoughLoadHistory: true,
+      }
+    : rawLoad;
 
   if (!Number.isFinite(todayMs) || !Array.isArray(activities) || activities.length === 0) {
+    if (!wellnessFallback) {
+      return {
+        load,
+        recoveryTier: 'limited_history',
+        readinessZone: 'unknown',
+        activeDays90d: 0,
+        avgWeeklyHours90d: 0,
+        avgWeeklyTss90d: 0,
+        longestRideMin90d: 0,
+        p75LongRideMin90d: 0,
+        tss3dRatio: null,
+        tss7dRatio: null,
+        personalTsbP15: null,
+        personalTsbMin: null,
+        postQualityEnduranceCount90d: 0,
+        postQualityEnduranceAvgMin90d: 0,
+        postQualityEnduranceMaxMin90d: 0,
+        avgSteadyDecoupling90d: null,
+        z2EnduranceNextDaySafe: true,
+      };
+    }
+
+    const recoveryTier: RecoveryCapacityTier =
+      load.ctl >= 65 ? 'high' : load.ctl >= 35 ? 'moderate' : 'building';
+    const formPct = load.formPct ?? 0;
+    const acwr = load.acwr ?? 1.0;
+    let readinessZone: CalibratedReadinessZone = 'neutral';
+    if (formPct < -30 || (recoveryTier === 'building' && (formPct < -22 || acwr >= 1.35))) {
+      readinessZone = 'high_fatigue';
+    } else if (formPct < -10) {
+      readinessZone = 'optimal_load';
+    } else if (formPct >= 10 || load.tsb >= 8) {
+      readinessZone = 'fresh';
+    }
+    const z2EnduranceNextDaySafe =
+      readinessZone !== 'high_fatigue' &&
+      (recoveryTier === 'high' ||
+        (recoveryTier === 'moderate' && (load.acwr === null || load.acwr <= 1.25)));
+
     return {
       load,
-      recoveryTier: 'limited_history',
-      readinessZone: 'unknown',
+      recoveryTier,
+      readinessZone,
       activeDays90d: 0,
       avgWeeklyHours90d: 0,
       avgWeeklyTss90d: 0,
@@ -271,7 +366,7 @@ export function computeRecoveryCapacityProfile(
       postQualityEnduranceAvgMin90d: 0,
       postQualityEnduranceMaxMin90d: 0,
       avgSteadyDecoupling90d: null,
-      z2EnduranceNextDaySafe: true,
+      z2EnduranceNextDaySafe,
     };
   }
 
@@ -389,7 +484,7 @@ export function computeRecoveryCapacityProfile(
 
   // Classify personal chronic recovery tier
   let recoveryTier: RecoveryCapacityTier = 'limited_history';
-  if (activeDays90d >= 5) {
+  if (activeDays90d >= 5 || wellnessFallback) {
     if (load.ctl >= 65 || avgWeeklyHours90d >= 9 || avgWeeklyTss90d >= 450) {
       recoveryTier = 'high';
     } else if (load.ctl >= 35 || avgWeeklyHours90d >= 5 || avgWeeklyTss90d >= 240) {
@@ -744,7 +839,7 @@ export function buildCoachOpeningHook(params: {
   const safeActs = Array.isArray(activities)
     ? activities.filter((a) => !isEmptyStubActivity(a) && a.originProvider !== 'demo_seed')
     : [];
-  const recovery = computeRecoveryCapacityProfile(safeActs, todayYmd, profile.ftp);
+  const recovery = computeRecoveryCapacityProfile(safeActs, todayYmd, profile.ftp, wellnessRecent);
   // Prefer official ICU wellness CTL/ATL when available so displayed Fitness/Form matches ICU exactly
   const latestWellness = Array.isArray(wellnessRecent)
     ? [...wellnessRecent]

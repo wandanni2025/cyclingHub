@@ -35,6 +35,11 @@ import { LocaleSwitcher } from './components/LocaleSwitcher';
 import { DashboardView } from './components/DashboardView';
 import type { PendingProCheckout } from './components/ProUpgradeDialog';
 import { PoweredByStravaBadge } from './components/StravaBrand';
+import type {
+  BatchUploadDispatchOptions,
+  BatchUploadDispatchResult,
+} from './components/StravaStubNoticeCard';
+import { runBatchFitUpload } from './utils/batchFitUpload';
 
 const PENDING_PRO_STORAGE_KEY = 'cycling_hub_pending_pro_v1';
 
@@ -342,6 +347,9 @@ function App() {
   } | null>(null);
   const [icuStubRescue, setIcuStubRescue] = useState<{
     skippedStravaStubs: number;
+    validRides?: number;
+    zwiftDirectSync?: boolean | null;
+    garminDirectSync?: boolean | null;
     surface: 'dashboard' | 'radar' | 'connections';
   } | null>(null);
   const [fitUploadNonce, setFitUploadNonce] = useState(0);
@@ -1158,6 +1166,35 @@ function App() {
     }
   }, [isAuthenticated, openAuthModal, refreshBackendState, oauth]);
 
+  const handleInlineBatchUploadFiles = useCallback(
+    async (
+      files: File[],
+      options?: BatchUploadDispatchOptions
+    ): Promise<BatchUploadDispatchResult> => {
+      const res = await runBatchFitUpload(files, {
+        locale,
+        surface: options?.surface ?? 'dashboard',
+        mode: options?.mode ?? 'fit_zip',
+        trackRescueInline: options?.trackRescueInline,
+        onProgress: options?.onProgress,
+      });
+      if (res.added + res.updated > 0) {
+        await refreshBackendState();
+      }
+      return {
+        ok: res.ok,
+        added: res.added,
+        updated: res.updated,
+        duplicates: res.duplicates,
+        skipped: res.skipped,
+        errors: res.errors,
+        total: res.total,
+        statusMessage: res.statusMessage,
+      };
+    },
+    [locale, refreshBackendState]
+  );
+
   const handleQuickSyncConnected = useCallback(async (surface: 'dashboard' | 'radar' = 'dashboard') => {
     if (!isAuthenticated || !appState) return;
     const startedAt = Date.now();
@@ -1213,6 +1250,10 @@ function App() {
       const icuSkipped = Number(icuRes?.skippedStravaStubs ?? 0);
       const icuTotalReal = Number(icuRes?.totalReal ?? 0);
       const icuFetched = Number(icuRes?.fetched ?? 0);
+      const detectedZwift =
+        icuRes?.zwiftDirectSync ?? appState.connections.icu.zwiftDirectSync ?? null;
+      const detectedGarmin =
+        icuRes?.garminDirectSync ?? appState.connections.icu.garminDirectSync ?? null;
       if (okSyncs.length === 0) {
         setQuickSyncFeedback({
           tone: 'err',
@@ -1223,15 +1264,32 @@ function App() {
           ),
           actionLabel: pick('检查连接', 'Check Connections'),
         });
-      } else if (icuRes && icuTotalReal === 0 && icuFetched === 0 && icuSkipped > 0 && totalFetched === 0) {
-        setIcuStubRescue({ skippedStravaStubs: icuSkipped, surface });
+      } else if (
+        icuRes &&
+        icuSkipped > 0 &&
+        ((icuTotalReal === 0 && icuFetched === 0 && totalFetched === 0) ||
+          (totalAdded === 0 && icuTotalReal <= 3 && icuSkipped >= 10))
+      ) {
+        setIcuStubRescue({
+          skippedStravaStubs: icuSkipped,
+          validRides: icuTotalReal,
+          zwiftDirectSync: detectedZwift,
+          garminDirectSync: detectedGarmin,
+          surface,
+        });
         setQuickSyncFeedback({
           tone: 'warn',
           surface,
-          text: pick(
-            `已跳过 ${icuSkipped} 条 Strava 无功率占位记录，当前有效骑行 0 场`,
-            `Skipped ${icuSkipped} Strava placeholder stubs without power (0 valid rides)`
-          ),
+          text:
+            icuTotalReal > 0
+              ? pick(
+                  `已同步 ${icuTotalReal} 场 · 跳过 ${icuSkipped} 条 Strava 无功率占位记录`,
+                  `${icuTotalReal} valid ride${icuTotalReal === 1 ? '' : 's'} · skipped ${icuSkipped} Strava stubs`
+                )
+              : pick(
+                  `已跳过 ${icuSkipped} 条 Strava 无功率占位记录，当前有效骑行 0 场`,
+                  `Skipped ${icuSkipped} Strava placeholder stubs without power (0 valid rides)`
+                ),
           actionLabel: pick('去导入 .FIT / .ZIP', 'Import .FIT / .ZIP'),
         });
       } else if (totalAdded === 0 && totalStreams === 0 && totalFetched > 0 && latestDate && staleDays >= 14) {
@@ -1695,6 +1753,8 @@ function App() {
                 localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
                 icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
                 icuSkippedStravaStubs={appState?.connections.icu.skippedStravaStubs ?? 0}
+                icuZwiftDirectSync={appState?.connections.icu.zwiftDirectSync ?? null}
+                icuGarminDirectSync={appState?.connections.icu.garminDirectSync ?? null}
                 stravaConnected={Boolean(appState?.connections.strava.connected)}
                 onNavigate={(r) => navigate(r, 'dashboard_cta')}
                 onOpenCalendarDate={(focusDate) => {
@@ -1768,6 +1828,19 @@ function App() {
                 onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}
                 onQuickSyncLocalDev={handleQuickSyncLocalDev}
                 onUploadFit={() => triggerFitUpload('dashboard_strava_stub')}
+                onBatchUploadFiles={handleInlineBatchUploadFiles}
+                onOpenStubRescue={() => {
+                  const stubs = appState?.connections.icu.skippedStravaStubs ?? 0;
+                  if (stubs > 0) {
+                    setIcuStubRescue({
+                      skippedStravaStubs: stubs,
+                      validRides: appState?.activities?.length ?? 0,
+                      zwiftDirectSync: appState?.connections.icu.zwiftDirectSync ?? null,
+                      garminDirectSync: appState?.connections.icu.garminDirectSync ?? null,
+                      surface: 'dashboard',
+                    });
+                  }
+                }}
                 onCalendarChanged={() => {
                   setCalendarRefreshKey((k) => k + 1);
                   refreshBackendState();
@@ -2300,12 +2373,20 @@ function App() {
             <IcuStubRescueDialog
               open={Boolean(icuStubRescue)}
               skippedStravaStubs={icuStubRescue.skippedStravaStubs}
+              validRides={icuStubRescue.validRides ?? appState?.activities?.length ?? 0}
               surface={icuStubRescue.surface}
+              zwiftDirectSync={
+                icuStubRescue.zwiftDirectSync ?? appState?.connections.icu.zwiftDirectSync ?? null
+              }
+              garminDirectSync={
+                icuStubRescue.garminDirectSync ?? appState?.connections.icu.garminDirectSync ?? null
+              }
               syncing={syncingReal}
               onResync={() =>
                 handleQuickSyncConnected(icuStubRescue.surface === 'radar' ? 'radar' : 'dashboard')
               }
               onUploadFitZip={() => triggerFitUpload('icu_stub_rescue')}
+              onBatchUploadFiles={handleInlineBatchUploadFiles}
               onClose={() => setIcuStubRescue(null)}
             />
           </Suspense>

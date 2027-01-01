@@ -85,6 +85,14 @@ export function WellnessStatusModal({
     .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, 7);
 
+  const recentLoadRows =
+    recentRows.length === 0
+      ? [...wellnessRecent]
+          .filter((w) => w && typeof w.ctl === 'number' && w.ctl > 0)
+          .sort((a, b) => b.date.localeCompare(a.date))
+          .slice(0, 5)
+      : [];
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
@@ -134,6 +142,7 @@ export function WellnessStatusModal({
   return (
     <dialog
       ref={dialogRef}
+      {...({ closedby: 'any' } as any)}
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
@@ -266,7 +275,7 @@ export function WellnessStatusModal({
           </div>
         </form>
 
-        {recentRows.length > 0 && (
+        {recentRows.length > 0 ? (
           <div className="space-y-1.5 pt-1 border-t border-[#EFEFED]">
             {recentRows.map((row) => {
               const parts: string[] = [];
@@ -297,7 +306,26 @@ export function WellnessStatusModal({
               );
             })}
           </div>
-        )}
+        ) : recentLoadRows.length >= 2 ? (
+          <div className="space-y-1.5 pt-1 border-t border-[#EFEFED]">
+            {recentLoadRows.map((row) => {
+              const c = Math.round(row.ctl || 0);
+              const a = Math.round(row.atl || 0);
+              const t = Math.round((row.ctl || 0) - (row.atl || 0));
+              return (
+                <div
+                  key={row.date}
+                  className="flex items-center justify-between text-xs py-1 num-tabular"
+                >
+                  <span className="text-[#8A8A93]">{row.date.slice(5)}</span>
+                  <span className="text-[#27272A]">
+                    CTL {c} · ATL {a} · TSB {t >= 0 ? `+${t}` : t}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
     </dialog>
   );
