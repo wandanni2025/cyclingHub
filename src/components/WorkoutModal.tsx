@@ -92,6 +92,7 @@ export function WorkoutModal({
   const [undoingToast, setUndoingToast] = useState(false);
   const [syncDate, setSyncDate] = useState(defaultDate || toLocalDateString(new Date()));
   const [locallyScheduledDates, setLocallyScheduledDates] = useState<string[]>([]);
+  const [locallySyncedIcuDates, setLocallySyncedIcuDates] = useState<string[]>([]);
   const [toast, setToast] = useState<{
     message: string;
     type: 'success' | 'error';
@@ -294,7 +295,18 @@ export function WorkoutModal({
     () => findScheduledWorkoutOnDate(scheduledWorkouts, syncDate, hydrated),
     [scheduledWorkouts, syncDate, hydrated]
   );
+  const icuOriginEventId = useMemo(() => {
+    const m = String(hydrated.id || '').match(/^icu_evt_(\d+)$/);
+    if (!m) return undefined;
+    // Reuse original Intervals.icu event ID only when updating on its original scheduled date (avoid overwriting if user copies to another date)
+    if (defaultDate && syncDate !== defaultDate) return undefined;
+    return m[1];
+  }, [hydrated.id, defaultDate, syncDate]);
   const isAlreadyScheduled = Boolean(existingScheduledOnDate) || locallyScheduledDates.includes(syncDate);
+  const isAlreadySyncedIcu =
+    Boolean(existingScheduledOnDate?.icuSyncedWorkoutId) ||
+    Boolean(icuOriginEventId && hydrated.source === 'icu_calendar') ||
+    locallySyncedIcuDates.includes(syncDate);
 
   // One unified button: schedules to CyclingHub calendar AND auto-syncs to Intervals.icu when connected
   const handleScheduleToCalendar = async () => {
@@ -307,7 +319,12 @@ export function WorkoutModal({
     try {
       const schedRes = await apiClient.scheduleCalendarItem({
         date: syncDate,
-        source: hydrated.source === 'custom' ? 'custom' : 'library',
+        source:
+          hydrated.source === 'custom'
+            ? 'custom'
+            : hydrated.source === 'icu_calendar'
+              ? 'icu_import'
+              : 'library',
         workout: hydrated,
         workoutId: hydrated.id,
         title: hydrated.name,
@@ -316,6 +333,7 @@ export function WorkoutModal({
         schedRes.existingEventId ||
         schedRes.item?.icuSyncedWorkoutId ||
         existingScheduledOnDate?.icuSyncedWorkoutId ||
+        icuOriginEventId ||
         undefined;
       setLocallyScheduledDates((prev) => (prev.includes(syncDate) ? prev : [...prev, syncDate]));
       analytics.track('calendar_schedule_workout', {
@@ -329,6 +347,8 @@ export function WorkoutModal({
       if (icuConnected) {
         try {
           const res = await syncToIntervals(hydrated, ftp, syncDate, true, existingEventId);
+          setLocallySyncedIcuDates((prev) => (prev.includes(syncDate) ? prev : [...prev, syncDate]));
+          onScheduled?.();
           analytics.track('workout_icu_sync', {
             workoutId: hydrated.id,
             date: syncDate,
@@ -399,6 +419,7 @@ export function WorkoutModal({
         icuConnected && (res.icuDeleted || targetItem.icuSyncedWorkoutId || removed.icuSyncedWorkoutId)
       );
       setLocallyScheduledDates((prev) => prev.filter((d) => d !== syncDate));
+      setLocallySyncedIcuDates((prev) => prev.filter((d) => d !== syncDate));
       analytics.track('calendar_delete_workout', {
         date: syncDate,
         surface: 'workout_modal',
@@ -429,6 +450,9 @@ export function WorkoutModal({
             syncIcu: shouldRestoreIcu,
           });
           setLocallyScheduledDates((prev) => (prev.includes(syncDate) ? prev : [...prev, syncDate]));
+          if (restored.icuSynced) {
+            setLocallySyncedIcuDates((prev) => (prev.includes(syncDate) ? prev : [...prev, syncDate]));
+          }
           analytics.track('calendar_delete_undo', {
             date: syncDate,
             surface: 'workout_modal',
@@ -801,58 +825,61 @@ export function WorkoutModal({
               <BlockList workout={hydrated} ftp={ftp} />
             </>
           )}
-
-          {toast && (
-            <div
-              className={`px-4 py-3 rounded-xl text-xs flex items-center justify-between gap-2 ${
-                toast.type === 'success'
-                  ? 'bg-[#F7F7F5] text-[#18181B]'
-                  : 'bg-[#FEF2F0] text-[#B42318]'
-              }`}
-            >
-              <span className="min-w-0 leading-relaxed">{toast.message}</span>
-              <div className="flex items-center gap-2.5 shrink-0">
-                {toast.onUndo && (
-                  <button
-                    type="button"
-                    disabled={undoingToast}
-                    onClick={async () => {
-                      if (!toast.onUndo || undoingToast) return;
-                      const fn = toast.onUndo;
-                      setUndoingToast(true);
-                      try {
-                        await fn();
-                      } catch (err: any) {
-                        setToast({
-                          message: err?.message || pick('撤销失败，请重试', 'Failed to undo. Please retry.'),
-                          type: 'error',
-                        });
-                      } finally {
-                        setUndoingToast(false);
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#EAEAE4] text-[#18181B] font-semibold transition-colors disabled:opacity-50"
-                  >
-                    {undoingToast ? pick('撤销中…', 'Undoing…') : pick('撤销', 'Undo')}
-                  </button>
-                )}
-                {toast.showCalendarCta && onGoCalendar && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      analytics.track('workout_modal_go_calendar', { workoutId: hydrated.id });
-                      onClose();
-                      onGoCalendar();
-                    }}
-                    className="text-xs font-medium text-[#D94E1F] hover:underline shrink-0"
-                  >
-                    {pick('看日历 →', 'View Calendar →')}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
         </div>
+
+        {/* Sticky Toast pinned directly above footer so mobile & long-workout users ALWAYS see sync/export/undo confirmation */}
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`px-5 sm:px-7 py-2.5 border-t border-[#F2F2EE] text-xs flex items-center justify-between gap-2 shrink-0 ${
+              toast.type === 'success'
+                ? 'bg-[#EEF6F0] text-[#15803D]'
+                : 'bg-[#FEF2F0] text-[#B42318]'
+            }`}
+          >
+            <span className="min-w-0 font-medium leading-snug">{toast.message}</span>
+            <div className="flex items-center gap-2.5 shrink-0">
+              {toast.onUndo && (
+                <button
+                  type="button"
+                  disabled={undoingToast}
+                  onClick={async () => {
+                    if (!toast.onUndo || undoingToast) return;
+                    const fn = toast.onUndo;
+                    setUndoingToast(true);
+                    try {
+                      await fn();
+                    } catch (err: any) {
+                      setToast({
+                        message: err?.message || pick('撤销失败，请重试', 'Failed to undo. Please retry.'),
+                        type: 'error',
+                      });
+                    } finally {
+                      setUndoingToast(false);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#EAEAE4] text-[#18181B] font-semibold transition-colors disabled:opacity-50"
+                >
+                  {undoingToast ? pick('撤销中…', 'Undoing…') : pick('撤销', 'Undo')}
+                </button>
+              )}
+              {toast.showCalendarCta && onGoCalendar && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    analytics.track('workout_modal_go_calendar', { workoutId: hydrated.id });
+                    onClose();
+                    onGoCalendar();
+                  }}
+                  className="text-xs font-semibold text-[#D94E1F] hover:underline shrink-0"
+                >
+                  {pick('看日历 →', 'View Calendar →')}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Footer — 1 unified Schedule CTA (auto-syncs ICU when connected) + clean exports */}
         <div className="px-5 sm:px-7 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:py-4 border-t border-[#F2F2EE] bg-[#FAFAFA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -942,9 +969,11 @@ export function WorkoutModal({
             >
               {scheduling
                 ? pick('同步中…', 'Syncing…')
-                : isAlreadyScheduled
-                  ? pick('✓ 当日已排入', '✓ Scheduled')
-                  : pick('排入日历', 'Schedule')}
+                : isAlreadyScheduled && icuConnected && isAlreadySyncedIcu
+                  ? pick('✓ 已同步 ICU', '✓ Synced ICU')
+                  : isAlreadyScheduled
+                    ? pick('✓ 当日已排入', '✓ Scheduled')
+                    : pick('排入日历', 'Schedule')}
             </button>
             {existingScheduledOnDate && (
               <button
