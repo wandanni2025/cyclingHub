@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
-import { syncToIntervals } from '../../services/intervalsSync';
 import { useI18n, localizeWorkoutName } from '../../i18n';
 import type { FirstSyncTakeoverDiagnosis } from '../../utils/coachOnboardingPayoff';
 import type {
@@ -113,6 +112,7 @@ export function CoachOnboardingCard({
       });
       if (icuConnected) {
         try {
+          const { syncToIntervals } = await import('../../services/intervalsSync');
           await syncToIntervals(w, profile.ftp, dateYmd, true, existingEventId);
           setScheduledNotice(pick('已排入并同步 ICU ✓', 'Added & synced to ICU ✓'));
         } catch {

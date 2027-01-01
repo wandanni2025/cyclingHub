@@ -45,6 +45,23 @@ function mapRawCatalogList(rawList: IndexedWorkoutRaw[]): Workout[] {
   }));
 }
 
+const CATALOG_NET_TS_KEY = 'chub_catalog_net_ts_v1';
+const CATALOG_REVALIDATE_TTL_MS = 12 * 3600_000;
+
+/**
+ * Zero-network local cache lookup (memory + IndexedDB) so the Homepage can
+ * hydrate previously cached workouts in <10ms without firing any HTTP requests.
+ */
+export async function readCachedCatalogIndexOnly(): Promise<Workout[] | null> {
+  if (cachedIndex && cachedIndex.length > 0) return cachedIndex;
+  const idbCached = await offlineCache.readCatalogWorkouts().catch(() => null);
+  if (idbCached && idbCached.length > 0) {
+    cachedIndex = idbCached;
+    return idbCached;
+  }
+  return null;
+}
+
 /**
  * Load lightweight catalog index (~83KB gzipped) with IndexedDB Stale-While-Revalidate fallback.
  */
@@ -60,14 +77,29 @@ export async function loadWorkoutCatalogIndex(): Promise<Workout[]> {
     const mapped = mapRawCatalogList(rawList);
     cachedIndex = mapped;
     offlineCache.saveCatalogWorkouts(mapped);
+    try {
+      localStorage.setItem(CATALOG_NET_TS_KEY, String(Date.now()));
+    } catch {
+      // ignore storage errors
+    }
     return mapped;
   };
 
   const idbCached = await offlineCache.readCatalogWorkouts().catch(() => null);
   if (idbCached && idbCached.length > 0) {
     cachedIndex = idbCached;
-    // Refresh silently in background so catalog updates still propagate
-    void fetchNetwork().catch(() => {});
+    let lastNetAt = 0;
+    try {
+      lastNetAt = Number(localStorage.getItem(CATALOG_NET_TS_KEY) || 0);
+    } catch {
+      lastNetAt = 0;
+    }
+    if (!lastNetAt || Date.now() - lastNetAt > CATALOG_REVALIDATE_TTL_MS) {
+      // Defer background catalog revalidation so it never competes with first-screen APIs
+      window.setTimeout(() => {
+        void fetchNetwork().catch(() => {});
+      }, 10_000);
+    }
     return idbCached;
   }
 

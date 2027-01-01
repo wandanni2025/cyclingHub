@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analytics } from '../services/analytics';
 import { useI18n } from '../i18n';
-import { formatRecordingSeconds } from '../utils/voiceRecorder';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import {
   buildCoachOpeningHook,
   type CoachOpeningChip,
@@ -13,16 +13,13 @@ import {
 } from '../utils/postRideImpression';
 import { resolvePostRideNutritionGoal } from '../utils/postRideRecoveryFuel';
 import { buildFirstSyncTakeoverDiagnosis } from '../utils/coachOnboardingPayoff';
-import { useCoachChatSession } from './coach/useCoachChatSession';
+import { buildCoachImpressionNotes } from '../utils/coachImpressionNotes';
+import {
+  useCoachChatSession,
+  type CoachChatTodaySnapshot,
+} from './coach/useCoachChatSession';
 import { useVoiceInput } from './coach/useVoiceInput';
-import {
-  CoachImpressionsDrawer,
-  buildCoachImpressionNotes,
-} from './coach/CoachImpressionsDrawer';
-import {
-  CoachOnboardingCard,
-  type TakeoverConfirmState,
-} from './coach/CoachOnboardingCard';
+import type { TakeoverConfirmState } from './coach/CoachOnboardingCard';
 import { CoachOpeningSlot } from './coach/CoachOpeningSlot';
 import { CoachPreChatExtras } from './coach/CoachPreChatExtras';
 import { CoachChatThread } from './coach/CoachChatThread';
@@ -30,10 +27,24 @@ import {
   CoachFatigueDowngradeBar,
   type FatigueDowngradeUpdatePayload,
 } from './coach/CoachFatigueDowngradeBar';
+
+const CoachImpressionsDrawer = lazyWithRetry(() =>
+  import('./coach/CoachImpressionsDrawer').then((m) => ({ default: m.CoachImpressionsDrawer }))
+);
+const CoachOnboardingCard = lazyWithRetry(() =>
+  import('./coach/CoachOnboardingCard').then((m) => ({ default: m.CoachOnboardingCard }))
+);
+
+function formatElapsedMmSs(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`;
+}
 import type {
   ActivityRecord,
   AthleteProfile,
   CoachBrainState,
+  CoachChatMessage,
+  CoachChatQuota,
   CoachMemoryProfile,
   DailyNutritionDashboard,
   FatigueDowngradeRecord,
@@ -51,6 +62,12 @@ export interface TodayCoachCardProps {
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
   nutritionToday?: DailyNutritionDashboard | null;
+  initialCoachChat?: {
+    date: string;
+    messages: CoachChatMessage[];
+    quota: CoachChatQuota;
+  } | null;
+  stateHydratedFromNetwork?: boolean;
   wellnessRecent?: WellnessSnapshot[];
   coachMemory?: CoachMemoryProfile;
   coachBrain?: CoachBrainState;
@@ -67,6 +84,7 @@ export interface TodayCoachCardProps {
   onStrengthActivitiesUpdated?: (items: StrengthActivityRecord[]) => void;
   onFatigueDowngradeUpdated?: (payload: FatigueDowngradeUpdatePayload) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
+  onCoachChatUpdated?: (snapshot: CoachChatTodaySnapshot) => void;
   onGoConnect?: () => void;
   onGoCalendar?: (focusDate?: string) => void;
   onGoNutrition?: () => void;
@@ -77,15 +95,27 @@ export interface TodayCoachCardProps {
 type CoachSlotMode = 'onboarding' | 'active_chat' | 'pre_chat';
 
 const MEAL_SAMPLES_ZH = [
-  '练后喝了拿铁、2个鸡蛋吐司、1根香蕉',
-  '中午吃了一碗牛肉面加卤蛋和冰美式',
-  '150g鸡胸肉、1碗米饭、西兰花',
+  '牛肉面+卤蛋',
+  '鸡胸肉饭+美式',
+  '燕麦牛奶+2个鸡蛋',
 ];
 
 const MEAL_SAMPLES_EN = [
-  'Post-ride: latte, 2 eggs on toast, banana',
-  'Lunch: chicken rice bowl and an iced Americano',
-  'Dinner: salmon, sweet potato, broccoli',
+  'Beef noodle + egg',
+  'Chicken rice + Americano',
+  'Oats, milk + 2 eggs',
+];
+
+const STRENGTH_SAMPLES_ZH = [
+  '40分钟下肢力量，体感适中',
+  '30分钟核心+上肢力量',
+  '45分钟全身力量训练',
+];
+
+const STRENGTH_SAMPLES_EN = [
+  '40m lower body, moderate effort',
+  '30m core + upper body',
+  '45m full-body strength',
 ];
 
 /**
@@ -101,6 +131,8 @@ export function TodayCoachCard({
   scheduledWorkouts = [],
   activePlan = null,
   nutritionToday = null,
+  initialCoachChat = null,
+  stateHydratedFromNetwork = false,
   wellnessRecent,
   coachMemory,
   coachBrain,
@@ -117,6 +149,7 @@ export function TodayCoachCard({
   onStrengthActivitiesUpdated,
   onFatigueDowngradeUpdated,
   onNutritionUpdated,
+  onCoachChatUpdated,
   onGoConnect,
   onGoCalendar,
   onGoNutrition,
@@ -181,6 +214,7 @@ export function TodayCoachCard({
     () =>
       buildCoachOpeningHook({
         activities,
+        strengthActivities,
         scheduledWorkouts,
         activePlan,
         nutritionToday,
@@ -195,6 +229,7 @@ export function TodayCoachCard({
       }),
     [
       activities,
+      strengthActivities,
       scheduledWorkouts,
       activePlan,
       nutritionToday,
@@ -225,8 +260,11 @@ export function TodayCoachCard({
     isPro,
     todayYmd,
     hookCase: openingHook.hookCase,
+    initialCoachChat,
+    stateHydratedFromNetwork,
     onGoConnect,
     onNutritionUpdated,
+    onCoachChatUpdated,
     onCalendarChanged,
     onStrengthActivitiesUpdated,
     onBrainUpdated,
@@ -289,6 +327,13 @@ export function TodayCoachCard({
   );
 
   const mealSamples = isEn ? MEAL_SAMPLES_EN : MEAL_SAMPLES_ZH;
+  const strengthSamples = isEn ? STRENGTH_SAMPLES_EN : STRENGTH_SAMPLES_ZH;
+  const showQuickSamples =
+    slotMode === 'pre_chat' &&
+    !session.sending &&
+    !session.freeQuotaExhausted &&
+    !session.hasUserMessage &&
+    (session.mealInputMode || session.strengthInputMode);
 
   return (
     <section className="bg-white rounded-[20px] p-5 sm:p-6 space-y-3">
@@ -370,12 +415,14 @@ export function TodayCoachCard({
 
       {/* Collapsible Coach Impressions Drawer */}
       {showImpressions && (
-        <CoachImpressionsDrawer
-          notes={impressionNotes}
-          onBrainUpdated={onBrainUpdated}
-          onMemoryUpdated={onMemoryUpdated}
-          onError={session.setError}
-        />
+        <Suspense fallback={null}>
+          <CoachImpressionsDrawer
+            notes={impressionNotes}
+            onBrainUpdated={onBrainUpdated}
+            onMemoryUpdated={onMemoryUpdated}
+            onError={session.setError}
+          />
+        </Suspense>
       )}
 
       {/* Fatigue -> Schedule Conflict Guard (1-tap 45m Z2 downgrade + ICU sync + Undo) */}
@@ -398,20 +445,22 @@ export function TodayCoachCard({
 
       {/* Mutually-Exclusive Primary Context Slot */}
       {slotMode === 'onboarding' ? (
-        <CoachOnboardingCard
-          diagnosis={firstSyncDiagnosis}
-          takeoverConfirm={takeoverConfirm}
-          onTakeoverConfirmChange={setTakeoverConfirm}
-          profile={profile}
-          icuConnected={icuConnected}
-          todayYmd={todayYmd}
-          onBrainUpdated={onBrainUpdated}
-          onNutritionUpdated={onNutritionUpdated}
-          onCalendarChanged={onCalendarChanged}
-          onGoNutrition={onGoNutrition}
-          onGoPlan={onGoPlan}
-          onError={session.setError}
-        />
+        <Suspense fallback={<div className="min-h-[120px] rounded-2xl bg-[#F8F8F6]" />}>
+          <CoachOnboardingCard
+            diagnosis={firstSyncDiagnosis}
+            takeoverConfirm={takeoverConfirm}
+            onTakeoverConfirmChange={setTakeoverConfirm}
+            profile={profile}
+            icuConnected={icuConnected}
+            todayYmd={todayYmd}
+            onBrainUpdated={onBrainUpdated}
+            onNutritionUpdated={onNutritionUpdated}
+            onCalendarChanged={onCalendarChanged}
+            onGoNutrition={onGoNutrition}
+            onGoPlan={onGoPlan}
+            onError={session.setError}
+          />
+        </Suspense>
       ) : postRideSuppressedOnReentry ? null : (
         <CoachOpeningSlot
           openingHook={openingHook}
@@ -436,7 +485,8 @@ export function TodayCoachCard({
       {slotMode === 'pre_chat' && (
         <CoachPreChatExtras
           chips={openingHook.chips}
-          mealInputMode={session.mealInputMode}
+          inputFocusMode={session.inputFocusMode}
+          dimChips={session.inputFocusMode === 'none' && session.inputText.trim().length > 0}
           sending={session.sending}
           onChipClick={handleChipClick}
           coachBrain={coachBrain}
@@ -453,6 +503,7 @@ export function TodayCoachCard({
       {session.hasActiveThread && (
         <CoachChatThread
           messages={session.messages}
+          quota={session.quota}
           sending={session.sending}
           isPro={isPro}
           todayYmd={todayYmd}
@@ -471,15 +522,18 @@ export function TodayCoachCard({
         />
       )}
 
-      {/* Optional 1-Tap Meal Examples */}
-      {session.mealInputMode && !session.freeQuotaExhausted && (
+      {/* Optional 1-Tap Quick Examples (strictly pre-chat only; vanish immediately on send) */}
+      {showQuickSamples && (
         <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-[#71717A]">
-          <span>{pick('直接说吃的啥：', 'Quick examples:')}</span>
-          {mealSamples.map((sample) => (
+          {(session.strengthInputMode ? strengthSamples : mealSamples).map((sample) => (
             <button
               key={sample}
               type="button"
-              onClick={() => session.selectMealSample(sample)}
+              onClick={() =>
+                session.strengthInputMode
+                  ? session.selectStrengthSample(sample)
+                  : session.selectMealSample(sample)
+              }
               className="px-2.5 py-1 rounded-lg bg-[#F5F5F2] hover:bg-[#EAEAE4] text-[#52525B] transition-colors"
             >
               {sample}
@@ -489,7 +543,7 @@ export function TodayCoachCard({
       )}
 
       {/* Inline Chat Input + Voice Input */}
-      <form onSubmit={session.handleFormSubmit} className="flex items-center gap-2 text-xs">
+      <form onSubmit={session.handleFormSubmit} className="flex items-center gap-1.5 sm:gap-2 min-w-0 w-full text-xs">
         {voice.state === 'recording' ? (
           <>
             <div className="min-w-0 flex-1 h-10 px-3.5 rounded-xl bg-[#FFF4F0] flex items-center justify-between gap-3">
@@ -510,7 +564,7 @@ export function TodayCoachCard({
                   })}
                 </div>
                 <span className="text-[13px] font-medium text-[#18181B] num-tabular">
-                  {formatRecordingSeconds(voice.elapsedSec)}
+                  {formatElapsedMmSs(voice.elapsedSec)}
                 </span>
                 <span className="text-xs text-[#71717A] truncate">
                   {pick('正在聆听…', 'Listening…')}
@@ -551,6 +605,7 @@ export function TodayCoachCard({
             <input
               ref={session.inputRef}
               type="text"
+              enterKeyHint="send"
               value={session.inputText}
               onChange={(e) => session.setInputText(e.target.value)}
               placeholder={
@@ -559,14 +614,17 @@ export function TodayCoachCard({
                       '今日免费对话已用完，点击解锁无限次私教与记餐',
                       'Daily free turns used — unlock unlimited coaching & meal logging'
                     )
-                  : session.mealPlaceholder ||
+                  : session.inputPlaceholder ||
                     pick(
-                      '聊聊状态，或说一句吃了啥 / 练了力量 / 吃了肌酸电解质自动记录…',
-                      'Ask your coach, or log a meal, strength, or supplement in one sentence…'
+                      '说说状态、饮食、力量或补剂…',
+                      'Chat, or log a meal / lift / supp…'
                     )
               }
-              aria-label={pick('向今日私教提问或一句话记餐', 'Message Daily Coach or log a meal')}
-              className="field min-w-0 flex-1 h-10 px-3.5 rounded-xl text-[13px]"
+              aria-label={pick(
+                '向今日私教提问、记餐或记力量',
+                'Message Daily Coach, log a meal or strength'
+              )}
+              className="field min-w-0 flex-1 h-10 px-3 sm:px-3.5 rounded-xl text-[16px] sm:text-[13px] leading-normal"
             />
             {voice.supported && !session.freeQuotaExhausted && (
               <button
@@ -597,7 +655,7 @@ export function TodayCoachCard({
             <button
               type="submit"
               disabled={session.sending || (!session.freeQuotaExhausted && !session.inputText.trim())}
-              className="btn-primary h-10 px-4 rounded-xl text-xs font-medium disabled:opacity-45 shrink-0"
+              className="btn-primary h-10 px-3.5 sm:px-4 rounded-xl text-xs font-medium disabled:opacity-45 shrink-0"
             >
               {session.sending
                 ? pick('发送中…', 'Sending…')

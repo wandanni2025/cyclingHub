@@ -16,7 +16,8 @@ import type {
 
 interface CoachPreChatExtrasProps {
   chips: CoachOpeningChip[];
-  mealInputMode: boolean;
+  inputFocusMode: 'none' | 'meal' | 'strength';
+  dimChips?: boolean;
   sending: boolean;
   onChipClick: (chip: CoachOpeningChip) => void;
   coachBrain?: CoachBrainState;
@@ -30,7 +31,8 @@ interface CoachPreChatExtrasProps {
 
 export function CoachPreChatExtras({
   chips,
-  mealInputMode,
+  inputFocusMode,
+  dimChips = false,
   sending,
   onChipClick,
   coachBrain,
@@ -159,10 +161,16 @@ export function CoachPreChatExtras({
 
   return (
     <>
-      {/* 3 Context-Aware 1-Tap Starter Chips */}
-      <div className="flex flex-wrap items-center gap-2">
-        {chips.map((chip) => {
-          const isMealActive = chip.action === 'focus_meal' && mealInputMode;
+      {/* Context-Aware 1-Tap Starter Chips (max 4) */}
+      <div
+        className={`flex flex-wrap items-center gap-2 transition-opacity duration-150 ${
+          dimChips ? 'opacity-35' : 'opacity-100'
+        }`}
+      >
+        {chips.slice(0, 4).map((chip) => {
+          const isActive =
+            (chip.action === 'focus_meal' && inputFocusMode === 'meal') ||
+            (chip.action === 'focus_strength' && inputFocusMode === 'strength');
           return (
             <button
               key={chip.id}
@@ -170,7 +178,7 @@ export function CoachPreChatExtras({
               disabled={sending}
               onClick={() => onChipClick(chip)}
               className={`px-3 py-1.5 rounded-[10px] text-xs leading-snug transition-colors disabled:opacity-50 ${
-                isMealActive ? 'chip-selected' : 'chip-selectable'
+                isActive ? 'chip-selected' : 'chip-selectable'
               }`}
             >
               {chip.label}

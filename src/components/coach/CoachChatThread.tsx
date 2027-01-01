@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
+import { apiClient } from '../../services/apiClient';
+import { analytics } from '../../services/analytics';
 import { useI18n } from '../../i18n';
 import { getMicroReminderMeta } from '../../utils/supplementReminders';
 import {
@@ -17,6 +19,7 @@ import type {
 
 interface CoachChatThreadProps {
   messages: CoachChatMessage[];
+  quota: CoachChatQuota;
   sending: boolean;
   isPro: boolean;
   todayYmd: string;
@@ -36,6 +39,7 @@ interface CoachChatThreadProps {
 
 export function CoachChatThread({
   messages,
+  quota,
   sending,
   isPro,
   todayYmd,
@@ -55,12 +59,49 @@ export function CoachChatThread({
   const { pick } = useI18n();
   const threadRef = useRef<HTMLDivElement>(null);
 
-  // Keep only the chat container scrolled to the latest turn (never yank window scroll)
+  const handleToggleReactionEcho = useCallback(
+    (messageId: string) => {
+      const target = messages.find((m) => m.id === messageId);
+      if (!target || !target.coachReaction) return;
+      const nextEchoed = !target.userReactionEchoed;
+      const optimisticMessages = messages.map((m) =>
+        m.id === messageId ? { ...m, userReactionEchoed: nextEchoed } : m
+      );
+      onSessionUpdated(optimisticMessages, quota);
+      analytics.track('coach_chat_reaction_echo', {
+        emoji: target.coachReaction,
+        echoed: nextEchoed,
+      });
+      apiClient
+        .toggleCoachChatReactionEcho({ messageId, date: todayYmd })
+        .then((res) => {
+          onSessionUpdated(res.messages, res.quota);
+        })
+        .catch(() => {});
+    },
+    [messages, onSessionUpdated, quota, todayYmd]
+  );
+
+  const lastMessageId = messages.length > 0 ? messages[messages.length - 1].id : '';
+
+  // Keep only the chat container scrolled to the latest turn (never yank window scroll),
+  // using both immediate scroll + post-layout animation frame so mobile Safari never stops above cards.
   useEffect(() => {
     const el = threadRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [messages.length, sending]);
+    const scrollToBottom = () => {
+      if (threadRef.current) {
+        threadRef.current.scrollTop = threadRef.current.scrollHeight;
+      }
+    };
+    scrollToBottom();
+    const rafId = window.requestAnimationFrame(scrollToBottom);
+    const settleTimer = window.setTimeout(scrollToBottom, 60);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(settleTimer);
+    };
+  }, [messages.length, lastMessageId, sending]);
 
   return (
     <div
@@ -68,9 +109,10 @@ export function CoachChatThread({
       role="log"
       aria-live="polite"
       aria-relevant="additions text"
-      className="max-h-[220px] sm:max-h-[240px] overflow-y-auto space-y-2.5 pt-0.5 pr-1"
+      className="max-h-[300px] sm:max-h-[280px] overflow-y-auto overscroll-contain space-y-2.5 pt-0.5 pr-1"
     >
-      {messages.map((msg) => {
+      {messages.map((msg, idx) => {
+        const isLatestMessage = idx === messages.length - 1;
         if (msg.proGateCard) {
           return (
             <div
@@ -100,11 +142,31 @@ export function CoachChatThread({
         }
 
         if (msg.role === 'user') {
+          const reaction = msg.coachReaction;
+          const echoed = Boolean(msg.userReactionEchoed);
           return (
-            <div key={msg.id} className="flex justify-end">
+            <div key={msg.id} className="flex flex-col items-end">
               <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tr-md bg-[#EAEAE4] text-[#18181B] px-3.5 py-2.5 text-[13px] leading-relaxed">
                 {msg.content}
               </div>
+              {reaction && (
+                <button
+                  type="button"
+                  onClick={() => handleToggleReactionEcho(msg.id)}
+                  aria-pressed={echoed}
+                  title={pick('点击 +1', 'Tap to +1')}
+                  className={`mt-1 mr-1 inline-flex items-center gap-1 rounded-full px-1.5 py-[3px] text-[11px] leading-none transition-colors select-none active:scale-95 ${
+                    echoed
+                      ? 'bg-[#EAEAE4] text-[#18181B]'
+                      : 'bg-[#F4F4F0] text-[#71717A] hover:bg-[#EAEAE4]'
+                  }`}
+                >
+                  <span className="text-[11px] leading-none">{reaction}</span>
+                  {echoed && (
+                    <span className="text-[10px] font-medium text-[#52525B] num-tabular">2</span>
+                  )}
+                </button>
+              )}
             </div>
           );
         }
@@ -220,6 +282,7 @@ export function CoachChatThread({
                   ftp={ftp}
                   weightKg={weightKg}
                   icuConnected={icuConnected}
+                  defaultCollapsed={!isLatestMessage}
                   onGoCalendar={onGoCalendar}
                   onCalendarChanged={onCalendarChanged}
                   onSelectWorkout={onSelectWorkout}
@@ -230,8 +293,12 @@ export function CoachChatThread({
               {msg.memoryUpdated && (
                 <div className="text-[11px] text-[#15803D] font-medium">
                   {msg.memorySavedSummaries && msg.memorySavedSummaries.length > 0
-                    ? `${pick('✓ 已记住：', '✓ Remembered: ')}${msg.memorySavedSummaries.slice(0, 2).join(' · ')}`
-                    : pick('✓ 已更新长期训练记忆', '✓ Saved to your training memory')}
+                    ? `${
+                        msg.memorySavedSummaries.some((s) => /自动解除|until\s+\d/i.test(s))
+                          ? pick('✓ 已记入临时状态：', '✓ Temporary status: ')
+                          : pick('✓ 已记入教练印象：', '✓ Saved to Coach Notes: ')
+                      }${msg.memorySavedSummaries.slice(0, 2).join(' · ')}`
+                    : pick('✓ 已记入教练印象', '✓ Saved to Coach Notes')}
                 </div>
               )}
             </div>

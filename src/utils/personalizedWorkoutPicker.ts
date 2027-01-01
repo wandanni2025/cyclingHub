@@ -13,10 +13,12 @@
 import type {
   ActivityRecord,
   AthleteProfile,
+  CoachBrainState,
   CoachMemoryProfile,
   HexagonDimensionKey,
   ScheduledWorkoutItem,
   ScheduledWorkoutSource,
+  StrengthActivityRecord,
   TrainingPlan,
   Workout,
 } from '../types';
@@ -24,6 +26,17 @@ import { formatDuration } from '../types';
 import { getCurrentLocale } from '../i18n';
 import { enrichPersonalizedCandidatesWithNotes } from './coachWorkoutNotes';
 import { findBestActivityMatchForWorkout } from './workoutCompletionMatch';
+import {
+  buildPersonalWeekHabitBlueprint,
+  buildPureSteadyZ2Workout,
+  didHaveQualityOnDate,
+  evaluateDayIntensityEligibility,
+  formatDurHuman,
+  getIsoWeekday,
+  isHighIntensityWorkout,
+  isPureAerobicWorkout,
+  resolveHabitTargetDurationMin,
+} from './coachScheduleArbitrator';
 
 const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const WEEKDAY_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -124,6 +137,7 @@ export interface DashboardCalendarScheduledSlot {
 export interface DashboardPersonalizedSlot {
   kind: 'personalized';
   date: string;
+  isToday: boolean;
   isTomorrow: boolean;
   weekdayLabel: string;
   focusBadge: string;
@@ -167,16 +181,6 @@ function hashDateSeed(ymd: string): number {
     h = Math.imul(h, 16777619);
   }
   return Math.abs(h);
-}
-
-function medianDurationSec(rides: ActivityRecord[], fallbackSec: number, minSec: number, maxSec: number): number {
-  const vals = rides
-    .map((r) => Math.round(r.movingSec || 0))
-    .filter((s) => s >= 1500)
-    .sort((a, b) => a - b);
-  if (vals.length === 0) return fallbackSec;
-  const mid = vals[Math.floor(vals.length / 2)];
-  return Math.max(minSec, Math.min(maxSec, Math.round(mid / 300) * 300));
 }
 
 function findMatchedCompletedActivity(
@@ -274,10 +278,13 @@ function rankCatalogWorkouts(
 
   if (picked.length > 0) return picked;
 
-  // Broad fallback if strict duration window had 0 tag hits
-  return catalog
-    .filter((w) => w.duration_seconds >= 1800 && w.duration_seconds <= 7200)
-    .slice(0, limit);
+  // Fallback within the SAME intensity band (never leak high-intensity workouts onto recovery/Z2 days!)
+  const bandSafe = catalog.filter((w) => {
+    if (!w || w.duration_seconds < 1800 || w.duration_seconds > 10800) return false;
+    const np = w.normalized_power_pct || 0.7;
+    return np >= spec.minNp - 0.04 && np <= spec.maxNp + 0.03;
+  });
+  return bandSafe.slice(0, limit);
 }
 
 export function resolveDashboardWorkoutSlot(params: {
@@ -285,9 +292,11 @@ export function resolveDashboardWorkoutSlot(params: {
   isPro: boolean;
   profile: AthleteProfile;
   activities: ActivityRecord[];
+  strengthActivities?: StrengthActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
   coachMemory?: CoachMemoryProfile;
+  coachBrain?: CoachBrainState | null;
   catalogWorkouts: Workout[];
   limiterKey?: HexagonDimensionKey | null;
   limiterLabel?: string | null;
@@ -298,9 +307,11 @@ export function resolveDashboardWorkoutSlot(params: {
     isPro,
     profile,
     activities = [],
+    strengthActivities = [],
     scheduledWorkouts = [],
     activePlan = null,
     coachMemory,
+    coachBrain = null,
     catalogWorkouts = [],
     limiterKey,
     limiterLabel,
@@ -454,54 +465,103 @@ export function resolveDashboardWorkoutSlot(params: {
     };
   }
 
-  const targetDate = alreadyTrainedToday ? tomorrowYmd : todayYmd;
+  // ── 2) Unified Coach Brain Arbitrator (Single Source of Truth with Daily Coach Chat) ──
+  const blueprint = buildPersonalWeekHabitBlueprint({
+    todayYmd,
+    activities,
+    strengthActivities,
+    coachBrain,
+    coachMemory,
+  });
+
+  const initialDate = alreadyTrainedToday ? tomorrowYmd : todayYmd;
+  const initialWd = getIsoWeekday(initialDate);
+  const initialElig = evaluateDayIntensityEligibility({
+    targetDateYmd: initialDate,
+    todayYmd,
+    activities,
+    scheduledWorkouts,
+    activePlan,
+    blueprint,
+  });
+
+  // When initialDate requires Full Rest (e.g. Yesterday Threshold + Today 3h Long Z2 -> Friday rest,
+  // or explicit habitual rest weekday right after heavy block), advance prescription to the next
+  // habitual active riding day (up to +2 days ahead) so Homepage Card & Coach Chat agree 100%!
+  let targetDate = initialDate;
+  let elig = initialElig;
+  let restDeferredFromLabel: string | null = null;
+  const initialSlot = blueprint.days[initialWd];
+  const shouldDeferForFullRest =
+    Boolean(initialSlot?.isExplicitRest) ||
+    (blueprint.hasEnoughHistory &&
+      (initialElig.recommendRest ||
+        (Boolean(initialSlot?.isHabitualRest) && !initialElig.allowHighIntensity)));
+
+  if (shouldDeferForFullRest) {
+    for (const step of [1, 2]) {
+      const candDate = addDaysLocalYmd(initialDate, step);
+      const candWd = getIsoWeekday(candDate);
+      if (blueprint.days[candWd]?.isHabitualRide) {
+        const simRest = new Map<string, { min: number; tss: number; isQuality: boolean }>();
+        simRest.set(initialDate, { min: 0, tss: 0, isQuality: false });
+        if (step === 2) {
+          simRest.set(addDaysLocalYmd(initialDate, 1), { min: 0, tss: 0, isQuality: false });
+        }
+        targetDate = candDate;
+        elig = evaluateDayIntensityEligibility({
+          targetDateYmd: candDate,
+          todayYmd,
+          activities,
+          scheduledWorkouts,
+          activePlan,
+          blueprint,
+          simulatedOverrides: simRest,
+        });
+        restDeferredFromLabel = getWeekdayInfo(initialDate, locale).label;
+        break;
+      }
+    }
+  }
+
+  const isToday = targetDate === todayYmd;
   const isTomorrow = targetDate === tomorrowYmd;
   const { isoWeekday: targetWeekday, label: weekdayLabel } = getWeekdayInfo(targetDate, locale);
-
-  const prev1Ymd = addDaysLocalYmd(targetDate, -1);
-  const prev3StartYmd = addDaysLocalYmd(targetDate, -3);
-  const prev4StartYmd = addDaysLocalYmd(targetDate, -4);
-  const prev7StartYmd = addDaysLocalYmd(targetDate, -7);
-  const start90Ymd = addDaysLocalYmd(todayYmd, -89);
-
-  const prev1Rides = actsByDate.get(prev1Ymd) || [];
-  const prev1Tss = Math.round(prev1Rides.reduce((s, a) => s + (a.tss || 0), 0));
-  const prev1Sec = prev1Rides.reduce((s, a) => s + (a.movingSec || 0), 0);
-  const prev1HadHard = prev1Rides.some((a) => a.countsAsQuality) || prev1Tss >= 110 || prev1Sec >= 8400;
+  const habitMin = resolveHabitTargetDurationMin(blueprint, targetDate);
+  const habitDurSec = habitMin * 60;
+  const targetDayWordZh = isToday ? '今日' : isTomorrow ? '明日' : `${weekdayLabel} (${targetDate.slice(5)})`;
+  const targetDayWordEn = isToday ? 'today' : isTomorrow ? 'tomorrow' : `on ${weekdayLabel} (${targetDate.slice(5)})`;
 
   const minHardHours = coachMemory?.minHardIntervalHours || 48;
   const prev2Ymd = addDaysLocalYmd(targetDate, -2);
   const prev2HadHard =
     minHardHours >= 72 &&
-    (actsByDate.get(prev2Ymd) || []).some((a) => a.countsAsQuality || (a.tss || 0) >= 120);
+    didHaveQualityOnDate({ dateYmd: prev2Ymd, activities, scheduledWorkouts, activePlan });
 
-  const prev3Rides = activities.filter((a) => a.date >= prev3StartYmd && a.date < targetDate);
-  const prev3Tss = Math.round(prev3Rides.reduce((s, a) => s + (a.tss || 0), 0));
-  const prev4Rides = activities.filter((a) => a.date >= prev4StartYmd && a.date < targetDate);
-  const prev4Tss = Math.round(prev4Rides.reduce((s, a) => s + (a.tss || 0), 0));
-  const prev4Quality = prev4Rides.filter((a) => a.countsAsQuality).length;
-
+  const prev7StartYmd = addDaysLocalYmd(targetDate, -7);
   const prev7Rides = activities.filter((a) => a.date >= prev7StartYmd && a.date < targetDate);
   const prev7Tss = Math.round(prev7Rides.reduce((s, a) => s + (a.tss || 0), 0));
-  const prev7QualityCount = prev7Rides.filter((a) => a.countsAsQuality).length;
+  let prev7QualityCount = 0;
+  for (let d = 1; d <= 7; d++) {
+    if (
+      didHaveQualityOnDate({
+        dateYmd: addDaysLocalYmd(targetDate, -d),
+        activities,
+        scheduledWorkouts,
+        activePlan,
+      })
+    ) {
+      prev7QualityCount++;
+    }
+  }
 
+  const start90Ymd = addDaysLocalYmd(todayYmd, -89);
   const rides90 = activities.filter((a) => a.date >= start90Ymd && a.date <= todayYmd);
-  const avgWeeklyHours90 =
-    Math.round(((rides90.reduce((s, a) => s + (a.movingSec || 0), 0) / 3600) / (90 / 7)) * 10) / 10;
-
-  const weekdayRides90 = rides90.filter((r) => {
-    const wd = getWeekdayInfo(r.date).isoWeekday;
-    return wd >= 1 && wd <= 5;
-  });
-  const weekendRides90 = rides90.filter((r) => {
-    const wd = getWeekdayInfo(r.date).isoWeekday;
-    return wd === 6 || wd === 7;
-  });
-
-  const typicalWeekdaySec = medianDurationSec(weekdayRides90, 3600, 2700, 5400);
-  const typicalWeekendSec = medianDurationSec(weekendRides90, 5400, 4500, 10800);
-  const isTargetWeekend = targetWeekday === 6 || targetWeekday === 7;
-  const isStrengthDay = Boolean(coachMemory?.strengthDays?.includes(targetWeekday));
+  const avgWeeklyHours90 = blueprint.typicalWeeklyHours;
+  const isStrengthDay = Boolean(
+    coachMemory?.strengthDays?.includes(targetWeekday) ||
+      blueprint.days[targetWeekday]?.hasHabitualStrength
+  );
 
   const effLimiterKey: HexagonDimensionKey =
     limiterKey || inferClientFallbackLimiter(rides90, profile.ftp);
@@ -512,42 +572,71 @@ export function resolveDashboardWorkoutSlot(params: {
       : limMeta.fullLabelEn
     : limiterLabel || limMeta.fullLabel;
 
-  // Case A: Recovery / Active Flush needed
-  if (prev1HadHard || prev2HadHard || prev3Tss >= 230 || isStrengthDay) {
-    const candidates = rankCatalogWorkouts(
-      catalogWorkouts,
+  const restPrefixZh = restDeferredFromLabel
+    ? `${initialDate === todayYmd ? '今日' : '明日'}${restDeferredFromLabel}按你的习惯与连续负荷留作全休恢复；`
+    : '';
+  const restPrefixEn = restDeferredFromLabel
+    ? `Keeping ${initialDate === todayYmd ? 'today' : 'tomorrow'} (${restDeferredFromLabel}) as a full rest day after your recent block; `
+    : '';
+
+  // Case A: High-intensity blocked by unified Coach Arbitrator (48h/72h post-quality, multi-day block cap, or strength day)
+  if (!elig.allowHighIntensity || prev2HadHard || isStrengthDay) {
+    const recMin = !blueprint.hasEnoughHistory
+      ? 50
+      : isStrengthDay
+        ? Math.min(60, habitMin)
+        : elig.recommendRest
+          ? 45
+          : Math.max(45, Math.min(habitMin, 150));
+    const recSec = recMin * 60;
+    const purePool = catalogWorkouts.filter((w) => isPureAerobicWorkout(w));
+    const catalogPicks = rankCatalogWorkouts(
+      purePool,
       {
         tags: ['recovery', 'endurance'],
-        minNp: 0.45,
-        maxNp: 0.65,
-        targetDurSec: 3000,
-        minDurSec: 1800,
-        maxDurSec: 4200,
+        minNp: 0.48,
+        maxNp: 0.72,
+        targetDurSec: recSec,
+        minDurSec: Math.max(1800, Math.round(recSec * 0.75)),
+        maxDurSec: Math.max(3600, Math.round(recSec * 1.25)),
       },
       targetDate
     );
+    const exactHabitSynth = buildPureSteadyZ2Workout({
+      durationMin: recMin,
+      isPostQuality: true,
+      locale,
+    });
+    const hasExactDurInCatalog = catalogPicks.some(
+      (w) => Math.abs(w.duration_seconds - recSec) <= Math.max(600, recSec * 0.18)
+    );
+    const candidates = hasExactDurInCatalog
+      ? [...catalogPicks, exactHabitSynth].slice(0, 4)
+      : [exactHabitSynth, ...catalogPicks].slice(0, 4);
+
     let rationale: string;
-    if (isTomorrow) {
+    if (elig.reason === 'quality_plus_long_endurance_block') {
       rationale = isEn
-        ? `You already rode ${formatDuration(todaySec, 'en')} (${todayTss} TSS) today, with ${prev4Tss} TSS over the past 4 days${
-            prev4Quality > 0 ? ` (including ${prev4Quality} quality session${prev4Quality > 1 ? 's' : ''})` : ''
-          }. Spin an easy 45–60m Z1–Z2 recovery ride tomorrow to absorb the load.`
-        : `今日已完成 ${formatDuration(todaySec)}（${todayTss} TSS），近 4 天累计 ${prev4Tss} TSS${
-            prev4Quality > 0 ? `（含 ${prev4Quality} 次质量长骑）` : ''
-          }；明日宜安排 45–60m Z1–Z2 轻松恢复排酸，消化负荷不叠加疲劳。`;
+        ? `${restPrefixEn}You just stacked a hard session and a ${formatDurHuman(elig.dMinus1.min, true)} endurance ride (${elig.sum3dTss} TSS in 3d) — give your legs a breather ${targetDayWordEn} with an easy ${formatDurHuman(recMin, true)} low Z1–Z2 spin.`
+        : `${restPrefixZh}这两天连着顶了强度课又骑了 ${formatDurHuman(elig.dMinus1.min)} 长有氧（近 3 天 ${elig.sum3dTss} TSS），腿已经干了不少活，${targetDayWordZh}别再加码了，顺一节 ${formatDurHuman(recMin)} 轻松有氧把疲劳化开。`;
+    } else if (elig.reason === 'prev_day_quality' || prev2HadHard) {
+      rationale = isEn
+        ? `${restPrefixEn}Coming off a hard session, give yourself a full ${minHardHours}h recovery buffer ${targetDayWordEn} with a comfortable ${formatDurHuman(recMin, true)} Z1–Z2 spin matching your usual rhythm.`
+        : `${restPrefixZh}前一天刚上过强度，留够 ${minHardHours}h 恢复缓冲，${targetDayWordZh}顺着你平时的习惯骑 ${formatDurHuman(recMin)} 舒服的稳态有氧，让双腿缓一缓。`;
     } else if (isStrengthDay) {
       rationale = isEn
-        ? `Today is set as a strength day (${prev3Tss} TSS over the past 3 days). Stick to a light 40–50m high-cadence active recovery spin.`
-        : `今日为你设定的常规力量日（近 3 天已累积 ${prev3Tss} TSS），建议仅做 40–50m 高踏频低功率主动恢复。`;
+        ? `${restPrefixEn}Usual strength day (${elig.sum3dTss} TSS over 3d) — keep ${targetDayWordEn} to a light ${formatDurHuman(recMin, true)} high-cadence spin so your legs stay loose.`
+        : `${restPrefixZh}${targetDayWordZh}是你平时练力量的日子（近 3 天 ${elig.sum3dTss} TSS），车上就轻松转 ${formatDurHuman(recMin)} 高踏频放松一下腿。`;
     } else {
       rationale = isEn
-        ? `Your 3-day load is ${prev3Tss} TSS. Respecting your ${minHardHours}h hard-day spacing, prioritize an easy aerobic flush today.`
-        : `近 3 天累计负荷达 ${prev3Tss} TSS，按 ${minHardHours}h 强度恢复间隔原则，今日优先轻松有氧排酸促超量恢复。`;
+        ? `${restPrefixEn}You’ve banked ${elig.sum3dTss} TSS (${formatDurHuman(elig.sum3dMin, true)}) over the last 3 days — keep ${targetDayWordEn} in an easy Z1–Z2 rhythm to absorb the work.`
+        : `${restPrefixZh}近 3 天已经骑了 ${elig.sum3dTss} TSS（共 ${formatDurHuman(elig.sum3dMin)}），${targetDayWordZh}放慢节奏骑节轻松有氧，把前两天的训练消化掉。`;
     }
     const focusBadge = isEn ? 'Active Recovery' : '主动恢复排酸';
     return {
       kind: 'personalized',
       date: targetDate,
+      isToday,
       isTomorrow,
       weekdayLabel,
       focusBadge,
@@ -562,41 +651,53 @@ export function resolveDashboardWorkoutSlot(params: {
     };
   }
 
-  // Case B: Weekly 2-quality cap reached or steady weekend aerobic endurance block
-  if (prev7QualityCount >= 2 || (isTargetWeekend && prev3Tss >= 135)) {
-    const targetDur = isTargetWeekend ? typicalWeekendSec : typicalWeekdaySec;
-    const candidates = rankCatalogWorkouts(
-      catalogWorkouts,
+  // Case B: Weekly 2-quality cap reached OR target weekday is the rider's habitual primary Long Endurance anchor day
+  const targetSlot = blueprint.days[targetWeekday];
+  const isHabitLongAnchor =
+    blueprint.hasEnoughHistory &&
+    targetSlot?.role === 'long_endurance' &&
+    blueprint.habitualActiveDays.length >= 3 &&
+    prev7QualityCount >= 1;
+
+  if (prev7QualityCount >= 2 || isHabitLongAnchor) {
+    const purePool = catalogWorkouts.filter((w) => !isHighIntensityWorkout(w));
+    const catalogPicks = rankCatalogWorkouts(
+      purePool,
       {
         tags: ['endurance', 'tempo'],
         minNp: 0.62,
         maxNp: 0.76,
-        targetDurSec: targetDur,
-        minDurSec: Math.max(2400, Math.round(targetDur * 0.7)),
-        maxDurSec: Math.max(5400, Math.round(targetDur * 1.35)),
+        targetDurSec: habitDurSec,
+        minDurSec: Math.max(2400, Math.round(habitDurSec * 0.78)),
+        maxDurSec: Math.max(4500, Math.round(habitDurSec * 1.25)),
       },
       targetDate
     );
+    const exactLongZ2 = buildPureSteadyZ2Workout({
+      durationMin: habitMin,
+      isPostQuality: false,
+      locale,
+    });
+    const hasExactDur = catalogPicks.some(
+      (w) => Math.abs(w.duration_seconds - habitDurSec) <= Math.max(900, habitDurSec * 0.18)
+    );
+    const candidates = hasExactDur
+      ? [...catalogPicks, exactLongZ2].slice(0, 4)
+      : [exactLongZ2, ...catalogPicks].slice(0, 4);
+
     const rationale =
       prev7QualityCount >= 2
         ? isEn
-          ? `You've hit ${prev7QualityCount} quality sessions in the last 7 days (${prev7Tss} TSS). Keeping to the 2-hard-days/week cap, go with steady Z2 endurance ${
-              isTomorrow ? 'tomorrow' : 'today'
-            } to consolidate aerobic base.`
-          : `近 7 天已完成 ${prev7QualityCount} 次质量刺激（累计 ${prev7Tss} TSS），守住“每周最多 2 次高强度”红线，${
-              isTomorrow ? '明日' : '今日'
-            }安排稳态 Z2 有氧夯实耐力底座。`
+          ? `${restPrefixEn}You’ve already knocked out ${prev7QualityCount} quality sessions in the last 7 days (${prev7Tss} TSS). Two hard days a week is plenty — settle into ${formatDurHuman(habitMin, true)} of steady Z2 endurance ${targetDayWordEn}.`
+          : `${restPrefixZh}近 7 天已经高质量顶了 ${prev7QualityCount} 堂重点课（共 ${prev7Tss} TSS），一周两次强度足够了，${targetDayWordZh}按你平时的节奏舒舒服服骑 ${formatDurHuman(habitMin)} 稳态有氧。`
         : isEn
-          ? `Based on your weekend endurance rhythm and ${prev3Tss} TSS over the last 3 days, a steady aerobic ride ${
-              isTomorrow ? 'tomorrow' : 'today'
-            } will boost durability and fat oxidation.`
-          : `结合你周末长有氧节奏与近 3 天 ${prev3Tss} TSS 负荷，${
-              isTomorrow ? '明日' : '今日'
-            }建议稳态耐力巡航提升脂肪氧化与抗衰减。`;
+          ? `${restPrefixEn}Fitting right into your usual ${weekdayLabel} ${formatDurHuman(habitMin, true)} endurance slot, enjoy a steady Z2 cruise ${targetDayWordEn} to build deep aerobic durability.`
+          : `${restPrefixZh}顺着你 ${weekdayLabel} 平时骑 ${formatDurHuman(habitMin)} 耐力的习惯，${targetDayWordZh}稳稳当当巡航一节纯有氧，慢慢把有氧底子越攒越厚。`;
     const focusBadge = isEn ? 'Steady Aerobic Base' : '稳态有氧底座';
     return {
       kind: 'personalized',
       date: targetDate,
+      isToday,
       isTomorrow,
       weekdayLabel,
       focusBadge,
@@ -611,8 +712,9 @@ export function resolveDashboardWorkoutSlot(params: {
     };
   }
 
-  // Case C: Fresh legs -> Target 90-day #1 Limiter (or FTP/SweetSpot baseline when 0 synced rides)
-  const targetDur = isTargetWeekend ? Math.min(7200, typicalWeekendSec) : typicalWeekdaySec;
+  // Case C: Fresh & eligible for Quality -> Target 90-day #1 Limiter matched to habitual weekday duration
+  const qualityTargetMin = Math.max(45, Math.min(habitMin, 135));
+  const targetDur = qualityTargetMin * 60;
   const candidates = rankCatalogWorkouts(
     catalogWorkouts,
     {
@@ -620,8 +722,8 @@ export function resolveDashboardWorkoutSlot(params: {
       minNp: limMeta.minNp,
       maxNp: limMeta.maxNp,
       targetDurSec: targetDur,
-      minDurSec: Math.max(2400, Math.round(targetDur * 0.72)),
-      maxDurSec: Math.max(4800, Math.round(targetDur * 1.35)),
+      minDurSec: Math.max(2400, Math.round(targetDur * 0.78)),
+      maxDurSec: Math.max(4200, Math.round(targetDur * 1.25)),
     },
     targetDate
   );
@@ -629,15 +731,11 @@ export function resolveDashboardWorkoutSlot(params: {
   const rationale =
     rides90.length > 0
       ? isEn
-        ? `${isTomorrow ? `Today's load was light (${todayTss} TSS). ` : 'Well-rested over the past 48h. '}Pairing your ${avgWeeklyHours90}h/wk 90-day baseline with your #1 limiter (${effLimiterName}), ${
-            isTomorrow ? 'tomorrow' : 'today'
-          } is a great window for targeted intensity.`
-        : `${isTomorrow ? `今日骑行负荷温和（${todayTss} TSS），` : '近 48h 恢复充分，'}结合你近 90 天周均 ${avgWeeklyHours90}h 底盘与第一短板「${effLimiterName}」，${
-            isTomorrow ? '明日' : '今日'
-          }适合安排一节定向突破课。`
+        ? `${restPrefixEn}Legs have had a good breather. With your ${avgWeeklyHours90}h/wk base (around ${formatDurHuman(qualityTargetMin, true)} on ${weekdayLabel}s), ${targetDayWordEn} is a great window to work on ${effLimiterName}.`
+        : `${restPrefixZh}这两天缓过劲来了，按你近 90 天周均 ${avgWeeklyHours90}h 的底子（${weekdayLabel}平时骑 ${formatDurHuman(qualityTargetMin)} 左右），${targetDayWordZh}正好来专注攻一下「${effLimiterName}」。`
       : isEn
-        ? `Matched to your current FTP of ${profile.ftp}W (${(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg). Sync your rides to tailor workouts to your 90-day power profile.`
-        : `按你当前 FTP ${profile.ftp}W（${(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg）匹配的今日核心课表；同步骑行数据后将自动结合近 90 天短板动态排课。`;
+        ? `Tuned to your current ${profile.ftp}W FTP (${(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg). Once you sync your rides, I’ll tailor sessions around your real 90-day habits and limiters.`
+        : `先按你目前的 ${profile.ftp}W FTP（${(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg）挑了一节好上手的核心课；等同步完骑行记录，我再按你平时的习惯和短板来排。`;
 
   const focusBadge =
     rides90.length > 0
@@ -650,6 +748,7 @@ export function resolveDashboardWorkoutSlot(params: {
   return {
     kind: 'personalized',
     date: targetDate,
+    isToday,
     isTomorrow,
     weekdayLabel,
     focusBadge,

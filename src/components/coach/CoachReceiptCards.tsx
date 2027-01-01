@@ -1,7 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
-import { syncToIntervals } from '../../services/intervalsSync';
 import { useI18n, localizeWorkoutName } from '../../i18n';
 import {
   buildCustomFoodPayloadFromItem,
@@ -521,6 +520,7 @@ interface InlineWorkoutCardProps {
   ftp: number;
   weightKg?: number;
   icuConnected: boolean;
+  defaultCollapsed?: boolean;
   onGoCalendar?: (focusDate?: string) => void;
   onCalendarChanged?: () => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
@@ -534,6 +534,7 @@ export function InlineWorkoutCard({
   ftp,
   weightKg = 65,
   icuConnected,
+  defaultCollapsed = false,
   onGoCalendar,
   onCalendarChanged,
   onSelectWorkout,
@@ -541,8 +542,13 @@ export function InlineWorkoutCard({
 }: InlineWorkoutCardProps) {
   const { locale, isEn, pick } = useI18n();
   const [gelSpec] = useFuelingSpec();
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [scheduling, setScheduling] = useState(false);
   const [scheduledNotice, setScheduledNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCollapsed(defaultCollapsed);
+  }, [defaultCollapsed]);
   const fueling = useMemo(
     () =>
       calculateOnBikeFueling({
@@ -577,6 +583,7 @@ export function InlineWorkoutCard({
       });
       if (icuConnected) {
         try {
+          const { syncToIntervals } = await import('../../services/intervalsSync');
           await syncToIntervals(workout, ftp, dateYmd, true, existingEventId);
           setScheduledNotice(pick('已排入并同步 ICU ✓', 'Added & synced to ICU ✓'));
         } catch {
@@ -600,16 +607,66 @@ export function InlineWorkoutCard({
     }
   };
 
+  if (collapsed) {
+    return (
+      <div className="rounded-xl bg-white px-3 py-2 flex items-center justify-between gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          className="flex items-center gap-2 min-w-0 text-left"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+          <span className="font-medium text-[#18181B] truncate">
+            {localizeWorkoutName(workout.name, locale)}
+          </span>
+          <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
+            {formatDuration(workout.duration_seconds, locale)} ·{' '}
+            {Math.round(workout.normalized_power_pct * 100)}%
+          </span>
+        </button>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors"
+          >
+            {pick('展开', 'Expand')}
+          </button>
+          {onSelectWorkout && (
+            <button
+              type="button"
+              onClick={() => onSelectWorkout(workout, targetDate || todayYmd)}
+              className="text-[#D94E1F] hover:opacity-80 font-medium transition-opacity"
+            >
+              {pick('查看', 'View')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="rounded-xl bg-white p-3.5 space-y-2.5">
       <div className="flex items-start justify-between gap-2">
         <div className="text-[13px] font-semibold text-[#18181B] leading-snug">
           {localizeWorkoutName(workout.name, locale)}
         </div>
-        <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
-          {formatDuration(workout.duration_seconds, locale)} ·{' '}
-          {Math.round(workout.normalized_power_pct * 100)}%
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-[11px] text-[#71717A] num-tabular">
+            {formatDuration(workout.duration_seconds, locale)} ·{' '}
+            {Math.round(workout.normalized_power_pct * 100)}%
+          </span>
+          {defaultCollapsed && (
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              className="text-[11px] text-[#71717A] hover:text-[#18181B]"
+            >
+              {pick('收起', 'Hide')}
+            </button>
+          )}
+        </div>
       </div>
       <WorkoutBarChart workout={workout} compact height={52} ftp={ftp} />
       {fueling.showOnCard && (
@@ -731,6 +788,7 @@ export function CalendarScheduleReceiptCard({
     setSyncingIcu(true);
     onError(null);
     try {
+      const { syncToIntervals } = await import('../../services/intervalsSync');
       for (const item of added) {
         await syncToIntervals(item.workout, ftp, item.date, true);
       }

@@ -2,11 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
 import { useI18n } from '../../i18n';
-import {
-  convertAudioBlobToWav16k,
-  MAX_VOICE_RECORDING_SEC,
-  pickSupportedAudioMimeType,
-} from '../../utils/voiceRecorder';
 
 export type VoiceInputState = 'idle' | 'recording' | 'transcribing';
 
@@ -143,13 +138,18 @@ export function useVoiceInput({ onTranscript, onError }: UseVoiceInputParams) {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      const [stream, voiceRecorderMod] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        }),
+        import('../../utils/voiceRecorder'),
+      ]);
+      const { convertAudioBlobToWav16k, MAX_VOICE_RECORDING_SEC, pickSupportedAudioMimeType } =
+        voiceRecorderMod;
       if (!mountedRef.current) {
         for (const t of stream.getTracks()) t.stop();
         return;
