@@ -10,6 +10,24 @@ export default defineConfig(({ mode }) => {
     build: {
       // Inline small UI & device brand icons (<20KB) directly into chunks for 0ms flash-free rendering
       assetsInlineLimit: 20480,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'vendor-icons',
+                test: /node_modules[\\/]lucide-react[\\/]/,
+                priority: 15,
+              },
+            ],
+          },
+        },
+      },
     },
     // 严禁把服务端 API Key / Secret 注入前端 bundle，仅暴露公开 OAuth Client ID（如启用）
     define: {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActivityRecord,
   AppRoute,
@@ -8,9 +8,11 @@ import type {
   CoachChatQuota,
   CoachMemoryProfile,
   DailyNutritionDashboard,
+  DailyReportBannerInfo,
   FatigueDowngradeRecord,
   HexagonDimensionKey,
   NutritionGoal,
+  RiderPersonaPreview,
   ScheduledWorkoutItem,
   StrengthActivityRecord,
   TrainingPlan,
@@ -21,8 +23,8 @@ import type {
 import { formatDuration } from '../types';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
-import { syncToIntervals } from '../services/intervalsSync';
 import { offlineCache, sanitizeClientActivities } from '../services/offlineCache';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { resolveDashboardWorkoutSlot } from '../utils/personalizedWorkoutPicker';
 import { useFuelingSpec } from '../hooks/useFuelingSpec';
 import { calculateOnBikeFueling } from '../utils/onBikeFueling';
@@ -32,8 +34,24 @@ import { TodayCoachCard } from './TodayCoachCard';
 import type { FatigueDowngradeUpdatePayload } from './coach/CoachFatigueDowngradeBar';
 import { detectRideExecutionWins } from '../utils/rideWinsEngine';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
-import { StravaStubNoticeCard } from './StravaStubNoticeCard';
-import { localizeWorkoutName, useI18n, type Locale } from '../i18n';
+import {
+  getDimensionLabel,
+  localizeWorkoutName,
+  translateRiderType,
+  useI18n,
+  type Locale,
+} from '../i18n';
+import { computeRecoveryCapacityProfile, diffDaysYmd } from '../utils/coachOpeningHook';
+
+const StravaStubNoticeCard = lazyWithRetry(() =>
+  import('./StravaStubNoticeCard').then((m) => ({ default: m.StravaStubNoticeCard }))
+);
+const WellnessStatusModal = lazyWithRetry(() =>
+  import('./WellnessStatusModal').then((m) => ({ default: m.WellnessStatusModal }))
+);
+const AnnualShareModal = lazyWithRetry(() =>
+  import('./AnnualShareModal').then((m) => ({ default: m.AnnualShareModal }))
+);
 
 function getTodayYmdLocal(): string {
   const now = new Date();
@@ -49,7 +67,11 @@ interface DashboardViewProps {
   dismissedFatigueTriggerKeys?: string[];
   activeFatigueDowngrade?: FatigueDowngradeRecord | null;
   dismissedWeeklyReportWeeks?: string[];
+  dismissedDailyReportSigs?: string[];
   wellnessRecent?: WellnessSnapshot[];
+  riderPersona?: RiderPersonaPreview | null;
+  annualVolume?: { count: number; hours: number; distKm: number; elevM: number } | null;
+  onWellnessUpdated?: (items: WellnessSnapshot[]) => void;
   activities: ActivityRecord[];
   strengthActivities?: StrengthActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
@@ -63,6 +85,7 @@ interface DashboardViewProps {
   nutritionGoal?: NutritionGoal;
   customDeficitKcal?: number | null;
   dynamicDeficitProtectQuality?: boolean;
+  stateHydratedFromNetwork?: boolean;
   homepageReady?: boolean;
   catalogWorkouts?: Workout[];
   localDevAvailable?: boolean;
@@ -73,7 +96,10 @@ interface DashboardViewProps {
   totalCatalogCount?: number;
   onNavigate: (route: AppRoute) => void;
   onOpenCalendarDate?: (focusDate?: string) => void;
+  onOpenDailyReport?: (dateYmd: string) => void;
+  onDismissedDailySigsUpdated?: (sigs: string[]) => void;
   onOpenWeeklyReport?: (weekKey: string) => void;
+  onOpenYearlyReport?: (year: number) => void;
   onDismissedWeeksUpdated?: (weeks: string[]) => void;
   onOpenAuth: () => void;
   onOpenPro: (trigger?: string) => void;
@@ -90,6 +116,12 @@ interface DashboardViewProps {
   onUploadFit?: () => void;
   onCalendarChanged?: () => void;
   onNutritionChanged?: () => void;
+  onNutritionTodayUpdated?: (dashboard: DailyNutritionDashboard) => void;
+  onCoachChatUpdated?: (snapshot: {
+    date: string;
+    messages: CoachChatMessage[];
+    quota: CoachChatQuota;
+  }) => void;
   syncingReal?: boolean;
   syncFeedback?: { tone: 'ok' | 'warn' | 'err'; text: string; actionLabel?: string } | null;
   onDismissSyncFeedback?: () => void;
@@ -218,7 +250,11 @@ export function DashboardView({
   dismissedFatigueTriggerKeys = [],
   activeFatigueDowngrade = null,
   dismissedWeeklyReportWeeks = [],
+  dismissedDailyReportSigs = [],
   wellnessRecent,
+  riderPersona = null,
+  annualVolume = null,
+  onWellnessUpdated,
   activities,
   strengthActivities = [],
   scheduledWorkouts = [],
@@ -228,6 +264,7 @@ export function DashboardView({
   nutritionGoal = 'maintain',
   customDeficitKcal = null,
   dynamicDeficitProtectQuality = true,
+  stateHydratedFromNetwork = false,
   homepageReady = false,
   catalogWorkouts = [],
   localDevAvailable = false,
@@ -238,7 +275,10 @@ export function DashboardView({
   totalCatalogCount = 956,
   onNavigate,
   onOpenCalendarDate,
+  onOpenDailyReport,
+  onDismissedDailySigsUpdated,
   onOpenWeeklyReport,
+  onOpenYearlyReport,
   onDismissedWeeksUpdated,
   onOpenAuth,
   onOpenPro,
@@ -255,6 +295,8 @@ export function DashboardView({
   onUploadFit,
   onCalendarChanged,
   onNutritionChanged,
+  onNutritionTodayUpdated,
+  onCoachChatUpdated,
   syncingReal = false,
   syncFeedback = null,
   onDismissSyncFeedback,
@@ -263,6 +305,8 @@ export function DashboardView({
   const [gelSpec] = useFuelingSpec();
   const todayYmd = getTodayYmdLocal();
   const [showAllActivities, setShowAllActivities] = useState(false);
+  const [showWellnessModal, setShowWellnessModal] = useState(false);
+  const [showAnnualShareModal, setShowAnnualShareModal] = useState(false);
   const [nutritionToday, setNutritionToday] = useState<DailyNutritionDashboard | null>(() => {
     if (!authenticated || !profile) return null;
     if (initialNutritionToday?.date === todayYmd && initialNutritionToday.budget) {
@@ -271,6 +315,18 @@ export function DashboardView({
     return offlineCache.readNutritionSync(profile.id, todayYmd, true)?.dashboard || null;
   });
   const [weeklyBanner, setWeeklyBanner] = useState<WeeklyReportBannerInfo | null>(null);
+  const [dailyBanner, setDailyBanner] = useState<DailyReportBannerInfo | null>(null);
+  const [localDismissedDailySigs, setLocalDismissedDailySigs] = useState<string[]>(() => {
+    if (!profile) return [];
+    try {
+      const saved = JSON.parse(
+        localStorage.getItem(`chub_dismissed_daily_reports_v1_${profile.id}`) || '[]'
+      );
+      return Array.isArray(saved) ? saved.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const [localDismissedWeeks, setLocalDismissedWeeks] = useState<string[]>(() => {
     if (!profile) return [];
     try {
@@ -340,6 +396,7 @@ export function DashboardView({
   useEffect(() => {
     if (!authenticated || !profile) {
       setWeeklyBanner(null);
+      setDailyBanner(null);
       return;
     }
     try {
@@ -347,6 +404,11 @@ export function DashboardView({
       const saved = JSON.parse(localStorage.getItem(lsKey) || '[]');
       if (Array.isArray(saved)) {
         setLocalDismissedWeeks(saved.filter((x): x is string => typeof x === 'string'));
+      }
+      const dKey = `chub_dismissed_daily_reports_v1_${profile.id}`;
+      const dSaved = JSON.parse(localStorage.getItem(dKey) || '[]');
+      if (Array.isArray(dSaved)) {
+        setLocalDismissedDailySigs(dSaved.filter((x): x is string => typeof x === 'string'));
       }
     } catch {
       // ignore storage errors
@@ -356,13 +418,65 @@ export function DashboardView({
     apiClient
       .getWeeklyReportBanner()
       .then((res) => {
-        if (!cancelled) setWeeklyBanner(res.banner);
+        if (!cancelled) {
+          setWeeklyBanner(res.banner);
+          setDailyBanner(res.dailyBanner || null);
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [homepageReady, authenticated, profile?.id, latestActivityId, latestStrengthId]);
+  }, [homepageReady, authenticated, profile?.id, latestActivityId, latestStrengthId, safeActivities.length]);
+
+  const showDailyBanner = useMemo(() => {
+    if (!dailyBanner || !dailyBanner.shouldShow) return false;
+    if (dismissedDailyReportSigs.includes(dailyBanner.dailySig)) return false;
+    if (localDismissedDailySigs.includes(dailyBanner.dailySig)) return false;
+    return true;
+  }, [dailyBanner, dismissedDailyReportSigs, localDismissedDailySigs]);
+
+  useEffect(() => {
+    if (!showDailyBanner || !dailyBanner) return;
+    analytics.track('daily_report_banner_impression', {
+      date: dailyBanner.date,
+      ridesCount: dailyBanner.ridesCount,
+      totalTss: dailyBanner.totalTss,
+    });
+  }, [showDailyBanner, dailyBanner?.dailySig]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleDailyBannerAction = (action: 'open' | 'close') => {
+    if (!dailyBanner || !profile) return;
+    const sig = dailyBanner.dailySig;
+    const nextLocal = Array.from(new Set([...localDismissedDailySigs, sig])).slice(-40);
+    setLocalDismissedDailySigs(nextLocal);
+    try {
+      localStorage.setItem(
+        `chub_dismissed_daily_reports_v1_${profile.id}`,
+        JSON.stringify(nextLocal)
+      );
+    } catch {
+      // ignore
+    }
+    const merged = Array.from(new Set([...dismissedDailyReportSigs, ...nextLocal])).slice(-40);
+    onDismissedDailySigsUpdated?.(merged);
+    analytics.track('daily_report_banner_action', {
+      action,
+      date: dailyBanner.date,
+      ridesCount: dailyBanner.ridesCount,
+    });
+    void apiClient
+      .dismissDailyReport(sig, action)
+      .then((res) => {
+        if (Array.isArray(res.dismissedDailyReportSigs)) {
+          onDismissedDailySigsUpdated?.(res.dismissedDailyReportSigs);
+        }
+      })
+      .catch(() => {});
+    if (action === 'open') {
+      onOpenDailyReport?.(dailyBanner.date);
+    }
+  };
 
   const showWeeklyBanner = useMemo(() => {
     if (!weeklyBanner || !weeklyBanner.shouldShow) return false;
@@ -411,20 +525,30 @@ export function DashboardView({
 
   // Hydrate nutritionToday synchronously from /api/state or offlineCache; only call /api/nutrition/day on midnight rollover or post-mount metric changes
   const nutritionParamSigRef = useRef<string | null>(null);
+  const lastAppliedNutritionSigRef = useRef<string>('');
   useEffect(() => {
     if (!authenticated || !profile) {
       setNutritionToday(null);
       nutritionParamSigRef.current = null;
+      lastAppliedNutritionSigRef.current = '';
       return;
     }
     if (initialNutritionToday?.date === todayYmd && initialNutritionToday.budget) {
-      setNutritionToday(initialNutritionToday);
-      offlineCache.saveNutrition(profile.id, todayYmd, true, initialNutritionToday);
+      const incomingNutSig = `${initialNutritionToday.date}:${initialNutritionToday.consumed?.kcal ?? 0}:${(initialNutritionToday.meals || []).map((m) => m.id).join(',')}:${initialNutritionToday.budget.targetKcal}`;
+      if (incomingNutSig !== lastAppliedNutritionSigRef.current) {
+        lastAppliedNutritionSigRef.current = incomingNutSig;
+        setNutritionToday(initialNutritionToday);
+        offlineCache.saveNutrition(profile.id, todayYmd, true, initialNutritionToday);
+      }
     } else {
       const cached = offlineCache.readNutritionSync(profile.id, todayYmd, true)?.dashboard || null;
       if (cached) {
         setNutritionToday((prev) => (prev?.date === todayYmd ? prev : cached));
       }
+    }
+
+    if (!stateHydratedFromNetwork) {
+      return;
     }
 
     const nextSig = `${profile.id}:${todayYmd}:${profile.weightKg}:${profile.ftp}:${profile.gender}:${latestActivityId}`;
@@ -433,10 +557,7 @@ export function DashboardView({
 
     const alreadyFreshFromState =
       initialNutritionToday?.date === todayYmd && Boolean(initialNutritionToday.budget);
-    if (prevSig === null && alreadyFreshFromState) {
-      return;
-    }
-    if (prevSig === nextSig && alreadyFreshFromState) {
+    if ((prevSig === null || prevSig === nextSig) && alreadyFreshFromState) {
       return;
     }
 
@@ -453,7 +574,7 @@ export function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [authenticated, profile?.id, profile?.weightKg, profile?.ftp, profile?.gender, latestActivityId, todayYmd, initialNutritionToday]);
+  }, [authenticated, stateHydratedFromNetwork, profile?.id, profile?.weightKg, profile?.ftp, profile?.gender, latestActivityId, todayYmd, initialNutritionToday]);
 
   // Zero-jump deterministic client kcal preview when localStorage has no entry for today yet (e.g. 00:01 AM rollover)
   const fallbackKcalPreview = useMemo(() => {
@@ -513,13 +634,15 @@ export function DashboardView({
   const workoutSlot = useMemo(() => {
     if (!authenticated || !profile) return null;
     return resolveDashboardWorkoutSlot({
-      todayYmd: getTodayYmdLocal(),
+      todayYmd,
       isPro,
       profile,
       activities: safeActivities,
+      strengthActivities,
       scheduledWorkouts,
       activePlan,
       coachMemory,
+      coachBrain,
       catalogWorkouts: catalogWorkouts.length > 0 ? catalogWorkouts : featuredWorkout ? [featuredWorkout] : [],
       limiterKey: limiterInfo?.key || null,
       limiterLabel: limiterInfo?.label || null,
@@ -527,11 +650,14 @@ export function DashboardView({
   }, [
     authenticated,
     profile,
+    todayYmd,
     isPro,
     safeActivities,
+    strengthActivities,
     scheduledWorkouts,
     activePlan,
     coachMemory,
+    coachBrain,
     catalogWorkouts,
     featuredWorkout,
     limiterInfo,
@@ -559,6 +685,7 @@ export function DashboardView({
       });
       if (icuConnected) {
         try {
+          const { syncToIntervals } = await import('../services/intervalsSync');
           await syncToIntervals(workout, profile.ftp, dateYmd, true, existingEventId);
           setScheduleToast(
             schedRes.deduplicated
@@ -682,25 +809,259 @@ export function DashboardView({
   }
 
   // ── Authenticated Personal Dashboard ────────────────────
-  const totalSec = safeActivities.reduce((s, a) => s + (a.movingSec || 0), 0);
-  const totalDist = safeActivities.reduce((s, a) => s + (a.distanceKm || 0), 0);
-  const totalElev = safeActivities.reduce((s, a) => s + (a.elevationM || 0), 0);
-  const totalKj = safeActivities.reduce((s, a) => s + (a.workKj || 0), 0);
-  const qualityCount = safeActivities.filter((a) => a.countsAsQuality).length;
+  const annualActivities = safeActivities.filter(
+    (a) => a && a.date && diffDaysYmd(todayYmd, a.date) >= 0 && diffDaysYmd(todayYmd, a.date) < 365
+  );
+  const computedAnnualHours =
+    Math.round((annualActivities.reduce((s, a) => s + (a.movingSec || 0), 0) / 3600) * 10) / 10;
+  const computedAnnualDist = Math.round(
+    annualActivities.reduce((s, a) => s + (a.distanceKm || 0), 0)
+  );
+  const computedAnnualElev = Math.round(
+    annualActivities.reduce((s, a) => s + (a.elevationM || 0), 0)
+  );
+  // Prefer full server 365d summary when localStorage shell only holds 40 recent activities before network hydration
+  const useServerAnnual = Boolean(
+    annualVolume && annualVolume.count > annualActivities.length
+  );
+  const displayAnnualHours = (
+    useServerAnnual ? annualVolume!.hours : computedAnnualHours
+  ).toFixed(1);
+  const displayAnnualDist = useServerAnnual ? annualVolume!.distKm : computedAnnualDist;
+  const displayAnnualElev = useServerAnnual ? annualVolume!.elevM : computedAnnualElev;
+  const hasAnnualVolume = (useServerAnnual ? annualVolume!.count : annualActivities.length) > 0;
+  const curYearNum = Number(todayYmd.slice(0, 4)) || 2026;
+  const curMonthNum = Number(todayYmd.slice(5, 7)) || 1;
+  const curYearRideCount = safeActivities.filter((a) => a?.date?.startsWith(`${curYearNum}-`)).length;
+  const prevYearHasRides =
+    safeActivities.some((a) => a?.date?.startsWith(`${curYearNum - 1}-`)) ||
+    (annualVolume ? annualVolume.count > curYearRideCount : false);
+  const defaultAnnualReportYear =
+    (curMonthNum === 1 && (prevYearHasRides || curYearRideCount === 0)) ||
+    (curYearRideCount === 0 && prevYearHasRides)
+      ? curYearNum - 1
+      : curYearNum;
+
   const wKg = ((Number(profile.ftp) || 200) / Math.max(40, Number(profile.weightKg) || 65)).toFixed(2);
   const visibleActivities = showAllActivities ? safeActivities : safeActivities.slice(0, 8);
   const hasSourceOrRides = safeActivities.length > 0 || icuConnected || stravaConnected;
 
+  const recoveryCap = computeRecoveryCapacityProfile(safeActivities, todayYmd, profile.ftp);
+  const loadMetrics = recoveryCap.load;
+  const wellnessList = Array.isArray(wellnessRecent) ? wellnessRecent : [];
+  const latestBiometricSnap = [...wellnessList]
+    .filter(
+      (w) =>
+        w &&
+        w.date &&
+        diffDaysYmd(todayYmd, w.date) >= 0 &&
+        diffDaysYmd(todayYmd, w.date) <= 2 &&
+        ((typeof w.hrv === 'number' && w.hrv > 0) ||
+          (typeof w.sleepHours === 'number' && w.sleepHours > 0) ||
+          (typeof w.restingHr === 'number' && w.restingHr > 0))
+    )
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
+
+  const hrv7dVals = wellnessList
+    .filter((w) => w && typeof w.hrv === 'number' && w.hrv > 0 && diffDaysYmd(todayYmd, w.date) <= 10)
+    .map((w) => w.hrv as number);
+  const avgHrv7d =
+    hrv7dVals.length >= 3 ? hrv7dVals.reduce((s, v) => s + v, 0) / hrv7dVals.length : null;
+  const rhr7dVals = wellnessList
+    .filter(
+      (w) =>
+        w &&
+        typeof w.restingHr === 'number' &&
+        w.restingHr > 0 &&
+        diffDaysYmd(todayYmd, w.date) <= 10
+    )
+    .map((w) => w.restingHr as number);
+  const avgRhr7d =
+    rhr7dVals.length >= 3 ? rhr7dVals.reduce((s, v) => s + v, 0) / rhr7dVals.length : null;
+
+  const hrvSuppressed = Boolean(
+    latestBiometricSnap?.hrv && avgHrv7d && latestBiometricSnap.hrv < avgHrv7d * 0.84
+  );
+  const rhrElevated = Boolean(
+    latestBiometricSnap?.restingHr && avgRhr7d && latestBiometricSnap.restingHr >= avgRhr7d + 6
+  );
+  const sleepShort = Boolean(
+    typeof latestBiometricSnap?.sleepHours === 'number' &&
+      latestBiometricSnap.sleepHours > 0 &&
+      latestBiometricSnap.sleepHours < 5.8
+  );
+
+  const hadHardRideWithin36h = safeActivities.some(
+    (a) =>
+      a &&
+      a.date &&
+      diffDaysYmd(todayYmd, a.date) >= 0 &&
+      diffDaysYmd(todayYmd, a.date) <= 1 &&
+      (a.countsAsQuality || (a.intensityFactor || 0) >= 0.84 || (a.tss || 0) >= 110)
+  );
+  const needsRecovery =
+    recoveryCap.readinessZone === 'high_fatigue' || hrvSuppressed || rhrElevated || sleepShort;
+  const canPushIntensity =
+    !needsRecovery &&
+    !hadHardRideWithin36h &&
+    (recoveryCap.readinessZone === 'fresh' ||
+      (recoveryCap.readinessZone === 'neutral' && loadMetrics.tsb >= -6)) &&
+    (!latestBiometricSnap?.sleepHours || latestBiometricSnap.sleepHours >= 6.5);
+
+  const hasStatusSignal = Boolean(latestBiometricSnap || loadMetrics.hasEnoughLoadHistory);
+  // Concrete cycling readiness action instead of vague "状态正常"
+  const statusHeadline = !hasStatusSignal
+    ? '—'
+    : needsRecovery
+      ? pick('建议休整', 'Rest / Easy')
+      : canPushIntensity
+        ? pick('可上强度', 'Interval Ready')
+        : pick('适合有氧', 'Aerobic Z2');
+
+  // Primary hero metric when biometrics exist (HRV -> Sleep -> RHR), remaining biometrics go in subline
+  let heroBiometricVal: string | null = null;
+  let heroBiometricUnit: string | null = null;
+  const subBiometricParts: string[] = [];
+  if (typeof latestBiometricSnap?.hrv === 'number' && latestBiometricSnap.hrv > 0) {
+    heroBiometricVal = `HRV ${Math.round(latestBiometricSnap.hrv)}`;
+    heroBiometricUnit = 'ms';
+  }
+  if (typeof latestBiometricSnap?.sleepHours === 'number' && latestBiometricSnap.sleepHours > 0) {
+    const sh = Math.round(latestBiometricSnap.sleepHours * 10) / 10;
+    if (!heroBiometricVal) {
+      heroBiometricVal = `${sh}`;
+      heroBiometricUnit = pick('h 睡眠', 'h sleep');
+    } else {
+      subBiometricParts.push(pick(`睡 ${sh}h`, `Sleep ${sh}h`));
+    }
+  }
+  if (typeof latestBiometricSnap?.restingHr === 'number' && latestBiometricSnap.restingHr > 0) {
+    const rhr = Math.round(latestBiometricSnap.restingHr);
+    if (!heroBiometricVal) {
+      heroBiometricVal = `${rhr}`;
+      heroBiometricUnit = pick('bpm 静息', 'bpm RHR');
+    } else {
+      subBiometricParts.push(pick(`静息 ${rhr}`, `RHR ${rhr}`));
+    }
+  }
+  const hasAnyBiometric = Boolean(heroBiometricVal);
+  if (hasAnyBiometric && subBiometricParts.length === 0 && loadMetrics.hasEnoughLoadHistory) {
+    subBiometricParts.push(`TSB ${loadMetrics.tsb >= 0 ? `+${loadMetrics.tsb}` : loadMetrics.tsb}`);
+  }
+
+  const cachedRadarReport = !riderPersona
+    ? offlineCache.readRadarSync(profile.id, {
+        gender: profile.gender || 'ALL',
+        weightBand: 'ALL',
+        ageGroup: 'ALL',
+        province: '全国',
+      })?.report || null
+    : null;
+  const effectivePersona: RiderPersonaPreview | null =
+    riderPersona ||
+    (cachedRadarReport
+      ? {
+          riderType: cachedRadarReport.riderType,
+          riderTypeEn: cachedRadarReport.riderTypeEn,
+          overallPercentile: cachedRadarReport.overallPercentile,
+          overallScore: cachedRadarReport.overallScore,
+          strengthKey: cachedRadarReport.strength.key,
+          limiterKey: cachedRadarReport.limiter.key,
+        }
+      : null);
+
   return (
     <div className="space-y-6">
-      {/* Editorial Welcome Greeting */}
+      {/* Editorial Welcome Greeting + Clear 12-Month Volume & 1-Tap Share Card */}
       <section className="pt-0.5">
         <h1 className="font-editorial text-xl sm:text-2xl md:text-[28px] font-bold text-[#18181B] leading-snug">
           {isEn
             ? `Welcome back to CyclingHub, ${profile.nickname}`
             : `${profile.nickname}，欢迎来到骑行实验室`}
         </h1>
+        {hasAnnualVolume && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#8A8A93] num-tabular">
+            <span>
+              {isEn
+                ? `Past year · Time ${displayAnnualHours}h · Distance ${displayAnnualDist.toLocaleString()} km · Elevation ${displayAnnualElev.toLocaleString()}m`
+                : `近一年 · 运动时长 ${displayAnnualHours}h · 距离 ${displayAnnualDist.toLocaleString()} km · 爬升 ${displayAnnualElev.toLocaleString()}m`}
+            </span>
+            {onOpenYearlyReport && (
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('periodic_review_entry_open', {
+                    period: 'yearly',
+                    year: defaultAnnualReportYear,
+                    source: 'dashboard_hero',
+                  });
+                  onOpenYearlyReport(defaultAnnualReportYear);
+                }}
+                className="inline-flex items-center gap-0.5 text-[#D94E1F] hover:text-[#C24116] font-medium transition-colors"
+              >
+                {pick(`${defaultAnnualReportYear} 年度战报 ↗`, `${defaultAnnualReportYear} Review ↗`)}
+              </button>
+            )}
+          </div>
+        )}
       </section>
+
+      {/* Post-Ride Today Daily Report Instant-Dismiss Push Banner (Prioritized above Weekly) */}
+      {showDailyBanner && dailyBanner && (
+        <section
+          aria-label={isEn ? 'Today daily training report' : '今日训练日报已生成'}
+          className="bg-white rounded-[18px] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 border border-[#ECECE8]"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-[#D94E1F] shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-3">
+              <span className="text-sm font-semibold text-[#18181B] shrink-0">
+                {dailyBanner.ridesCount >= 2
+                  ? pick(`今日双练/多场日报已生成`, `${dailyBanner.ridesCount}-Ride Daily Report Ready`)
+                  : pick('今日训练日报已生成', 'Daily Report Ready')}
+              </span>
+              <span className="text-xs sm:text-[13px] text-[#52525B] num-tabular truncate">
+                {[
+                  dailyBanner.ridesCount > 0
+                    ? pick(`${dailyBanner.ridesCount} 场`, `${dailyBanner.ridesCount} ride${dailyBanner.ridesCount === 1 ? '' : 's'}`)
+                    : null,
+                  dailyBanner.durationSec >= 3600
+                    ? `${(dailyBanner.durationSec / 3600).toFixed(1)}h`
+                    : `${Math.round(dailyBanner.durationSec / 60)}m`,
+                  dailyBanner.topWinBadgeZh || dailyBanner.topWinBadgeEn
+                    ? isEn
+                      ? `★ ${dailyBanner.topWinBadgeEn}`
+                      : `★ ${dailyBanner.topWinBadgeZh}`
+                    : dailyBanner.maxNpWatts
+                      ? `NP ${dailyBanner.maxNpWatts}W`
+                      : null,
+                  dailyBanner.totalTss > 0 ? `${dailyBanner.totalTss} TSS` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleDailyBannerAction('open')}
+              className="btn-primary h-8 px-3.5 rounded-[10px] text-xs font-semibold whitespace-nowrap"
+            >
+              {pick('查看日报 →', 'View Daily →')}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDailyBannerAction('close')}
+              aria-label={pick('关闭今日日报推送', 'Dismiss daily report')}
+              className="h-8 w-8 rounded-[10px] flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F7F7F5] transition-colors text-sm"
+            >
+              ✕
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Weekly Report Instant-Dismiss Push Banner */}
       {showWeeklyBanner && weeklyBanner && (
@@ -783,23 +1144,68 @@ export function DashboardView({
           </div>
         </button>
 
-        <div className="bg-white rounded-[20px] p-5 sm:p-6 flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-xs text-[#A1A1AA]">{pick('训练量', 'Volume')}</span>
-            <span className="text-[11px] text-[#A1A1AA] num-tabular">
-              {isEn ? `${safeActivities.length} rides` : `${safeActivities.length} 场`}
+        <button
+          type="button"
+          onClick={() => {
+            analytics.track('dashboard_kpi_click', {
+              card: 'body_status',
+              hasBiometrics: hasAnyBiometric,
+              hasLoad: loadMetrics.hasEnoughLoadHistory,
+            });
+            setShowWellnessModal(true);
+          }}
+          className="text-left bg-white hover:bg-[#FCFCFA] rounded-[20px] p-5 sm:p-6 flex flex-col justify-between transition-colors group"
+        >
+          <div className="flex items-center justify-between gap-1 w-full">
+            <span className="text-xs text-[#A1A1AA]">{pick('今日状态', 'Body Status')}</span>
+            <span className="text-[11px] text-[#A1A1AA] group-hover:text-[#18181B] transition-colors">
+              {hasAnyBiometric ? pick('详情 ↗', 'Details ↗') : pick('记录 ↗', 'Log ↗')}
             </span>
           </div>
-          <div className="mt-3 flex items-baseline gap-1">
-            <span className="text-2xl sm:text-[28px] font-bold text-[#18181B] num-tabular leading-none">
-              {(totalSec / 3600).toFixed(1)}
-            </span>
-            <span className="text-xs text-[#8A8A93]">h</span>
-          </div>
+          {hasAnyBiometric ? (
+            <div className="mt-3 flex items-baseline gap-1.5 min-w-0 flex-wrap">
+              <span className="text-2xl sm:text-[26px] font-bold text-[#18181B] num-tabular leading-none">
+                {heroBiometricVal}
+              </span>
+              {heroBiometricUnit && (
+                <span className="text-xs text-[#8A8A93]">{heroBiometricUnit}</span>
+              )}
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-medium ${
+                  needsRecovery
+                    ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                    : 'bg-[#F4F4F0] text-[#52525B]'
+                }`}
+              >
+                {statusHeadline}
+              </span>
+            </div>
+          ) : (
+            <div className="mt-3 flex items-baseline gap-1.5 min-w-0">
+              <span
+                className={`text-xl sm:text-[23px] font-bold leading-tight truncate ${
+                  needsRecovery && hasStatusSignal ? 'text-[#D94E1F]' : 'text-[#18181B]'
+                }`}
+              >
+                {statusHeadline}
+              </span>
+              {loadMetrics.hasEnoughLoadHistory && (
+                <span className="text-xs text-[#8A8A93] num-tabular shrink-0">
+                  TSB {loadMetrics.tsb >= 0 ? `+${loadMetrics.tsb}` : loadMetrics.tsb}
+                </span>
+              )}
+            </div>
+          )}
           <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
-            {Math.round(totalDist)}km · ↗{totalElev.toLocaleString()}m
+            {hasAnyBiometric
+              ? subBiometricParts.join(' · ')
+              : loadMetrics.hasEnoughLoadHistory
+                ? isEn
+                  ? `CTL ${loadMetrics.ctl} · 3d ${loadMetrics.tss3d} TSS`
+                  : `CTL ${loadMetrics.ctl} · 近3日 ${loadMetrics.tss3d} TSS`
+                : pick('HRV · 睡眠 · 静息心率', 'HRV · Sleep · Resting HR')}
           </div>
-        </div>
+        </button>
 
         <button
           type="button"
@@ -887,19 +1293,54 @@ export function DashboardView({
             </span>
           </div>
           {hasSourceOrRides ? (
-            <>
-              <div className="mt-3 text-2xl sm:text-[28px] font-bold text-[#18181B] num-tabular leading-none">
-                {qualityCount}
-                <span className="text-xs font-normal text-[#8A8A93] ml-1">
-                  {pick('次质量课', 'key rides')}
-                </span>
-              </div>
-              <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
-                {isEn
-                  ? `${totalKj.toLocaleString()} kJ total`
-                  : `累计 ${totalKj.toLocaleString()} kJ`}
-              </div>
-            </>
+            effectivePersona && safeActivities.length > 0 ? (
+              <>
+                <div className="mt-3 text-lg sm:text-[22px] font-bold text-[#18181B] leading-tight truncate">
+                  {translateRiderType(
+                    effectivePersona.riderType,
+                    effectivePersona.riderTypeEn,
+                    locale
+                  )}
+                </div>
+                <div className="text-xs text-[#A1A1AA] mt-2 num-tabular truncate">
+                  {(() => {
+                    const strengthShort = getDimensionLabel(
+                      effectivePersona.strengthKey,
+                      locale,
+                      true
+                    );
+                    const limiterShort = getDimensionLabel(
+                      effectivePersona.limiterKey,
+                      locale,
+                      true
+                    );
+                    const pctVal =
+                      Math.round(Number(effectivePersona.overallPercentile || 0) * 10) / 10;
+                    if (isEn) {
+                      const topPct = Math.max(
+                        1,
+                        Math.min(99, Math.round((100 - pctVal) * 10) / 10)
+                      );
+                      return isPro
+                        ? `Top ${topPct}% · ${strengthShort} / ${limiterShort}`
+                        : `Top ${topPct}% · Best: ${strengthShort}`;
+                    }
+                    return isPro
+                      ? `超越 ${pctVal}% · 强项${strengthShort} · 短板${limiterShort}`
+                      : `超越 ${pctVal}% · 强项${strengthShort}`;
+                  })()}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="mt-3 text-base font-semibold text-[#18181B]">
+                  {pick('六维车手画像', 'Rider Archetype')}
+                </div>
+                <div className="text-xs text-[#A1A1AA] mt-2 truncate">
+                  {pick('冲刺 · 无氧 · 摄氧 · 阈值 · 耐力 · 爬坡', 'Sprint · VO2 · Threshold · Climb')}
+                </div>
+              </>
+            )
           ) : (
             <>
               <div className="mt-3 text-base font-semibold text-[#18181B]">
@@ -937,6 +1378,7 @@ export function DashboardView({
         activePlan={activePlan}
         nutritionToday={nutritionToday}
         initialCoachChat={initialCoachChat}
+        stateHydratedFromNetwork={stateHydratedFromNetwork}
         wellnessRecent={wellnessRecent}
         coachMemory={coachMemory}
         coachBrain={coachBrain}
@@ -953,10 +1395,14 @@ export function DashboardView({
         onStrengthActivitiesUpdated={onStrengthActivitiesUpdated}
         onFatigueDowngradeUpdated={onFatigueDowngradeUpdated}
         onNutritionUpdated={(dash) => {
+          const dashSig = `${dash.date || todayYmd}:${dash.consumed?.kcal ?? 0}:${(dash.meals || []).map((m) => m.id).join(',')}:${dash.budget?.targetKcal ?? 0}`;
+          lastAppliedNutritionSigRef.current = dashSig;
           setNutritionToday(dash);
           offlineCache.saveNutrition(profile.id, dash.date || todayYmd, true, dash);
+          onNutritionTodayUpdated?.(dash);
           onNutritionChanged?.();
         }}
+        onCoachChatUpdated={onCoachChatUpdated}
         onGoConnect={() => onNavigate('connections')}
         onGoCalendar={(focusDate) =>
           onOpenCalendarDate ? onOpenCalendarDate(focusDate) : onNavigate('calendar')
@@ -1051,15 +1497,17 @@ export function DashboardView({
           {safeActivities.length === 0 ? (
             icuConnected && icuSkippedStravaStubs > 0 ? (
               <div className="pt-4">
-                <StravaStubNoticeCard
-                  skippedStravaStubs={icuSkippedStravaStubs}
-                  surface="dashboard"
-                  embedded
-                  syncing={syncingReal}
-                  onResync={onQuickSyncConnected}
-                  onTriggerUpload={onUploadFit}
-                  onGoConnections={() => onNavigate('connections')}
-                />
+                <Suspense fallback={null}>
+                  <StravaStubNoticeCard
+                    skippedStravaStubs={icuSkippedStravaStubs}
+                    surface="dashboard"
+                    embedded
+                    syncing={syncingReal}
+                    onResync={onQuickSyncConnected}
+                    onTriggerUpload={onUploadFit}
+                    onGoConnections={() => onNavigate('connections')}
+                  />
+                </Suspense>
               </div>
             ) : (
               <div className="py-12 text-center space-y-4">
@@ -1327,9 +1775,13 @@ export function DashboardView({
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                       <span className="font-semibold text-[#18181B]">
-                        {workoutSlot.isTomorrow
-                          ? pick('明日个性化课表', 'Tomorrow’s Pick')
-                          : pick('今日个性化课表', 'Today’s Pick')}
+                        {workoutSlot.isToday
+                          ? pick('今日个性化课表', 'Today’s Pick')
+                          : workoutSlot.isTomorrow
+                            ? pick('明日个性化课表', 'Tomorrow’s Pick')
+                            : isEn
+                              ? `${translateSlotWeekdayEn(workoutSlot.weekdayLabel)} (${workoutSlot.date.slice(5)}) Pick`
+                              : `${workoutSlot.weekdayLabel} (${workoutSlot.date.slice(5)}) 课表`}
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-[#FFF4F0] text-[#D94E1F] text-[10.5px] font-medium truncate">
                         {isEn
@@ -1412,9 +1864,13 @@ export function DashboardView({
                     >
                       {schedulingPersonalized
                         ? pick('排课中…', 'Scheduling…')
-                        : workoutSlot.isTomorrow
-                          ? pick('排入明日日历', 'Add to Tomorrow')
-                          : pick('排入今日日历', 'Add to Today')}
+                        : workoutSlot.isToday
+                          ? pick('排入今日日历', 'Add to Today')
+                          : workoutSlot.isTomorrow
+                            ? pick('排入明日日历', 'Add to Tomorrow')
+                            : isEn
+                              ? `Add to ${translateSlotWeekdayEn(workoutSlot.weekdayLabel)} (${workoutSlot.date.slice(5)})`
+                              : `排入${workoutSlot.weekdayLabel} (${workoutSlot.date.slice(5)})`}
                     </button>
                     <button
                       type="button"
@@ -1480,6 +1936,35 @@ export function DashboardView({
           ) : null}
         </div>
       </section>
+
+      {showWellnessModal && (
+        <Suspense fallback={null}>
+          <WellnessStatusModal
+            open={showWellnessModal}
+            todayYmd={todayYmd}
+            wellnessRecent={wellnessList}
+            load={loadMetrics}
+            statusLabel={statusHeadline === '—' ? pick('待记录', 'Pending') : statusHeadline}
+            statusWarn={needsRecovery && hasStatusSignal}
+            onClose={() => setShowWellnessModal(false)}
+            onWellnessUpdated={onWellnessUpdated}
+          />
+        </Suspense>
+      )}
+
+      {showAnnualShareModal && (
+        <Suspense fallback={null}>
+          <AnnualShareModal
+            open={showAnnualShareModal}
+            todayYmd={todayYmd}
+            profile={profile}
+            annualActivities={annualActivities.length > 0 ? annualActivities : safeActivities}
+            annualVolume={annualVolume}
+            riderPersona={effectivePersona}
+            onClose={() => setShowAnnualShareModal(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

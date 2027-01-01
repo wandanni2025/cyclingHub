@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { PoweredByStravaBadge, ViewOnStravaLink } from './StravaBrand';
@@ -368,6 +368,7 @@ export function ActivityDetailModal({
   const [showAlt, setShowAlt] = useState(true);
   const [savingFeel, setSavingFeel] = useState(false);
   const [feelFeedback, setFeelFeedback] = useState<string | null>(null);
+  const manualRpeActIdRef = useRef<string | null>(null);
   const [sodiumLogged, setSodiumLogged] = useState(false);
   const [togglingSodium, setTogglingSodium] = useState(false);
   const [sodiumError, setSodiumError] = useState<string | null>(null);
@@ -433,7 +434,10 @@ export function ActivityDetailModal({
 
     const needsDetail =
       !(initialActivity.streamPreview && initialActivity.streamPreview.length >= 10) ||
-      (initialActivity.avgWatts > 20 && !initialActivity.zoneSeconds);
+      (initialActivity.avgWatts > 20 && !initialActivity.zoneSeconds) ||
+      (initialActivity.movingSec >= 1200 &&
+        initialActivity.avgWatts > 40 &&
+        (!initialActivity.workBlocks || initialActivity.workBlocks.length === 0));
 
     if (needsDetail) {
       let active = true;
@@ -507,20 +511,36 @@ export function ActivityDetailModal({
   }, [onClose]);
 
   const handleCheckinFeel = async (
-    feel: 'fresh' | 'normal' | 'heavy',
-    rpeOverride?: number | null
+    feel?: 'fresh' | 'normal' | 'heavy' | null,
+    rpeOverride?: number | null,
+    opts?: { isManualRpe?: boolean }
   ) => {
     if (savingFeel) return;
+    if (opts?.isManualRpe) {
+      manualRpeActIdRef.current = act.id;
+    }
+    const existingValidRpe =
+      typeof act.rpe === 'number' && Number.isFinite(act.rpe) && act.rpe >= 1 && act.rpe <= 10
+        ? act.rpe
+        : null;
+    // Decoupled contract:
+    // - Changing subjectiveFeel preserves any existing/manually selected RPE (defaults only when rpe == null).
+    // - Changing RPE never derives or overwrites subjectiveFeel.
+    const nextRpe = opts?.isManualRpe
+      ? rpeOverride ?? undefined
+      : existingValidRpe !== null || manualRpeActIdRef.current === act.id
+        ? existingValidRpe ?? undefined
+        : undefined;
     setSavingFeel(true);
     try {
       const res = await apiClient.checkinActivityFeel({
         activityId: act.id,
-        subjectiveFeel: feel,
-        rpe: rpeOverride !== undefined ? rpeOverride : undefined,
+        ...(feel ? { subjectiveFeel: feel } : {}),
+        ...(nextRpe !== undefined ? { rpe: nextRpe } : {}),
       });
       analytics.track('activity_feel_checkin', {
         surface: 'activity_modal',
-        subjectiveFeel: feel,
+        subjectiveFeel: res.activity.subjectiveFeel ?? null,
         rpe: res.activity.rpe ?? null,
       });
       setAct(res.activity);
@@ -548,7 +568,7 @@ export function ActivityDetailModal({
       setStravaWriteToast({
         ok: true,
         text: res.changed
-          ? pick('已附私教点评写回 Strava 简介 ✓', 'Updated Strava description with Coach Note ✓')
+          ? pick('已附执行摘要写回 Strava 简介 ✓', 'Updated Strava description with load summary ✓')
           : pick('Strava 简报已是最新 ✓', 'Strava description is already up to date ✓'),
       });
     } catch (err: any) {
@@ -857,12 +877,7 @@ export function ActivityDetailModal({
                             key={val}
                             type="button"
                             disabled={savingFeel}
-                            onClick={() =>
-                              handleCheckinFeel(
-                                currentFeel || (val <= 4 ? 'fresh' : val >= 8 ? 'heavy' : 'normal'),
-                                val
-                              )
-                            }
+                            onClick={() => handleCheckinFeel(currentFeel, val, { isManualRpe: true })}
                             className={`w-6 h-6 rounded-md text-[11px] num-tabular transition-colors disabled:opacity-50 ${
                               active
                                 ? 'bg-[#18181B] text-white font-semibold'
@@ -887,7 +902,7 @@ export function ActivityDetailModal({
                         ? pick('写回中…', 'Updating…')
                         : act.writebackStatus === 'written'
                           ? pick('更新 Strava 简报', 'Update Strava Report')
-                          : pick('附私教点评写回 Strava', 'Push Coach Note to Strava')}
+                          : pick('附执行摘要写回 Strava', 'Push Summary to Strava')}
                     </button>
                   )}
                 </div>

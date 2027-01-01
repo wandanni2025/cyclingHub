@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DndContext,
   PointerSensor,
@@ -13,15 +13,22 @@ import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { offlineCache } from '../services/offlineCache';
 import { syncToIntervals } from '../services/intervalsSync';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { buildCheatCardSummary } from '../services/workoutExport';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { useFuelingSpec } from '../hooks/useFuelingSpec';
 import { calculateOnBikeFueling, type FuelingGelSpec } from '../utils/onBikeFueling';
-import { RacePlanView } from './RacePlanView';
 import { BlockCheckinStrip } from './BlockCheckinStrip';
-import { PeriodicReviewPanel } from './PeriodicReviewPanel';
+import { ConfirmDialog } from './ConfirmDialog';
 import { ScheduleWorkoutDialog } from './ScheduleWorkoutDialog';
 import { StrengthLogDialog } from './StrengthLogDialog';
+
+const RacePlanView = lazyWithRetry(() =>
+  import('./RacePlanView').then((m) => ({ default: m.RacePlanView }))
+);
+const PeriodicReviewPanel = lazyWithRetry(() =>
+  import('./PeriodicReviewPanel').then((m) => ({ default: m.PeriodicReviewPanel }))
+);
 import { useI18n, WEEKDAY_SHORT_I18N } from '../i18n';
 import {
   ZONE_COLORS,
@@ -348,17 +355,19 @@ function DraggablePlannedCard({
           >
             {pick('速记', 'Steps')}
           </button>
-          {entry.origin === 'scheduled' && (
+          {(entry.origin === 'scheduled' || (entry.origin === 'race_plan' && !entry.lockedForFree)) && (
             <span className="ml-auto inline-flex items-center gap-2 text-[#A1A1AA]">
-              <button
-                type="button"
-                onClick={() => onMoveDate(entry, nextDay)}
-                title={pick(`顺延至 ${nextDay.slice(5)}`, `Move to ${formatShortEnDate(nextDay)}`)}
-                aria-label={pick(`顺延至 ${nextDay.slice(5)}`, `Move to ${formatShortEnDate(nextDay)}`)}
-                className="hover:text-[#18181B] transition-colors"
-              >
-                →
-              </button>
+              {entry.origin === 'scheduled' && (
+                <button
+                  type="button"
+                  onClick={() => onMoveDate(entry, nextDay)}
+                  title={pick(`顺延至 ${nextDay.slice(5)}`, `Move to ${formatShortEnDate(nextDay)}`)}
+                  aria-label={pick(`顺延至 ${nextDay.slice(5)}`, `Move to ${formatShortEnDate(nextDay)}`)}
+                  className="hover:text-[#18181B] transition-colors"
+                >
+                  →
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onDelete(entry)}
@@ -412,6 +421,10 @@ interface CalendarHubViewProps {
   icuConnected: boolean;
   workouts: Workout[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
+  dismissedWeeklyReportWeeks?: string[];
+  onDismissedWeeksUpdated?: (weeks: string[]) => void;
+  dismissedDailyReportSigs?: string[];
+  onDismissedDailySigsUpdated?: (sigs: string[]) => void;
   isFavorite: (id: string) => boolean;
   initialSubtab?: 'calendar' | 'studio' | 'review';
   reviewRequest?: {
@@ -419,6 +432,7 @@ interface CalendarHubViewProps {
     weekKey?: string;
     date?: string;
     monthKey?: string;
+    year?: number;
     nonce: number;
   } | null;
   coachPreset?: {
@@ -450,6 +464,10 @@ export function CalendarHubView({
   icuConnected,
   workouts,
   scheduledWorkouts = [],
+  dismissedWeeklyReportWeeks = [],
+  onDismissedWeeksUpdated,
+  dismissedDailyReportSigs = [],
+  onDismissedDailySigsUpdated,
   isFavorite,
   initialSubtab = 'calendar',
   reviewRequest = null,
@@ -490,7 +508,13 @@ export function CalendarHubView({
   const [loading, setLoading] = useState<boolean>(
     () => !offlineCache.readCalendarSync(profile.id, initialWeekRange.from, initialWeekRange.to)
   );
-  const [toast, setToast] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [toast, setToast] = useState<{
+    tone: 'ok' | 'err';
+    text: string;
+    undoLabel?: string;
+    onUndo?: () => Promise<void>;
+  } | null>(null);
+  const [undoingToast, setUndoingToast] = useState(false);
   const [applyingDynamic, setApplyingDynamic] = useState(false);
 
   const [scheduleDate, setScheduleDate] = useState<string | null>(null);
@@ -499,6 +523,18 @@ export function CalendarHubView({
   const [mutating, setMutating] = useState(false);
   const [importingIcu, setImportingIcu] = useState(false);
   const [unapplyingPlan, setUnapplyingPlan] = useState(false);
+  const [confirmClearPlannedOpen, setConfirmClearPlannedOpen] = useState(false);
+  const [clearPlannedSyncIcu, setClearPlannedSyncIcu] = useState(true);
+  const [clearingPlanned, setClearingPlanned] = useState(false);
+
+  useEffect(() => {
+    if (!toast || undoingToast) return;
+    const delayMs = toast.onUndo ? 8500 : toast.tone === 'ok' ? 5000 : 8000;
+    const timer = window.setTimeout(() => {
+      setToast((prev) => (prev === toast ? null : prev));
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [toast, undoingToast]);
 
   useEffect(() => {
     setSubtab(initialSubtab);
@@ -791,16 +827,50 @@ export function CalendarHubView({
 
   const handleMoveEntry = async (entry: CalendarPlannedEntry, nextDate: string) => {
     if (entry.origin !== 'scheduled' || entry.date === nextDate) return;
+    const prevDate = entry.date;
     setMutating(true);
     try {
-      await apiClient.updateCalendarItem(entry.id, { date: nextDate });
-      analytics.track('calendar_reschedule_workout', { from: entry.date, to: nextDate });
+      const res = await apiClient.updateCalendarItem(entry.id, { date: nextDate });
+      analytics.track('calendar_reschedule_workout', {
+        from: prevDate,
+        to: nextDate,
+        icuSynced: Boolean(res.icuSynced),
+      });
       setToast({
-        tone: 'ok',
-        text: pick(
-          `已将「${entry.title}」改期至 ${nextDate.slice(5)}`,
-          `Rescheduled "${entry.title}" to ${formatShortEnDate(nextDate)}`
-        ),
+        tone: res.icuError ? 'err' : 'ok',
+        text: res.icuError
+          ? pick(
+              `已将「${entry.title}」改期至 ${nextDate.slice(5)}（ICU 同步失败：${res.icuError}）`,
+              `Rescheduled "${entry.title}" to ${formatShortEnDate(nextDate)} (ICU sync failed: ${res.icuError})`
+            )
+          : res.icuSynced
+            ? pick(
+                `已将「${entry.title}」改期至 ${nextDate.slice(5)}，并同步更新 Intervals.icu`,
+                `Rescheduled "${entry.title}" to ${formatShortEnDate(nextDate)} and updated Intervals.icu`
+              )
+            : pick(
+                `已将「${entry.title}」改期至 ${nextDate.slice(5)}`,
+                `Rescheduled "${entry.title}" to ${formatShortEnDate(nextDate)}`
+              ),
+        undoLabel: pick('撤销', 'Undo'),
+        onUndo: async () => {
+          const undoRes = await apiClient.updateCalendarItem(res.item.id, { date: prevDate });
+          analytics.track('calendar_reschedule_undo', { from: nextDate, to: prevDate });
+          await loadCalendar();
+          onStateRefresh();
+          setToast({
+            tone: 'ok',
+            text: undoRes.icuSynced
+              ? pick(
+                  `已撤回改期，恢复至 ${prevDate.slice(5)} 并同步 Intervals.icu`,
+                  `Reverted to ${formatShortEnDate(prevDate)} and synced Intervals.icu`
+                )
+              : pick(
+                  `已撤回改期，恢复至 ${prevDate.slice(5)}`,
+                  `Reverted to ${formatShortEnDate(prevDate)}`
+                ),
+          });
+        },
       });
       await loadCalendar();
       onStateRefresh();
@@ -812,14 +882,131 @@ export function CalendarHubView({
   };
 
   const handleDeleteEntry = async (entry: CalendarPlannedEntry) => {
-    if (entry.origin !== 'scheduled') return;
+    if (entry.origin !== 'scheduled' && entry.origin !== 'race_plan') return;
     setMutating(true);
     try {
-      await apiClient.deleteCalendarItem(entry.id);
-      analytics.track('calendar_delete_workout', { date: entry.date });
+      if (entry.origin === 'race_plan') {
+        const res = await apiClient.applyPlanDayAction({ date: entry.date, action: 'set_rest' });
+        const snap = res.previousDaySnapshot || null;
+        analytics.track('calendar_delete_workout', {
+          date: entry.date,
+          origin: 'race_plan',
+          icuDeleted: Boolean(res.icuDeleted),
+        });
+        onPlanUpdated(res.plan);
+        setToast({
+          tone: res.icuWarning ? 'err' : 'ok',
+          text: res.icuWarning
+            ? pick(
+                `已移出「${entry.title}」（Intervals.icu 同步失败：${res.icuWarning}）`,
+                `Removed "${entry.title}" (Intervals.icu sync failed: ${res.icuWarning})`
+              )
+            : res.icuDeleted
+              ? pick(
+                  `已移出「${entry.title}」，并同步从 Intervals.icu 删除`,
+                  `Removed "${entry.title}" and deleted from Intervals.icu`
+                )
+              : pick(`已移出「${entry.title}」`, `Removed "${entry.title}"`),
+          ...(snap
+            ? {
+                undoLabel: pick('撤销', 'Undo'),
+                onUndo: async () => {
+                  const restored = await apiClient.restorePlanDay({
+                    date: entry.date,
+                    snapshot: snap,
+                  });
+                  analytics.track('calendar_delete_undo', {
+                    date: entry.date,
+                    origin: 'race_plan',
+                    icuSynced: Boolean(restored.icuSynced),
+                  });
+                  onPlanUpdated(restored.plan);
+                  await loadCalendar();
+                  onStateRefresh();
+                  setToast({
+                    tone: restored.icuWarning ? 'err' : 'ok',
+                    text: restored.icuWarning
+                      ? pick(
+                          `已恢复「${restored.restoredTitle}」（ICU 同步失败：${restored.icuWarning}）`,
+                          `Restored "${restored.restoredTitle}" (ICU sync failed: ${restored.icuWarning})`
+                        )
+                      : restored.icuSynced
+                        ? pick(
+                            `已恢复「${restored.restoredTitle}」并同步至 Intervals.icu`,
+                            `Restored "${restored.restoredTitle}" and synced to Intervals.icu`
+                          )
+                        : pick(`已恢复「${restored.restoredTitle}」`, `Restored "${restored.restoredTitle}"`),
+                  });
+                },
+              }
+            : {}),
+        });
+        await loadCalendar();
+        onStateRefresh();
+        return;
+      }
+
+      const res = await apiClient.deleteCalendarItem(entry.id);
+      const removed = res.removedItem;
+      const shouldRestoreIcu = Boolean(
+        icuConnected && (res.icuDeleted || entry.icuSyncedWorkoutId || removed?.icuSyncedWorkoutId)
+      );
+      analytics.track('calendar_delete_workout', {
+        date: entry.date,
+        origin: 'scheduled',
+        icuDeleted: Boolean(res.icuDeleted),
+      });
       setToast({
-        tone: 'ok',
-        text: pick(`已移出「${entry.title}」`, `Removed "${entry.title}"`),
+        tone: res.icuError ? 'err' : 'ok',
+        text: res.icuError
+          ? pick(
+              `已移出「${entry.title}」（Intervals.icu 同步失败：${res.icuError}）`,
+              `Removed "${entry.title}" (Intervals.icu sync failed: ${res.icuError})`
+            )
+          : res.icuDeleted
+            ? pick(
+                `已移出「${entry.title}」，并同步从 Intervals.icu 删除`,
+                `Removed "${entry.title}" and deleted from Intervals.icu`
+              )
+            : pick(`已移出「${entry.title}」`, `Removed "${entry.title}"`),
+        ...(removed?.workout || entry.workout
+          ? {
+              undoLabel: pick('撤销', 'Undo'),
+              onUndo: async () => {
+                const targetWorkout = removed?.workout || entry.workout!;
+                const restored = await apiClient.scheduleCalendarItem({
+                  date: removed?.date || entry.date,
+                  source: removed?.source || 'library',
+                  workout: targetWorkout,
+                  workoutId: removed?.workoutId || targetWorkout.id,
+                  title: removed?.title || entry.title,
+                  notes: removed?.notes || entry.notes,
+                  syncIcu: shouldRestoreIcu,
+                });
+                analytics.track('calendar_delete_undo', {
+                  date: removed?.date || entry.date,
+                  origin: 'scheduled',
+                  icuSynced: Boolean(restored.icuSynced),
+                });
+                await loadCalendar();
+                onStateRefresh();
+                setToast({
+                  tone: restored.icuError ? 'err' : 'ok',
+                  text: restored.icuError
+                    ? pick(
+                        `已恢复「${entry.title}」（ICU 同步失败：${restored.icuError}）`,
+                        `Restored "${entry.title}" (ICU sync failed: ${restored.icuError})`
+                      )
+                    : restored.icuSynced
+                      ? pick(
+                          `已恢复「${entry.title}」并同步至 Intervals.icu`,
+                          `Restored "${entry.title}" and synced to Intervals.icu`
+                        )
+                      : pick(`已恢复「${entry.title}」`, `Restored "${entry.title}"`),
+                });
+              },
+            }
+          : {}),
       });
       await loadCalendar();
       onStateRefresh();
@@ -982,6 +1169,90 @@ export function CalendarHubView({
       });
     } finally {
       setImportingIcu(false);
+    }
+  };
+
+  const futurePlannedCount = useMemo(() => {
+    if (typeof payload?.futurePlannedCount === 'number') return payload.futurePlannedCount;
+    return (payload?.plannedEntries || []).filter(
+      (p) => p.origin === 'scheduled' && p.status === 'planned' && p.date >= today
+    ).length;
+  }, [payload, today]);
+
+  const futurePlannedIcuCount = useMemo(() => {
+    if (typeof payload?.futurePlannedIcuCount === 'number') return payload.futurePlannedIcuCount;
+    return (payload?.plannedEntries || []).filter(
+      (p) =>
+        p.origin === 'scheduled' &&
+        p.status === 'planned' &&
+        p.date >= today &&
+        Boolean(p.icuSyncedWorkoutId)
+    ).length;
+  }, [payload, today]);
+
+  const handleConfirmClearFuturePlanned = async () => {
+    if (clearingPlanned) return;
+    const syncIcu = Boolean(icuConnected && futurePlannedIcuCount > 0 && clearPlannedSyncIcu);
+    setClearingPlanned(true);
+    try {
+      const res = await apiClient.clearFuturePlannedCalendar({ from: today, syncIcu });
+      setConfirmClearPlannedOpen(false);
+      analytics.track('calendar_clear_future_planned', {
+        removedCount: res.removedCount,
+        icuDeletedCount: res.icuDeletedCount || 0,
+        syncIcu,
+      });
+      await loadCalendar();
+      onStateRefresh();
+      const removedItems = res.removedItems || [];
+      setToast({
+        tone: res.icuError ? 'err' : 'ok',
+        text: res.icuError
+          ? pick(
+              `已清空 ${res.removedCount} 节待骑排课（ICU 同步失败：${res.icuError}）`,
+              `Cleared ${res.removedCount} planned rides (ICU sync failed: ${res.icuError})`
+            )
+          : res.icuDeletedCount && res.icuDeletedCount > 0
+            ? pick(
+                `已清空 ${res.removedCount} 节待骑排课，并同步清理 ICU ${res.icuDeletedCount} 节`,
+                `Cleared ${res.removedCount} planned rides and removed ${res.icuDeletedCount} from ICU`
+              )
+            : pick(
+                `已清空 ${res.removedCount} 节待骑排课`,
+                `Cleared ${res.removedCount} planned rides`
+              ),
+        ...(removedItems.length > 0
+          ? {
+              undoLabel: pick('撤销', 'Undo'),
+              onUndo: async () => {
+                await apiClient.restoreCalendarPlanned({
+                  items: removedItems,
+                  syncIcu,
+                });
+                analytics.track('calendar_clear_future_planned_undo', {
+                  restoredCount: removedItems.length,
+                  syncIcu,
+                });
+                await loadCalendar();
+                onStateRefresh();
+                setToast({
+                  tone: 'ok',
+                  text: pick(
+                    `已恢复 ${removedItems.length} 节待骑排课`,
+                    `Restored ${removedItems.length} planned rides`
+                  ),
+                });
+              },
+            }
+          : {}),
+      });
+    } catch (err: any) {
+      setToast({
+        tone: 'err',
+        text: err?.message || pick('清空待骑排课失败', 'Failed to clear planned rides'),
+      });
+    } finally {
+      setClearingPlanned(false);
     }
   };
 
@@ -1190,6 +1461,20 @@ export function CalendarHubView({
                   : pick('连接并导入 ICU', 'Connect & Import ICU')}
             </button>
 
+            {futurePlannedCount >= 2 && (
+              <button
+                type="button"
+                disabled={clearingPlanned}
+                onClick={() => {
+                  setClearPlannedSyncIcu(true);
+                  setConfirmClearPlannedOpen(true);
+                }}
+                className="btn-surface h-9 px-3 rounded-[9px] text-xs font-medium text-[#71717A] hover:text-[#D94E1F] whitespace-nowrap disabled:opacity-50"
+              >
+                {pick('清空待骑', 'Clear Planned')}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => openStrengthDialog(mobileDay || today, 'toolbar')}
@@ -1229,29 +1514,31 @@ export function CalendarHubView({
             aria-hidden={subtab !== 'studio' || undefined}
             inert={subtab !== 'studio'}
           >
-            <RacePlanView
-              embedded
-              profile={profile}
-              activePlan={activePlan}
-              icuConnected={icuConnected}
-              coachPreset={coachPreset}
-              onPlanUpdated={(plan) => {
-                onPlanUpdated(plan);
-                onStateRefresh();
-              }}
-              onGoCalendar={(appliedToastText) => {
-                switchSubtab('calendar');
-                if (appliedToastText) {
-                  setToast({ tone: 'ok', text: appliedToastText });
-                }
-                void loadCalendar();
-                onStateRefresh();
-              }}
-              onEditWorkoutInCustomForm={onEditWorkoutInCustomForm}
-              onSelectWorkout={onSelectWorkout}
-              onOpenPro={onOpenPro}
-              onGoConnect={onGoConnect}
-            />
+            <Suspense fallback={<div className="min-h-[280px] rounded-[20px] bg-white p-6" />}>
+              <RacePlanView
+                embedded
+                profile={profile}
+                activePlan={activePlan}
+                icuConnected={icuConnected}
+                coachPreset={coachPreset}
+                onPlanUpdated={(plan) => {
+                  onPlanUpdated(plan);
+                  onStateRefresh();
+                }}
+                onGoCalendar={(appliedToastText) => {
+                  switchSubtab('calendar');
+                  if (appliedToastText) {
+                    setToast({ tone: 'ok', text: appliedToastText });
+                  }
+                  void loadCalendar();
+                  onStateRefresh();
+                }}
+                onEditWorkoutInCustomForm={onEditWorkoutInCustomForm}
+                onSelectWorkout={onSelectWorkout}
+                onOpenPro={onOpenPro}
+                onGoConnect={onGoConnect}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -1261,35 +1548,43 @@ export function CalendarHubView({
             aria-hidden={subtab !== 'review' || undefined}
             inert={subtab !== 'review'}
           >
-            <PeriodicReviewPanel
-              profile={profile}
-              initialPeriod={reviewRequest?.period || 'weekly'}
-              initialWeekKey={reviewRequest?.weekKey}
-              initialDate={reviewRequest?.date}
-              initialMonthKey={reviewRequest?.monthKey}
-              requestNonce={reviewRequest?.nonce || 0}
-              refreshKey={activitiesVersion + calendarVersion}
-              onSelectActivityId={(activityId) => {
-                const act =
-                  allActivities.find((a) => a.id === activityId) ||
-                  actsById.get(activityId);
-                if (act) onSelectActivity(act);
-              }}
-              onOpenCalendarWeek={(weekStart) => {
-                setAnchorDate(weekStart);
-                setMobileDay(weekStart);
-                setCalMode('week');
-                switchSubtab('calendar');
-              }}
-              onStart4WkBlock={(limiter) => {
-                if (onStartLimiterBlock) {
-                  onStartLimiterBlock(limiter);
-                } else {
-                  switchSubtab('studio');
-                }
-              }}
-              onEmailBound={onStateRefresh}
-            />
+            <Suspense fallback={<div className="min-h-[240px] rounded-[20px] bg-white p-6" />}>
+              <PeriodicReviewPanel
+                profile={profile}
+                isActive={subtab === 'review'}
+                initialPeriod={reviewRequest?.period || 'weekly'}
+                initialWeekKey={reviewRequest?.weekKey}
+                initialDate={reviewRequest?.date}
+                initialMonthKey={reviewRequest?.monthKey}
+                initialYear={reviewRequest?.year}
+                requestNonce={reviewRequest?.nonce || 0}
+                refreshKey={activitiesVersion + calendarVersion}
+                dismissedWeeklyReportWeeks={dismissedWeeklyReportWeeks}
+                onDismissedWeeksUpdated={onDismissedWeeksUpdated}
+                dismissedDailyReportSigs={dismissedDailyReportSigs}
+                onDismissedDailySigsUpdated={onDismissedDailySigsUpdated}
+                onSelectActivityId={(activityId) => {
+                  const act =
+                    allActivities.find((a) => a.id === activityId) ||
+                    actsById.get(activityId);
+                  if (act) onSelectActivity(act);
+                }}
+                onOpenCalendarWeek={(weekStart) => {
+                  setAnchorDate(weekStart);
+                  setMobileDay(weekStart);
+                  setCalMode('week');
+                  switchSubtab('calendar');
+                }}
+                onStart4WkBlock={(limiter) => {
+                  if (onStartLimiterBlock) {
+                    onStartLimiterBlock(limiter);
+                  } else {
+                    switchSubtab('studio');
+                  }
+                }}
+                onEmailBound={onStateRefresh}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -1300,21 +1595,49 @@ export function CalendarHubView({
         >
           {toast && (
             <div
-              className={`px-4 py-3 rounded-[14px] text-xs flex items-center justify-between gap-2 ${
+              role="status"
+              aria-live="polite"
+              className={`sticky top-3 sm:top-16 z-30 px-4 py-3 rounded-[14px] text-xs flex items-center justify-between gap-3 shadow-[0_8px_24px_rgba(24,24,27,0.08)] ring-1 ring-black/[0.06] ${
                 toast.tone === 'ok'
                   ? 'bg-white text-[#18181B]'
                   : 'bg-[#FEF2F0] text-[#B42318]'
               }`}
             >
-              <span>{toast.text}</span>
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                className="text-[#A1A1AA] hover:text-[#18181B] px-1 shrink-0"
-                aria-label={pick('关闭提示', 'Dismiss notice')}
-              >
-                ✕
-              </button>
+              <span className="min-w-0 leading-relaxed">{toast.text}</span>
+              <div className="flex items-center gap-2.5 shrink-0">
+                {toast.onUndo && (
+                  <button
+                    type="button"
+                    disabled={undoingToast}
+                    onClick={async () => {
+                      if (!toast.onUndo || undoingToast) return;
+                      const fn = toast.onUndo;
+                      setUndoingToast(true);
+                      try {
+                        await fn();
+                      } catch (err: any) {
+                        setToast({
+                          tone: 'err',
+                          text: err?.message || pick('撤销失败，请重试', 'Failed to undo. Please retry.'),
+                        });
+                      } finally {
+                        setUndoingToast(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#F4F4F0] hover:bg-[#EAEAE4] text-[#18181B] font-semibold transition-colors disabled:opacity-50"
+                  >
+                    {undoingToast ? pick('撤销中…', 'Undoing…') : toast.undoLabel || pick('撤销', 'Undo')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setToast(null)}
+                  className="text-[#A1A1AA] hover:text-[#18181B] px-1 shrink-0"
+                  aria-label={pick('关闭提示', 'Dismiss notice')}
+                >
+                  ✕
+                </button>
+              </div>
             </div>
           )}
 
@@ -1670,11 +1993,14 @@ export function CalendarHubView({
                           </div>
                         )}
 
-                        {entry.origin === 'scheduled' && (
+                        {(entry.origin === 'scheduled' ||
+                          (entry.origin === 'race_plan' && !entry.lockedForFree)) && (
                           <div className="flex items-center justify-end gap-4 text-xs pt-2 border-t border-[#F2F2EE] text-[#71717A]">
-                            <button type="button" onClick={() => handleMoveEntry(entry, addDays(entry.date, 1))}>
-                              {pick('顺延明天', 'Move to Tomorrow')}
-                            </button>
+                            {entry.origin === 'scheduled' && (
+                              <button type="button" onClick={() => handleMoveEntry(entry, addDays(entry.date, 1))}>
+                                {pick('顺延明天', 'Move to Tomorrow')}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleDeleteEntry(entry)}
@@ -2114,18 +2440,36 @@ export function CalendarHubView({
                                         .filter((p) => p.status !== 'completed')
                                         .slice(0, 2)
                                         .map((p) => (
-                                          <button
+                                          <div
                                             key={p.id}
-                                            type="button"
-                                            onClick={() =>
-                                              p.lockedForFree
-                                                ? onOpenPro('calendar_month_lock')
-                                                : p.workout && onSelectWorkout(p.workout, p.date)
-                                            }
-                                            className="w-full text-left px-2 py-1 rounded-md bg-[#F7F7F5] hover:bg-[#EFEFED] text-[11px] text-[#52525B] truncate"
+                                            className="w-full px-2 py-1 rounded-md bg-[#F7F7F5] hover:bg-[#EFEFED] text-[11px] text-[#52525B] flex items-center justify-between gap-1 group"
                                           >
-                                            {p.title}
-                                          </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                p.lockedForFree
+                                                  ? onOpenPro('calendar_month_lock')
+                                                  : p.workout && onSelectWorkout(p.workout, p.date)
+                                              }
+                                              className="min-w-0 flex-1 text-left truncate"
+                                            >
+                                              {p.title}
+                                            </button>
+                                            {!p.lockedForFree && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  void handleDeleteEntry(p);
+                                                }}
+                                                title={pick('移出日历', 'Remove from calendar')}
+                                                aria-label={pick('移出日历', 'Remove from calendar')}
+                                                className="text-[#A1A1AA] hover:text-[#D94E1F] opacity-0 group-hover:opacity-100 focus:opacity-100 leading-none shrink-0 transition-opacity"
+                                              >
+                                                ×
+                                              </button>
+                                            )}
+                                          </div>
                                         ))}
                                     </div>
                                   </div>
@@ -2172,6 +2516,38 @@ export function CalendarHubView({
       </div>
 
       {/* Schedule from 956-Workout Library Picker */}
+      <ConfirmDialog
+        open={confirmClearPlannedOpen}
+        title={pick('清空待骑排课', 'Clear Planned Rides')}
+        confirmLabel={pick('确认清空', 'Clear All')}
+        busy={clearingPlanned}
+        onConfirm={() => void handleConfirmClearFuturePlanned()}
+        onCancel={() => {
+          if (!clearingPlanned) setConfirmClearPlannedOpen(false);
+        }}
+      >
+        <p className="text-[#18181B] num-tabular">
+          {isEn
+            ? `Remove ${futurePlannedCount} upcoming planned workouts starting today (${today})?`
+            : `确认清空从今天（${today}）起未来的 ${futurePlannedCount} 节待骑排课？`}
+        </p>
+        {icuConnected && futurePlannedIcuCount > 0 && (
+          <label className="flex items-center gap-2 text-xs text-[#52525B] cursor-pointer select-none pt-1">
+            <input
+              type="checkbox"
+              checked={clearPlannedSyncIcu}
+              onChange={(e) => setClearPlannedSyncIcu(e.target.checked)}
+              className="rounded border-[#D4D4D8] text-[#D94E1F] focus:ring-[#D94E1F]"
+            />
+            <span>
+              {isEn
+                ? `Also delete ${futurePlannedIcuCount} synced event(s) from Intervals.icu`
+                : `同步清理 Intervals.icu 对应的 ${futurePlannedIcuCount} 节待骑课表`}
+            </span>
+          </label>
+        )}
+      </ConfirmDialog>
+
       <ScheduleWorkoutDialog
         open={scheduleDate !== null}
         targetDate={scheduleDate || today}

@@ -3,6 +3,11 @@ import { formatDuration, type ScheduledWorkoutItem, type Workout } from '../type
 import { findScheduledWorkoutOnDate } from '../utils/scheduledWorkoutDedup';
 import { useI18n, localizeWorkoutName } from '../i18n';
 import { analytics } from '../services/analytics';
+import {
+  safeCloseDialog,
+  safeShowModal,
+  useDialogCompatOutsideDismiss,
+} from '../utils/dialogCompat';
 import { WorkoutBarChart } from './WorkoutBarChart';
 
 interface ScheduleWorkoutDialogProps {
@@ -55,17 +60,13 @@ export function ScheduleWorkoutDialog({
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (open) {
-      if (!dlg.open) {
-        try {
-          dlg.showModal();
-        } catch {
-          // ignore
-        }
-      }
-    } else if (dlg.open) {
-      dlg.close();
+      safeShowModal(dlg);
+    } else {
+      safeCloseDialog(dlg);
     }
   }, [open]);
+
+  useDialogCompatOutsideDismiss(dialogRef, open, onClose);
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -78,7 +79,10 @@ export function ScheduleWorkoutDialog({
       if (hasClosedBy || e.target !== dlg) return;
       const r = dlg.getBoundingClientRect();
       const inside = r.top <= e.clientY && e.clientY <= r.top + r.height && r.left <= e.clientX && e.clientX <= r.left + r.width;
-      if (!inside) dlg.close();
+      if (!inside) {
+        safeCloseDialog(dlg);
+        onClose();
+      }
     };
     dlg.addEventListener('click', onBackdropClick);
     return () => {
@@ -159,7 +163,10 @@ export function ScheduleWorkoutDialog({
             />
             <button
               type="button"
-              onClick={() => dialogRef.current?.close()}
+              onClick={() => {
+                safeCloseDialog(dialogRef.current);
+                onClose();
+              }}
               aria-label={pick('关闭排课窗口', 'Close schedule dialog')}
               className="w-8 h-8 rounded-lg hover:bg-[#F5F5F2] text-[#A1A1AA] hover:text-[#18181B] flex items-center justify-center"
             >

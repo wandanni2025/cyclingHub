@@ -23,6 +23,23 @@ html {
   scroll-padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
 }
 
+@media (pointer: coarse), (max-width: 1023px) {
+  html,
+  body {
+    /* Let in-app mobile pull-to-refresh own top overscroll cleanly on Safari, Chrome & WeChat */
+    overscroll-behavior-y: contain;
+  }
+}
+
+.ptr-collapse-transition {
+  transition: height 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ptr-collapse-transition {
+    transition: none;
+  }
+}
+
 body {
   font-family: var(--font-sans);
   background-color: var(--bg-canvas);
@@ -177,6 +194,19 @@ h1, h2, h3 {
   box-shadow: inset 0 0 0 1px rgba(24, 24, 27, 0.22);
 }
 
+/* Prevent iOS Safari / WebKit focus auto-zoom on form controls while keeping pinch-zoom accessible */
+@media (max-width: 639px), (hover: none) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]):not([type="color"]),
+  textarea,
+  select {
+    font-size: max(1rem, 1em);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    font-size: 0.8125rem;
+  }
+}
+
 /* Custom Swiss chevron with symmetric right margin on all single-select dropdowns (Modern Web Guidance) */
 select:not([multiple]):not([size]) {
   -webkit-appearance: none;
@@ -262,6 +292,17 @@ dialog::backdrop {
   overscroll-behavior: contain;
   background: rgba(17, 18, 20, 0.42);
   backdrop-filter: blur(4px);
+}
+dialog.dialog-compat-fallback[open] {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  margin: auto;
+  height: fit-content;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.35), 0 0 0 100vmax rgba(0, 0, 0, 0.45);
 }
 
 /* Defer off-screen rendering for workout cards below the initial fold */

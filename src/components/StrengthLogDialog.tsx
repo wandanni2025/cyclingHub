@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { analytics } from '../services/analytics';
+import {
+  safeCloseDialog,
+  safeShowModal,
+  useDialogCompatOutsideDismiss,
+} from '../utils/dialogCompat';
 import type { StrengthActivityRecord } from '../types';
 
 interface StrengthLogDialogProps {
@@ -96,12 +101,14 @@ export function StrengthLogDialog({
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
-    if (open && !el.open) {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
+    if (open) {
+      safeShowModal(el);
+    } else {
+      safeCloseDialog(el);
     }
   }, [open]);
+
+  useDialogCompatOutsideDismiss(dialogRef, open, onClose);
 
   if (!open) {
     return <dialog ref={dialogRef} className="hidden" />;

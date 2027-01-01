@@ -13,6 +13,11 @@ import { offlineCache } from '../services/offlineCache';
 import type { AthleteProfile, HexagonDimensionKey, HexagonDimensionScore, HexagonReport } from '../types';
 import { ProgressCompareSection } from './ProgressCompareSection';
 import { SwissFilterDropdown } from './SwissFilterDropdown';
+import {
+  safeCloseDialog,
+  safeShowModal,
+  useDialogCompatOutsideDismiss,
+} from '../utils/dialogCompat';
 
 interface HexagonRadarViewProps {
   profile: AthleteProfile;
@@ -658,17 +663,16 @@ export function HexagonRadarView({
     if (!posterRef.current) return null;
     const spec = POSTER_SPECS[posterFormat];
     if ((document as any).fonts?.ready) {
-      try {
-        await (document as any).fonts.ready;
-      } catch {
-        // ignore
-      }
+      await Promise.race([
+        (document as any).fonts.ready.catch(() => {}),
+        new Promise((r) => window.setTimeout(r, 1200)),
+      ]);
     }
     return toPng(posterRef.current, {
       width: spec.w,
       height: spec.h,
       pixelRatio: 2,
-      cacheBust: true,
+      skipFonts: true,
       backgroundColor: posterTheme === 'dark' ? '#131417' : '#F8F7F3',
     });
   };
@@ -676,13 +680,22 @@ export function HexagonRadarView({
   useEffect(() => {
     const dialog = posterDialogRef.current;
     if (!dialog) return;
-    if (posterModalOpen && !dialog.open) dialog.showModal();
-    else if (!posterModalOpen && dialog.open) dialog.close();
+    if (posterModalOpen) safeShowModal(dialog);
+    else safeCloseDialog(dialog);
   }, [posterModalOpen, Boolean(report)]);
+
+  useDialogCompatOutsideDismiss(posterDialogRef, posterModalOpen, closePosterModal);
 
   useEffect(() => {
     const dialog = posterDialogRef.current;
-    if (!dialog || !posterModalOpen || 'closedBy' in HTMLDialogElement.prototype) return;
+    if (
+      !dialog ||
+      !posterModalOpen ||
+      typeof HTMLDialogElement === 'undefined' ||
+      'closedBy' in HTMLDialogElement.prototype
+    ) {
+      return;
+    }
     let pressedOutside = false;
     const isOutside = (e: PointerEvent) => {
       const r = dialog.getBoundingClientRect();
@@ -1808,10 +1821,13 @@ export function HexagonRadarView({
                   <img
                     src={posterDataUrl}
                     alt={isEn ? `${profile.nickname} Power Profile Card` : `${profile.nickname} 骑行成就卡`}
-                    draggable={false}
                     onContextMenu={handlePosterLongPressSave}
-                    style={{ WebkitTouchCallout: 'default', WebkitUserSelect: 'none' }}
-                    className="absolute inset-0 w-full h-full object-fill rounded-xl z-20"
+                    style={{
+                      WebkitTouchCallout: 'default',
+                      WebkitUserSelect: 'none',
+                      userSelect: 'none',
+                    }}
+                    className="absolute inset-0 w-full h-full object-fill rounded-xl z-20 pointer-events-auto"
                   />
                 )}
               </div>

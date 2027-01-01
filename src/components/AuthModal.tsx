@@ -6,9 +6,16 @@ import {
   type ServerHealth,
 } from '../services/apiClient';
 import { analytics } from '../services/analytics';
-import { INTERVALS_BRAND_ICON_SRC } from '../services/deviceEcosystems';
+import INTERVALS_BRAND_ICON_SRC from '../assets/brand/devices/intervals.png';
 import { ConnectWithStravaButton } from './StravaBrand';
 import { useI18n } from '../i18n';
+import {
+  isDialogOpenCompat,
+  safeCloseDialog,
+  safeRandomUUID,
+  safeShowModal,
+  useDialogCompatOutsideDismiss,
+} from '../utils/dialogCompat';
 
 interface AuthModalProps {
   open: boolean;
@@ -21,10 +28,12 @@ const ICU_STATE_KEY = 'intervals_icu_oauth_state';
 const OAUTH_RETURN_KEY = 'chub_oauth_return_to';
 
 export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthModalProps) {
-  const { pick } = useI18n();
+  const { isEn, pick } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
+  const nicknameInputRef = useRef<HTMLInputElement>(null);
+  const recoveryCardRef = useRef<HTMLDivElement>(null);
   const [emailMode, setEmailMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -38,42 +47,58 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
 
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
+  const [oauthError, setOauthError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<
-    'ACCOUNT_NOT_FOUND' | 'OAUTH_ONLY_ACCOUNT' | 'ACCOUNT_ALREADY_EXISTS' | null
+    'ACCOUNT_NOT_FOUND' | 'OAUTH_ONLY_ACCOUNT' | 'ACCOUNT_ALREADY_EXISTS' | 'WRONG_PASSWORD' | null
   >(null);
+  const [errorOAuthProvider, setErrorOAuthProvider] = useState<'icu' | 'strava' | 'both' | null>(null);
 
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
-    if (open && !el.open) {
-      setError(null);
-      setErrorCode(null);
-      setShowStravaCapGuide(false);
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
+    if (open) {
+      if (!isDialogOpenCompat(el)) {
+        setOauthError(null);
+        setError(null);
+        setErrorCode(null);
+        setErrorOAuthProvider(null);
+        setShowStravaCapGuide(false);
+        safeShowModal(el);
+      }
+    } else {
+      safeCloseDialog(el);
     }
   }, [open]);
+
+  useDialogCompatOutsideDismiss(dialogRef, open && !busy, onClose);
+
+  useEffect(() => {
+    if (!error && !errorCode) return;
+    const raf = window.requestAnimationFrame(() => {
+      recoveryCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [error, errorCode]);
 
   const icuClientId = oauthConfig?.icuClientId || (import.meta as any).env?.VITE_INTERVALS_ICU_CLIENT_ID || '';
   const stravaClientId = oauthConfig?.stravaClientId || (import.meta as any).env?.VITE_STRAVA_CLIENT_ID || '';
   const isStravaAtCapacity = Boolean(oauthConfig?.stravaAtCapacity);
 
   const handleIcuOAuthLogin = () => {
-    setError(null);
+    setOauthError(null);
     analytics.trackImmediate('auth_click_icu', { surface: 'auth_modal', configured: Boolean(icuClientId) });
     if (!icuClientId) {
       setShowIcuKeyForm(true);
-      setError(
+      setOauthError(
         pick(
-          '当前环境未配置 Intervals.icu OAuth Client ID，可直接用下方 API Key 一键登录',
-          'Intervals.icu OAuth Client ID is not configured in this environment. You can sign in directly with your API Key below.'
+          '当前环境未配置 Intervals.icu OAuth Client ID，可直接用下方 API Key 登录',
+          'Intervals.icu OAuth Client ID is not configured here. Sign in with your API Key below.'
         )
       );
       return;
     }
-    const state = crypto.randomUUID();
+    const state = safeRandomUUID();
     sessionStorage.setItem(ICU_STATE_KEY, state);
     localStorage.setItem(ICU_STATE_KEY, state);
     sessionStorage.setItem(OAUTH_RETURN_KEY, '/');
@@ -91,7 +116,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
   };
 
   const handleStravaOAuthLogin = async () => {
-    setError(null);
+    setOauthError(null);
     let atCapacity = isStravaAtCapacity;
     let resolvedClientId = stravaClientId;
     if (oauthConfig === undefined) {
@@ -111,10 +136,10 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
     }
     analytics.trackImmediate('auth_click_strava', { surface: 'auth_modal', configured: Boolean(resolvedClientId) });
     if (!resolvedClientId) {
-      setError(
+      setOauthError(
         pick(
           '当前环境未配置 STRAVA_CLIENT_ID，请使用 Intervals.icu 或邮箱登录',
-          'STRAVA_CLIENT_ID is not configured in this environment. Please sign in with Intervals.icu or email.'
+          'STRAVA_CLIENT_ID is not configured here. Please sign in with Intervals.icu or email.'
         )
       );
       return;
@@ -135,7 +160,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
   const handleIcuKeyLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!icuApiKey.trim()) return;
-    setError(null);
+    setOauthError(null);
     analytics.track('auth_click_icu_key', { surface: 'auth_modal', action: 'submit' });
     setBusy(true);
     setBusyLabel(pick('正在验证 Intervals.icu 身份…', 'Verifying Intervals.icu credentials…'));
@@ -145,7 +170,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       onAuthenticated(res.user, res.state);
       onClose();
     } catch (err: any) {
-      setError(err.message);
+      setOauthError(err.message);
     } finally {
       setBusy(false);
       setBusyLabel('');
@@ -153,7 +178,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
   };
 
   const handleLocalDevLogin = async () => {
-    setError(null);
+    setOauthError(null);
     setBusy(true);
     setBusyLabel(
       pick(
@@ -166,50 +191,40 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       onAuthenticated(res.user, res.state);
       onClose();
     } catch (err: any) {
-      setError(err.message);
+      setOauthError(err.message);
     } finally {
       setBusy(false);
       setBusyLabel('');
     }
   };
 
-  const runQuickCreateWithEnteredCredentials = async () => {
-    const cleanEmail = email.trim();
-    if (!cleanEmail || busy) return;
+  const switchToRegisterWithPrefill = () => {
+    analytics.track('auth_not_found_switch_register', {
+      hasPassword: password.length >= 6,
+    });
+    setEmailMode('register');
     setError(null);
     setErrorCode(null);
-    setEmailMode('register');
-    if (password.length < 6) {
-      window.setTimeout(() => passwordInputRef.current?.focus(), 40);
-      return;
-    }
-    analytics.track('auth_email_quick_register', { trigger: 'login_not_found' });
-    setBusy(true);
-    setBusyLabel(pick('正在用已填邮箱密码创建账号…', 'Creating account with your email & password…'));
-    try {
-      const res = await apiClient.register({
-        account: cleanEmail,
-        password,
-        nickname: nickname.trim() || undefined,
-      });
-      onAuthenticated(res.user, res.state);
-      onClose();
-    } catch (err: any) {
-      const rawCode = String(err?.code || '');
-      if (rawCode === 'OAUTH_ONLY_ACCOUNT' || rawCode === 'ACCOUNT_ALREADY_EXISTS') {
-        setErrorCode(rawCode);
+    setErrorOAuthProvider(null);
+    window.setTimeout(() => {
+      if (password.length < 6) {
+        passwordInputRef.current?.focus();
+      } else {
+        nicknameInputRef.current?.focus();
       }
-      setError(err.message);
-    } finally {
-      setBusy(false);
-      setBusyLabel('');
-    }
+    }, 50);
+  };
+
+  const clearEmailError = () => {
+    setError(null);
+    setErrorCode(null);
+    setErrorOAuthProvider(null);
   };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setErrorCode(null);
+    setOauthError(null);
+    clearEmailError();
     analytics.track('auth_email_submit', { mode: emailMode });
     setBusy(true);
     setBusyLabel(
@@ -233,18 +248,26 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       onClose();
     } catch (err: any) {
       const rawCode = String(err?.code || '');
+      const rawProvider = err?.oauthProvider;
       if (
         rawCode === 'ACCOUNT_NOT_FOUND' ||
-        /尚未注册|not registered/i.test(String(err?.message || ''))
+        /尚未注册|not registered|no account found/i.test(String(err?.message || ''))
       ) {
         setErrorCode('ACCOUNT_NOT_FOUND');
       } else if (rawCode === 'OAUTH_ONLY_ACCOUNT') {
         setErrorCode('OAUTH_ONLY_ACCOUNT');
+        setErrorOAuthProvider(
+          rawProvider === 'strava' || rawProvider === 'both' || rawProvider === 'icu'
+            ? rawProvider
+            : 'icu'
+        );
       } else if (
         rawCode === 'ACCOUNT_ALREADY_EXISTS' ||
         /已注册|already registered/i.test(String(err?.message || ''))
       ) {
         setErrorCode('ACCOUNT_ALREADY_EXISTS');
+      } else if (rawCode === 'WRONG_PASSWORD') {
+        setErrorCode('WRONG_PASSWORD');
       }
       setError(err.message);
     } finally {
@@ -252,6 +275,15 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       setBusyLabel('');
     }
   };
+
+  const trimmedEmail = email.trim();
+  const resolvedOAuthProvider = errorOAuthProvider || 'icu';
+  const oauthProviderLabel =
+    resolvedOAuthProvider === 'both'
+      ? 'Intervals.icu / Strava'
+      : resolvedOAuthProvider === 'strava'
+        ? 'Strava'
+        : 'Intervals.icu';
 
   return (
     <dialog
@@ -263,7 +295,7 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
       onClick={(e) => {
         if (e.target === dialogRef.current && !busy) onClose();
       }}
-      className="m-auto w-[calc(100%-24px)] max-w-md rounded-[22px] bg-white border-0 p-0 text-[#18181B] shadow-2xl"
+      className="m-auto w-[calc(100%-24px)] max-w-md max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain rounded-[22px] bg-white border-0 p-0 text-[#18181B] shadow-2xl"
     >
       <div className="p-5 sm:p-6 space-y-4">
         <div className="flex items-center justify-between gap-3">
@@ -275,83 +307,15 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             disabled={busy}
             onClick={onClose}
             aria-label={pick('关闭', 'Close')}
-            className="w-7 h-7 rounded-lg text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] flex items-center justify-center text-base disabled:opacity-40"
+            className="w-10 h-10 -mr-1.5 rounded-xl text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F5F5F2] flex items-center justify-center text-lg disabled:opacity-40 shrink-0"
           >
             ×
           </button>
         </div>
 
-        {error && (
-          <div
-            role="status"
-            className={`p-3.5 rounded-2xl text-xs space-y-2.5 ${
-              errorCode === 'ACCOUNT_NOT_FOUND' || errorCode === 'ACCOUNT_ALREADY_EXISTS' || errorCode === 'OAUTH_ONLY_ACCOUNT'
-                ? 'bg-[#FFF8F5] ring-1 ring-[#F3DFD6] text-[#18181B]'
-                : 'bg-[#FEF2F0] text-[#B42318]'
-            }`}
-          >
-            <div className="leading-relaxed">
-              {errorCode === 'ACCOUNT_NOT_FOUND'
-                ? pick(
-                    `「${email.trim()}」尚未注册账号，无需重填，可直接用刚输入的邮箱和密码创建并登录：`,
-                    `"${email.trim()}" isn't registered yet — create your account in one tap using the email & password you just entered:`
-                  )
-                : error}
-            </div>
-
-            {errorCode === 'ACCOUNT_NOT_FOUND' && (
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={runQuickCreateWithEnteredCredentials}
-                  className="btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
-                >
-                  {password.length >= 6
-                    ? pick('一键用该邮箱密码创建账号并登录 →', 'Create account & Sign in now →')
-                    : pick('切换到创建账号（已保留邮箱） →', 'Switch to Sign up (keep email) →')}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setEmailMode('register');
-                    setError(null);
-                    setErrorCode(null);
-                  }}
-                  className="btn-surface px-3 py-2 rounded-xl text-xs font-medium bg-white"
-                >
-                  {pick('先填昵称再注册', 'Add nickname first')}
-                </button>
-              </div>
-            )}
-
-            {errorCode === 'OAUTH_ONLY_ACCOUNT' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleIcuOAuthLogin}
-                className="btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
-              >
-                {pick('一键使用 Intervals.icu 登录 →', 'Continue with Intervals.icu →')}
-              </button>
-            )}
-
-            {errorCode === 'ACCOUNT_ALREADY_EXISTS' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setEmailMode('login');
-                  setError(null);
-                  setErrorCode(null);
-                  window.setTimeout(() => passwordInputRef.current?.focus(), 40);
-                }}
-                className="btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
-              >
-                {pick('切换到登录（已保留邮箱） →', 'Switch to Sign in (keep email) →')}
-              </button>
-            )}
+        {oauthError && (
+          <div role="alert" className="p-3 rounded-xl bg-[#FEF2F0] text-[#B42318] text-xs leading-relaxed">
+            {oauthError}
           </div>
         )}
 
@@ -368,9 +332,9 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
             type="button"
             disabled={busy}
             onClick={handleIcuOAuthLogin}
-            className="btn-surface w-full h-12 px-4 rounded-xl text-xs font-semibold flex items-center justify-between disabled:opacity-50"
+            className="btn-surface w-full min-h-[48px] px-4 rounded-xl text-[13px] sm:text-xs font-semibold flex items-center justify-between gap-2 disabled:opacity-50"
           >
-            <span className="inline-flex items-center gap-2.5 text-[#18181B]">
+            <span className="inline-flex items-center gap-2.5 text-[#18181B] min-w-0">
               <img
                 src={INTERVALS_BRAND_ICON_SRC}
                 alt="Intervals.icu"
@@ -379,10 +343,12 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
                 decoding="sync"
                 className="w-5 h-5 rounded-[5px] object-cover shrink-0"
               />
-              <span>{pick('Intervals.icu 一键登录', 'Continue with Intervals.icu')}</span>
+              <span className="truncate">
+                {pick('Intervals.icu 一键登录', 'Continue with Intervals.icu')}
+              </span>
             </span>
-            <span className="text-[10px] font-medium text-[#71717A]">
-              {pick('推荐 · Garmin/高驰/Wahoo', 'Recommended · Garmin / COROS / Wahoo')}
+            <span className="hidden sm:inline text-[10px] font-medium text-[#71717A] shrink-0">
+              {pick('Garmin · 高驰 · Wahoo', 'Garmin · COROS · Wahoo')}
             </span>
           </button>
 
@@ -545,10 +511,9 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
                 type="button"
                 onClick={() => {
                   setEmailMode('login');
-                  setError(null);
-                  setErrorCode(null);
+                  clearEmailError();
                 }}
-                className={`px-2.5 py-1 rounded-md text-[11px] transition-all ${
+                className={`min-h-[34px] px-3 py-1 rounded-md text-xs sm:text-[11px] transition-all ${
                   emailMode === 'login' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
@@ -558,10 +523,9 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
                 type="button"
                 onClick={() => {
                   setEmailMode('register');
-                  setError(null);
-                  setErrorCode(null);
+                  clearEmailError();
                 }}
-                className={`px-2.5 py-1 rounded-md text-[11px] transition-all ${
+                className={`min-h-[34px] px-3 py-1 rounded-md text-xs sm:text-[11px] transition-all ${
                   emailMode === 'register' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
@@ -573,44 +537,206 @@ export function AuthModal({ open, oauthConfig, onClose, onAuthenticated }: AuthM
           <input
             ref={emailInputRef}
             type="email"
+            inputMode="email"
+            autoComplete="email"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             required
             value={email}
             onChange={(e) => {
               setEmail(e.target.value);
-              if (errorCode) {
-                setError(null);
-                setErrorCode(null);
-              }
+              if (errorCode) clearEmailError();
             }}
-            placeholder={pick('输入邮箱地址（如 rider@example.com）', 'Email address (e.g. rider@example.com)')}
-            className="field w-full px-3.5 py-2.5 rounded-xl"
+            placeholder={pick('邮箱地址（如 rider@example.com）', 'Email address (e.g. rider@example.com)')}
+            className="field w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-base sm:text-xs"
           />
 
           <input
             ref={passwordInputRef}
             type="password"
+            autoComplete={emailMode === 'register' ? 'new-password' : 'current-password'}
             required
             minLength={6}
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder={pick('输入密码（至少 6 位）', 'Password (min. 6 characters)')}
-            className="field w-full px-3.5 py-2.5 rounded-xl"
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (errorCode === 'WRONG_PASSWORD') clearEmailError();
+            }}
+            placeholder={pick('密码（至少 6 位）', 'Password (min. 6 characters)')}
+            className="field w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-base sm:text-xs"
           />
 
           {emailMode === 'register' && (
             <input
+              ref={nicknameInputRef}
               type="text"
+              autoComplete="nickname"
               value={nickname}
               onChange={(e) => setNickname(e.target.value)}
               placeholder={pick('骑友昵称（选填）', 'Display name (optional)')}
-              className="field w-full px-3.5 py-2.5 rounded-xl"
+              className="field w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-base sm:text-xs"
             />
+          )}
+
+          {(error || errorCode) && (
+            <div
+              ref={recoveryCardRef}
+              role={
+                errorCode === 'ACCOUNT_NOT_FOUND' ||
+                errorCode === 'OAUTH_ONLY_ACCOUNT' ||
+                errorCode === 'ACCOUNT_ALREADY_EXISTS'
+                  ? 'status'
+                  : 'alert'
+              }
+              className={`rounded-2xl p-3.5 text-xs space-y-2.5 ${
+                errorCode === 'ACCOUNT_NOT_FOUND' ||
+                errorCode === 'OAUTH_ONLY_ACCOUNT' ||
+                errorCode === 'ACCOUNT_ALREADY_EXISTS'
+                  ? 'bg-[#FFF8F5] ring-1 ring-[#F3DFD6] text-[#18181B]'
+                  : 'bg-[#FEF2F0] text-[#B42318]'
+              }`}
+            >
+              {errorCode === 'ACCOUNT_NOT_FOUND' ? (
+                <>
+                  <div className="flex items-center gap-2 font-semibold text-[#18181B] leading-snug">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                    <span>{pick('该邮箱尚未注册账号', 'No account found for this email.')}</span>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={switchToRegisterWithPrefill}
+                      className="btn-primary w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-xs font-semibold flex flex-wrap items-center justify-center gap-x-1 gap-y-0.5 leading-snug text-center min-w-0 disabled:opacity-50"
+                    >
+                      {isEn ? (
+                        <>
+                          <span>Create account with</span>
+                          <span className="max-w-full truncate">{trimmedEmail}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>用</span>
+                          <span className="max-w-full truncate">{trimmedEmail}</span>
+                          <span>一键去注册</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        analytics.track('auth_not_found_oauth_click', { provider: 'icu' });
+                        handleIcuOAuthLogin();
+                      }}
+                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-xs font-medium bg-white hover:bg-[#F5F5F2] active:scale-[0.98] text-[#18181B] ring-1 ring-[#EAEAE4] transition-colors flex items-center justify-center gap-2 leading-snug text-center disabled:opacity-50"
+                    >
+                      <img
+                        src={INTERVALS_BRAND_ICON_SRC}
+                        alt=""
+                        width={16}
+                        height={16}
+                        decoding="sync"
+                        className="w-4 h-4 rounded-[4px] object-cover shrink-0"
+                      />
+                      <span>
+                        {pick(
+                          '之前通过 Intervals.icu 登录？直接授权',
+                          'Used Intervals.icu before? Continue with Intervals.icu'
+                        )}
+                      </span>
+                    </button>
+                  </div>
+                </>
+              ) : errorCode === 'OAUTH_ONLY_ACCOUNT' ? (
+                <>
+                  <div className="flex items-start gap-2 leading-snug text-[#18181B]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 shrink-0" />
+                    <span className="font-medium">
+                      {pick(
+                        `该账号通过 ${oauthProviderLabel} 授权创建（未设置独立密码）`,
+                        `This account was created via ${oauthProviderLabel} OAuth (no password set).`
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    {(resolvedOAuthProvider === 'icu' || resolvedOAuthProvider === 'both') && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          analytics.track('auth_oauth_only_recovery_click', { provider: 'icu' });
+                          handleIcuOAuthLogin();
+                        }}
+                        className="btn-primary w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                      >
+                        <img
+                          src={INTERVALS_BRAND_ICON_SRC}
+                          alt=""
+                          width={16}
+                          height={16}
+                          decoding="sync"
+                          className="w-4 h-4 rounded-[4px] object-cover shrink-0"
+                        />
+                        <span>
+                          {pick('使用 Intervals.icu 一键登录', 'Continue with Intervals.icu')}
+                        </span>
+                      </button>
+                    )}
+                    {(resolvedOAuthProvider === 'strava' || resolvedOAuthProvider === 'both') && (
+                      <ConnectWithStravaButton
+                        fullWidth
+                        disabled={busy}
+                        onClick={() => {
+                          analytics.track('auth_oauth_only_recovery_click', { provider: 'strava' });
+                          void handleStravaOAuthLogin();
+                        }}
+                      />
+                    )}
+                  </div>
+                </>
+              ) : errorCode === 'ACCOUNT_ALREADY_EXISTS' ? (
+                <>
+                  <div className="leading-relaxed">{error}</div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setEmailMode('login');
+                      clearEmailError();
+                      window.setTimeout(() => passwordInputRef.current?.focus(), 40);
+                    }}
+                    className="btn-primary w-full min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
+                  >
+                    {pick('切换到登录（已保留邮箱）', 'Switch to Sign in')}
+                  </button>
+                </>
+              ) : errorCode === 'WRONG_PASSWORD' ? (
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span>{pick('邮箱或密码不正确', 'Incorrect email or password.')}</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      analytics.track('auth_not_found_oauth_click', { provider: 'icu', from: 'wrong_password' });
+                      handleIcuOAuthLogin();
+                    }}
+                    className="text-[#B42318] font-medium underline underline-offset-2 shrink-0"
+                  >
+                    {pick('改用 Intervals.icu 登录', 'Use Intervals.icu')}
+                  </button>
+                </div>
+              ) : (
+                <div className="leading-relaxed">{error}</div>
+              )}
+            </div>
           )}
 
           <button
             type="submit"
-            disabled={busy || !email.trim() || password.length < 6}
-            className="btn-surface w-full py-2.5 rounded-xl font-semibold disabled:opacity-45"
+            disabled={busy || !trimmedEmail || password.length < 6}
+            className="btn-surface w-full min-h-[44px] py-2.5 rounded-xl text-[13px] sm:text-xs font-semibold disabled:opacity-45"
           >
             {emailMode === 'register'
               ? pick('注册并登录', 'Create account & Sign in')

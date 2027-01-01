@@ -11,6 +11,8 @@ import type { AuthUserInfo, ClientAppState } from './apiClient';
 import type {
   ActivityRecord,
   CalendarRangePayload,
+  CoachChatMessage,
+  CoachChatQuota,
   DailyNutritionDashboard,
   HexagonReport,
   ProgressCompareReport,
@@ -194,6 +196,9 @@ function stripHeavyStateFields(state: ClientAppState): ClientAppState {
       zoneSeconds: undefined,
       aiReview: undefined,
     })),
+    // Stored under dedicated date-keyed sync localStorage entries (`chat_v1_*`, `nutr_v1_*`)
+    coachChatToday: undefined,
+    nutritionToday: undefined,
     syncStatus: undefined,
   };
 }
@@ -217,6 +222,22 @@ export const offlineCache = {
   saveState(user: AuthUserInfo, state: ClientAppState) {
     const cleanState = sanitizeClientAppState(state);
     if (!cleanState) return;
+    if (cleanState.coachChatToday?.date && Array.isArray(cleanState.coachChatToday.messages)) {
+      this.saveCoachChat(
+        user.id,
+        cleanState.coachChatToday.date,
+        cleanState.coachChatToday.messages,
+        cleanState.coachChatToday.quota
+      );
+    }
+    if (cleanState.nutritionToday?.date && cleanState.nutritionToday?.budget) {
+      this.saveNutrition(
+        user.id,
+        cleanState.nutritionToday.date,
+        true,
+        cleanState.nutritionToday
+      );
+    }
     const now = Date.now();
     const shell: CachedShell = {
       userId: user.id,
@@ -316,6 +337,41 @@ export const offlineCache = {
       data: dataUrl,
       cachedAt: Date.now(),
     } satisfies CachedEntry<string>);
+  },
+
+  // ── Daily Coach Chat Thread Cache (instant 0ms sync read — never loses today's history) ──
+  coachChatKey(userId: string, dateYmd: string): string {
+    return `${LS_PREFIX}chat_v1_${userId}_${dateYmd}`;
+  },
+
+  readCoachChatSync(
+    userId: string,
+    dateYmd: string
+  ): { messages: CoachChatMessage[]; quota: CoachChatQuota; cachedAt: number } | null {
+    if (typeof localStorage === 'undefined' || !userId || !dateYmd) return null;
+    const entry = safeJsonParse<CachedEntry<{ messages: CoachChatMessage[]; quota: CoachChatQuota }>>(
+      localStorage.getItem(this.coachChatKey(userId, dateYmd))
+    );
+    if (!entry || entry.userId !== userId || !Array.isArray(entry.data?.messages)) return null;
+    return {
+      messages: entry.data.messages,
+      quota: entry.data.quota,
+      cachedAt: entry.cachedAt,
+    };
+  },
+
+  saveCoachChat(
+    userId: string,
+    dateYmd: string,
+    messages: CoachChatMessage[],
+    quota: CoachChatQuota
+  ) {
+    if (!userId || !dateYmd || !Array.isArray(messages)) return;
+    safeLsSet(this.coachChatKey(userId, dateYmd), {
+      userId,
+      data: { messages, quota },
+      cachedAt: Date.now(),
+    } satisfies CachedEntry<{ messages: CoachChatMessage[]; quota: CoachChatQuota }>);
   },
 
   // ── Daily Nutrition Dashboard Cache (instant 0ms sync read) ──

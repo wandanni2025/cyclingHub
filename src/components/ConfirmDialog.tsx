@@ -1,5 +1,10 @@
 import { useEffect, useId, useRef } from 'react';
 import { useI18n } from '../i18n';
+import {
+  safeCloseDialog,
+  safeShowModal,
+  useDialogCompatOutsideDismiss,
+} from '../utils/dialogCompat';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -36,13 +41,21 @@ export function ConfirmDialog({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    else if (!open && dialog.open) dialog.close();
+    if (open) safeShowModal(dialog);
+    else safeCloseDialog(dialog);
   }, [open]);
+
+  useDialogCompatOutsideDismiss(ref, open, onCancel);
 
   useEffect(() => {
     const dialog = ref.current;
-    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+    if (
+      !dialog ||
+      typeof HTMLDialogElement === 'undefined' ||
+      'closedBy' in HTMLDialogElement.prototype
+    ) {
+      return;
+    }
     let pressedOutside = false;
     const isOutside = (e: PointerEvent) => {
       const r = dialog.getBoundingClientRect();

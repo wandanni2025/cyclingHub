@@ -13,6 +13,7 @@ import type {
   CustomFoodItem,
   CustomFuelProduct,
   DailyNutritionDashboard,
+  DailyReportBannerInfo,
   DailyReviewPayload,
   FatigueDowngradeRecord,
   FoodItemEstimate,
@@ -27,10 +28,12 @@ import type {
   MicronutrientKey,
   MicronutrientLogEntry,
   MonthlyReviewPayload,
+  YearlyReviewPayload,
   NutritionDayPlan,
   NutritionGapFillPlan,
   NutritionGoal,
   PeriodicReviewPeriod,
+  PlanDayItem,
   PlanDayQuickAction,
   PlanRevisionResponse,
   ProgressCompareReport,
@@ -49,6 +52,7 @@ import type {
   WeeklyReviewPayload,
   WellnessSnapshot,
   Workout,
+  WorkoutFuelingPlan,
 } from '../types';
 
 export interface AuthUserInfo {
@@ -63,6 +67,8 @@ export interface AuthUserInfo {
 
 export interface MembershipRuntimeConfig {
   paymentMode: 'mbd_redeem' | 'direct_pay';
+  wechatPayEnabled?: boolean;
+  wechatPayPromoActive?: boolean;
   mockPayEnabled: boolean;
   mbdStoreUrl?: string;
   mbdUrls?: {
@@ -75,14 +81,11 @@ export interface MembershipRuntimeConfig {
 
 export interface ServerHealth {
   ok: boolean;
+  status?: 'healthy';
+  region?: string;
   deployRegion: string;
+  uptimeSec?: number;
   clientCountry?: string;
-  llm: {
-    provider: string;
-    model: string;
-    configured: boolean;
-    source: string;
-  };
   oauth: {
     icuConfigured: boolean;
     icuClientId?: string;
@@ -125,18 +128,29 @@ export interface ClientAppState {
   activities: ActivityRecord[];
   activePlan: TrainingPlan | null;
   scheduledWorkouts?: ScheduledWorkoutItem[];
+  coachChatToday?: {
+    date: string;
+    messages: CoachChatMessage[];
+    quota: CoachChatQuota;
+  };
+  nutritionToday?: DailyNutritionDashboard;
   coachMemory?: CoachMemoryProfile;
   coachBrain?: CoachBrainState;
   dismissedFatigueTriggerKeys?: string[];
   activeFatigueDowngrade?: FatigueDowngradeRecord | null;
   dismissedWeeklyReportWeeks?: string[];
   weeklyReportEmailOptOut?: boolean;
+  dismissedDailyReportSigs?: string[];
+  dailyReportEmailOptOut?: boolean;
   strengthActivities?: StrengthActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
+  riderPersona?: import('../types').RiderPersonaPreview | null;
+  annualVolume?: { count: number; hours: number; distKm: number; elevM: number } | null;
   nutritionGoal?: NutritionGoal;
   customDeficitKcal?: number | null;
   dynamicDeficitProtectQuality?: boolean;
   customFuelPantry?: CustomFuelProduct[];
+  customDailySupplements?: import('../types').CustomDailySupplement[];
   syncStatus?: {
     running: boolean;
     providers: Array<'icu' | 'strava'>;
@@ -179,9 +193,16 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     const fallbackMsg = locale === 'en' ? `Request failed (${resp.status})` : `请求失败 (${resp.status})`;
-    const err = new Error(data.error || fallbackMsg) as Error & { status?: number; code?: string };
+    const err = new Error(data.error || fallbackMsg) as Error & {
+      status?: number;
+      code?: string;
+      oauthProvider?: 'icu' | 'strava' | 'both';
+    };
     err.status = resp.status;
     if (typeof data.code === 'string') err.code = data.code;
+    if (data.oauthProvider === 'icu' || data.oauthProvider === 'strava' || data.oauthProvider === 'both') {
+      err.oauthProvider = data.oauthProvider;
+    }
     throw err;
   }
   return data as T;
@@ -190,6 +211,25 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export const apiClient = {
   getHealth: () => apiFetch<ServerHealth>('/api/health'),
   getState: () => apiFetch<StateEnvelope>('/api/state'),
+
+  getWorkoutFuelingPlan: (
+    payload: {
+      workout: Pick<
+        Workout,
+        'id' | 'name' | 'category' | 'duration_seconds' | 'normalized_power_pct' | 'blocks' | 'chunk'
+      >;
+      ftp: number;
+      weightKg: number;
+      pantryItems: CustomFuelProduct[];
+      usingDefaultPantry: boolean;
+    },
+    opts?: { signal?: AbortSignal }
+  ) =>
+    apiFetch<{ ok: boolean; plan: WorkoutFuelingPlan }>('/api/nutrition/workout-fueling-plan', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
+    }),
 
   // ── Auth ──────────────────────────────────────────────
   getMe: () => apiFetch<{ authenticated: boolean; user: AuthUserInfo | null }>('/api/auth/me'),
@@ -262,6 +302,28 @@ export const apiClient = {
       body: JSON.stringify(patch),
     }),
 
+  saveWellnessSnapshot: (payload: {
+    date: string;
+    sleepHours?: number | null;
+    hrv?: number | null;
+    restingHr?: number | null;
+  }) =>
+    apiFetch<{ ok: boolean; wellnessRecent: WellnessSnapshot[] }>('/api/coach/wellness', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  syncWellnessFromIcu: () =>
+    apiFetch<{
+      ok: boolean;
+      synced: boolean;
+      biometricCount: number;
+      wellnessRecent: WellnessSnapshot[];
+    }>('/api/coach/wellness/sync', {
+      method: 'POST',
+      body: '{}',
+    }),
+
   applyCoachOnboardingTakeover: (focus: 'boost_ftp' | 'watts_safe_fat_loss' | 'race_prep' | 'dismiss') =>
     apiFetch<{
       ok: boolean;
@@ -307,9 +369,13 @@ export const apiClient = {
     }),
 
   getCoachChatStatus: (date?: string) =>
-    apiFetch<{ ok: boolean; date: string; messages: CoachChatMessage[]; quota: CoachChatQuota }>(
-      `/api/coach/chat${date ? `?date=${encodeURIComponent(date)}` : ''}`
-    ),
+    apiFetch<{
+      ok: boolean;
+      date: string;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+      coachBrain?: CoachBrainState;
+    }>(`/api/coach/chat${date ? `?date=${encodeURIComponent(date)}` : ''}`),
 
   transcribeCoachVoice: (audioBlob: Blob) =>
     apiFetch<{ ok: boolean; text: string; emptySpeech?: boolean }>('/api/coach/transcribe', {
@@ -320,13 +386,17 @@ export const apiClient = {
       body: audioBlob,
     }),
 
-  sendCoachChat: (payload: {
-    message: string;
-    date: string;
-    source?: 'chip' | 'input';
-    chipId?: string;
-    localHour?: number;
-  }) =>
+  sendCoachChat: (
+    payload: {
+      message: string;
+      date: string;
+      source?: 'chip' | 'input';
+      chipId?: string;
+      clientTurnId?: string;
+      localHour?: number;
+    },
+    opts?: { signal?: AbortSignal }
+  ) =>
     apiFetch<{
       ok: boolean;
       message: CoachChatMessage;
@@ -340,11 +410,13 @@ export const apiClient = {
       nutritionDashboard?: DailyNutritionDashboard | null;
       coachBrain?: CoachBrainState;
       customFuelPantry?: CustomFuelProduct[];
+  customDailySupplements?: import('../types').CustomDailySupplement[];
       coachMemory?: CoachMemoryProfile;
       strengthActivities?: StrengthActivityRecord[];
     }>('/api/coach/chat', {
       method: 'POST',
       body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
     }),
 
   undoCoachChatMeal: (payload: { messageId: string; mealId: string; date: string }) =>
@@ -354,6 +426,16 @@ export const apiClient = {
       quota: CoachChatQuota;
       nutritionDashboard?: DailyNutritionDashboard | null;
     }>('/api/coach/chat/undo-meal', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  toggleCoachChatReactionEcho: (payload: { messageId: string; date: string }) =>
+    apiFetch<{
+      ok: boolean;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+    }>('/api/coach/chat/reaction-echo', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -432,6 +514,7 @@ export const apiClient = {
   toggleNutritionMicronutrient: (payload: {
     date: string;
     key: MicronutrientKey;
+    label?: string;
     amountText?: string;
     timing?: MicronutrientLogEntry['timing'];
     extraKj?: number;
@@ -533,6 +616,44 @@ export const apiClient = {
       body: JSON.stringify({ sku, channel, confirmMockPay }),
     }),
 
+  createWechatNativeOrder: (
+    sku: 'pro_race' | 'pro_month' | 'pro_quarter' | 'pro_year',
+    forceNew = false
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      reused?: boolean;
+      orderNo: string;
+      sku: 'pro_race' | 'pro_month' | 'pro_quarter' | 'pro_year';
+      label: string;
+      days: number;
+      amountYuan: number;
+      amountFen: number;
+      codeUrl: string;
+      expiresAt: string;
+    }>('/api/membership/wechat-pay/native', {
+      method: 'POST',
+      body: JSON.stringify({ sku, forceNew }),
+    }),
+
+  getWechatPayOrderStatus: (orderNo: string, force = false) =>
+    apiFetch<{
+      ok: boolean;
+      status: 'pending' | 'paid' | 'closed' | 'expired';
+      extended?: boolean;
+      proExpiresAt?: string | null;
+      profile?: AthleteProfile;
+      order: {
+        orderNo: string;
+        sku: 'pro_race' | 'pro_month' | 'pro_quarter' | 'pro_year';
+        label: string;
+        days?: number;
+        amountYuan: number;
+        paidAt?: string;
+        expiresAt?: string;
+      };
+    }>(`/api/membership/wechat-pay/order/${encodeURIComponent(orderNo)}${force ? '?force=1' : ''}`),
+
   resetToFree: () =>
     apiFetch<{ ok: boolean; profile: AthleteProfile }>('/api/membership/reset-free', {
       method: 'POST',
@@ -590,11 +711,14 @@ export const apiClient = {
     workoutId?: string;
     title?: string;
     notes?: string;
+    syncIcu?: boolean;
   }) =>
     apiFetch<{
       ok: boolean;
       item: ScheduledWorkoutItem;
       deduplicated?: boolean;
+      icuSynced?: boolean;
+      icuError?: string;
       existingEventId?: string;
       scheduledWorkouts: ScheduledWorkoutItem[];
     }>(
@@ -615,12 +739,15 @@ export const apiClient = {
       completedActivityId?: string | null;
       icuSyncedWorkoutId?: string;
       lastExportedFormat?: 'fit' | 'zwo' | 'mrc' | 'erg';
+      skipIcu?: boolean;
     }
   ) =>
     apiFetch<{
       ok: boolean;
       item: ScheduledWorkoutItem;
       deduplicated?: boolean;
+      icuSynced?: boolean;
+      icuError?: string;
       existingEventId?: string;
       scheduledWorkouts: ScheduledWorkoutItem[];
     }>(
@@ -631,9 +758,17 @@ export const apiClient = {
       }
     ),
 
-  deleteCalendarItem: (itemId: string) =>
-    apiFetch<{ ok: boolean; scheduledWorkouts: ScheduledWorkoutItem[] }>(
-      `/api/calendar/items/${encodeURIComponent(itemId)}`,
+  deleteCalendarItem: (itemId: string, opts?: { skipIcu?: boolean }) =>
+    apiFetch<{
+      ok: boolean;
+      removedItem?: ScheduledWorkoutItem;
+      icuConnected?: boolean;
+      icuDeleted?: boolean;
+      icuAlreadyMissing?: boolean;
+      icuError?: string;
+      scheduledWorkouts: ScheduledWorkoutItem[];
+    }>(
+      `/api/calendar/items/${encodeURIComponent(itemId)}${opts?.skipIcu ? '?skipIcu=1' : ''}`,
       {
         method: 'DELETE',
       }
@@ -659,9 +794,34 @@ export const apiClient = {
       body: JSON.stringify({ from, to }),
     }),
 
+  clearFuturePlannedCalendar: (payload?: { from?: string; syncIcu?: boolean }) =>
+    apiFetch<{
+      ok: boolean;
+      removedItems: ScheduledWorkoutItem[];
+      removedCount: number;
+      icuConnected?: boolean;
+      icuDeletedCount?: number;
+      icuError?: string;
+      scheduledWorkouts: ScheduledWorkoutItem[];
+    }>('/api/calendar/clear-future-planned', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  restoreCalendarPlanned: (payload: { items: ScheduledWorkoutItem[]; syncIcu?: boolean }) =>
+    apiFetch<{
+      ok: boolean;
+      restoredCount: number;
+      icuSyncedCount?: number;
+      scheduledWorkouts: ScheduledWorkoutItem[];
+    }>('/api/calendar/restore-planned', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   checkinActivityFeel: (payload: {
     activityId: string;
-    subjectiveFeel: 'fresh' | 'normal' | 'heavy';
+    subjectiveFeel?: 'fresh' | 'normal' | 'heavy' | null;
     rpe?: number | null;
   }) =>
     apiFetch<{
@@ -754,7 +914,30 @@ export const apiClient = {
     }),
 
   applyPlanDayAction: (payload: { date: string; action: PlanDayQuickAction }) =>
-    apiFetch<{ ok: boolean; plan: TrainingPlan; summary: string }>('/api/plan/day-action', {
+    apiFetch<{
+      ok: boolean;
+      plan: TrainingPlan;
+      summary: string;
+      previousDaySnapshot?: NonNullable<PlanDayItem['preReplacementSnapshot']> | null;
+      icuDeleted?: boolean;
+      icuSynced?: boolean;
+      icuWarning?: string;
+    }>('/api/plan/day-action', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  restorePlanDay: (payload: {
+    date: string;
+    snapshot: NonNullable<PlanDayItem['preReplacementSnapshot']>;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      plan: TrainingPlan;
+      restoredTitle: string;
+      icuSynced?: boolean;
+      icuWarning?: string;
+    }>('/api/plan/restore-day', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -867,6 +1050,7 @@ export const apiClient = {
       dashboard: DailyNutritionDashboard;
       memorySavedSummaries?: string[];
       customFuelPantry?: CustomFuelProduct[];
+  customDailySupplements?: import('../types').CustomDailySupplement[];
       coachBrain?: CoachBrainState;
     }>('/api/nutrition/ai-advice', {
       method: 'POST',
@@ -905,6 +1089,23 @@ export const apiClient = {
       }
     ),
 
+  saveDailySupplements: (payload: {
+    items: import('../types').CustomDailySupplement[];
+    date?: string;
+    extraKj?: number;
+    extraMin?: number;
+    includePlanned?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      customDailySupplements: import('../types').CustomDailySupplement[];
+      dashboard: DailyNutritionDashboard;
+      coachBrain?: CoachBrainState;
+    }>('/api/nutrition/daily-supplements', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   // ── Platform Connections & Sync ───────────────────────
   syncWorkoutToIcu: (workout: Workout, date: string, confirmed: boolean, existingEventId?: string) =>
     apiFetch<{ ok: boolean; event: any; verification: any }>('/api/icu/sync-workout', {
@@ -929,16 +1130,29 @@ export const apiClient = {
       { method: 'POST', body: JSON.stringify({ apiKey, athleteId }) }
     ),
 
-  syncIcuActivities: (days = 365) =>
+  syncIcuActivities: (days?: number) =>
     apiFetch<{ ok: boolean; sync: any }>('/api/sync/icu', {
       method: 'POST',
-      body: JSON.stringify({ days }),
+      body: JSON.stringify(days !== undefined ? { days } : {}),
     }),
 
-  syncStravaActivities: (days = 365) =>
+  syncStravaActivities: (days?: number) =>
     apiFetch<{ ok: boolean; sync: any }>('/api/sync/strava', {
       method: 'POST',
-      body: JSON.stringify({ days }),
+      body: JSON.stringify(days !== undefined ? { days } : {}),
+    }),
+
+  syncAutoDiff: () =>
+    apiFetch<{
+      ok: boolean;
+      ran: boolean;
+      addedRides: number;
+      wellnessCount: number;
+      icuDays?: number;
+      stravaDays?: number;
+    }>('/api/sync/auto-diff', {
+      method: 'POST',
+      body: '{}',
     }),
 
   syncLocalDevCredentials: () =>
@@ -996,30 +1210,44 @@ export const apiClient = {
       body: JSON.stringify({ activityId, existingDescription, forceRewrite, locale: getCurrentLocale() }),
     }),
 
-  // ── Periodic Reviews & Weekly Report Push ─────────────
+  // ── Periodic Reviews & Weekly / Daily Report Push ─────────────
   getWeeklyReportBanner: () =>
-    apiFetch<{ ok: boolean; banner: WeeklyReportBannerInfo | null }>('/api/reports/banner'),
+    apiFetch<{
+      ok: boolean;
+      banner: WeeklyReportBannerInfo | null;
+      dailyBanner?: DailyReportBannerInfo | null;
+    }>('/api/reports/banner'),
 
   getPeriodicReview: (params: {
     period: PeriodicReviewPeriod;
     date?: string;
     week?: string;
     month?: string;
+    year?: number;
   }) => {
     const qs = new URLSearchParams({ period: params.period });
     if (params.date) qs.set('date', params.date);
     if (params.week) qs.set('week', params.week);
     if (params.month) qs.set('month', params.month);
+    if (params.year) qs.set('year', String(params.year));
     return apiFetch<{
       ok: boolean;
       period: PeriodicReviewPeriod;
       banner: WeeklyReportBannerInfo | null;
+      dailyBanner?: DailyReportBannerInfo | null;
       emailPrefs: WeeklyEmailPrefsPayload;
       daily?: DailyReviewPayload;
       weekly?: WeeklyReviewPayload;
       monthly?: MonthlyReviewPayload;
+      yearly?: YearlyReviewPayload;
     }>(`/api/reports/review?${qs.toString()}`);
   },
+
+  dismissDailyReport: (dailySig: string, action: 'open' | 'close') =>
+    apiFetch<{ ok: boolean; dismissedDailyReportSigs: string[] }>('/api/reports/daily/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ dailySig, action }),
+    }),
 
   dismissWeeklyReport: (weekKey: string, action: 'open' | 'close') =>
     apiFetch<{ ok: boolean; dismissedWeeklyReportWeeks: string[] }>('/api/reports/weekly/dismiss', {
@@ -1027,7 +1255,11 @@ export const apiClient = {
       body: JSON.stringify({ weekKey, action }),
     }),
 
-  updateWeeklyReportPreferences: (payload: { emailEnabled: boolean; email?: string }) =>
+  updateWeeklyReportPreferences: (payload: {
+    emailEnabled?: boolean;
+    dailyEnabled?: boolean;
+    email?: string;
+  }) =>
     apiFetch<{ ok: boolean; emailPrefs: WeeklyEmailPrefsPayload; user: AuthUserInfo }>(
       '/api/reports/weekly/preferences',
       {

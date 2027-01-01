@@ -25,7 +25,10 @@ function isChunkLoadError(err: unknown): boolean {
     /Importing a module script failed/i.test(msg) ||
     /Loading chunk .* failed/i.test(msg) ||
     /MIME type/i.test(msg) ||
-    /error loading dynamically imported module/i.test(msg)
+    /error loading dynamically imported module/i.test(msg) ||
+    /Chunk default export missing/i.test(msg) ||
+    /evaluating '.*\.default'/i.test(msg) ||
+    /reading 'default'/i.test(msg)
   );
 }
 
@@ -49,6 +52,9 @@ export function lazyWithRetry<T extends ComponentType<any>>(
     if (!pending) {
       pending = factory()
         .then((mod) => {
+          if (!mod || !mod.default) {
+            throw new Error('Chunk default export missing');
+          }
           Resolved = mod.default;
           return mod;
         })

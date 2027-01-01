@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { useI18n, type Locale } from '../i18n';
+import {
+  safeCloseDialog,
+  safeShowModal,
+  useDialogCompatOutsideDismiss,
+} from '../utils/dialogCompat';
 import type {
   AthleteProfile,
   FtpEstimateCandidate,
@@ -155,12 +160,14 @@ export function FtpEstimatorModal({
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
-    if (open && !el.open) {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
+    if (open) {
+      safeShowModal(el);
+    } else {
+      safeCloseDialog(el);
     }
   }, [open]);
+
+  useDialogCompatOutsideDismiss(dialogRef, open && !syncing, onClose);
 
   useEffect(() => {
     if (!open) return;

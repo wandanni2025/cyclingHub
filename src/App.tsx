@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useLayoutEffect, useCallback, useRef, useDeferredValue, Suspense } from 'react';
+import { useState, useMemo, useEffect, useLayoutEffect, useCallback, useRef, Suspense } from 'react';
 import type {
   ActivityRecord,
   AppRoute,
@@ -17,33 +17,50 @@ import {
   consumePendingAppUpdateNavigation,
 } from './utils/appVersionGuard';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { useFilters } from './hooks/useFilters';
 import { useIntervalsOAuth } from './hooks/useIntervalsOAuth';
 import { useFavorites } from './hooks/useFavorites';
 import { useCustomWorkouts } from './hooks/useCustomWorkouts';
 import { useFuelPantry } from './hooks/useFuelPantry';
-import { loadWorkoutCatalogIndex } from './services/workoutCatalog';
+import { usePullToRefresh, type PullToRefreshOutcome } from './hooks/usePullToRefresh';
+import {
+  loadWorkoutCatalogIndex,
+  readCachedCatalogIndexOnly,
+} from './services/workoutCatalog';
 import { analytics } from './services/analytics';
 import { offlineCache, sanitizeClientAppState } from './services/offlineCache';
 import { apiClient, type AuthUserInfo, type ClientAppState, type ServerHealth } from './services/apiClient';
-import { applyServerRegionHint, useI18n, localizeWorkoutName } from './i18n';
+import { applyServerRegionHint, useI18n } from './i18n';
 import { LocaleSwitcher } from './components/LocaleSwitcher';
-import { WorkoutCard } from './components/WorkoutCard';
-import { WorkoutModal } from './components/WorkoutModal';
-import { FilterBar } from './components/FilterBar';
-import { OAuthCallback } from './components/OAuthCallback';
 import { DashboardView } from './components/DashboardView';
-import {
-  ProUpgradeDialog,
-  clearPendingProCheckout,
-  readPendingProCheckout,
-  resolveDefaultProSku,
-  type PendingProCheckout,
-} from './components/ProUpgradeDialog';
-import { AuthModal } from './components/AuthModal';
-import { PrivacyView } from './components/PrivacyView';
+import type { PendingProCheckout } from './components/ProUpgradeDialog';
 import { PoweredByStravaBadge } from './components/StravaBrand';
-import { IcuStubRescueDialog } from './components/StravaStubNoticeCard';
+
+const PENDING_PRO_STORAGE_KEY = 'cycling_hub_pending_pro_v1';
+
+const OAuthCallback = lazyWithRetry(() =>
+  import('./components/OAuthCallback').then((m) => ({ default: m.OAuthCallback }))
+);
+const PrivacyView = lazyWithRetry(() =>
+  import('./components/PrivacyView').then((m) => ({ default: m.PrivacyView }))
+);
+const ProUpgradeDialog = lazyWithRetry(() =>
+  import('./components/ProUpgradeDialog').then((m) => ({ default: m.ProUpgradeDialog }))
+);
+const WorkoutLibraryView = lazyWithRetry(() =>
+  import('./components/WorkoutLibraryView').then((m) => ({ default: m.WorkoutLibraryView }))
+);
+
+const IcuStubRescueDialog = lazyWithRetry(() =>
+  import('./components/StravaStubNoticeCard').then((m) => ({ default: m.IcuStubRescueDialog }))
+);
+import { PullToRefreshIndicator } from './components/PullToRefreshIndicator';
+
+const WorkoutModal = lazyWithRetry(() =>
+  import('./components/WorkoutModal').then((m) => ({ default: m.WorkoutModal }))
+);
+const AuthModal = lazyWithRetry(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
 
 const CustomWorkoutForm = lazyWithRetry(() =>
   import('./components/CustomWorkoutForm').then((m) => ({ default: m.CustomWorkoutForm }))
@@ -70,14 +87,28 @@ const FtpEstimatorModal = lazyWithRetry(() =>
   import('./components/FtpEstimatorModal').then((m) => ({ default: m.FtpEstimatorModal }))
 );
 
-const LIBRARY_INITIAL_BATCH = 28;
-const LIBRARY_BATCH_STEP = 28;
-const SKELETON_BAR_PATTERNS: number[][] = [
-  [36, 48, 66, 82, 66, 84, 66, 86, 45, 32],
-  [34, 54, 56, 56, 58, 56, 58, 54, 44, 30],
-  [32, 46, 92, 40, 92, 40, 94, 40, 90, 32],
-  [35, 52, 74, 76, 48, 76, 78, 46, 74, 32],
-];
+const FALLBACK_FEATURED_WORKOUT: Workout = {
+  id: 'builtin-sweetspot-3x12',
+  name: '甜区巡航 3×12分钟',
+  description: '高效提升有氧底盘与乳酸阈值的经典甜区组，适合周中 60 分钟高质量训练。',
+  category: 'Sweet Spot',
+  source: 'CyclingHub',
+  sportType: 'Ride',
+  tags: ['sweetspot', 'threshold'],
+  author: 'CyclingHub',
+  duration_seconds: 3600,
+  normalized_power_pct: 0.84,
+  blocks: [
+    { type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.75 },
+    { type: 'SteadyState', duration: 720, power: 0.9 },
+    { type: 'SteadyState', duration: 240, power: 0.55 },
+    { type: 'SteadyState', duration: 720, power: 0.9 },
+    { type: 'SteadyState', duration: 240, power: 0.55 },
+    { type: 'SteadyState', duration: 720, power: 0.91 },
+    { type: 'Cooldown', duration: 360, powerLow: 0.65, powerHigh: 0.45 },
+  ],
+  raw_zwo_file: '',
+};
 
 const ROUTE_TO_PATH: Record<AppRoute, string> = {
   dashboard: '/',
@@ -181,42 +212,6 @@ function PageRouteSkeleton() {
   );
 }
 
-function WorkoutLibrarySkeleton() {
-  return (
-    <div
-      className="skeleton-surface grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5"
-      aria-busy="true"
-      inert
-      aria-hidden="true"
-    >
-      {Array.from({ length: 12 }, (_, cardIdx) => {
-        const heights = SKELETON_BAR_PATTERNS[cardIdx % SKELETON_BAR_PATTERNS.length];
-        return (
-          <div key={cardIdx} className="bg-white rounded-[18px] p-4 space-y-3">
-            <div className="h-[80px] flex items-end gap-1 pt-2 px-0.5">
-              {heights.map((h, barIdx) => (
-                <div
-                  key={barIdx}
-                  className="skeleton-block flex-1 rounded-t-[3px] rounded-b-[1px]"
-                  style={{ height: `${h}%` }}
-                />
-              ))}
-            </div>
-            <div className="skeleton-block h-4 w-3/4" />
-            <div className="flex items-center justify-between pt-0.5">
-              <div className="skeleton-block h-3.5 w-14" />
-              <div className="skeleton-block h-3.5 w-16" />
-            </div>
-            <div className="pt-2.5 border-t border-[#F2F2EE]">
-              <div className="skeleton-block h-4 w-12 rounded-md" />
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 function AuthGateCard({
   title,
   description,
@@ -276,12 +271,19 @@ function App() {
   const [selectedWorkout, setSelectedWorkout] = useState<Workout | null>(null);
   const [selectedWorkoutDate, setSelectedWorkoutDate] = useState<string | undefined>(undefined);
   const [selectedActivity, setSelectedActivity] = useState<ActivityRecord | null>(null);
-  const [search, setSearch] = useState('');
+  const [jumpTagsRequest, setJumpTagsRequest] = useState<{ tags: string[]; nonce: number } | null>(
+    null
+  );
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [copiedWorkout, setCopiedWorkout] = useState<Workout | null>(null);
   const [showProDialog, setShowProDialog] = useState(false);
+  const [proDialogMounted, setProDialogMounted] = useState(false);
   const [proTrigger, setProTrigger] = useState<string>('unknown');
-  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('auth_modal') === '1'
+  );
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showFtpEstimator, setShowFtpEstimator] = useState(false);
   const [nutritionDate, setNutritionDate] = useState<string | undefined>(undefined);
@@ -297,18 +299,21 @@ function App() {
     weekKey?: string;
     date?: string;
     monthKey?: string;
+    year?: number;
     nonce: number;
   } | null>(() => {
     const sp = new URLSearchParams(window.location.search);
     if (window.location.pathname.startsWith('/calendar') && sp.get('tab') === 'review') {
       const p = sp.get('period');
       const period: PeriodicReviewPeriod =
-        p === 'daily' || p === 'monthly' || p === 'weekly' ? p : 'weekly';
+        p === 'daily' || p === 'monthly' || p === 'weekly' || p === 'yearly' ? p : 'weekly';
+      const yrRaw = sp.get('year');
       return {
         period,
         weekKey: sp.get('week') || undefined,
         date: sp.get('date') || undefined,
         monthKey: sp.get('month') || undefined,
+        year: yrRaw && /^\d{4}$/.test(yrRaw) ? Number(yrRaw) : undefined,
         nonce: Date.now(),
       };
     }
@@ -323,8 +328,8 @@ function App() {
 
   const [catalogWorkouts, setCatalogWorkouts] = useState<Workout[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
-  const [visibleLibraryCount, setVisibleLibraryCount] = useState(LIBRARY_INITIAL_BATCH);
-  const [libraryStatusText, setLibraryStatusText] = useState('');
+  const [stateHydratedFromNetwork, setStateHydratedFromNetwork] = useState(false);
+  const [homepageReady, setHomepageReady] = useState(false);
   const [health, setHealth] = useState<ServerHealth | null>(null);
   const [syncingReal, setSyncingReal] = useState(false);
   const [quickSyncFeedback, setQuickSyncFeedback] = useState<{
@@ -339,10 +344,9 @@ function App() {
   } | null>(null);
   const [fitUploadNonce, setFitUploadNonce] = useState(0);
   const connectionsFitUploaderRef = useRef<(() => void) | null>(null);
-  const lastSearchTrackedRef = useRef('');
   const mainStageRef = useRef<HTMLElement>(null);
-  const libraryLoadMoreRef = useRef<HTMLDivElement>(null);
   const catalogLoadedRef = useRef(false);
+  const lastStateFetchAtRef = useRef<number>(0);
   const isInitialRouteMountRef = useRef(true);
   const navBtnRefs = useRef<Partial<Record<AppRoute, HTMLButtonElement | null>>>({});
   const [navIndicator, setNavIndicator] = useState<{ x: number; w: number; ready: boolean }>({
@@ -364,8 +368,9 @@ function App() {
 
   const preloadRouteResources = useCallback(
     (target: AppRoute) => {
-      if (target === 'library' || target === 'dashboard') {
+      if (target === 'library') {
         ensureCatalogLoaded();
+        void WorkoutLibraryView.preload();
       } else if (target === 'radar') {
         void HexagonRadarView.preload();
       } else if (target === 'calendar' || target === 'plan') {
@@ -376,6 +381,8 @@ function App() {
         void GelPantryPlannerCard.preload();
       } else if (target === 'connections') {
         void ConnectionsView.preload();
+      } else if (target === 'privacy') {
+        void PrivacyView.preload();
       }
     },
     [ensureCatalogLoaded]
@@ -387,18 +394,28 @@ function App() {
 
   const openAuthModal = useCallback((trigger: string) => {
     analytics.track('auth_modal_open', { trigger });
+    void AuthModal.preload();
     setShowAuthModal(true);
   }, []);
 
   const openProDialog = useCallback(
     (trigger: string) => {
       const membership = appState?.profile?.membership || 'free';
-      const defaultSku = resolveDefaultProSku(membership, trigger);
+      const defaultSku =
+        membership === 'pro_race'
+          ? /year|annual/i.test(trigger)
+            ? 'pro_year'
+            : 'pro_quarter'
+          : membership === 'pro'
+            ? 'pro_year'
+            : 'pro_race';
       analytics.track('pro_dialog_open', {
         trigger,
         defaultSku,
         membership,
       });
+      void ProUpgradeDialog.preload();
+      setProDialogMounted(true);
       setProTrigger(trigger);
       setShowProDialog(true);
     },
@@ -418,6 +435,7 @@ function App() {
       durationSec: w.duration_seconds,
       surface,
     });
+    void WorkoutModal.preload();
     setSelectedWorkoutDate(defaultDate);
     setSelectedWorkout(w);
   }, []);
@@ -469,6 +487,18 @@ function App() {
       }
     },
     [route, preloadRouteResources]
+  );
+
+  const triggerFitUpload = useCallback(
+    (source: string) => {
+      if (activeTab === 'connections' && connectionsFitUploaderRef.current) {
+        connectionsFitUploaderRef.current();
+      } else {
+        navigate('connections', source);
+        setFitUploadNonce(Date.now());
+      }
+    },
+    [activeTab, navigate]
   );
 
   // Sync scroll-to-top, visitedTabs (including browser back/forward), and accessible focus BEFORE paint
@@ -564,6 +594,7 @@ function App() {
   }, []);
 
   const refreshBackendState = useCallback(() => {
+    lastStateFetchAtRef.current = Date.now();
     return apiClient
       .getState()
       .then((env) => {
@@ -574,6 +605,7 @@ function App() {
           offlineCache.clearAll();
           applyAuthenticatedState(null, null, false);
         }
+        return true;
       })
       .catch(() => {
         // Network offline / server unreachable: preserve locally cached offline state if present
@@ -582,156 +614,143 @@ function App() {
         } else {
           applyAuthenticatedState(null, null, false);
         }
+        return false;
       })
-      .finally(() => setAuthLoading(false));
+      .finally(() => {
+        setAuthLoading(false);
+        setStateHydratedFromNetwork(true);
+      });
   }, [applyAuthenticatedState]);
+
+  const handleMobilePullRefresh = useCallback(async (): Promise<PullToRefreshOutcome> => {
+    analytics.track('mobile_pull_to_refresh', { route: activeTab });
+    const [hasUpdate, stateOk] = await Promise.all([
+      checkForAppUpdate({ force: true, autoReloadIfIdle: false }).catch(() => false),
+      refreshBackendState(),
+      apiClient
+        .getHealth()
+        .then((h) => {
+          setHealth(h);
+          if (h.clientCountry) applyServerRegionHint(h.clientCountry);
+        })
+        .catch(() => {}),
+    ]);
+
+    if (hasUpdate) {
+      const target = `${window.location.pathname}${window.location.search}`;
+      if (consumePendingAppUpdateNavigation(target)) {
+        return 'updating';
+      }
+    }
+
+    if (!stateOk) return 'offline';
+
+    setCalendarRefreshKey((k) => k + 1);
+    setNutritionRefreshKey((k) => k + 1);
+    if (activeTab === 'library' && catalogWorkouts.length === 0) {
+      ensureCatalogLoaded();
+    }
+    return 'updated';
+  }, [activeTab, refreshBackendState, catalogWorkouts.length, ensureCatalogLoaded]);
+
+  const ptr = usePullToRefresh({
+    enabled: !isOAuthCallback,
+    onRefresh: handleMobilePullRefresh,
+  });
 
   useEffect(() => {
     if (isOAuthCallback) return;
-    // Hydrate full activity history from IndexedDB immediately if we booted from sync shell
+    let cancelled = false;
+    let readyTimer: number | undefined;
+
+    // 0-network local IndexedDB hydration for previously cached workouts & full activity history
+    void readCachedCatalogIndexOnly().then((cachedList) => {
+      if (!cancelled && cachedList && cachedList.length > 0) {
+        setCatalogWorkouts((prev) => (prev.length > 0 ? prev : cachedList));
+        setCatalogLoading(false);
+      }
+    });
     if (initialShell?.user?.id) {
       offlineCache.readFullState(initialShell.user.id).then((full) => {
-        if (full && full.state.activities.length > (initialShell.state.activities.length || 0)) {
-          setAppState((prev) => (prev && prev.activities.length <= initialShell.state.activities.length ? full.state : prev));
+        if (!cancelled && full && full.state.activities.length > (initialShell.state.activities.length || 0)) {
+          setAppState((prev) =>
+            prev && prev.activities.length <= initialShell.state.activities.length
+              ? {
+                  ...full.state,
+                  coachChatToday: prev.coachChatToday ?? full.state.coachChatToday,
+                  nutritionToday: prev.nutritionToday ?? full.state.nutritionToday,
+                }
+              : prev
+          );
         }
       });
     }
-    refreshBackendState();
-    apiClient
-      .getHealth()
-      .then((h) => {
-        setHealth(h);
-        if (h.clientCountry) applyServerRegionHint(h.clientCountry);
-      })
-      .catch(() => {});
+
+    // Phase 1: Homepage critical data ONLY (/api/state), then chain secondary /api/health & mark homepageReady
+    refreshBackendState().finally(() => {
+      if (cancelled) return;
+      apiClient
+        .getHealth()
+        .then((h) => {
+          if (cancelled) return;
+          setHealth(h);
+          if (h.clientCountry) applyServerRegionHint(h.clientCountry);
+        })
+        .catch(() => {});
+      readyTimer = window.setTimeout(() => {
+        if (!cancelled) setHomepageReady(true);
+      }, 900);
+    });
+
+    return () => {
+      cancelled = true;
+      if (readyTimer !== undefined) window.clearTimeout(readyTimer);
+    };
   }, [isOAuthCallback]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Fetch workout catalog immediately for routes that consume it, AND warm-prefetch all tabs on idle
+  // Fetch workout catalog immediately ONLY for routes that directly render the 956-workout index
   useEffect(() => {
     if (isOAuthCallback) return;
-    if (route === 'library' || route === 'dashboard' || route === 'calendar' || route === 'plan') {
+    if (route === 'library' || route === 'calendar' || route === 'plan') {
       ensureCatalogLoaded();
     }
   }, [route, isOAuthCallback, ensureCatalogLoaded]);
 
+  // Phase 2: Staggered lazy-loading strictly AFTER Homepage first screen has settled
   useEffect(() => {
-    if (isOAuthCallback) return;
-    const warmAll = () => {
-      ensureCatalogLoaded();
-      void HexagonRadarView.preload();
-      void CalendarHubView.preload();
-      void NutritionView.preload();
-      void ConnectionsView.preload();
+    if (isOAuthCallback || !homepageReady) return;
+    if ((navigator as any).connection?.saveData) return;
+
+    const timers: number[] = [];
+    const scheduleIdle = (delayMs: number, fn: () => void) => {
+      const t = window.setTimeout(() => {
+        const ric = (window as any).requestIdleCallback as
+          | ((cb: () => void, opts?: { timeout: number }) => number)
+          | undefined;
+        if (ric) {
+          ric(fn, { timeout: 2500 });
+        } else {
+          fn();
+        }
+      }, delayMs);
+      timers.push(t);
     };
-    const ric = (window as any).requestIdleCallback as
-      | ((cb: () => void, opts?: { timeout: number }) => number)
-      | undefined;
-    if (ric) {
-      const id = ric(warmAll, { timeout: 1400 });
-      return () => (window as any).cancelIdleCallback?.(id);
-    }
-    const timer = window.setTimeout(warmAll, 750);
-    return () => window.clearTimeout(timer);
-  }, [isOAuthCallback, ensureCatalogLoaded]);
+
+    scheduleIdle(300, () => ensureCatalogLoaded());
+    scheduleIdle(900, () => void WorkoutLibraryView.preload());
+    scheduleIdle(1400, () => void NutritionView.preload());
+    scheduleIdle(2000, () => void CalendarHubView.preload());
+    scheduleIdle(2600, () => void ConnectionsView.preload());
+    scheduleIdle(3200, () => void HexagonRadarView.preload());
+
+    return () => {
+      for (const t of timers) window.clearTimeout(t);
+    };
+  }, [isOAuthCallback, homepageReady, ensureCatalogLoaded]);
 
   const workouts = useMemo(() => {
     return applyFavorites([...customWorkouts, ...catalogWorkouts]);
   }, [catalogWorkouts, customWorkouts, applyFavorites]);
-
-  const searchedWorkouts = useMemo(() => {
-    if (!search.trim()) return workouts;
-    const q = search.toLowerCase();
-    return workouts.filter(
-      (w) =>
-        w.name.toLowerCase().includes(q) ||
-        localizeWorkoutName(w.name, 'en').toLowerCase().includes(q) ||
-        w.description?.toLowerCase().includes(q) ||
-        w.category.toLowerCase().includes(q) ||
-        w.tags.some((t) => t.toLowerCase().includes(q))
-    );
-  }, [workouts, search]);
-
-  const {
-    filtered,
-    counts,
-    selectedDurations,
-    selectedIntensities,
-    selectedTags,
-    intensityRange,
-    sortMode,
-    showFavoritesOnly,
-    allTagKeys,
-    toggleDuration,
-    toggleIntensity,
-    toggleTag,
-    setIntensityMin,
-    setIntensityMax,
-    setSortMode,
-    setShowFavoritesOnly,
-    TAG_DISPLAY_LABELS,
-  } = useFilters(searchedWorkouts);
-
-  const deferredFiltered = useDeferredValue(filtered);
-  const isLibraryFiltering = deferredFiltered !== filtered;
-  const visibleLibraryItems = useMemo(
-    () => deferredFiltered.slice(0, visibleLibraryCount),
-    [deferredFiltered, visibleLibraryCount]
-  );
-  const hasMoreLibraryItems = visibleLibraryCount < deferredFiltered.length;
-
-  // Reset rendered window cleanly whenever filter criteria or route back to library changes
-  useEffect(() => {
-    setVisibleLibraryCount(LIBRARY_INITIAL_BATCH);
-  }, [
-    search,
-    selectedDurations,
-    selectedIntensities,
-    selectedTags,
-    intensityRange,
-    sortMode,
-    showFavoritesOnly,
-  ]);
-
-  // Accessible status live-region update for library skeleton loading (Modern Web Guidance)
-  useEffect(() => {
-    if (route !== 'library') return;
-    if (catalogLoading && workouts.length === 0) {
-      const t = window.setTimeout(() => setLibraryStatusText(pick('正在加载课表库…', 'Loading workout library…')), 80);
-      return () => window.clearTimeout(t);
-    }
-    setLibraryStatusText('');
-  }, [route, catalogLoading, workouts.length, pick]);
-
-  // Smooth progressive infinite windowing via IntersectionObserver (keeps initial mount < 8ms instead of 956-SVG freeze)
-  useEffect(() => {
-    if (route !== 'library' || !hasMoreLibraryItems) return;
-    const node = libraryLoadMoreRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisibleLibraryCount((prev) => Math.min(deferredFiltered.length, prev + LIBRARY_BATCH_STEP));
-        }
-      },
-      { rootMargin: '900px 0px' }
-    );
-    io.observe(node);
-    return () => io.disconnect();
-  }, [route, hasMoreLibraryItems, deferredFiltered.length]);
-
-  useEffect(() => {
-    const q = search.trim();
-    if (!q || q === lastSearchTrackedRef.current) return;
-    const timer = window.setTimeout(() => {
-      lastSearchTrackedRef.current = q;
-      analytics.track('library_search', {
-        query: q.slice(0, 40),
-        queryLen: q.length,
-        resultCount: searchedWorkouts.length,
-      });
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [search, searchedWorkouts.length]);
 
   const isAuthenticated = Boolean(authUser && appState);
   const profile = appState?.profile || null;
@@ -745,6 +764,59 @@ function App() {
     }, 2500);
     return () => clearInterval(timer);
   }, [isOAuthCallback, isAuthenticated, isBackgroundSyncing, refreshBackendState]);
+
+  // Automatic silent incremental diff sync on app open & tab return (>=10m) — zero manual clicking required
+  const hasAnyConnectedSource = Boolean(
+    oauth.connected ||
+      appState?.connections?.icu?.connected ||
+      appState?.connections?.strava?.connected
+  );
+  useEffect(() => {
+    if (
+      isOAuthCallback ||
+      !isAuthenticated ||
+      !homepageReady ||
+      !stateHydratedFromNetwork ||
+      !hasAnyConnectedSource
+    ) {
+      return;
+    }
+    let cancelled = false;
+    let lastAttemptMs = 0;
+    const triggerSilentDiff = () => {
+      const now = Date.now();
+      if (cancelled || now - lastAttemptMs < 10 * 60_000) return;
+      lastAttemptMs = now;
+      apiClient
+        .syncAutoDiff()
+        .then((res) => {
+          if (!cancelled && res.ran) {
+            void refreshBackendState();
+          }
+        })
+        .catch(() => {});
+    };
+
+    const initTimer = window.setTimeout(triggerSilentDiff, 700);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSilentDiff();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    hasAnyConnectedSource,
+    homepageReady,
+    isAuthenticated,
+    isOAuthCallback,
+    refreshBackendState,
+    stateHydratedFromNetwork,
+  ]);
 
   const radarDataVersion = useMemo(() => {
     if (!appState) return 0;
@@ -822,15 +894,10 @@ function App() {
 
   const handleJumpToWorkoutsByTags = useCallback(
     (tags: string[]) => {
-      for (const existing of Array.from(selectedTags)) {
-        toggleTag(existing);
-      }
-      for (const t of tags.slice(0, 2)) {
-        toggleTag(t);
-      }
+      setJumpTagsRequest({ tags, nonce: Date.now() });
       navigate('library');
     },
-    [selectedTags, toggleTag, navigate]
+    [navigate]
   );
 
   const handleCopyAndEdit = useCallback((w: Workout) => {
@@ -854,6 +921,13 @@ function App() {
   const handleFuelPantrySynced = useCallback((items: CustomFuelProduct[]) => {
     setAppState((prev) => (prev ? { ...prev, customFuelPantry: items } : prev));
   }, []);
+
+  const handleDailySupplementsSynced = useCallback(
+    (items: import('./types').CustomDailySupplement[]) => {
+      setAppState((prev) => (prev ? { ...prev, customDailySupplements: items } : prev));
+    },
+    []
+  );
 
   const calendarFuelTargets = useMemo(() => {
     const now = new Date();
@@ -888,27 +962,43 @@ function App() {
     setFtpInput(String(p.ftp));
     setWeightInput(String(p.weightKg));
     if (p.membership === 'pro' || p.membership === 'pro_race') {
-      clearPendingProCheckout();
+      try {
+        window.localStorage.removeItem(PENDING_PRO_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
       setPendingProCheckout(null);
     }
   }, []);
 
-  const [pendingProCheckout, setPendingProCheckout] = useState<PendingProCheckout | null>(() =>
-    readPendingProCheckout()
-  );
+  const [pendingProCheckout, setPendingProCheckout] = useState<PendingProCheckout | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const syncPending = () => {
       if (profile && (profile.membership === 'pro' || profile.membership === 'pro_race')) {
         setPendingProCheckout(null);
         return;
       }
-      setPendingProCheckout(readPendingProCheckout());
+      let hasRaw = false;
+      try {
+        hasRaw = Boolean(window.localStorage.getItem(PENDING_PRO_STORAGE_KEY));
+      } catch {
+        hasRaw = false;
+      }
+      if (!hasRaw) {
+        setPendingProCheckout(null);
+        return;
+      }
+      void import('./components/ProUpgradeDialog').then((m) => {
+        if (!cancelled) setPendingProCheckout(m.readPendingProCheckout());
+      });
     };
     syncPending();
     window.addEventListener('focus', syncPending);
     document.addEventListener('visibilitychange', syncPending);
     return () => {
+      cancelled = true;
       window.removeEventListener('focus', syncPending);
       document.removeEventListener('visibilitychange', syncPending);
     };
@@ -922,9 +1012,56 @@ function App() {
     setAppState((prev) => (prev ? { ...prev, coachMemory } : prev));
   }, []);
 
+  // Cross-device sync (e.g. desktop <-> mobile Safari / PWA): refresh /api/state when returning to foreground
+  useEffect(() => {
+    if (isOAuthCallback) return;
+    const maybeRefreshOnForeground = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (Date.now() - lastStateFetchAtRef.current < 8_000) return;
+      void refreshBackendState();
+    };
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) {
+        void refreshBackendState();
+      }
+    };
+    document.addEventListener('visibilitychange', maybeRefreshOnForeground);
+    window.addEventListener('focus', maybeRefreshOnForeground);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', maybeRefreshOnForeground);
+      window.removeEventListener('focus', maybeRefreshOnForeground);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [isOAuthCallback, refreshBackendState]);
+
   const handleBrainUpdated = useCallback((coachBrain: CoachBrainState) => {
     setAppState((prev) => (prev ? { ...prev, coachBrain } : prev));
   }, []);
+
+  const handleCoachChatUpdated = useCallback(
+    (coachChatToday: NonNullable<ClientAppState['coachChatToday']>) => {
+      setAppState((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, coachChatToday };
+        if (authUser) offlineCache.saveState(authUser, next);
+        return next;
+      });
+    },
+    [authUser]
+  );
+
+  const handleNutritionTodayUpdated = useCallback(
+    (nutritionToday: NonNullable<ClientAppState['nutritionToday']>) => {
+      setAppState((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, nutritionToday };
+        if (authUser) offlineCache.saveState(authUser, next);
+        return next;
+      });
+    },
+    [authUser]
+  );
 
   const { pantry: sharedFuelPantry } = useFuelPantry({
     authenticated: isAuthenticated,
@@ -980,7 +1117,9 @@ function App() {
           (w.tags.includes('sweetspot') || w.tags.includes('threshold')) &&
           w.duration_seconds >= 3600 &&
           w.duration_seconds <= 5400
-      ) || catalogWorkouts[0]
+      ) ||
+      catalogWorkouts[0] ||
+      FALLBACK_FEATURED_WORKOUT
     );
   }, [catalogWorkouts]);
 
@@ -1019,11 +1158,12 @@ function App() {
     setSyncingReal(true);
     setQuickSyncFeedback(null);
     try {
+      const syncWindowDays = surface === 'radar' ? 365 : undefined;
       const jobs: Array<Promise<{ ok: true; sync: any } | { ok: false; error: string }>> = [];
       if (appState.connections.strava.connected) {
         jobs.push(
           apiClient
-            .syncStravaActivities(365)
+            .syncStravaActivities(syncWindowDays)
             .then((r) => ({ ok: true as const, sync: r.sync }))
             .catch((e: any) => ({ ok: false as const, error: e?.message || pick('Strava 同步失败', 'Strava sync failed') }))
         );
@@ -1031,7 +1171,7 @@ function App() {
       if (oauth.connected || appState.connections.icu.connected) {
         jobs.push(
           apiClient
-            .syncIcuActivities(365)
+            .syncIcuActivities(syncWindowDays)
             .then((r) => ({ ok: true as const, sync: r.sync }))
             .catch((e: any) => ({ ok: false as const, error: e?.message || pick('Intervals.icu 同步失败', 'Intervals.icu sync failed') }))
         );
@@ -1130,7 +1270,11 @@ function App() {
   }, [isAuthenticated, appState, oauth.connected, refreshBackendState]);
 
   if (isOAuthCallback) {
-    return <OAuthCallback />;
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#F7F7F5]" />}>
+        <OAuthCallback />
+      </Suspense>
+    );
   }
 
   const isPro = Boolean(profile && (profile.membership === 'pro' || profile.membership === 'pro_race'));
@@ -1441,7 +1585,11 @@ function App() {
                   analytics.track('pro_pending_banner_dismiss', {
                     sku: pendingProCheckout.sku,
                   });
-                  clearPendingProCheckout();
+                  try {
+                    window.localStorage.removeItem(PENDING_PRO_STORAGE_KEY);
+                  } catch {
+                    // ignore
+                  }
                   setPendingProCheckout(null);
                 }}
                 className="w-5 h-5 rounded flex items-center justify-center text-[#A1A1AA] hover:text-[#18181B]"
@@ -1486,6 +1634,13 @@ function App() {
         </div>
       )}
 
+      <PullToRefreshIndicator
+        phase={ptr.phase}
+        pullDistance={ptr.pullDistance}
+        progress={ptr.progress}
+        isDragging={ptr.isDragging}
+      />
+
       {/* Main Canvas (Modern Web Guidance faster-spa-view-transitions: keep visited tabs cached via content-visibility: hidden + inert) */}
       <main
         id="main-stage"
@@ -1509,11 +1664,26 @@ function App() {
                 dismissedFatigueTriggerKeys={appState?.dismissedFatigueTriggerKeys || []}
                 activeFatigueDowngrade={appState?.activeFatigueDowngrade || null}
                 dismissedWeeklyReportWeeks={appState?.dismissedWeeklyReportWeeks || []}
+                dismissedDailyReportSigs={appState?.dismissedDailyReportSigs || []}
                 wellnessRecent={appState?.wellnessRecent}
+                riderPersona={appState?.riderPersona || null}
+                annualVolume={appState?.annualVolume || null}
+                onWellnessUpdated={(nextWellness) => {
+                  setAppState((prev) =>
+                    prev ? { ...prev, wellnessRecent: nextWellness } : prev
+                  );
+                }}
                 activities={appState?.activities || []}
                 strengthActivities={appState?.strengthActivities || []}
                 scheduledWorkouts={appState?.scheduledWorkouts || []}
                 activePlan={appState?.activePlan || null}
+                initialNutritionToday={appState?.nutritionToday || null}
+                initialCoachChat={appState?.coachChatToday || null}
+                nutritionGoal={appState?.nutritionGoal}
+                customDeficitKcal={appState?.customDeficitKcal}
+                dynamicDeficitProtectQuality={appState?.dynamicDeficitProtectQuality}
+                stateHydratedFromNetwork={stateHydratedFromNetwork}
+                homepageReady={homepageReady}
                 catalogWorkouts={workouts}
                 localDevAvailable={Boolean(health?.oauth.localDevCredentialsAvailable)}
                 icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
@@ -1527,6 +1697,24 @@ function App() {
                   setCalendarRefreshKey((k) => k + 1);
                   navigate('calendar', 'dashboard_coach_calendar');
                 }}
+                onOpenDailyReport={(dateYmd) => {
+                  setReviewRequest({ period: 'daily', date: dateYmd, nonce: Date.now() });
+                  preloadRouteResources('calendar');
+                  setVisitedTabs((prev) => {
+                    if (prev.has('calendar')) return prev;
+                    const copy = new Set(prev);
+                    copy.add('calendar');
+                    return copy;
+                  });
+                  setRoute('calendar');
+                  const nextUrl = `/calendar?tab=review&period=daily&date=${encodeURIComponent(dateYmd)}`;
+                  window.history.pushState({}, '', nextUrl);
+                }}
+                onDismissedDailySigsUpdated={(sigs) => {
+                  setAppState((prev) =>
+                    prev ? { ...prev, dismissedDailyReportSigs: sigs } : prev
+                  );
+                }}
                 onOpenWeeklyReport={(weekKey) => {
                   setReviewRequest({ period: 'weekly', weekKey, nonce: Date.now() });
                   preloadRouteResources('calendar');
@@ -1538,6 +1726,19 @@ function App() {
                   });
                   setRoute('calendar');
                   const nextUrl = `/calendar?tab=review&period=weekly&week=${encodeURIComponent(weekKey)}`;
+                  window.history.pushState({}, '', nextUrl);
+                }}
+                onOpenYearlyReport={(year) => {
+                  setReviewRequest({ period: 'yearly', year, nonce: Date.now() });
+                  preloadRouteResources('calendar');
+                  setVisitedTabs((prev) => {
+                    if (prev.has('calendar')) return prev;
+                    const copy = new Set(prev);
+                    copy.add('calendar');
+                    return copy;
+                  });
+                  setRoute('calendar');
+                  const nextUrl = `/calendar?tab=review&period=yearly&year=${encodeURIComponent(String(year))}`;
                   window.history.pushState({}, '', nextUrl);
                 }}
                 onDismissedWeeksUpdated={(weeks) => {
@@ -1556,14 +1757,17 @@ function App() {
                 onStrengthActivitiesUpdated={handleStrengthActivitiesUpdated}
                 onFatigueDowngradeUpdated={handleFatigueDowngradeUpdated}
                 featuredWorkout={featuredWorkout}
-                totalCatalogCount={catalogWorkouts.length}
+                totalCatalogCount={catalogWorkouts.length || 956}
                 onQuickSyncConnected={() => handleQuickSyncConnected('dashboard')}
                 onQuickSyncLocalDev={handleQuickSyncLocalDev}
+                onUploadFit={() => triggerFitUpload('dashboard_strava_stub')}
                 onCalendarChanged={() => {
                   setCalendarRefreshKey((k) => k + 1);
                   refreshBackendState();
                 }}
                 onNutritionChanged={() => setNutritionRefreshKey((k) => k + 1)}
+                onNutritionTodayUpdated={handleNutritionTodayUpdated}
+                onCoachChatUpdated={handleCoachChatUpdated}
                 syncingReal={syncingReal || isBackgroundSyncing}
                 syncFeedback={quickSyncFeedback?.surface === 'dashboard' ? quickSyncFeedback : null}
                 onDismissSyncFeedback={() => setQuickSyncFeedback(null)}
@@ -1577,161 +1781,34 @@ function App() {
               aria-hidden={activeTab !== 'library' || undefined}
               inert={activeTab !== 'library'}
             >
-              <div className="space-y-3.5">
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1 max-w-lg">
-                    <svg
-                      viewBox="0 0 20 20"
-                      className="w-4 h-4 text-[#8C9099] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.7"
-                      aria-hidden="true"
-                    >
-                      <circle cx="9" cy="9" r="5.5" />
-                      <path d="M13.2 13.2L16.5 16.5" strokeLinecap="round" />
-                    </svg>
-                    <input
-                      type="search"
-                      placeholder={pick('搜索课表、甜区、阈值、VO2max…', 'Search workouts, Sweet Spot, Threshold, VO2max…')}
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      className="w-full pl-9 pr-3.5 py-2 bg-white rounded-xl text-xs sm:text-sm text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onPointerEnter={() => void GelPantryPlannerCard.preload()}
-                    onClick={() => {
-                      analytics.track('library_gel_pantry_click', {
-                        activeCount: activeFuelPantryCount,
-                        authenticated: isAuthenticated,
-                      });
-                      setGelPlannerFocusNonce((n) => n + 1);
-                      navigate('nutrition', 'library_gel_pantry');
-                    }}
-                    className="btn-surface px-3.5 py-2 text-xs font-medium rounded-xl shrink-0 num-tabular"
-                  >
-                    {pick(
-                      activeFuelPantryCount > 0 ? `补给柜 · ${activeFuelPantryCount}` : '补给柜',
-                      activeFuelPantryCount > 0 ? `Pantry · ${activeFuelPantryCount}` : 'Pantry'
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onPointerEnter={() => void CustomWorkoutForm.preload()}
-                    onClick={() => {
-                      analytics.track('custom_workout_open', { mode: 'new' });
-                      setShowCustomForm(true);
-                      setCopiedWorkout(null);
-                    }}
-                    className="btn-surface px-3.5 py-2 text-xs font-semibold rounded-xl shrink-0"
-                  >
-                    {pick('+ 自建', '+ New')}
-                  </button>
-                </div>
-
-                <FilterBar
-                  selectedDurations={selectedDurations}
-                  selectedIntensities={selectedIntensities}
-                  selectedTags={selectedTags}
-                  intensityRange={intensityRange}
-                  sortMode={sortMode}
-                  showFavoritesOnly={showFavoritesOnly}
-                  allTagKeys={allTagKeys}
-                  tagDisplayLabels={TAG_DISPLAY_LABELS}
-                  counts={counts}
-                  totalFiltered={filtered.length}
-                  totalAll={searchedWorkouts.length}
-                  onToggleDuration={(d) => {
-                    analytics.track('library_filter', { filterType: 'duration', value: d });
-                    toggleDuration(d);
+              <Suspense fallback={<PageRouteSkeleton />}>
+                <WorkoutLibraryView
+                  active={activeTab === 'library'}
+                  workouts={workouts}
+                  catalogLoading={catalogLoading}
+                  activeFtp={activeFtp}
+                  weightKg={profile?.weightKg || 65}
+                  sharedFuelPantry={sharedFuelPantry}
+                  activeFuelPantryCount={activeFuelPantryCount}
+                  isAuthenticated={isAuthenticated}
+                  jumpTagsRequest={jumpTagsRequest}
+                  isFavorite={isFavorite}
+                  onToggleFavorite={(id) => handleToggleFavoriteTracked(id, 'library_card')}
+                  onDeleteCustom={handleDeleteCustomTracked}
+                  onSelectWorkout={(sel) => openWorkout(sel, 'library')}
+                  onPreloadGelPantry={() => void GelPantryPlannerCard.preload()}
+                  onOpenGelPantry={() => {
+                    setGelPlannerFocusNonce((n) => n + 1);
+                    navigate('nutrition', 'library_gel_pantry');
                   }}
-                  onToggleIntensity={(i) => {
-                    analytics.track('library_filter', { filterType: 'intensity', value: i });
-                    toggleIntensity(i);
-                  }}
-                  onToggleTag={(t) => {
-                    analytics.track('library_filter', { filterType: 'tag', value: t });
-                    toggleTag(t);
-                  }}
-                  onSetIntensityMin={(v) => {
-                    if (v !== null) analytics.track('library_filter', { filterType: 'range', value: `min:${Math.round(v * 100)}` });
-                    setIntensityMin(v);
-                  }}
-                  onSetIntensityMax={(v) => {
-                    if (v !== null) analytics.track('library_filter', { filterType: 'range', value: `max:${Math.round(v * 100)}` });
-                    setIntensityMax(v);
-                  }}
-                  onSetSortMode={(m) => {
-                    analytics.track('library_filter', { filterType: 'sort', value: m });
-                    setSortMode(m);
-                  }}
-                  onSetShowFavoritesOnly={(v) => {
-                    analytics.track('library_filter', { filterType: 'favorites', value: String(v) });
-                    setShowFavoritesOnly(v);
+                  onPreloadCustomForm={() => void CustomWorkoutForm.preload()}
+                  onOpenCustomForm={() => {
+                    analytics.track('custom_workout_open', { mode: 'new' });
+                    setShowCustomForm(true);
+                    setCopiedWorkout(null);
                   }}
                 />
-
-                <p role="status" className="sr-only-live">
-                  {libraryStatusText}
-                </p>
-
-                {catalogLoading && workouts.length === 0 ? (
-                  <WorkoutLibrarySkeleton />
-                ) : deferredFiltered.length === 0 ? (
-                  <div className="bg-white rounded-[20px] text-center py-16 text-[#8C9099] text-sm">
-                    {pick('没有匹配的训练课程，请调整筛选条件', 'No matching workouts. Try adjusting your filters.')}
-                  </div>
-                ) : (
-                  <>
-                    <div
-                      className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 transition-opacity duration-150 ${
-                        isLibraryFiltering ? 'opacity-70' : 'opacity-100'
-                      }`}
-                    >
-                      {visibleLibraryItems.map((w, idx) => (
-                        <div key={w.id} className={idx >= 12 ? 'workout-card-deferred' : undefined}>
-                          <WorkoutCard
-                            workout={w}
-                            ftp={activeFtp}
-                            weightKg={profile?.weightKg || 65}
-                            pantry={sharedFuelPantry}
-                            onSelect={(sel) => openWorkout(sel, 'library')}
-                            isFavorite={isFavorite(w.id)}
-                            onToggleFavorite={(id) => handleToggleFavoriteTracked(id, 'library_card')}
-                            isCustom={w.source === 'custom'}
-                            onDeleteCustom={handleDeleteCustomTracked}
-                          />
-                        </div>
-                      ))}
-                    </div>
-
-                    {hasMoreLibraryItems && (
-                      <div ref={libraryLoadMoreRef} className="py-4 flex justify-center">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            analytics.track('library_load_more', {
-                              shown: visibleLibraryItems.length,
-                              total: deferredFiltered.length,
-                            });
-                            setVisibleLibraryCount((prev) =>
-                              Math.min(deferredFiltered.length, prev + LIBRARY_BATCH_STEP * 2)
-                            );
-                          }}
-                          className="btn-surface px-4 py-2 rounded-xl text-xs font-medium text-[#71717A] num-tabular"
-                        >
-                          {pick(
-                            `已展示 ${visibleLibraryItems.length} / ${deferredFiltered.length} 节 · 继续加载`,
-                            `Showing ${visibleLibraryItems.length} of ${deferredFiltered.length} · Load more`
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
+              </Suspense>
             </div>
           )}
 
@@ -1747,13 +1824,13 @@ function App() {
                 ) : isAuthenticated && profile ? (
                   <NutritionView
                     profile={profile}
-                    activities={appState?.activities || []}
                     coachBrain={appState?.coachBrain}
                     initialDate={nutritionDate}
                     initialGoal={appState?.nutritionGoal}
                     initialCustomDeficit={appState?.customDeficitKcal}
                     initialDynamicProtect={appState?.dynamicDeficitProtectQuality}
                     serverPantry={appState?.customFuelPantry}
+                    serverDailySupplements={appState?.customDailySupplements}
                     initialTargetWorkout={gelMixTargetWorkout}
                     calendarWorkouts={calendarFuelTargets}
                     focusGelPlannerNonce={gelPlannerFocusNonce}
@@ -1762,6 +1839,7 @@ function App() {
                     onOpenCalendar={() => navigate('calendar', 'nutrition_gel_calendar')}
                     onOpenLibrary={() => navigate('library', 'nutrition_gel_library')}
                     onPantrySynced={handleFuelPantrySynced}
+                    onDailySupplementsSynced={handleDailySupplementsSynced}
                     onBrainUpdated={handleBrainUpdated}
                     onOpenPro={(trigger = 'nutrition') => openProDialog(trigger)}
                   />
@@ -1867,6 +1945,18 @@ function App() {
                     icuConnected={oauth.connected || Boolean(appState?.connections.icu.connected)}
                     workouts={workouts}
                     scheduledWorkouts={appState?.scheduledWorkouts || []}
+                    dismissedWeeklyReportWeeks={appState?.dismissedWeeklyReportWeeks || []}
+                    onDismissedWeeksUpdated={(weeks) => {
+                      setAppState((prev) =>
+                        prev ? { ...prev, dismissedWeeklyReportWeeks: weeks } : prev
+                      );
+                    }}
+                    dismissedDailyReportSigs={appState?.dismissedDailyReportSigs || []}
+                    onDismissedDailySigsUpdated={(sigs) => {
+                      setAppState((prev) =>
+                        prev ? { ...prev, dismissedDailyReportSigs: sigs } : prev
+                      );
+                    }}
                     isFavorite={isFavorite}
                     initialSubtab={route === 'plan' ? 'studio' : reviewRequest ? 'review' : 'calendar'}
                     reviewRequest={reviewRequest}
@@ -1955,7 +2045,11 @@ function App() {
             </div>
           )}
 
-          {route === 'privacy' && <PrivacyView onBack={() => navigate('dashboard', 'privacy_back')} />}
+          {route === 'privacy' && (
+            <Suspense fallback={<PageRouteSkeleton />}>
+              <PrivacyView onBack={() => navigate('dashboard', 'privacy_back')} />
+            </Suspense>
+          )}
         </div>
       </main>
 
@@ -2035,28 +2129,39 @@ function App() {
       )}
 
       {selectedWorkout && (
-        <WorkoutModal
-          workout={selectedWorkout}
-          ftp={activeFtp}
-          weightKg={profile?.weightKg}
-          defaultDate={selectedWorkoutDate}
-          authenticated={isAuthenticated}
-          icuConnected={isAuthenticated && (oauth.connected || Boolean(appState?.connections.icu.connected))}
-          scheduledWorkouts={appState?.scheduledWorkouts || []}
-          customFuelPantry={appState?.customFuelPantry}
-          onClose={() => {
+        <ErrorBoundary
+          variant="modal"
+          onReset={() => {
             setSelectedWorkout(null);
             setSelectedWorkoutDate(undefined);
           }}
-          isFavorite={isFavorite(selectedWorkout.id)}
-          onToggleFavorite={(id) => handleToggleFavoriteTracked(id, 'workout_modal')}
-          onCopyAndEdit={handleCopyAndEdit}
-          onGoConnect={() => (isAuthenticated ? navigate('connections', 'workout_modal') : openAuthModal('workout_modal'))}
-          onGoCalendar={() => navigate('calendar', 'workout_modal')}
-          onCustomizeGelMix={handleCustomizeGelMix}
-          onRequireAuth={() => openAuthModal('workout_modal_schedule')}
-          onScheduled={refreshBackendState}
-        />
+        >
+          <Suspense fallback={null}>
+            <WorkoutModal
+              workout={selectedWorkout}
+              ftp={activeFtp}
+              weightKg={profile?.weightKg}
+              defaultDate={selectedWorkoutDate}
+              authenticated={isAuthenticated}
+              icuConnected={isAuthenticated && (oauth.connected || Boolean(appState?.connections.icu.connected))}
+              scheduledWorkouts={appState?.scheduledWorkouts || []}
+              customFuelPantry={appState?.customFuelPantry}
+              coachBrainUpdatedAt={appState?.coachBrain?.updatedAt}
+              onClose={() => {
+                setSelectedWorkout(null);
+                setSelectedWorkoutDate(undefined);
+              }}
+              isFavorite={isFavorite(selectedWorkout.id)}
+              onToggleFavorite={(id) => handleToggleFavoriteTracked(id, 'workout_modal')}
+              onCopyAndEdit={handleCopyAndEdit}
+              onGoConnect={() => (isAuthenticated ? navigate('connections', 'workout_modal') : openAuthModal('workout_modal'))}
+              onGoCalendar={() => navigate('calendar', 'workout_modal')}
+              onCustomizeGelMix={handleCustomizeGelMix}
+              onRequireAuth={() => openAuthModal('workout_modal_schedule')}
+              onScheduled={refreshBackendState}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {showCustomForm && (
@@ -2106,25 +2211,35 @@ function App() {
         </ErrorBoundary>
       )}
 
-      <AuthModal
-        open={showAuthModal}
-        oauthConfig={health?.oauth}
-        onClose={() => setShowAuthModal(false)}
-        onAuthenticated={(user, state) => {
-          applyAuthenticatedState(user, state);
-          oauth.syncFromStorage();
-        }}
-      />
+      {showAuthModal && (
+        <ErrorBoundary variant="modal" onReset={() => setShowAuthModal(false)}>
+          <Suspense fallback={null}>
+            <AuthModal
+              open={showAuthModal}
+              oauthConfig={health?.oauth}
+              onClose={() => setShowAuthModal(false)}
+              onAuthenticated={(user, state) => {
+                applyAuthenticatedState(user, state);
+                oauth.syncFromStorage();
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
-      {isAuthenticated && profile && (
-        <ProUpgradeDialog
-          open={showProDialog}
-          profile={profile}
-          trigger={proTrigger}
-          membershipConfig={health?.membership}
-          onClose={() => setShowProDialog(false)}
-          onProfileUpdated={handleProfileUpdated}
-        />
+      {isAuthenticated && profile && (proDialogMounted || showProDialog) && (
+        <ErrorBoundary variant="modal" onReset={() => setShowProDialog(false)}>
+          <Suspense fallback={null}>
+            <ProUpgradeDialog
+              open={showProDialog}
+              profile={profile}
+              trigger={proTrigger}
+              membershipConfig={health?.membership}
+              onClose={() => setShowProDialog(false)}
+              onProfileUpdated={handleProfileUpdated}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {showFtpEstimator && isAuthenticated && profile && (
@@ -2158,24 +2273,23 @@ function App() {
           </Suspense>
         </ErrorBoundary>
       )}
-      <IcuStubRescueDialog
-        open={Boolean(icuStubRescue)}
-        skippedStravaStubs={icuStubRescue?.skippedStravaStubs ?? 0}
-        surface={icuStubRescue?.surface ?? 'dashboard'}
-        syncing={syncingReal}
-        onResync={() =>
-          handleQuickSyncConnected(icuStubRescue?.surface === 'radar' ? 'radar' : 'dashboard')
-        }
-        onUploadFitZip={() => {
-          if (activeTab === 'connections' && connectionsFitUploaderRef.current) {
-            connectionsFitUploaderRef.current();
-          } else {
-            navigate('connections', 'icu_stub_rescue');
-            setFitUploadNonce(Date.now());
-          }
-        }}
-        onClose={() => setIcuStubRescue(null)}
-      />
+      {icuStubRescue && (
+        <ErrorBoundary variant="modal" onReset={() => setIcuStubRescue(null)}>
+          <Suspense fallback={null}>
+            <IcuStubRescueDialog
+              open={Boolean(icuStubRescue)}
+              skippedStravaStubs={icuStubRescue.skippedStravaStubs}
+              surface={icuStubRescue.surface}
+              syncing={syncingReal}
+              onResync={() =>
+                handleQuickSyncConnected(icuStubRescue.surface === 'radar' ? 'radar' : 'dashboard')
+              }
+              onUploadFitZip={() => triggerFitUpload('icu_stub_rescue')}
+              onClose={() => setIcuStubRescue(null)}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
     </div>
   );
 }
