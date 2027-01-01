@@ -61,9 +61,18 @@ import {
   type WeekdayHabitSlot,
 } from '../../src/utils/coachScheduleArbitrator.ts';
 
+import {
+  compileWorkoutFromStructuredSpec,
+  sanitizeStructuredSets,
+  type CompiledWorkoutReceipt,
+  type StructuredSetSpec,
+  type StructuredWorkoutSpec,
+} from './workoutCompiler.ts';
+
 export {
   buildPersonalWeekHabitBlueprint,
   buildPureSteadyZ2Workout,
+  compileWorkoutFromStructuredSpec,
   didHaveQualityOnDate,
   evaluateDayIntensityEligibility,
   getDayEffectiveRideLoad,
@@ -73,9 +82,12 @@ export {
   isPureAerobicWorkout,
   resolveHabitTargetDurationMin,
   shiftYmdUtc,
+  type CompiledWorkoutReceipt,
   type DayEffectiveLoadSnapshot,
   type DayIntensityEligibilityResult,
   type PersonalWeekHabitBlueprint,
+  type StructuredSetSpec,
+  type StructuredWorkoutSpec,
   type WeekdayHabitSlot,
 };
 
@@ -96,6 +108,9 @@ export interface LlmCalendarOp {
   durationMin?: number;
   title?: string;
   note?: string;
+  structuredSpec?: StructuredWorkoutSpec;
+  compiledWorkout?: Workout;
+  compiledReceipt?: CompiledWorkoutReceipt;
 }
 
 const VALID_FOCUSES = new Set<CalendarOpFocus>([
@@ -688,12 +703,93 @@ export function sanitizeLlmCalendarOps(
 
     const focus = normalizeFocus(obj.focus || obj.category);
     const defaultMin = focus === 'endurance' ? 90 : focus === 'recovery' ? 45 : 60;
+    const rawCompiled =
+      obj.compiledWorkout &&
+      typeof obj.compiledWorkout === 'object' &&
+      Array.isArray((obj.compiledWorkout as Workout).blocks) &&
+      (obj.compiledWorkout as Workout).blocks.length > 0
+        ? (obj.compiledWorkout as Workout)
+        : undefined;
+    const rawStructuredSpec =
+      obj.structuredSpec && typeof obj.structuredSpec === 'object'
+        ? (obj.structuredSpec as StructuredWorkoutSpec)
+        : undefined;
+    const rawCompiledReceipt =
+      obj.compiledReceipt && typeof obj.compiledReceipt === 'object'
+        ? (obj.compiledReceipt as CompiledWorkoutReceipt)
+        : undefined;
+
+    const note = String(obj.note || '').trim().slice(0, 90) || undefined;
+
+    // Fast path: op already compiled deterministically from StructuredWorkoutSpec via `schedule_workout`.
+    // Preserve exact compiledWorkout / structuredSpec / compiledReceipt without regex title rewriting!
+    if (rawCompiled) {
+      const compiledMin = Math.max(
+        20,
+        Math.min(360, Math.round((rawCompiled.duration_seconds || defaultMin * 60) / 60))
+      );
+      const compiledTitle = String(obj.title || rawCompiled.name || '').trim().slice(0, 80) || undefined;
+      byDate.set(date, {
+        action: 'schedule',
+        date,
+        focus,
+        durationMin: compiledMin,
+        ...(compiledTitle ? { title: compiledTitle } : {}),
+        ...(note ? { note } : {}),
+        ...(rawStructuredSpec ? { structuredSpec: rawStructuredSpec } : {}),
+        compiledWorkout: rawCompiled,
+        ...(rawCompiledReceipt ? { compiledReceipt: rawCompiledReceipt } : {}),
+      });
+      continue;
+    }
+
     const rawMin = Number(obj.durationMin);
     const durationMin = Number.isFinite(rawMin)
-      ? Math.max(25, Math.min(300, Math.round(rawMin / 5) * 5))
+      ? Math.max(25, Math.min(360, Math.round(rawMin / 5) * 5))
       : defaultMin;
-    const title = String(obj.title || '').trim().slice(0, 44) || undefined;
-    const note = String(obj.note || '').trim().slice(0, 90) || undefined;
+
+    // Structured spec passed directly without pre-compiled workout (e.g. JSON calendarOps with sets/basePctFtp)
+    const inlineSets = Array.isArray(obj.sets) ? sanitizeStructuredSets(obj.sets, focus) : undefined;
+    const inlineBasePct = Number.isFinite(Number(obj.basePctFtp)) && Number(obj.basePctFtp) > 0
+      ? Number(obj.basePctFtp)
+      : undefined;
+    const inlineWarmMin = Number.isFinite(Number(obj.warmupMin)) && Number(obj.warmupMin) > 0
+      ? Number(obj.warmupMin)
+      : undefined;
+    const inlineCoolMin = Number.isFinite(Number(obj.cooldownMin)) && Number(obj.cooldownMin) > 0
+      ? Number(obj.cooldownMin)
+      : undefined;
+    const preservedSpec: StructuredWorkoutSpec | undefined =
+      rawStructuredSpec ||
+      (inlineSets !== undefined || inlineBasePct !== undefined || inlineWarmMin !== undefined || inlineCoolMin !== undefined
+        ? {
+            date,
+            focus,
+            durationMin,
+            ...(typeof obj.title === 'string' && obj.title.trim() ? { title: obj.title.trim().slice(0, 80) } : {}),
+            ...(note ? { note } : {}),
+            ...(inlineSets !== undefined ? { sets: inlineSets } : {}),
+            ...(inlineBasePct !== undefined ? { basePctFtp: inlineBasePct } : {}),
+            ...(inlineWarmMin !== undefined ? { warmupMin: inlineWarmMin } : {}),
+            ...(inlineCoolMin !== undefined ? { cooldownMin: inlineCoolMin } : {}),
+          }
+        : undefined);
+
+    if (preservedSpec) {
+      const specTitle = String(obj.title || preservedSpec.title || '').trim().slice(0, 80) || undefined;
+      byDate.set(date, {
+        action: 'schedule',
+        date,
+        focus,
+        durationMin,
+        ...(specTitle ? { title: specTitle } : {}),
+        ...(note ? { note } : {}),
+        structuredSpec: preservedSpec,
+      });
+      continue;
+    }
+
+    const title = String(obj.title || '').trim().slice(0, 80) || undefined;
 
     // A title that paraphrases the rider's named sets ("VO2＋后程节奏") destroys the custom workout:
     // the compiler needs the N×M formulas. Repair deterministically before anything is compiled.
@@ -943,11 +1039,17 @@ function enforceRestPeriodOpsGuardrail(params: {
           : `轻松低强度有氧 · ${clampedMin}分钟`;
     }
 
+    const nextDur = Math.min(45, clampedMin);
+    const changedByRestGuard =
+      nextFocus !== (op.focus || 'endurance') || nextDur !== (op.durationMin || 35) || nextTitle !== op.title;
     return {
       ...op,
       focus: nextFocus,
-      durationMin: Math.min(45, clampedMin),
+      durationMin: nextDur,
       title: nextTitle,
+      ...(changedByRestGuard
+        ? { compiledWorkout: undefined, structuredSpec: undefined, compiledReceipt: undefined }
+        : {}),
     };
   });
 
@@ -1156,8 +1258,10 @@ export function buildFallbackCalendarOpsIfNeeded(params: {
       }
 
       // Even when weekdays match, prevent under-sizing habitual >=90m days down to generic 45–60m!
+      // Never silently inflate an explicitly compiled custom workout (compiledWorkout / structuredSpec).
       return params.existingOps.map((op) => {
         if (op.action !== 'schedule') return op;
+        if (op.compiledWorkout || op.structuredSpec) return op;
         const wd = getIsoWeekday(op.date);
         const slot = blueprint.days[wd];
         if (!slot || !slot.isHabitualRide || slot.typicalMin < 85) return op;
@@ -1362,6 +1466,24 @@ export function resolveCatalogOrSynthesizedWorkout(params: {
   weekIdx: number;
 }): Workout {
   const { op, todayYmd, catalog, hydrateWorkout, usedIds, weekIdx } = params;
+
+  // 0. AUTHORITATIVE PRE-COMPILED STRUCTURED WORKOUT:
+  // When `schedule_workout` already compiled the workout deterministically from `StructuredWorkoutSpec`
+  // and returned `compiledReceipt` to the LLM, use that exact workout directly without re-guessing!
+  if (
+    op.compiledWorkout &&
+    Array.isArray(op.compiledWorkout.blocks) &&
+    op.compiledWorkout.blocks.length > 0
+  ) {
+    usedIds.add(op.compiledWorkout.id);
+    return op.compiledWorkout;
+  }
+  if (op.structuredSpec) {
+    const compiled = compileWorkoutFromStructuredSpec(op.structuredSpec);
+    usedIds.add(compiled.workout.id);
+    return compiled.workout;
+  }
+
   const focus = op.focus || 'endurance';
   const targetMin = Math.max(25, op.durationMin || 60);
   const targetSec = targetMin * 60;
@@ -1516,7 +1638,10 @@ export function executeCoachCalendarOps(params: {
       }
     }
 
-    const isHard = HARD_FOCUSES.has(focus) || Boolean(title && HIGH_INTENSITY_TITLE_RE.test(title));
+    const isHard =
+      HARD_FOCUSES.has(focus) ||
+      Boolean(title && HIGH_INTENSITY_TITLE_RE.test(title)) ||
+      Boolean(rawOp.compiledWorkout && isHighIntensityWorkout(rawOp.compiledWorkout, title));
     if (isHard) {
       const elig = evaluateDayIntensityEligibility({
         targetDateYmd: rawOp.date,
@@ -1533,10 +1658,20 @@ export function executeCoachCalendarOps(params: {
       }
     }
 
+    const modifiedBySafety =
+      focus !== (rawOp.focus || 'endurance') || durationMin !== (rawOp.durationMin || 60);
     const finalIsHard = HARD_FOCUSES.has(focus);
+    const effectiveTss =
+      !modifiedBySafety && rawOp.compiledWorkout
+        ? Math.round(
+            ((rawOp.compiledWorkout.duration_seconds || durationMin * 60) / 3600) *
+              Math.pow(rawOp.compiledWorkout.normalized_power_pct || (finalIsHard ? 0.85 : 0.66), 2) *
+              100
+          )
+        : Math.round(durationMin * (finalIsHard ? 1.12 : 0.68));
     simLoads.set(rawOp.date, {
       min: durationMin,
-      tss: Math.round(durationMin * (finalIsHard ? 1.12 : 0.68)),
+      tss: effectiveTss,
       isQuality: finalIsHard,
     });
 
@@ -1545,6 +1680,9 @@ export function executeCoachCalendarOps(params: {
       focus,
       durationMin,
       title,
+      ...(modifiedBySafety
+        ? { compiledWorkout: undefined, structuredSpec: undefined, compiledReceipt: undefined }
+        : {}),
     });
   }
 
@@ -3076,6 +3214,10 @@ export function healScheduledWorkoutTitleBlockMismatch(item: ScheduledWorkoutIte
   healed: boolean;
 } {
   if (!item || !item.workout || item.source === 'icu_import') {
+    return { item, healed: false };
+  }
+  // Never overwrite workouts deterministically compiled from StructuredWorkoutSpec.
+  if (typeof item.workout.id === 'string' && item.workout.id.startsWith('coach_spec_')) {
     return { item, healed: false };
   }
   const effectiveTitle = String(item.title || item.workout.name || '').trim();

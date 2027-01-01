@@ -33,6 +33,12 @@ import {
   type CalendarOpFocus,
   type LlmCalendarOp,
 } from '../calendarOps.ts';
+import {
+  compileWorkoutFromStructuredSpec,
+  hasHighIntensityStructuredSet,
+  sanitizeStructuredSets,
+  type StructuredWorkoutSpec,
+} from '../workoutCompiler.ts';
 import { resolveCalendarDay } from '../calendarDay.ts';
 import type { StepFunToolDef } from './fuelPantryTools.ts';
 
@@ -107,7 +113,7 @@ export const TOOL_SCHEDULE_WORKOUT: StepFunToolDef = {
   function: {
     name: 'schedule_workout',
     description:
-      'Write a workout onto the rider’s training calendar for a specific date — ONLY when the rider explicitly asked you to arrange, move, adjust or plan that session. Refuses high-intensity focus on a date whose recovery window is closed and returns the physiological reason.',
+      'Compile and write a structured workout onto the rider’s training calendar for a specific date — ONLY when the rider explicitly asked you to arrange, move, adjust, or build that session. Pass structured main sets in `sets` (or `sets: []` + `basePctFtp` for pure aerobic/recovery spins) to get an immediate deterministic `compiledReceipt` with exact %FTP, Watts, rest durations, and timeline; your reply MUST match `compiledReceipt` 100%. Refuses high-intensity focus or high-intensity sets on a date whose recovery window is closed and returns exact recent load dates/TSS.',
     parameters: {
       type: 'object',
       properties: {
@@ -115,11 +121,72 @@ export const TOOL_SCHEDULE_WORKOUT: StepFunToolDef = {
         focus: {
           type: 'string',
           enum: ['recovery', 'endurance', 'tempo', 'sweetspot', 'threshold', 'vo2max', 'anaerobic', 'sprint'],
-          description: 'Session focus.',
+          description: 'Primary session focus.',
         },
-        durationMin: { type: 'number', description: 'Duration in minutes (25–300).' },
-        title: { type: 'string', description: 'Optional short session title.' },
+        durationMin: { type: 'number', description: 'Total workout duration in minutes (25–360).' },
+        title: { type: 'string', description: 'Clear session title (<=80 chars) preserving any set formulas.' },
         note: { type: 'string', description: 'Optional short coach note (<=12 words).' },
+        basePctFtp: {
+          type: 'number',
+          description:
+            'Target %FTP for pure aerobic/recovery rides (when `sets` is empty) or the Z2 aerobic base segments of a long ride — e.g. 52 for active recovery spin, 66 for steady Z2 endurance.',
+        },
+        warmupMin: {
+          type: 'number',
+          description: 'Optional warmup duration in minutes (3–25).',
+        },
+        cooldownMin: {
+          type: 'number',
+          description: 'Optional cooldown duration in minutes (3–20).',
+        },
+        sets: {
+          type: 'array',
+          description:
+            'Structured main WORK interval sets only (tempo/sweetspot/threshold/vo2max/anaerobic/sprint) in chronological order. NEVER put Z2 aerobic filler segments inside `sets` — the compiler automatically builds Z2 aerobic base segments from `basePctFtp` around early/mid/late placement. Use `[]` with `basePctFtp` for pure steady Z1/Z2 rides with zero intervals.',
+          items: {
+            type: 'object',
+            properties: {
+              reps: { type: 'number', description: 'Number of reps (1–20), e.g. 6 for 6×3m, 5 for 5×10m.' },
+              workSec: {
+                type: 'number',
+                description: 'Total work duration per rep in SECONDS (e.g. 1200=20m, 900=15m, 600=10m, 480=8m, 180=3m, 30=30s).',
+              },
+              restSec: {
+                type: 'number',
+                description: 'Recovery duration between reps in SECONDS (e.g. 300=5m, 240=4m, 180=3m).',
+              },
+              targetPctFtp: {
+                type: 'number',
+                description: 'Target work intensity as %FTP (e.g. 92, 95, 108, 145) or decimal (0.92).',
+              },
+              category: {
+                type: 'string',
+                enum: ['recovery', 'endurance', 'tempo', 'sweetspot', 'threshold', 'vo2max', 'anaerobic', 'sprint'],
+                description: 'Energy system of this specific set.',
+              },
+              style: {
+                type: 'string',
+                enum: ['steady', 'over_under', 'micro_40_20', 'micro_30_15', 'sprint'],
+                description: 'Waveform style: steady, over_under, micro_40_20, micro_30_15, or sprint.',
+              },
+              overSec: { type: 'number', description: 'For over_under: over-threshold sub-block duration in seconds (e.g. 120).' },
+              underSec: { type: 'number', description: 'For over_under: under-threshold sub-block duration in seconds (e.g. 60 or 180).' },
+              overPctFtp: { type: 'number', description: 'For over_under: over-threshold target %FTP (e.g. 103).' },
+              underPctFtp: { type: 'number', description: 'For over_under: under-threshold target %FTP (e.g. 92).' },
+              onSec: { type: 'number', description: 'For micro intervals: ON burst duration in seconds (e.g. 40 or 30).' },
+              offSec: { type: 'number', description: 'For micro intervals: OFF float duration in seconds (e.g. 20 or 15).' },
+              onPctFtp: { type: 'number', description: 'For micro intervals: ON burst target %FTP (e.g. 118).' },
+              offPctFtp: { type: 'number', description: 'For micro intervals: OFF float target %FTP (e.g. 55).' },
+              placement: {
+                type: 'string',
+                enum: ['early', 'mid', 'late'],
+                description: 'Where in the ride this set sits: early, mid, or late (e.g. late for back-end threshold/tempo/sprints on a long ride).',
+              },
+              label: { type: 'string', description: 'Short set label, e.g. "后程阈值 2×20m".' },
+            },
+            required: ['reps', 'workSec'],
+          },
+        },
       },
       required: ['date', 'focus', 'durationMin'],
     },
@@ -206,6 +273,7 @@ export function createCalendarToolRuntime(params: {
   recentActivities?: ActivityRecord[];
   blueprint?: PersonalWeekHabitBlueprint | null;
   catalog?: Workout[];
+  athleteFtp?: number | null;
   locale?: 'zh' | 'en';
   allowWrite?: boolean;
 }): CalendarToolRuntime {
@@ -218,6 +286,10 @@ export function createCalendarToolRuntime(params: {
   const recentActivities = params.recentActivities || [];
   const blueprint = params.blueprint || null;
   const catalog = params.catalog || [];
+  const athleteFtp =
+    typeof params.athleteFtp === 'number' && Number.isFinite(params.athleteFtp) && params.athleteFtp >= 60
+      ? Math.round(params.athleteFtp)
+      : null;
   const allowWrite = params.allowWrite !== false;
 
   const invocations: CalendarToolInvocation[] = [];
@@ -240,11 +312,14 @@ export function createCalendarToolRuntime(params: {
       } else {
         const min = op.durationMin || 60;
         const isQuality = Boolean(op.focus && HIGH_INTENSITY_FOCUSES.has(op.focus));
-        sim.set(op.date, {
-          min,
-          tss: Math.round(min * (isQuality ? 1.12 : 0.68)),
-          isQuality,
-        });
+        const tss = op.compiledWorkout
+          ? Math.round(
+              ((op.compiledWorkout.duration_seconds || min * 60) / 3600) *
+                Math.pow(op.compiledWorkout.normalized_power_pct || (isQuality ? 0.85 : 0.66), 2) *
+                100
+            )
+          : Math.round(min * (isQuality ? 1.12 : 0.68));
+        sim.set(op.date, { min, tss, isQuality });
       }
     }
     return sim;
@@ -300,7 +375,9 @@ export function createCalendarToolRuntime(params: {
             title: pendingOp.title || pendingOp.focus || 'endurance',
             focus: pendingOp.focus || null,
             durationMin: pendingOp.durationMin || null,
-            ifPct: null,
+            ifPct: pendingOp.compiledWorkout
+              ? Math.round((pendingOp.compiledWorkout.normalized_power_pct || 0) * 100)
+              : null,
             notes: pendingOp.note || null,
             queuedThisTurn: true,
           }
@@ -482,28 +559,102 @@ export function createCalendarToolRuntime(params: {
       ).includes(focusRaw)
         ? focusRaw
         : 'endurance';
+      const hasSetsArg = Array.isArray(args.sets);
+      const sanitizedSets = hasSetsArg ? sanitizeStructuredSets(args.sets, focus) : [];
+      const setsHaveHighIntensity = hasHighIntensityStructuredSet(sanitizedSets);
+
       const elig = eligibilityFor(date);
-      if (HIGH_INTENSITY_FOCUSES.has(focus) && !elig.allowHighIntensity) {
+      if ((HIGH_INTENSITY_FOCUSES.has(focus) || setsHaveHighIntensity) && !elig.allowHighIntensity) {
         const habitObs = habitObservationFor(date);
+        const recentLoad3d = [elig.dMinus3, elig.dMinus2, elig.dMinus1]
+          .filter((d) => d && (d.min > 0 || d.tss > 0))
+          .map((d) => ({
+            date: d.dateYmd,
+            weekday: weekdayLabel(d.dateYmd),
+            min: d.min,
+            tss: d.tss,
+            isQuality: d.isQuality,
+            ...(d.title ? { title: d.title } : {}),
+          }));
         return {
           ok: false,
           error: isEn
-            ? `High-intensity focus "${focus}" blocked on ${date}: recovery window is closed (${elig.reason}). Use endurance or recovery, or pick a later date.`
-            : `${date} 的恢复窗口未打开（${elig.reason}），不能排 ${focus} 这类强度课。可以改排有氧/恢复，或换到更晚的日期。`,
+            ? `High-intensity focus "${focus}" blocked on ${date}: recovery window is closed (${elig.reason}, 3-day total ${elig.sum3dTss} TSS / ${elig.sum3dMin}m). Use endurance or recovery, or pick a later date.`
+            : `${date} 的恢复窗口未打开（${elig.reason}，近 3 天累计 ${elig.sum3dTss} TSS / ${elig.sum3dMin} 分钟），不能排 ${focus} 这类强度课。可以改排纯有氧/排酸，或顺延到后续开放日期。`,
           date,
+          weekday: weekdayLabel(date),
           allowHighIntensity: false,
           recoveryReason: elig.reason,
+          sum3dTss: elig.sum3dTss,
+          sum3dMin: elig.sum3dMin,
+          recentLoad3d,
           suggestedFocus: 'endurance',
           habitDurationMin: habitObs.habitDurationMin,
           habitDurationObserved: habitObs.observed,
         };
       }
+
       const rawMin = Number(args.durationMin);
       const durationMin = Number.isFinite(rawMin)
-        ? Math.max(25, Math.min(300, Math.round(rawMin / 5) * 5))
+        ? Math.max(25, Math.min(360, Math.round(rawMin / 5) * 5))
         : habitMinFor(date);
-      const title = String(args.title || '').trim().slice(0, 44);
+      const title = String(args.title || '').trim().slice(0, 80);
       const note = String(args.note || '').trim().slice(0, 90);
+
+      const rawBasePct = Number(args.basePctFtp);
+      const hasBasePct = args.basePctFtp !== undefined && args.basePctFtp !== null && Number.isFinite(rawBasePct) && rawBasePct > 0;
+      const rawWarmMin = Number(args.warmupMin);
+      const hasWarmMin = args.warmupMin !== undefined && args.warmupMin !== null && Number.isFinite(rawWarmMin) && rawWarmMin > 0;
+      const rawCoolMin = Number(args.cooldownMin);
+      const hasCoolMin = args.cooldownMin !== undefined && args.cooldownMin !== null && Number.isFinite(rawCoolMin) && rawCoolMin > 0;
+      const hasStructuredParams = hasSetsArg || hasBasePct || hasWarmMin || hasCoolMin;
+
+      if (hasStructuredParams) {
+        const structuredSpec: StructuredWorkoutSpec = {
+          date,
+          focus,
+          durationMin,
+          ...(title ? { title } : {}),
+          ...(note ? { note } : {}),
+          sets: sanitizedSets,
+          ...(hasBasePct ? { basePctFtp: rawBasePct } : {}),
+          ...(hasWarmMin ? { warmupMin: rawWarmMin } : {}),
+          ...(hasCoolMin ? { cooldownMin: rawCoolMin } : {}),
+          ...(athleteFtp !== null ? { athleteFtp } : {}),
+          locale,
+        };
+        const compiled = compileWorkoutFromStructuredSpec(structuredSpec);
+        const op: LlmCalendarOp = {
+          action: 'schedule',
+          date,
+          focus: compiled.receipt.focus,
+          durationMin: compiled.receipt.totalDurationMin,
+          title: compiled.workout.name,
+          ...(note ? { note } : {}),
+          structuredSpec,
+          compiledWorkout: compiled.workout,
+          compiledReceipt: compiled.receipt,
+        };
+        proposedOps.push(op);
+        return {
+          ...compiled.receipt,
+          date,
+          weekday: weekdayLabel(date),
+          compiledReceipt: compiled.receipt,
+          proposedOp: {
+            action: op.action,
+            date: op.date,
+            focus: op.focus,
+            durationMin: op.durationMin,
+            title: op.title,
+            ...(op.note ? { note: op.note } : {}),
+          },
+          note: isEn
+            ? 'Compiled deterministically and queued for the calendar — quote the exact %FTP, watts, interval cycles, rests, and timeline from compiledReceipt in your reply.'
+            : '已确定性编译并排入本轮待写入队列 —— 回复正文中的总时长、组数、过欠/微间歇循环、%FTP/瓦数、组间恢复与前后程时间必须严格照此 compiledReceipt 表述。',
+        };
+      }
+
       const op: LlmCalendarOp = {
         action: 'schedule',
         date,

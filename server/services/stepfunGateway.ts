@@ -54,7 +54,7 @@ export async function callStepFunChat(params: {
   const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 22000);
   const supportsReasoningEffort = /^step-(?:3|5|r)/i.test(model);
   const hasTools = Boolean(params.tools && params.tools.length > 0 && params.onToolCall);
-  const maxToolRounds = Math.max(0, Math.min(3, params.maxToolRounds ?? 2));
+  const maxToolRounds = Math.max(0, Math.min(4, params.maxToolRounds ?? 2));
   const toolCallsUsed: string[] = [];
 
   try {
@@ -157,12 +157,27 @@ export async function callStepFunChat(params: {
       }
 
       const content = String(msg?.content || '').trim();
-      if (!content) {
-        // A long tool loop can end on an empty assistant message. One plain (tool-free) retry
-        // beats handing the caller an empty reply that silently falls back to rules.
-        if (toolsActive) {
+      const leakedRawToolMarkup =
+        content.includes('<tool_call') || content.includes('<function=');
+      if (!content || leakedRawToolMarkup) {
+        // A long tool loop can end on an empty assistant message or leaked pseudo-XML tool markup.
+        // Run one clean tool-free retry nudging the model to output its final answer directly.
+        if (toolsActive || leakedRawToolMarkup) {
           toolsActive = false;
-          const { tools: _t, tool_choice: _tc, ...toolFreeBase } = basePayload;
+          const retryMessages = leakedRawToolMarkup
+            ? [
+                ...messages,
+                {
+                  role: 'user',
+                  content:
+                    'All tool calls are already finished. Do NOT emit <tool_call> or <function=...> markup; write your final JSON response to the rider now using the tool results above.',
+                },
+              ]
+            : messages;
+          const { tools: _t, tool_choice: _tc, ...toolFreeBase } = {
+            ...basePayload,
+            messages: retryMessages,
+          };
           const toolFreePayload = supportsReasoningEffort
             ? { ...toolFreeBase, reasoning_effort: params.reasoningEffort ?? 'low' }
             : toolFreeBase;
@@ -173,7 +188,11 @@ export async function callStepFunChat(params: {
           if (retry.ok) {
             const retryJson = (await retry.json()) as ChatCompletionResponse;
             const retryContent = String(retryJson.choices?.[0]?.message?.content || '').trim();
-            if (retryContent) {
+            if (
+              retryContent &&
+              !retryContent.includes('<tool_call') &&
+              !retryContent.includes('<function=')
+            ) {
               return {
                 text: retryContent,
                 model,

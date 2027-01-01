@@ -219,6 +219,7 @@ import {
   buildPureSteadyZ2Workout,
   buildRestPeriodWeekScheduleOps,
   buildStructuredWorkoutFromTitleSpec,
+  compileWorkoutFromStructuredSpec,
   detectRestPeriodMode,
   doesWorkoutMatchTitleSpec,
   evaluateDayIntensityEligibility,
@@ -12970,6 +12971,287 @@ await (async () => {
   );
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// 94. Step 1/3 Structured Workout Protocol & Receipt-Locked Deterministic Compiler
+// ───────────────────────────────────────────────────────────────────────────
+{
+  const ftp300 = 300;
+
+  // 94a. Steady threshold 3×15m @ 92% FTP (integer % & decimal normalized identically)
+  const steadyInt = compileWorkoutFromStructuredSpec({
+    date: '2027-01-02',
+    focus: 'threshold',
+    durationMin: 75,
+    title: '持续阈值 3×15分钟',
+    athleteFtp: ftp300,
+    sets: [{ reps: 3, workSec: 900, restSec: 360, targetPctFtp: 92, category: 'threshold', style: 'steady', placement: 'mid' }],
+  });
+  const steadyDec = compileWorkoutFromStructuredSpec({
+    date: '2027-01-02',
+    focus: 'threshold',
+    durationMin: 75,
+    title: '持续阈值 3×15分钟',
+    athleteFtp: ftp300,
+    sets: [{ reps: 3, workSec: 900, restSec: 360, targetPctFtp: 0.92, category: 'threshold', style: 'steady', placement: 'mid' }],
+  });
+  assert.equal(steadyInt.workout.duration_seconds, 75 * 60);
+  assert.equal(steadyInt.receipt.totalDurationMin, 75);
+  assert.equal(steadyInt.receipt.setsSummary.length, 1);
+  assert.equal(steadyInt.receipt.setsSummary[0].targetPctFtp, 92);
+  assert.equal(steadyInt.receipt.setsSummary[0].targetWatts, 276);
+  assert.equal(steadyInt.receipt.setsSummary[0].restSec, 360);
+  assert.equal(steadyDec.receipt.setsSummary[0].targetWatts, 276);
+  const steadyWorkBlocks = expandBlocks(steadyInt.workout.blocks).filter(
+    (b) => b.type === 'SteadyState' && (b.power ?? 0) >= 0.85
+  );
+  assert.equal(steadyWorkBlocks.length, 3);
+  assert.ok(steadyWorkBlocks.every((b) => b.duration === 900 && b.power === 0.92));
+
+  // 94b. Over-Under 5×10m (2m @ 103% + 1m @ 92% × 3 + 1m @ 92% = 600s/rep) + ICU payload parity
+  const ou = compileWorkoutFromStructuredSpec({
+    date: '2026-12-31',
+    focus: 'threshold',
+    durationMin: 90,
+    title: '阈值过欠 5×10分钟',
+    athleteFtp: ftp300,
+    sets: [
+      {
+        reps: 5,
+        workSec: 600,
+        restSec: 240,
+        category: 'threshold',
+        style: 'over_under',
+        overSec: 120,
+        underSec: 60,
+        overPctFtp: 103,
+        underPctFtp: 92,
+        placement: 'mid',
+      },
+    ],
+  });
+  assert.equal(ou.workout.duration_seconds, 90 * 60);
+  const ouExpanded = expandBlocks(ou.workout.blocks);
+  const ouOvers = ouExpanded.filter((b) => b.power === 1.03 && b.duration === 120);
+  const ouUnders = ouExpanded.filter((b) => b.power === 0.92 && b.duration === 60);
+  assert.equal(ouOvers.length, 15, '5 reps × 3 cycles = 15 exact 2m@103% over blocks');
+  assert.equal(ouUnders.length, 20, '5 reps × (3 cycles + 1m closing) = 20 exact 1m@92% under blocks');
+  assert.ok(ou.receipt.setsSummary[0].formula.includes('309W') && ou.receipt.setsSummary[0].formula.includes('276W'));
+  const ouIcu = buildIcuWorkoutPayload(ou.workout, '2026-12-31');
+  assert.equal(ouIcu.moving_time, 90 * 60);
+  assert.equal(verifyIcuWorkoutReadback([ouIcu], ouIcu.name, ouIcu.moving_time).allStepsUsePctFtp, true);
+
+  // 94c. Micro 40/20 3×8m @ 118% / 55%, rest 5m
+  const micro = compileWorkoutFromStructuredSpec({
+    date: '2027-01-01',
+    focus: 'vo2max',
+    durationMin: 60,
+    title: '40/20 微间歇 3×8分钟',
+    athleteFtp: ftp300,
+    sets: [
+      {
+        reps: 3,
+        workSec: 480,
+        restSec: 300,
+        category: 'vo2max',
+        style: 'micro_40_20',
+        onSec: 40,
+        offSec: 20,
+        onPctFtp: 118,
+        offPctFtp: 55,
+        placement: 'mid',
+      },
+    ],
+  });
+  assert.equal(micro.workout.duration_seconds, 60 * 60);
+  const microExp = expandBlocks(micro.workout.blocks);
+  const microBursts = microExp.filter((b) => b.duration === 40 && b.power === 1.18);
+  const microFloats = microExp.filter((b) => b.duration === 20 && b.power === 0.55);
+  assert.equal(microBursts.length, 24, '3×8m 40/20 must produce 24 exact 40s@118% bursts');
+  assert.equal(microFloats.length, 24, '3×8m 40/20 must produce 24 exact 20s@55% floats');
+  assert.equal(micro.receipt.setsSummary[0].targetWatts, 354);
+  // preview_bars must alternate on/off properly (not grouped on,on,on...off,off,off)
+  const firstBurstBarIdx = (micro.workout.preview_bars || []).findIndex((bar) => bar[0] === 40 && bar[1] === 1.18);
+  assert.ok(firstBurstBarIdx >= 0);
+  assert.equal(micro.workout.preview_bars![firstBurstBarIdx + 1][0], 20);
+
+  // 94d. Sprint 8×30s @ 145%, rest 4m
+  const sprint = compileWorkoutFromStructuredSpec({
+    date: '2027-01-01',
+    focus: 'sprint',
+    durationMin: 60,
+    title: '冲刺 8×30秒',
+    athleteFtp: ftp300,
+    sets: [{ reps: 8, workSec: 30, restSec: 240, targetPctFtp: 145, category: 'sprint', style: 'sprint', placement: 'mid' }],
+  });
+  assert.equal(sprint.workout.duration_seconds, 60 * 60);
+  const sprintBursts = expandBlocks(sprint.workout.blocks).filter((b) => b.duration === 30 && b.power === 1.45);
+  assert.equal(sprintBursts.length, 8);
+  assert.equal(sprint.receipt.setsSummary[0].targetWatts, 435);
+  assert.equal(sprint.receipt.setsSummary[0].restSec, 240);
+  assert.equal(sprint.receipt.setsSummary[0].restPctFtp, 45, 'Sprint rest must stay <=45% FTP for full PCr/neural recovery');
+  assert.equal(sprint.receipt.setsSummary[0].restWatts, 135);
+  assert.equal(
+    parseDailyCoachChatLlmOutput('<tool_call_abc><function=pick_workout_for_date></function></tool_call_abc>'),
+    null,
+    'Raw <tool_call> XML leak MUST be rejected instead of passed through as natural_text'
+  );
+
+  // 94e. Pure aerobic / recovery: 35m @ 52% & 180m @ 66% (ZERO intervals, ZERO overshoot!)
+  const pureRec35 = compileWorkoutFromStructuredSpec({
+    date: '2026-12-30',
+    focus: 'recovery',
+    durationMin: 35,
+    title: '35分钟高踏频主动排酸',
+    basePctFtp: 52,
+    sets: [],
+    athleteFtp: ftp300,
+  });
+  assert.equal(pureRec35.workout.duration_seconds, 35 * 60);
+  assert.equal(isPureAerobicWorkout(pureRec35.workout), true);
+  assert.ok(
+    expandBlocks(pureRec35.workout.blocks).every((b) => Math.max(b.power ?? 0, b.powerHigh ?? 0, b.powerLow ?? 0) <= 0.52),
+    '35m @ 52% recovery must NEVER spike to 63% or 67%'
+  );
+  assert.ok(pureRec35.receipt.baseZoneSummary?.includes('52% FTP (156W)'));
+
+  const pureZ2_180 = compileWorkoutFromStructuredSpec({
+    date: '2027-01-02',
+    focus: 'endurance',
+    durationMin: 180,
+    title: '3小时纯 Z2 长距离有氧',
+    basePctFtp: 66,
+    sets: [],
+    athleteFtp: ftp300,
+  });
+  assert.equal(pureZ2_180.workout.duration_seconds, 180 * 60);
+  assert.equal(isPureAerobicWorkout(pureZ2_180.workout), true);
+  assert.ok(
+    expandBlocks(pureZ2_180.workout.blocks).every((b) => Math.max(b.power ?? 0, b.powerHigh ?? 0, b.powerLow ?? 0) <= 0.66),
+    '180m @ 66% pure Z2 must stay steady at 66% without creeping to 70%'
+  );
+
+  // 94f. Three-set chain (WG8): 4h long ride + late 2×20m @ 95% + closing 6×30s @ 145%
+  const chain = compileWorkoutFromStructuredSpec({
+    date: '2027-01-02',
+    focus: 'threshold',
+    durationMin: 240,
+    title: '4小时长骑 + 后程 2×20分钟阈值 + 收尾 6×30秒冲刺',
+    basePctFtp: 66,
+    athleteFtp: ftp300,
+    sets: [
+      { reps: 2, workSec: 1200, restSec: 300, targetPctFtp: 95, category: 'threshold', style: 'steady', placement: 'late', label: '后程阈值' },
+      { reps: 6, workSec: 30, restSec: 180, targetPctFtp: 145, category: 'sprint', style: 'sprint', placement: 'late', label: '收尾冲刺' },
+    ],
+  });
+  assert.equal(chain.workout.duration_seconds, 240 * 60);
+  const chainExp = expandBlocks(chain.workout.blocks);
+  let chainCursor = 0;
+  let firstThrStart = -1;
+  let firstSprStart = -1;
+  let thrCount = 0;
+  let sprCount = 0;
+  for (const b of chainExp) {
+    if (b.duration === 1200 && b.power === 0.95) {
+      if (firstThrStart < 0) firstThrStart = chainCursor;
+      thrCount++;
+    }
+    if (b.duration === 30 && b.power === 1.45) {
+      if (firstSprStart < 0) firstSprStart = chainCursor;
+      sprCount++;
+    }
+    chainCursor += b.duration;
+  }
+  assert.equal(thrCount, 2, 'WG8 must preserve exact 2×20m threshold (NEVER truncated to 2×5m)');
+  assert.equal(sprCount, 6, 'WG8 must preserve exact 6×30s sprints');
+  assert.ok(firstThrStart >= 240 * 60 * 0.6, `Late 2×20m must start in late portion, got ${firstThrStart}s`);
+  assert.ok(firstSprStart > firstThrStart, 'Closing 6×30s sprints must follow late 2×20m threshold');
+  assert.equal(chain.receipt.setsSummary.length, 2);
+
+  // 94g. WG1 mid VO2 6×3m @ 108% + late Tempo 2×15m @ 90%
+  const wg1 = compileWorkoutFromStructuredSpec({
+    date: '2027-01-02',
+    focus: 'vo2max',
+    durationMin: 240,
+    title: '4小时户外长距离：VO2 6×3分钟＋后程节奏2×15分钟',
+    basePctFtp: 66,
+    athleteFtp: ftp300,
+    sets: [
+      { reps: 6, workSec: 180, restSec: 180, targetPctFtp: 108, category: 'vo2max', style: 'steady', placement: 'mid', label: 'VO2' },
+      { reps: 2, workSec: 900, restSec: 300, targetPctFtp: 90, category: 'tempo', style: 'steady', placement: 'late', label: '后程节奏' },
+    ],
+  });
+  assert.equal(wg1.workout.duration_seconds, 240 * 60);
+  const wg1Exp = expandBlocks(wg1.workout.blocks);
+  const wg1Vo2 = wg1Exp.filter((b) => b.duration === 180 && b.power === 1.08);
+  const wg1Tempo = wg1Exp.filter((b) => b.duration === 900 && b.power === 0.9);
+  assert.equal(wg1Vo2.length, 6);
+  assert.equal(wg1Tempo.length, 2, 'WG1 tempo @ 90% MUST compile to exact 0.90 (NOT hardcoded 0.81)');
+
+  // 94h. End-to-end tool -> sanitize -> executeCoachCalendarOps -> startup healer lock + blocked-day set guard
+  const specRt = createCalendarToolRuntime({
+    todayYmd: '2026-12-30',
+    scheduledWorkouts: [],
+    activePlan: null,
+    recentActivities: [
+      { ...sampleActivity, id: 'load_d3', date: '2026-12-27', movingSec: 10800, tss: 139, countsAsQuality: false },
+      { ...sampleActivity, id: 'load_d2', date: '2026-12-28', movingSec: 12600, tss: 202, countsAsQuality: true },
+    ],
+    athleteFtp: 300,
+    locale: 'zh',
+  });
+  // Disguised high-intensity sets under focus="endurance" on a load-blocked day MUST be refused with exact recentLoad3d!
+  const blockedDisguised: any = specRt.execute('schedule_workout', {
+    date: '2026-12-30',
+    focus: 'endurance',
+    durationMin: 75,
+    sets: [{ reps: 3, workSec: 900, targetPctFtp: 95, category: 'threshold' }],
+  });
+  assert.equal(blockedDisguised.ok, false, 'High-intensity sets disguised under endurance focus must be blocked');
+  assert.equal(blockedDisguised.sum3dTss, 341);
+  assert.ok(Array.isArray(blockedDisguised.recentLoad3d) && blockedDisguised.recentLoad3d.length === 2);
+
+  // Valid structured call on open day compiles & flows untouched through sanitize -> execute -> healer
+  const satReceipt: any = specRt.execute('schedule_workout', {
+    date: '2027-01-02',
+    focus: 'threshold',
+    durationMin: 240,
+    title: '4小时长骑 + 后程 2×20分钟阈值 + 收尾 6×30秒冲刺',
+    basePctFtp: 66,
+    sets: [
+      { reps: 2, workSec: 1200, restSec: 300, targetPctFtp: 95, category: 'threshold', style: 'steady', placement: 'late' },
+      { reps: 6, workSec: 30, restSec: 180, targetPctFtp: 145, category: 'sprint', style: 'sprint', placement: 'late' },
+    ],
+  });
+  assert.equal(satReceipt.ok, true);
+  assert.equal(satReceipt.totalDurationMin, 240);
+  assert.equal(satReceipt.athleteFtpW, 300);
+  assert.equal(satReceipt.setsSummary.length, 2);
+  const sanitizedOps = sanitizeLlmCalendarOps(specRt.getProposedOps(), '2026-12-30', '周六长骑4小时后程2×20阈值收尾6×30秒冲刺');
+  assert.equal(sanitizedOps.length, 1);
+  assert.ok(sanitizedOps[0].compiledWorkout?.id.startsWith('coach_spec_'), 'sanitizeLlmCalendarOps must preserve compiledWorkout');
+  const execSpec = executeCoachCalendarOps({
+    ops: sanitizedOps,
+    todayYmd: '2026-12-30',
+    scheduledWorkouts: [],
+    recentActivities: [],
+    catalog: [],
+    hydrateWorkout: (w) => w,
+  });
+  assert.equal(execSpec.nextScheduledWorkouts.length, 1);
+  const savedItem = execSpec.nextScheduledWorkouts[0];
+  assert.equal(savedItem.workout.id, sanitizedOps[0].compiledWorkout!.id, 'executeCoachCalendarOps must persist exact compiledWorkout');
+  assert.equal(healScheduledWorkoutTitleBlockMismatch(savedItem).healed, false, 'Startup healer must NEVER overwrite coach_spec_* workout');
+
+  // 94i. Strict Zero-Regex architectural guarantee on workoutCompiler.ts
+  const compilerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/coach/workoutCompiler.ts'),
+    'utf-8'
+  );
+  assert.equal(compilerSrc.includes('new RegExp'), false, 'workoutCompiler.ts must have zero new RegExp');
+  assert.equal(compilerSrc.includes('.match('), false, 'workoutCompiler.ts must have zero regex .match()');
+  assert.equal(compilerSrc.includes('.test('), false, 'workoutCompiler.ts must have zero regex .test()');
+}
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 93 TRAINING SCIENCE, ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 94 TRAINING SCIENCE, STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
