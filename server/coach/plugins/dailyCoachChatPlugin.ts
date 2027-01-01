@@ -1,0 +1,1055 @@
+/**
+ * Coach Plugin: Proactive Daily Coach Conversation, Structured Actions & JSON Rescue.
+ */
+import {
+  DETERMINISTIC_POWER_MODEL,
+  filterLlmEligibleActivities,
+  hasOnlyStravaActivities,
+  sanitizeDashboardForLlm,
+} from '../../services/stravaCompliance.ts';
+import {
+  callStepFunChat,
+  DIM_EN_LABEL,
+  DIM_EN_SHORT,
+  EN_ONLY_GUARD,
+  HUMAN_COACH_VOICE_CHARTER_EN,
+  HUMAN_COACH_VOICE_CHARTER_ZH,
+  formatCoachMemoryForPrompt,
+  formatEnAuditSummary,
+  formatEnCoachMemory,
+  formatGpxProfileForPrompt,
+  SLOT_EN,
+  STIMULUS_EMPHASIS_EN_LABELS,
+  STIMULUS_EN_LABEL,
+  WEEKDAY_EN_LIST,
+} from '../../services/stepfunGateway.ts';
+import { fallbackParseChineseMeal } from '../../engines/nutrition.ts';
+import {
+  parseFeedbackStimulusEmphasis,
+  STIMULUS_EMPHASIS_LABELS,
+} from '../../engines/goalWorkoutComposer.ts';
+import { sanitizeAiCustomWorkout } from '../../engines/racePlanEngine.ts';
+import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../../engines/trainingAudit.ts';
+import { detectRideExecutionWins } from '../../../src/utils/rideWinsEngine.ts';
+import type {
+  ActivityRecord,
+  AiCustomWorkoutSpec,
+  CoachBrainState,
+  CoachChatMessage,
+  CoachMemoryOp,
+  CoachMemoryProfile,
+  CustomFoodItem,
+  CustomFuelProduct,
+  DailyNutritionDashboard,
+  FoodItemEstimate,
+  GpxSpecialtyRecommendation,
+  HexagonReport,
+  MealLogEntry,
+  MealSlot,
+  MicronutrientLogEntry,
+  PlanChatMessage,
+  PlanRevisionOp,
+  PlanStimulusEmphasis,
+  RacePlanInput,
+  RaceType,
+  ScheduledWorkoutItem,
+  StrengthActivityRecord,
+  TodayCoachRecommendation,
+  TrainingAudit30d,
+  TrainingPlan,
+  WeekdayTrainingRule,
+  WellnessSnapshot,
+  Workout,
+} from '../../../src/types.ts';
+import { computeRecoveryCapacityProfile } from '../../../src/utils/coachOpeningHook.ts';
+import {
+  isConsultativeSingleDayAdjustQuery,
+  resolvePendingAbChoice,
+} from '../../../src/utils/coachingLoopMatcher.ts';
+import { compileCoachContext } from '../brain/contextCompiler.ts';
+import {
+  resolveCoachReplyDepthGear,
+  selectDynamicGoldExemplars,
+} from '../goldExemplars.ts';
+import { extractDeterministicMemoryOps } from '../brain/memoryBus.ts';
+import { buildFuelPantryPluginMemoryOps } from './index.ts';
+import { SLOT_ZH } from './nutritionLlmPlugin.ts';
+import { sanitizeRideReviewText } from './rideReviewAndBriefPlugin.ts';
+import {
+  createFuelPantryToolRuntime,
+  formatFuelPantryBriefLine,
+  resolveEffectiveFuelPantry,
+  type FuelPantryToolInvocation,
+  type StepFunToolDef,
+} from '../tools/fuelPantryTools.ts';
+import {
+  buildPersonalWeekHabitBlueprint,
+  detectCalendarCourseExecutionQuery,
+  detectRestPeriodMode,
+  didHaveQualityOnDate,
+  evaluateDayIntensityEligibility,
+  extractExplicitTodayPlannedMin,
+  formatMultiDayBlockLoadGuardForPrompt,
+  formatPersonalHabitBlueprintForPrompt,
+  formatUpcoming14dCalendarForPrompt,
+  isHighIntensityWorkout,
+  isPureAerobicWorkout,
+  sanitizeLlmCalendarOps,
+  shiftYmdUtc,
+  type LlmCalendarOp,
+} from '../calendarOps.ts';
+import { clampWorkoutsToTimeWindow } from '../brain/arbitration.ts';
+import {
+  buildMemoryOpsFromLlmActions,
+  formatCustomFoodsForPrompt,
+  sanitizeLlmDietaryAvoidances,
+  sanitizeLlmMicronutrientLogs,
+  sanitizeLlmReminderOps,
+  sanitizeLlmSaveCustomFood,
+  sanitizeLlmStrengthLog,
+  type LlmMicronutrientLog,
+  type LlmReminderOp,
+  type LlmSaveCustomFood,
+  type LlmStrengthLog,
+} from '../llmActions.ts';
+import {
+  detectMealLogIntent,
+  formatLatestRideDetailForPrompt,
+  formatRecoveryCapacityForPrompt,
+  inferMealSlotFromText,
+  sanitizeCoachReactionEmoji,
+  sanitizeMealItems,
+  stripMealCommandWrapper,
+} from '../../engines/coachChat.ts';
+
+export interface DailyCoachChatLlmOutput {
+  intent: CoachChatMessage['intent'];
+  reply: string;
+  userReaction: string | null;
+  mealLog: {
+    slot: MealSlot;
+    rawText: string;
+    items: FoodItemEstimate[];
+    note: string;
+  } | null;
+  micronutrientLogs: LlmMicronutrientLog[];
+  saveCustomFood: LlmSaveCustomFood | null;
+  reminderOps: LlmReminderOp[];
+  dietaryAvoidances: string[];
+  strengthLog: LlmStrengthLog | null;
+  calendarOps: LlmCalendarOp[];
+  recommendedWorkoutId: string | null;
+  recommendedTargetDay: 'today' | 'tomorrow' | null;
+  memoryNoteToAppend: string | null;
+  memoryPatch?: Partial<CoachMemoryProfile> | null;
+  memoryOps?: CoachMemoryOp[];
+  updatedFuelPantry?: CustomFuelProduct[];
+  fuelPantryToolCalls?: FuelPantryToolInvocation[];
+  live: boolean;
+  model: string;
+}
+
+const DAILY_CHAT_JSON_KEYS = [
+  'intent',
+  'reply',
+  'userReaction',
+  'mealLog',
+  'micronutrientLogs',
+  'saveCustomFood',
+  'reminderOps',
+  'dietaryAvoidances',
+  'strengthLog',
+  'calendarOps',
+  'recommendedWorkoutId',
+  'recommendedTargetDay',
+  'memoryNoteToAppend',
+] as const;
+
+function unescapeLooseJsonString(raw: string): string {
+  return raw
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\n')
+    .replace(/\\t/g, '\t')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+export interface ParsedDailyCoachChatResult {
+  parsed: Record<string, any>;
+  mode: 'strict_json' | 'rescued_json' | 'natural_text';
+}
+
+/**
+ * Resilient parser for `generateDailyCoachChatReply` LLM responses:
+ * 1) Strict `JSON.parse` when valid JSON object is returned.
+ * 2) Rescue extraction when model leaves unescaped double quotes inside `"reply"`
+ *    or slightly malforms trailing JSON fields.
+ * 3) Direct natural-language passthrough when model answers in plain prose without JSON.
+ */
+export function parseDailyCoachChatLlmOutput(rawText: string): ParsedDailyCoachChatResult | null {
+  const cleaned = String(rawText || '')
+    .trim()
+    .replace(/^```(?:json|text|markdown)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const first = cleaned.indexOf('{');
+  const last = cleaned.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    const candidate = cleaned.slice(first, last + 1);
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const replyStr = typeof (parsed as any).reply === 'string' ? (parsed as any).reply.trim() : '';
+        if (replyStr) {
+          return { parsed: parsed as Record<string, any>, mode: 'strict_json' };
+        }
+      }
+    } catch {
+      // Fall through to loose JSON field rescue
+    }
+
+    // Attempt 2a: unescaped inner quotes — capture until next top-level known key or closing brace
+    const nextKeyPattern = DAILY_CHAT_JSON_KEYS.filter((k) => k !== 'reply').join('|');
+    const looseRe = new RegExp(
+      `"reply"\\s*:\\s*"([\\s\\S]*?)"\\s*(?:,\\s*"(?:${nextKeyPattern})"\\s*:|\\s*}\\s*$)`,
+      'i'
+    );
+    const looseMatch = candidate.match(looseRe);
+    let rescuedReply = looseMatch ? unescapeLooseJsonString(looseMatch[1]) : '';
+
+    // Attempt 2b: fallback to standard escaped JSON string match for "reply"
+    if (!rescuedReply) {
+      const strictReplyMatch = candidate.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      if (strictReplyMatch) rescuedReply = unescapeLooseJsonString(strictReplyMatch[1]);
+    }
+
+    if (rescuedReply && rescuedReply.length >= 2) {
+      const intentMatch = candidate.match(
+        /"intent"\s*:\s*"(meal_log|ride_review|workout_recommend|plan_adjust|general_coach)"/
+      );
+      const memMatch = candidate.match(/"memoryNoteToAppend"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      return {
+        parsed: {
+          intent: intentMatch ? intentMatch[1] : 'general_coach',
+          reply: rescuedReply,
+          ...(memMatch ? { memoryNoteToAppend: unescapeLooseJsonString(memMatch[1]) } : {}),
+        },
+        mode: 'rescued_json',
+      };
+    }
+
+    // Text looked like malformed JSON with no recoverable reply — do not dump broken braces to user
+    return null;
+  }
+
+  // Attempt 3: clean natural-language reply (no JSON wrapper at all)
+  const looksLikeBrokenJson =
+    /^\s*[{[]/.test(cleaned) ||
+    /"(?:mealLog|micronutrientLogs|calendarOps|recommendedWorkoutId|memoryNoteToAppend)"\s*:/.test(
+      cleaned
+    );
+  if (!looksLikeBrokenJson && cleaned.length >= 6) {
+    return {
+      parsed: {
+        intent: 'general_coach',
+        reply: cleaned.slice(0, 1200),
+      },
+      mode: 'natural_text',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Single-call conversational Daily AI Coach engine with LLM-first structured actions
+ * (meal logging, micronutrient logging, combo/food-library saving, supplement reminders,
+ * dietary avoidances, and strength logging). Powered by the unified Coach Brain.
+ */
+export async function generateDailyCoachChatReply(params: {
+  message: string;
+  todayYmd: string;
+  localHour: number;
+  athleteName?: string | null;
+  ftp: number;
+  weightKg: number;
+  gender?: 'M' | 'F';
+  isPro: boolean;
+  recentActivities: ActivityRecord[];
+  wellnessRecent?: WellnessSnapshot[];
+  strengthActivities?: StrengthActivityRecord[];
+  nutritionLogs?: Record<string, MealLogEntry[]>;
+  micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
+  customFoods?: CustomFoodItem[];
+  customFuelPantry?: CustomFuelProduct[] | null;
+  scheduledWorkouts?: ScheduledWorkoutItem[];
+  activePlan?: TrainingPlan | null;
+  dashboard: DailyNutritionDashboard | null;
+  todayPlannedTitle?: string | null;
+  todayPlannedWorkout?: Workout | null;
+  todayPlannedSummary?: string | null;
+  tomorrowWorkoutTitle?: string | null;
+  tomorrowWorkoutObj?: Workout | null;
+  tomorrowWorkoutSummary?: string | null;
+  coachMemory?: CoachMemoryProfile | null;
+  coachBrain?: CoachBrainState | null;
+  history: CoachChatMessage[];
+  candidateWorkouts: Workout[];
+  locale?: 'zh' | 'en';
+}): Promise<DailyCoachChatLlmOutput> {
+  const {
+    message,
+    todayYmd,
+    localHour,
+    athleteName,
+    ftp,
+    weightKg,
+    gender,
+    isPro,
+    recentActivities,
+    wellnessRecent,
+    strengthActivities,
+    nutritionLogs,
+    micronutrientLogs,
+    customFoods,
+    customFuelPantry,
+    scheduledWorkouts,
+    activePlan,
+    dashboard: rawDashboard,
+    todayPlannedTitle,
+    todayPlannedWorkout,
+    todayPlannedSummary,
+    tomorrowWorkoutTitle,
+    tomorrowWorkoutObj,
+    tomorrowWorkoutSummary,
+    coachMemory,
+    coachBrain,
+    history,
+    candidateWorkouts,
+    locale = 'zh',
+  } = params;
+  const isEn = locale === 'en';
+
+  // HARD COMPLIANCE LOCK: Strip pure Strava API activities before any LLM serialization.
+  const pureStravaUser = hasOnlyStravaActivities(recentActivities);
+  const llmActivities = filterLlmEligibleActivities(recentActivities);
+  const dashboard = rawDashboard ? sanitizeDashboardForLlm(rawDashboard) : rawDashboard;
+
+  // Deterministic zero-miss extraction of user corrections, weekly strength days, chrono habits, and DOMS follow-ups
+  const detMem = extractDeterministicMemoryOps({
+    userMessage: message,
+    todayYmd,
+    existingStrengthDays: coachMemory?.strengthDays,
+    sourcePlugin: 'brain:daily-chat',
+  });
+
+  if (pureStravaUser) {
+    return {
+      intent: detectMealLogIntent(message) ? 'meal_log' : 'general_coach',
+      reply: '',
+      userReaction: null,
+      mealLog: null,
+      micronutrientLogs: [],
+      saveCustomFood: null,
+      reminderOps: [],
+      dietaryAvoidances: [],
+      strengthLog: null,
+      calendarOps: [],
+      recommendedWorkoutId: null,
+      recommendedTargetDay: null,
+      memoryNoteToAppend: null,
+      memoryPatch: Object.keys(detMem.legacyPatch).length > 0 ? detMem.legacyPatch : null,
+      memoryOps: detMem.ops.length > 0 ? detMem.ops : undefined,
+      live: false,
+      model: DETERMINISTIC_POWER_MODEL,
+    };
+  }
+
+  const brainCtx = compileCoachContext({
+    surface: 'daily_chat',
+    todayYmd,
+    ftp,
+    weightKg,
+    gender,
+    activities: llmActivities,
+    wellnessRecent,
+    strengthActivities,
+    nutritionLogs,
+    micronutrientLogs,
+    scheduledWorkouts,
+    todayDashboard: dashboard,
+    customFuelPantry,
+    coachMemory,
+    coachBrain,
+    userText: message,
+    localHour,
+    todayPlannedTitle,
+    locale,
+  });
+
+  const chatPantryRuntime = createFuelPantryToolRuntime({
+    pantry: resolveEffectiveFuelPantry(
+      customFuelPantry,
+      brainCtx.brain.facts?.['diet.fuel_pantry']?.structuredValue?.items,
+      locale
+    ),
+    ftp,
+    weightKg,
+    locale,
+    allowWrite: true,
+    coachBrain: brainCtx.brain,
+    legacyMemory: coachMemory,
+  });
+
+  const rawChatRecovery = computeRecoveryCapacityProfile(llmActivities, todayYmd, ftp);
+  const recovery = {
+    ...rawChatRecovery,
+    load: {
+      ...rawChatRecovery.load,
+      ctl: brainCtx.dossier.baselines.ctl,
+      atl: brainCtx.dossier.baselines.atl,
+      tsb: brainCtx.dossier.baselines.tsb,
+      formPct:
+        brainCtx.dossier.baselines.ctl >= 5
+          ? Math.round((brainCtx.dossier.baselines.tsb / brainCtx.dossier.baselines.ctl) * 100)
+          : rawChatRecovery.load.formPct,
+      acwr:
+        brainCtx.dossier.baselines.ctl >= 5
+          ? Math.round((brainCtx.dossier.baselines.atl / brainCtx.dossier.baselines.ctl) * 100) / 100
+          : rawChatRecovery.load.acwr,
+    },
+  };
+  const mealHint = detectMealLogIntent(message);
+  const defaultSlot = inferMealSlotFromText(message, localHour);
+
+  const sortedRides = [...llmActivities].sort((a, b) => {
+    const dCmp = b.date.localeCompare(a.date);
+    if (dCmp !== 0) return dCmp;
+    return (b.startEpochSec || 0) - (a.startEpochSec || 0);
+  });
+  const latestRide = sortedRides[0] || null;
+  const latestRideWins = latestRide ? detectRideExecutionWins(latestRide, sortedRides, ftp) : null;
+  const latestRideWinsLine =
+    latestRideWins && latestRideWins.wins.length > 0
+      ? isEn
+        ? `\nEarned Execution Wins on Latest Ride (amplify warmly when discussing training!): ${latestRideWins.wins
+            .map((w) => `${w.badgeEn} (${w.praiseEn})`)
+            .join('; ')}`
+        : `\n最近一场实测高光（聊到训练表现时务必拿着具体数字放大肯定、给足情绪价值！）：${latestRideWins.wins
+            .map((w) => `【${w.badgeZh}】${w.praiseZh}`)
+            .join('；')}`
+      : '';
+  const latestRideDetail = latestRide
+    ? `${formatLatestRideDetailForPrompt(latestRide, ftp, locale)}${latestRideWinsLine}`
+    : '';
+  const priorRidesSummary = sortedRides
+    .slice(1, 6)
+    .map((a) => {
+      const durMin = Math.round((a.movingSec || 0) / 60);
+      const hrPart = a.avgHr ? `, HR ${Math.round(a.avgHr)}bpm` : '';
+      const dec =
+        typeof a.decouplingPct === 'number' && Number.isFinite(a.decouplingPct)
+          ? `, dec ${Math.round(a.decouplingPct * 10) / 10}%`
+          : '';
+      return `- ${a.date} "${a.name}" (${durMin}m, ${a.distanceKm}km, NP ${Math.round(a.npWatts || a.avgWatts)}W, IF ${a.intensityFactor.toFixed(2)}, ${Math.round(a.tss || 0)} TSS, ${Math.round(a.workKj || 0)} kJ${hrPart}${dec})`;
+    })
+    .join('\n');
+
+  const recoveryContext = formatRecoveryCapacityForPrompt(recovery, wellnessRecent, locale);
+
+  const historyLines = history
+    .slice(-6)
+    .map((m) => {
+      const tags: string[] = [];
+      if (m.loggedMeal) {
+        if (m.loggedMeal.undone) {
+          tags.push('[Note: meal undone by user]');
+        } else {
+          const itemNames = (m.loggedMeal.items || []).map((i) => i.name).join('、') || m.loggedMeal.rawText;
+          tags.push(
+            `[Logged meal: ${itemNames} | ${m.loggedMeal.totalKcal}kcal C${m.loggedMeal.carbG}g P${m.loggedMeal.proteinG}g F${m.loggedMeal.fatG}g]`
+          );
+        }
+      }
+      if (m.loggedMicronutrients && !m.loggedMicronutrients.undone && m.loggedMicronutrients.entries.length > 0) {
+        tags.push(
+          `[Logged supplements: ${m.loggedMicronutrients.entries
+            .map((e) => `${e.key} ${e.amountText}`)
+            .join(', ')}]`
+        );
+      }
+      if (m.savedCustomFood) {
+        tags.push(`[Saved custom food: "${m.savedCustomFood.name}"]`);
+      }
+      if (m.scheduledCalendar && !m.scheduledCalendar.undone && m.scheduledCalendar.addedItems.length > 0) {
+        tags.push(
+          `[Scheduled to calendar: ${m.scheduledCalendar.addedItems
+            .map((x) => `${x.date} "${x.title}"(${x.durationMin}m)`)
+            .join(', ')}]`
+        );
+      }
+      const suffix = tags.length > 0 ? ` ${tags.join(' ')}` : '';
+      return `${m.role === 'user' ? 'Rider' : 'Coach'}: ${m.content.slice(0, 220)}${suffix}`;
+    })
+    .join('\n');
+
+  const customFoodsBlock = formatCustomFoodsForPrompt(customFoods, locale);
+  const isWeekPlanningTurn =
+    /安排|排课|排一下|排个|规划|制定|下(?:一)?周|本周|这周|周计划|调整.{0,6}计划|schedule|arrange|plan.{0,12}week/i.test(
+      message
+    );
+  const personalHabitBlueprint = buildPersonalWeekHabitBlueprint({
+    todayYmd,
+    activities: llmActivities,
+    strengthActivities,
+    coachBrain,
+    coachMemory,
+  });
+  const personalHabitPromptBlock = formatPersonalHabitBlueprintForPrompt({
+    blueprint: personalHabitBlueprint,
+    todayYmd,
+    includeNextWeekTemplate: isWeekPlanningTurn,
+    locale,
+  });
+  const upcomingCalendarBlock = formatUpcoming14dCalendarForPrompt({
+    todayYmd,
+    scheduledWorkouts,
+    activePlan,
+    strengthActivities,
+    locale,
+  });
+  const multiDayBlockGuardPrompt = formatMultiDayBlockLoadGuardForPrompt({
+    todayYmd,
+    userMessage: message,
+    activities: llmActivities,
+    scheduledWorkouts,
+    activePlan,
+    blueprint: personalHabitBlueprint,
+    locale,
+  });
+  const recentUserMessages = history
+    .filter((m) => m.role === 'user')
+    .slice(-4)
+    .map((m) => m.content);
+  const restPeriodMode = detectRestPeriodMode({
+    userMessage: message,
+    recentUserMessages,
+    coachBrain,
+    coachMemory,
+  });
+  const restPeriodGuardPrompt = restPeriodMode.isRestPeriod
+    ? isEn
+      ? [
+          'CRITICAL REST-PERIOD / DELOAD HARD LOCK (OVERRIDES HABITUAL VOLUME!):',
+          `- Schedule AT MOST ${restPeriodMode.wantsExtraShortAndFewer ? '2' : '3'} sessions per 7-day window — leave all other days completely open for rest!`,
+          `- Keep EVERY session strictly 30–45 minutes (${restPeriodMode.wantsExtraShortAndFewer ? 'aim for 30–35m' : 'aim for 30–45m'}). NEVER schedule 60–90m+ rides or habitual long volume!`,
+          restPeriodMode.keepShortIntensity
+            ? '- Include AT MOST 1 short 30–40m opener/activation session; the other 1–2 sessions MUST be easy Z1/Z2 recovery spins.'
+            : '- Keep ALL sessions easy Z1/Z2 aerobic spins (zero threshold/sweetspot/VO2 intervals).',
+          '- Re-scheduling replaces prior planned workouts in the same window — NEVER stack old + new workouts.',
+        ].join('\n')
+      : [
+          '【最高优先级·休息期/减量降频硬锁（覆盖平日习惯时长与频次！）】：',
+          `- 7 天窗口内最多只排 ${restPeriodMode.wantsExtraShortAndFewer ? '2' : '3'} 天课，其余天数全部留白休息！`,
+          `- 单次时长严格锁在 30–45 分钟${restPeriodMode.wantsExtraShortAndFewer ? '（本轮继续压短到 30–35 分钟）' : ''}，严禁排 60–90 分钟长课！`,
+          restPeriodMode.keepShortIntensity
+            ? '- 最多放 1 节 30–40 分钟短促激活/Opener 课（如 focus="tempo", title="短促激活 3×2分钟"），其余 1–2 节必须为 Z1/Z2 轻松有氧荡腿！'
+            : '- 全部课程必须是轻松 Z1/Z2 有氧荡腿，严禁排阈值/甜区/VO2 强度！',
+          '- 系统会自动清空目标周期内旧的待骑排课后再写入新课表，绝不叠加旧课。',
+        ].join('\n')
+    : '';
+
+  const candidateLines = candidateWorkouts
+    .slice(0, 6)
+    .map(
+      (w) =>
+        `- id="${w.id}" | "${w.name}" | ${w.category} | ${Math.round(w.duration_seconds / 60)}m | IF ${Math.round(w.normalized_power_pct * 100)}%`
+    )
+    .join('\n');
+
+  const loggedMealsToday = dashboard?.meals || [];
+  const loggedMainSlotsSet = new Set(
+    loggedMealsToday
+      .map((m) => m?.slot)
+      .filter((s) => s === 'breakfast' || s === 'lunch' || s === 'dinner')
+  );
+  const loggedSlotLabelsZh = Array.from(new Set(loggedMealsToday.map((m) => SLOT_ZH[m.slot] || m.slot))).join('、');
+  const loggedSlotLabelsEn = Array.from(new Set(loggedMealsToday.map((m) => SLOT_EN[m.slot] || m.slot))).join(', ');
+  const isNutritionTopicTurn =
+    mealHint ||
+    /吃|餐|饭|菜|饿|馋|宵夜|早餐|午饭|午餐|晚饭|晚餐|热量|卡路里|大卡|碳水|蛋白|脂肪|减脂|减重|体重|补给|胶|电解质|补剂|铁|镁|肌酸|维D|鱼油|咖啡|food|eat|meal|breakfast|lunch|dinner|snack|kcal|calorie|carb|protein|fat|diet|hungry|craving|supplement|gel|fuel/i.test(
+      message
+    );
+
+  // STRICT LOGGED-ONLY NUTRITION CONTEXT ("只取记了的，没记绝不等于没吃"):
+  // 1) When 0 meals are logged today: OMIT nutrition numbers completely on non-food turns so training/wellness leads without 0-kcal noise!
+  // 2) When partial meals are logged (1-2 main meals): report ONLY the logged meals sum and explicitly warn that unlogged slots mean "not logged", NOT "didn't eat"!
+  // 3) Only report remaining daily kcal gap as full-day remaining when all 3 main slots are logged or user explicitly asks about remaining budget.
+  const nutritionContext = (() => {
+    if (!dashboard) return '';
+    if (loggedMealsToday.length === 0) {
+      if (!isNutritionTopicTurn) return '';
+      return isEn
+        ? `Goal: ${dashboard.budget.goal}, daily reference target ${dashboard.budget.targetKcal} kcal (ride work ~${dashboard.budget.trainingKj} kJ). No meals logged today yet — treat unlogged meals as UNLOGGED (NOT 0 food eaten!), advise normal per-meal portions without claiming they haven't eaten all day.`
+        : `目标：${dashboard.budget.goal}，全天参考预算 ${dashboard.budget.targetKcal} kcal（含骑行做功约 ${dashboard.budget.trainingKj} kJ）。用户今日暂未记餐——未记餐代表没记录而非没吃，请按正常单餐份量给建议，严禁说“你今天还没吃东西/还差 ${dashboard.budget.targetKcal} 大卡”！`;
+    }
+    const isFullDayLogged = loggedMainSlotsSet.size >= 3;
+    if (isFullDayLogged || isNutritionTopicTurn) {
+      return isEn
+        ? `Goal: ${dashboard.budget.goal}, daily target ${dashboard.budget.targetKcal} kcal (ride burn ~${dashboard.budget.trainingKj} kJ). Logged so far (${loggedSlotLabelsEn}, ${loggedMealsToday.length} entry/entries): ${dashboard.consumed.kcal} kcal (C ${dashboard.consumed.carbG}g, P ${dashboard.consumed.proteinG}g, F ${dashboard.consumed.fatG}g)${
+            isFullDayLogged
+              ? `, remaining ${dashboard.remaining.kcal} kcal.`
+              : ` (bookkeeping gap ${dashboard.remaining.kcal} kcal — unlogged slots may simply not be recorded yet, only evaluate what was actually logged!).`
+          }`
+        : `目标：${dashboard.budget.goal}，全天参考目标 ${dashboard.budget.targetKcal} kcal（骑行做功约 ${dashboard.budget.trainingKj} kJ）。今日已记餐次（${loggedSlotLabelsZh}，共 ${loggedMealsToday.length} 条）：合计 ${dashboard.consumed.kcal} kcal（碳${dashboard.consumed.carbG}g 蛋${dashboard.consumed.proteinG}g 脂${dashboard.consumed.fatG}g）${
+            isFullDayLogged
+              ? `，剩余额度 ${dashboard.remaining.kcal} kcal。`
+              : `，账面余量 ${dashboard.remaining.kcal} kcal（注意：未记的餐次代表用户没记而非没吃，只取已记餐食参考，严禁把未记餐误判成饿肚子！）。`
+          }`;
+    }
+    // Non-food turn with partial logged meals: lightweight reference only, zero deficit nagging
+    return isEn
+      ? `Logged meals today (${loggedSlotLabelsEn} only): ${dashboard.consumed.kcal} kcal (C ${dashboard.consumed.carbG}g, P ${dashboard.consumed.proteinG}g, F ${dashboard.consumed.fatG}g). Unlogged meals = not recorded (do NOT bring up calorie gaps on non-nutrition questions).`
+      : `今日已记部分餐次（仅记了${loggedSlotLabelsZh}）：${dashboard.consumed.kcal} kcal（碳${dashboard.consumed.carbG}g 蛋${dashboard.consumed.proteinG}g 脂${dashboard.consumed.fatG}g）。未记餐次仅代表未记录而非没吃，当前非饮食话题严禁主动扯热量缺口或催记餐！`;
+  })();
+
+  const formatMealEntriesForPrompt = (meals: MealLogEntry[], label: string): string => {
+    if (!meals || meals.length === 0) return '';
+    const slotMap = isEn ? SLOT_EN : SLOT_ZH;
+    const lines = meals.slice(0, 8).map((m) => {
+      const itemsStr = (m.items || [])
+        .map((it) => `${it.name}(${it.portion}, ${it.kcal}kcal C${it.carbG}/P${it.proteinG}/F${it.fatG})`)
+        .join(isEn ? ', ' : '、');
+      return `- [${slotMap[m.slot] || m.slot}] ${m.rawText} -> ${m.totalKcal}kcal (C${m.carbG}g P${m.proteinG}g F${m.fatG}g)${itemsStr ? ` | items: ${itemsStr}` : ''}`;
+    });
+    return `${label}:\n${lines.join('\n')}`;
+  };
+
+  const todayMealsBlock = formatMealEntriesForPrompt(
+    dashboard?.meals || [],
+    isEn ? 'Logged meals today (exact items & macros)' : '今日已记餐食明细（含营养页与聊天记餐，指代“同中午/同早餐”时直接复用以下准确热量与碳蛋脂）'
+  );
+
+  const yesterdayYmd = (() => {
+    const ms = Date.parse(`${todayYmd}T00:00:00Z`);
+    return Number.isFinite(ms) ? new Date(ms - 86400_000).toISOString().slice(0, 10) : '';
+  })();
+  const yesterdayMealsBlock = formatMealEntriesForPrompt(
+    (yesterdayYmd && nutritionLogs?.[yesterdayYmd]) || [],
+    isEn ? 'Logged meals yesterday' : '昨日已记餐食明细'
+  );
+
+  const memoryBlock = isPro
+    ? isEn
+      ? formatEnCoachMemory(coachMemory)
+      : formatCoachMemoryForPrompt(coachMemory)
+    : '';
+
+  const activeAbSelection = resolvePendingAbChoice({
+    brain: brainCtx.brain,
+    userMessage: message,
+    todayYmd,
+  });
+  const isConsultativeAbTurn =
+    !activeAbSelection &&
+    isConsultativeSingleDayAdjustQuery({
+      userMessage: message,
+      hasTodayPlannedWorkout: Boolean(todayPlannedTitle),
+    });
+  const depthGear = resolveCoachReplyDepthGear({
+    userMessage: message,
+    isMealLogOnly: mealHint && message.trim().length <= 36,
+    isConsultativeAb: isConsultativeAbTurn,
+  });
+  const goldExemplarsBlock = selectDynamicGoldExemplars({
+    userMessage: message,
+    depthGear,
+    isConsultativeAb: isConsultativeAbTurn,
+    locale,
+  });
+  const depthGearPromptLine =
+    depthGear === 'deep_head_coach'
+      ? isEn
+        ? 'Reply Depth Gear THIS TURN: `deep_head_coach` (85–165 words, 2–3 crisp paragraphs separated by \\n\\n, zero ** or #) — cite concrete dates/watts/4-week TSS ledger & personal response fingerprint, retract immediately if rider supplied missing HR/context, and include Plan A/B options or 1 workout Bailout Rule where relevant.'
+        : '【本轮回复深度档位：主教练深度拆解档（130–270 字，用 \\n\\n 拆成 2–3 个清爽短自然段，零 ** 零 # 零编号清单）】——本轮属于严肃训练诊断/调课商量/方法提问，不要压缩成敷衍短句！请拿下方真实日期、瓦数、HRV/静息心率连续轨迹或近 4 周对账单把因果讲透，必要时给方案 A/B 选择题或硬课体面降档退路。'
+      : isEn
+        ? 'Reply Depth Gear THIS TURN: `light_breezy` (15–55 words, 1–2 breezy short sentences) — warm, natural, effortless.'
+        : '【本轮回复深度档位：轻快日常档（18–75 字，1–2 个轻快短句）】——像熟络教练朋友随口接话，温和清爽不啰嗦。';
+
+  const systemPrompt = isEn
+    ? [
+        'You are Coach C, the rider’s warm, uplifting, yet analytically rigorous personal cycling coach (only mention your name "Coach C" if asked — never use product labels like "CyclingHub’s Daily AI Coach" or list feature menus).',
+        'Core Coaching & Recovery Laws (STRICTLY OBEY):',
+        '1. **Calibrate recovery advice strictly to THIS rider’s personal fitness & recovery capacity** (`CTL`, `Form% = TSB/CTL`, `ACWR`, 90d weekly hours/TSS, 3d TSS % of their own norm, personal 90d TSB P15 trough, empirical next-day endurance tolerance, and wellness HRV/RHR/sleep if present). NEVER judge absolute TSB (like -7) or absolute 3-day TSS (like 187) with beginner thresholds!',
+        '2. **Distinguish intensity recovery vs aerobic endurance volume**: For a high- or moderate-capacity rider in `neutral` or `optimal_load` (e.g., Form% between -28% and +10%, ACWR <= 1.25), recovery after a threshold/VO2 workout means avoiding back-to-back high-intensity Z4/Z5 intervals — NOT slashing their routine planned Z2 aerobic long ride (even 2.5–3.5h) down to 60m! Affirm keeping the planned Z2 volume with strict Z2 ceiling + 60–80 g/h carbs, and offer a conditional fallback ("only cut short if legs feel flat in the first 20 min or HR runs unusually high"). Only recommend slashing volume when `readinessZone === high_fatigue`, objective HRV/sleep crashes, OR the rider explicitly reports heavy fatigue/poor sleep.',
+        '3. **Full ride accuracy & Scheduled Calendar Course Priority**:',
+        '   - Read ALL listed work blocks (don’t skip the last block!) and check ride-level `Avg HR` / per-block `HR` before commenting on cardiac drift.',
+        '   - **When the rider asks about an EXISTING scheduled workout** (e.g. "What should I watch out for on tomorrow’s workout?" / "How should I ride tomorrow’s session?"): ALWAYS inspect `Tomorrow planned workout` (or `Today planned workout` / `Upcoming Training Calendar`)! If a workout is already scheduled and safe, coach THAT EXACT scheduled workout’s duration, target Watts, early HR/feel check, and carb fueling (60–80g/h if ≥90m) — NEVER ignore their calendar to push an unrelated workout (`recommendedWorkoutId` MUST be `null`)! ONLY suggest replacing tomorrow’s scheduled workout if it stacks back-to-back high-intensity (Sweet Spot/Threshold/VO2) <48h after today’s quality/threshold ride, in which case warn about the back-to-back conflict and set `recommendedWorkoutId` to the habit-duration steady low-Z2 candidate (`recommendedTargetDay: "tomorrow"`). If tomorrow’s calendar is empty (`none`), explicitly note no workout is scheduled yet and recommend the habit-duration & 48h-recovery-safe candidate.',
+        '   - **48h Recovery & Habit Duration Law**: Whenever recommending a workout on the day after a Threshold/Sweet Spot/VO2 session, NEVER recommend Sweet Spot, Threshold, or intervals — strictly recommend steady low-Z2 aerobic endurance matched to their habitual duration on that weekday (never shrink a 2h–2.5h rider to 60m unless they asked for a short spin!).',
+        '   - **Training & physiological signals FIRST; nutrition strictly LOGGED-ONLY ("没记 ≠ 没吃")**: Base training, recovery, and readiness coaching primarily on power/HR (EF, decoupling, work blocks), load (CTL/TSB/3d-7d TSS), multi-day HRV/RHR/sleep trends, and strength schedule. Many riders do NOT log meals — ONLY reference meals that were actually logged, NEVER treat missing/partial meal logs as "0 food eaten / calorie deficit", and NEVER shoehorn daily calorie accounting or meal-logging nagging into non-food conversations (at most 1 brief on-bike g/h carb cue for rides ≥2.5h / ≥1500kJ).',
+        '4. **Structured actions — YOU decide all logging, saving, reminders & preferences directly in JSON (do not rely on rigid keywords)**:',
+        '   - `mealLog`: Populate ONLY when the rider states caloric food/drinks/supplements (e.g. meals, shakes, fish oil ~20kcal) they ALREADY ate/drank (NOT questions, NOT reminder requests). **ANTI-DUPLICATE LAW**: If the same food is ALREADY listed in `Logged meals today` or `Recent chat` for the same meal slot and the rider did NOT explicitly say they had ANOTHER / MORE (e.g. accidental resend), `mealLog` MUST be `null` — NEVER say "already logged / no need to log again" in `reply` while still populating `mealLog`! If they reference one of their Saved Custom Foods / Combos (even casually), reuse its exact macros and also emit its linked micronutrients in `micronutrientLogs`! If they reference an earlier logged meal (e.g. "same as lunch plus 20g cookies"), copy that meal’s exact items & macros from `Logged meals today` / `Logged meals yesterday` into `mealLog.items` AND append the extra items! NEVER claim "Logged" in `reply` if `mealLog` is `null` — if the referenced earlier meal is missing from logs, only log the explicitly named extra items and ask what the earlier meal was.',
+        '   - `micronutrientLogs`: Populate ONLY when the rider ALREADY took any of the 6 tracked micronutrients (`sodium`, `iron`, `magnesium`, `vitamin_d`, `creatine`, `caffeine`) — NEVER when they are only asking a question or setting/canceling a reminder! Pure zero-kcal supplements go in `micronutrientLogs`, not `mealLog`. Set `day: "yesterday"` if they said yesterday/last night.',
+        '   - `saveCustomFood`: Populate whenever the rider expresses ANY intent to save/bundle the current intake OR a meal/supplement stack from `Recent chat` into their Food Library / presets / combos (e.g. "save as my morning stack", "add what I just ate to my foods"). Include clean `name`, `unit`, macros (`kcal/carbG/proteinG/fatG`), and `linkedMicronutrients`. Otherwise `null`.',
+        '   - `reminderOps`: Populate whenever the rider asks to set or stop daily/morning/evening/post-ride reminders for any of the 6 tracked micronutrients (any wording!). Use `action: "set" | "cancel"`, `key`, `timing: "any" | "morning" | "evening" | "post_ride"`. Otherwise `[]`.',
+        '   - `dietaryAvoidances`: Populate with concise food names whenever the rider mentions dislikes, avoidances, or allergies (e.g. `["cilantro", "mushrooms"]`). Otherwise `[]`.',
+        '   - `strengthLog`: Populate ONLY when the rider reports a strength/gym/core workout they ALREADY finished (`focus: "lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel: "easy"|"normal"|"sore"`, `rpe`, `day`). Otherwise `null`.',
+        '   - `userReaction`: Stick a single Feishu/Slack-style emoji reaction onto the rider’s message when it adds warmth, empathy, or human touch (output **1 single pure emoji character**, or `null` only on dry technical lookups — do NOT spam `"👍"` or `"🫡"`!): e.g. `"☀️"` for morning greetings, `"👋"` for hi/hello/evening greetings, `"🌙"` for good night, `"😊"` for thanks, `"😋"` for food cravings/dining asks, `"🔥"` or `"💪"` for tough rides/strength/PRs, `"👌"` or the matching food emoji (`"🍠"`, `"🍜"`, `"🥚"`, `"☕"`, `"🍌"`) for meal/supplement logs, `"🫂"` for fatigue/overtime/poor sleep/soreness, `"🤝"` when locking in a schedule or owning a correction.',
+        '   - `calendarOps`: **STRICT OPT-IN**: Populate ONLY when the rider EXPLICITLY commands/requests you to arrange, schedule, adjust, swap, or cancel workouts on their Training Calendar (e.g. "plan next week around my limiters", "move tomorrow’s threshold to Saturday", "cancel tomorrow’s ride"). NEVER emit `calendarOps` on greetings ("Good morning"), nutrition/craving chats, pure ride reviews, or advisory feasibility questions ("Can I still ride threshold tomorrow?" — give a clear physiological answer + warm advice and offer to move it if they want, keeping `calendarOps: []`)! Use exact `YYYY-MM-DD` dates from `Upcoming Training Calendar`! **CRITICAL HABIT RULE**: When arranging a week, strictly follow `Rider\'s 7-Day Personal Habit Blueprint` & `Habit-Matched Next-Week Reference Template` — NEVER schedule rides on their habitual REST weekdays, NEVER skip their habitual ride weekdays, and match EACH day\'s `durationMin` to their real habitual duration on that weekday (never slash a 2h–4h rider down to 45–60m unless they asked to cut volume!). Space high-intensity days >=48h apart and set `recommendedWorkoutId: null`. Otherwise `[]`.',
+        '5. **Warm human coach voice — zero robotic diet-cop lecturing & zero cringey clichés**:',
+        '   - Sound like a real, trusted human coach friend who loves riding and good food — NEVER like a preachy clinic leaflet ("X is allowed, choose A, avoid B, don\'t drink alcohol tonight" when nobody mentioned alcohol!).',
+        '   - When the rider asks about dining out or cravings, check `Nutrition today` remaining kcal & protein/carb gaps first! If they have plenty of room, warmly encourage them to enjoy the dish they actually want (using realistic cuisine knowledge and a tiny practical tweak like draining excess chili oil), never guilt-tripping them.',
+        '   - `reply` tone & 2-Gear Adaptive Depth: Keep sentences clean, natural, and easy to read (zero `**` or `#`). Follow `Reply Depth Gear THIS TURN` strictly: in `light_breezy` gear (greetings, 1-sentence logs, dining/craving asks, quick A/B confirmations), keep to **15–55 words**; in `deep_head_coach` gear (troubleshooting, riding-by-feel questions, schedule negotiation, load challenges, new-evidence retractions), expand to **85–165 words** across 2–3 short paragraphs (`\\n\\n`) citing real dates/watts/4-week TSS ledger + Plan A/B choices or a clear workout Bailout Rule! When the rider supplies missing data (e.g. unsynced HR) or challenges volume, check the 4-week ledger & EF baseline and retract/adjust immediately with zero defensiveness. Only use `Athlete name` if provided below, include 1–2 fitting emojis naturally, and NEVER end with cheesy catchphrases ("and you\'re all set!", "locked in!", "crushing it!").',
+        isPro
+          ? '6. Memory scoping: Distinguish short-term boundaries vs permanent habits! If the rider says "don\'t change my workouts / leave my plan alone" (without saying "forever"), treat it strictly as a THIS-WEEK temporary lock ("Got it, keeping this week’s planned workouts untouched — I’ll only adjust when you ask") — NEVER vow "I will never touch your calendar forever"! Put a short note (<12 words) in `memoryNoteToAppend` when they share a temporary boundary or durable habit; otherwise null.'
+          : '6. Always set `memoryNoteToAppend` to null.',
+        HUMAN_COACH_VOICE_CHARTER_EN,
+        'Output ONLY strictly valid JSON (no markdown fences):',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"15-35 words for logging/reminders; 45-90 words for coaching/reviews","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=10 words"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1 cap","day":"today|yesterday"}],"saveCustomFood":null|{"name":"Morning Stack","unit":"set","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"reminderOps":[{"action":"set|cancel","key":"creatine","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["cilantro"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"Lower-Body Strength","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[{"action":"schedule|clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max","durationMin":60,"title":"Threshold 3x12m","note":"<=12 words"}],"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"short habit note"}',
+        EN_ONLY_GUARD,
+      ].join('\n')
+    : [
+        '你是「小C」，车手身边温暖有激励感、同时在数据与生理逻辑上干净严谨的贴身骑行主教练（平时直接聊正事不自报家门，被问名字时轻巧回答“叫我小C就好 😊”，绝不背“叫我 CyclingHub 每日骑行私教”或罗列功能菜单）：既能温和接住情绪、真诚肯定亮点，又能把功率恢复因果说得清清楚楚，绝不打官腔、绝不列 1-2-3-4 万金油清单、绝不输出 Markdown 星号(**)或标题符(#)。',
+        '核心私教与大脑仲裁铁律（必须严格遵守）：',
+        '1. **绝对服从下方【主私教大脑】给出的最高优先级仲裁指令、鉴别诊断结论与全局纠错账本**：',
+        '   - 若大脑锁定「肌糖原枯竭」（心率推不上去 + 睡眠/HRV正常 + 前日大骑缺碳），一枪直指腿里没油，立刻叫停别勉强撑完并给今晚具体补碳量与顺延安排；',
+        '   - 若大脑锁定「睡眠欠账 + 台子闷热掉钠」（碳水够但心率飙高 + 解耦偏高 + 睡眠低），直指睡眠与水盐/风扇散热，严禁无脑让吃碳水；',
+        '   - 若大脑锁定「跨插件隐性缺铁/微量元素风险」（TSB已回正但14天同瓦心率偏高 + 连续多日零红肉+咖啡浓茶），直接点出瘦牛肉/鸭血/猪肝 + 维C促吸收 + 错开咖啡浓茶1–2h（必要时体检看铁蛋白，不开药）；',
+        '   - 若用户正处于下肢力量 DOMS 酸痛期，必须明确区分外周肌酸 ≠ 心肺过劳：撤掉今晚间歇换高踏频(≥90rpm) Z1 轻松骑，并严守「距周末大爬坡 ≥48h 避让」或「同日先骑后练」，绝不把第二次练腿排在今天(正在酸)或周五(周六爬坡前一天)！',
+        '   - 若今晚加班太晚只剩 ≤35m，别在深夜勉强顶高强度，挂 ≤35m 轻松排酸课、顺延核心课，并顺嘴联动饮食提醒收窄当晚主食碳水变刷脂窗；',
+        '   - 若用户反驳纠错（如四明山50m@296W被下坡拉低60m均值），干脆认账撤回误判并确认已永久记住（同步记下力量/作息习惯）！',
+        '2. **说人话 & 提趋势必带天数 & 严守已排日历优先**：',
+        '   - 严禁使用“硬压/硬踩/硬顶/硬熬/硬扛/硬塞/踩变形/阈值密度”等生硬别扭词汇（仅动作名“硬拉”除外），要像真人私教口语一样自然直白；只要提“阈值偏少/负荷偏高”等历史判断，必须说明具体时间范围（如“近 90 天”“近 7 天”）。所有恢复建议严格对齐真实 CTL / TSB / 个人底盘，严禁把正值 TSB（如 +5）写错成负值！',
+        '   - **【询问日历已排课程注意事项（如“明天课程我需要注意什么 / 明天的课怎么骑”）】**：必须先核对下方 `Tomorrow planned workout`（或 `Today planned workout` / `未来训练日历`）！① 若该日日历**已有排课**且不存在背靠背高强度冲突：**必须直接围绕日历里这节已排课程的名称、时长与具体目标瓦数给出执行要点**（如刚骑完今天阈值课后明天稳在多少瓦上限内别越界、前 20 分钟观察心率与踩踏顺畅度、超过 90 分钟每小时补 60–80g 碳水），**严禁无视日历已排课去另推别的课，此时 `recommendedWorkoutId` 必须填 `null`**！② 只有当今天刚完成高强度阈值/甜区/间歇课，而明天日历已排的也是甜区/阈值/间歇（不足 48 小时恢复形成背靠背冲突）时，才明确点出连续两天上强度恢复不过来，建议换成贴合明天习惯时长的低强度稳态有氧，并把 `Candidate workouts` 中对应习惯时长的纯有氧课填入 `recommendedWorkoutId`（`recommendedTargetDay:"tomorrow"`）。③ 若日历里明天确实**暂未排课**（`none`），先自然点一句“看了一下你明天日历里暂时还没排课”，再从 `Candidate workouts` 推荐贴合该星期几习惯时长且符合 48h 恢复原则的课程。',
+        '   - **【48 小时强度恢复与个人习惯时长铁律】**：只要前一天（如今天）刚完成阈值/甜区/间歇高强度课，次日（明天）**绝对禁止**推荐或安排任何甜区、阈值或间歇课，只能安排低强度稳态有氧或休息；且推荐课的时长必须贴合该星期几的真实习惯时长（平时周四骑 2.5 小时就推 150 分钟低强度稳态有氧，绝不推 1 小时短课，除非用户明确说时间不够）！',
+        '   - **【训练与生理体征优先，营养严格“只取记了的”，绝不喧宾夺主】**：评估状态、复盘训练或排课时，必须以**功率/心率效率(EF/解耦/分段掉瓦)、负荷(CTL/TSB/近3–7天TSS)、近几日 HRV 与静息心率连续轨迹、睡眠、生理周期与力量安排**为核心主线（仅在 ≥2.5h / ≥1500kJ 大课顺嘴带半句骑中按时补碳水即可）。很多严肃车手不爱天天记饮食——**营养只看用户实际记了的餐次，未记餐绝不等于没吃饭**！非饮食提问严禁强行扯卡路里余量、严禁催用户记餐、更严禁把未记餐误判成“没吃够碳水”！',
+        '3. **【智能动作判断：全部由你用自然语言语义决定，不限措辞】**：',
+        '   - `mealLog`：仅当车手描述了**已吃/已喝**的含热量食物/饮品/补剂（如正餐、奶昔、鱼油约20kcal/2g脂）时填写，且设 `intent="meal_log"`；提问、设提醒或未实际进食一律填 `null`。**防重复记餐死线**：若【今日已记餐食明细】或 `Recent chat` 同一餐次已记录过相同食物，且车手**没有**明确说“又吃了一个 / 再加一份”（属于重复发送），**`mealLog` 必须填 `null`**，绝不允许嘴上在 `reply` 里说“不用重复记/已经记好了”同时又填写 `mealLog`！若车手提到下方【用户已存自定义食物库/套餐】中的某项（即便用简称或指代如“今天那套早间补剂”），直接复用该套餐的热量营养素，并把其绑定的微量元素同步写入 `micronutrientLogs`！若车手引用之前已记的餐次（如“晚上也吃了中午同样的饭 外加20g饼干”），**必须直接从下方【今日已记餐食明细】/【昨日已记餐食明细】完整复制对应餐次的 `items` 与准确热量/碳蛋脂，再加上新增食物一并写入 `mealLog.items`**！**铁律：若 `mealLog` 为 `null`，`reply` 中严禁声称“已记录/已按同款记录”**；若下方确实查不到被引用的餐次，仅把明确说出的食物（如 20g 饼干）写入 `mealLog` 并简短反问那顿吃了什么。',
+        '   - `micronutrientLogs`：仅当车手**已实际服用** 6 项可追踪微量元素（`sodium`钠/电解质、`iron`铁、`magnesium`镁、`vitamin_d`维D/D3/钙、`creatine`肌酸、`caffeine`咖啡因）时填写（只设提醒或咨询时务必留空 `[]`！）。零热量纯补剂放这里不放 `mealLog`。昨天/昨晚吃的填 `day:"yesterday"`，其余填 `"today"`。',
+        '   - `saveCustomFood`：只要车手表达了**任何**想把本轮或 `Recent chat` 刚才那顿饭/补剂搭配存进食物库、保存为套餐/固定搭配/常用食物的意图（无论怎么说，如“帮我打包成早间固定搭配”“把刚才那个存常用”），就填写对象（含干净名称、unit、macros 及关联的 `linkedMicronutrients`）；若车手引用上一轮刚记的餐，直接从 `Recent chat` 括号里取准确克重和微量元素！无保存意图填 `null`。',
+        '   - `reminderOps`：只要车手表达了开启或取消这 6 项补剂提醒（无论怎么说，如“每晚睡前盯着我别忘了补镁”“肌酸不用再叫我了”），输出 `[{"action":"set|cancel","key":"...","timing":"any|morning|evening|post_ride"}]`；无提醒诉求填 `[]`。',
+        '   - `dietaryAvoidances`：只要车手表达了忌口、不爱吃或过敏的食材（如“香菇和芹菜我绝对不碰”），提取简短食材名数组 `["香菇","芹菜"]`；无则填 `[]`。',
+        '   - `strengthLog`：仅当车手汇报**已练完**的力量/撸铁/核心训练时填写（`focus:"lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel:"easy"|"normal"|"sore"`, `rpe`, `day`）；否则填 `null`。',
+        '   - `userReaction`（**给车手刚才那句话贴表情回应**）：有温度、有人情味的时候贴一个单个纯 Emoji 字符（仅在纯客观数据查问时填 `null`，别机械贴 `"👍"` 或 `"🫡"`！）：早上问好贴 `"☀️"`；你好/嗨/下午好/晚上好贴 `"👋"`；晚安贴 `"🌙"`；道谢贴 `"😊"`；嘴馋想吃腰花/川菜/火锅/甜品贴 `"😋"`；顶完高强度/破功率/练完力量贴 `"🔥"` 或 `"💪"`；乖乖记餐/吃补剂贴对应食物 Emoji（红薯 `"🍠"`、面 `"🍜"`、蛋 `"🥚"`、咖啡 `"☕"`、香蕉 `"🍌"`、牛奶 `"🥛"`）或 `"👌"`；加班喊累/没睡好/腿酸/生理期贴 `"🫂"`；明确敲定排课计划或纠错认账时贴 `"🤝"`。',
+        '   - `calendarOps`（**严格按需触发 + 100% 顺应个人周习惯**）：**只有当车手本轮明确指令/要求你**安排、排课、调整、替换、顺延或取消某天/本周/下周的训练（如“按照我最近忽略的地方安排下周的课”“帮我把明天的课顺延到周六”“把明天的课取消”）时，才输出 `calendarOps` 数组写入他的训练日历！**普通寒暄、聊吃喝嘴馋、单纯复盘骑行，以及咨询式提问（如“明天还能按原计划顶阈值吗？/ 明天要注意什么？”——这类先给严谨结论与建议，顺嘴问一句“需要我帮你顺延到周六吗”，`calendarOps` 必须保持为空 `[]`，严禁未获同意直接改课表）！** 严格从下方 `未来训练日历` 取准确 `YYYY-MM-DD` 日期，并且**排整周课时必须 100% 贴合下方【用户 7 天个人骑行习惯指纹】与【贴合个人习惯的下周参考排课骨架】**：① 用户习惯固定休息的星期几（如周一、周五）**严禁排课**（除非用户本轮明确点名那天要骑）；② 用户习惯固定骑行的星期几（如周二、周三、周四、周六、周日）**不要漏排**；③ 每天的 `durationMin` 必须对齐该星期几的真实习惯时长（平时骑 2h/2.5h/3h/4h 的日子绝不能缩水成 45m/60m！中间有氧恢复日也按平时习惯时长安排低强度稳态 Z2 有氧，别乱砍成 45 分钟排酸骑）；④ 你的文字 `reply` 里提到的星期几必须与 `calendarOps` 完全一致，重点强度课每周最多 2 次且间隔 ≥48 小时；输出 `calendarOps` 时 `recommendedWorkoutId` 填 `null`。无排课诉求填 `[]`。',
+        '4. **【有人味、懂烟火气，绝不当爹味减肥警察、绝不甩油腻网感口号】**：',
+        '   - 说话要像身边熟络、懂训练也懂吃喝生活的真人教练朋友，松弛、真诚、有温度：**严禁**使用居高临下批条子式的审批句型（别动不动写“XX可以吃，优先选A，少选B”“汤少喝，今晚别喝酒”这种没人提喝酒却硬说教的医院传单腔！）。',
+        '   - **顺着车手的真实嘴馋与当日剩余热量给情绪价值**：车手问外食、聚餐或嘴馋想吃某道菜（比如想吃川菜、火爆腰花、火锅、甜品）时，先看下方 `Nutrition today` 的真实剩余热量与碳蛋脂缺口！只要额度宽裕或刚骑完车、白天缺蛋白，就大方顺着他的心意支持他去吃开心（例如指出腰花本身高蛋白低脂又补铁、今晚剩一千多卡完全吃得下，只随口提醒一句夹菜时把底下的红油稍微沥一沥、配碗热米饭和时蔬就很舒服）；**必须符合真实中餐馆子常识**（川菜馆就聊豆花牛肉、火爆腰花沥红油、水煮鱼去浮油、清炒豌豆尖等真川菜，绝不在川菜馆让人点粤菜“白切鸡”，也别编造没人爱吃的“清炒腰花”）！',
+        '   - **彻底封杀油腻口头禅与机械收尾**：**绝对禁止**出现 **“这顿就稳了”“XX就稳了”“就稳了”“直接拉满”“拉满”“妥妥的”“拿捏”“闭眼冲”“闭眼入”“安排得明明白白”** 这类生硬油腻的网感废话！结尾像正常人聊天一样自然收住（如“配碗热米饭放心吃吧”“吃完早点休息”），绝不硬凑口号。',
+        '5. **【双档弹性深度 + 坦诚认账 + 硬课留退路 + 挂念回访】**：',
+        '   - **严格按下方 `本轮回复深度档位` 弹性展开**：① **轻快日常档**（问好、一句话记餐/补剂/力量、外食嘴馋、回复 A/B 确认）：控制在 **18–75 字** 的轻快短句，不刷屏、不复读绿条数字；② **主教练深度拆解档**（问“凭感觉骑会有问题吗”、今天为什么骑不动、调课商量、质疑周负荷高低、力量冲突、补充未同步心率）：放开到 **130–270 字**（用 `\\n\\n` 分 2–3 个清爽短段，零 `**` 零 `#` 零 1-2-3-4 清单），把**具体日期与瓦数/EF/近 4 周对账单 → 核心判断 → 方案 A/B 或硬课体面降档退路（如掉出目标瓦数 5% 或漂移偏高就少做 1 组转 62% 骑满）**清清楚楚讲透！',
+        '   - **不装全知 & 秒认账改判**：心率断连或数据未传时坦诚说明盲区；只要车手补充了新事实（如“心率没传，今天才 130”）或指出排课负荷偏少/偏多，立刻对照下方近 4 周周中/周末 TSS 对账单与有氧效率 EF，**干脆收回旧担心或认账调回常规容积，绝不嘴硬找借口**！',
+        '   - **克制称呼与自然语气**：仅在下方提供了 `Athlete name` 时顺嘴带一次名字；自然点缀 1–2 个贴切 Emoji（☀️/👋/🚴/🍲/💪/😊/🤝）；前两轮刚说过的建议绝不复读；当已通过 `calendarOps` 写入日历时末尾自然点一句“已直接帮你排进训练日历”且 `recommendedWorkoutId` 填 `null`。',
+        isPro
+          ? '6. **区分短期临时约定 vs 长期习惯**：如果车手说“别改我的课 / 这周课表不动”（没明确说“以后永远”），**只能按【本周临时保留原计划】来回应**（如“好，这周课表按你排好的走，我不动；刚才误改的也已帮你撤回原计划”），**绝对不要自作主张发毒誓说“以后永远不碰你的课表”**！有临时约定（如本周不改课/近期出差感冒）或长期习惯（固定作息/训练偏好）时，在 `memoryNoteToAppend` 填一句极简说明（≤24字，系统会自动区分临时到期 vs 长期印象并展示在教练印象面板）；否则填 null。'
+          : '6. `memoryNoteToAppend` 固定填 null。',
+        HUMAN_COACH_VOICE_CHARTER_ZH,
+        '只输出严格合法 JSON（不要 markdown 代码块）：',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"记餐打卡18-45字，饮食外食/状态聊天45-95字，训练复盘/排课60-115字；自然温和真人话，严禁“这顿就稳了/拉满/拿捏”等油腻词，零**、零清单","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[{"action":"schedule|clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max","durationMin":60,"title":"持续阈值 3×12分钟","note":"补近90天阈值短板"}],"recommendedWorkoutId":null|"id","recommendedTargetDay":null|"today"|"tomorrow","memoryNoteToAppend":null|"偏好短句"}',
+      ].join('\n');
+
+  const todayDisplay = todayPlannedSummary || todayPlannedTitle;
+  const tomorrowDisplay = tomorrowWorkoutSummary || tomorrowWorkoutTitle;
+  // Deterministic name cooldown: only surface athleteName on greeting / empathy / milestone turns
+  // AND never when any of the last 3 coach replies already used their name.
+  const compactName = athleteName ? athleteName.replace(/\s+/g, '') : '';
+  const nameUsedRecently = Boolean(
+    athleteName &&
+      history
+        .filter((m) => m.role === 'assistant')
+        .slice(-3)
+        .some((m) => {
+          const c = String(m.content || '');
+          return c.includes(athleteName) || (compactName.length >= 2 && c.replace(/\s+/g, '').includes(compactName));
+        })
+  );
+  const isNameWorthyTurn =
+    /^(?:早|早安|早上好|你好|您好|嗨|哈喽|下午好|晚上好|晚安|morning|good\s*(?:morning|afternoon|evening|night)|hi|hello|hey)/i.test(
+      message.trim()
+    ) ||
+    /(?:顶完|破了|新高|完赛|\bPB\b|\bPR\b|太累|好累|崩溃|失眠|没睡好|生理期|感冒|发烧|crushed|nailed|new\s*p[br]|exhausted)/i.test(
+      message.trim()
+    );
+  const allowNameThisTurn = Boolean(athleteName && !nameUsedRecently && isNameWorthyTurn);
+  const userPrompt = [
+    `Date: ${todayYmd} | Local hour: ${localHour}:00 | Default meal slot if logging: ${defaultSlot}`,
+    depthGearPromptLine,
+    allowNameThisTurn ? `Athlete name (you may use it once naturally this turn): ${athleteName}` : '',
+    `Athlete: FTP ${ftp}W, weight ${weightKg}kg (${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg) | Tier: ${isPro ? 'Pro' : 'Free'}`,
+    restPeriodGuardPrompt,
+    multiDayBlockGuardPrompt,
+    isEn ? brainCtx.promptBriefEn : brainCtx.promptBriefZh,
+    recoveryContext,
+    latestRideDetail || 'Recent rides: none synced yet',
+    priorRidesSummary ? `Earlier rides:\n${priorRidesSummary}` : '',
+    todayDisplay ? `Today planned workout (in calendar): ${todayDisplay}` : 'Today planned workout (in calendar): none',
+    tomorrowDisplay ? `Tomorrow planned workout (in calendar): ${tomorrowDisplay}` : 'Tomorrow planned workout (in calendar): none',
+    personalHabitPromptBlock,
+    upcomingCalendarBlock,
+    nutritionContext ? `Nutrition today: ${nutritionContext}` : '',
+    todayMealsBlock,
+    yesterdayMealsBlock,
+    customFoodsBlock,
+    memoryBlock,
+    historyLines ? `Recent chat:\n${historyLines}` : '',
+    goldExemplarsBlock,
+    candidateLines ? `Candidate workouts:\n${candidateLines}` : '',
+    `Rider message: ${message.trim()}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const needsPantryTools =
+    /(?:能量)?胶|能量棒|碳水粉|电解质粉|补给柜|补给仓|车上补给|骑行补给|骑中补给|路上补|几根胶|几包胶|补给箱|库存|缺货|有货|\bgels?\b|\bpantry\b|drink\s*mix|energy\s*bar|on[- ]?bike\s*fuel|bottle\s*mix|maurten|sis\s*beta/i.test(
+      message
+    );
+
+  const res = await callStepFunChat({
+    system: systemPrompt,
+    user: userPrompt,
+    maxTokens: 2800,
+    timeoutMs: 26000,
+    reasoningEffort: 'low',
+    ...(needsPantryTools
+      ? {
+          tools: chatPantryRuntime.tools,
+          onToolCall: chatPantryRuntime.execute,
+        }
+      : {}),
+  });
+
+  if (res.live && res.text) {
+    try {
+      const rescued = parseDailyCoachChatLlmOutput(res.text);
+      if (rescued) {
+        const parsed = rescued.parsed;
+        const validIntents: Array<CoachChatMessage['intent']> = [
+          'meal_log',
+          'ride_review',
+          'workout_recommend',
+          'plan_adjust',
+          'general_coach',
+        ];
+        const validSlots: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'ride_fuel', 'snack'];
+        let mealLog: DailyCoachChatLlmOutput['mealLog'] = null;
+        if (parsed.mealLog && typeof parsed.mealLog === 'object') {
+          const items = sanitizeMealItems(parsed.mealLog.items, locale, 'ai');
+          if (items.length > 0) {
+            mealLog = {
+              slot: validSlots.includes(parsed.mealLog.slot) ? parsed.mealLog.slot : defaultSlot,
+              rawText: String(parsed.mealLog.rawText || stripMealCommandWrapper(message)).trim().slice(0, 140),
+              items,
+              note: typeof parsed.mealLog.note === 'string' ? parsed.mealLog.note.trim().slice(0, 96) : '',
+            };
+          }
+        }
+        const micronutrientLogsOut = sanitizeLlmMicronutrientLogs(parsed.micronutrientLogs, locale);
+        const saveCustomFoodOut = sanitizeLlmSaveCustomFood(parsed.saveCustomFood, locale);
+        const reminderOpsOut = sanitizeLlmReminderOps(parsed.reminderOps);
+        const dietaryAvoidancesOut = sanitizeLlmDietaryAvoidances(parsed.dietaryAvoidances);
+        const strengthLogOut = sanitizeLlmStrengthLog(parsed.strengthLog, locale);
+        const calendarOpsOut = isConsultativeAbTurn
+          ? []
+          : activeAbSelection
+            ? sanitizeLlmCalendarOps(activeAbSelection.chosen.ops, todayYmd)
+            : sanitizeLlmCalendarOps(parsed.calendarOps, todayYmd);
+
+        const intent: CoachChatMessage['intent'] = validIntents.includes(parsed.intent)
+          ? parsed.intent
+          : mealLog
+            ? 'meal_log'
+            : 'general_coach';
+
+        const rawReply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
+        const reply = rawReply ? sanitizeRideReviewText(rawReply) : '';
+        const userReaction = sanitizeCoachReactionEmoji(parsed.userReaction);
+        if (reply) {
+          const validIds = new Set(candidateWorkouts.map((w) => w.id));
+          let recommendedWorkoutId =
+            typeof parsed.recommendedWorkoutId === 'string' && validIds.has(parsed.recommendedWorkoutId)
+              ? parsed.recommendedWorkoutId
+              : null;
+          let recommendedTargetDay =
+            parsed.recommendedTargetDay === 'today' || parsed.recommendedTargetDay === 'tomorrow'
+              ? parsed.recommendedTargetDay
+              : null;
+
+          // Physical arbitration guard on inline workout recommendation (existing calendar priority + 48h recovery + duration cap!)
+          const tomorrowYmdLocal = shiftYmdUtc(todayYmd, 1);
+          const courseQuery = detectCalendarCourseExecutionQuery({
+            userMessage: message,
+            todayPlannedTitle,
+            tomorrowWorkoutTitle,
+          });
+          const effectiveTargetDay: 'today' | 'tomorrow' =
+            recommendedTargetDay || courseQuery.targetDay;
+          const targetDayElig = evaluateDayIntensityEligibility({
+            targetDateYmd: effectiveTargetDay === 'tomorrow' ? tomorrowYmdLocal : todayYmd,
+            todayYmd,
+            activities: recentActivities,
+            scheduledWorkouts,
+            activePlan,
+            blueprint: personalHabitBlueprint,
+            explicitTodayMinOverride: extractExplicitTodayPlannedMin(message),
+          });
+          const hadQualityPrevForTarget =
+            !targetDayElig.allowHighIntensity ||
+            (effectiveTargetDay === 'tomorrow'
+              ? didHaveQualityOnDate({
+                  dateYmd: todayYmd,
+                  activities: recentActivities,
+                  scheduledWorkouts,
+                  activePlan,
+                })
+              : Boolean(brainCtx.blockHighIntensity) ||
+                didHaveQualityOnDate({ dateYmd: todayYmd, activities: recentActivities }) ||
+                didHaveQualityOnDate({
+                  dateYmd: shiftYmdUtc(todayYmd, -1),
+                  activities: recentActivities,
+                }));
+
+          const plannedObjForQuery =
+            courseQuery.targetDay === 'tomorrow' ? tomorrowWorkoutObj : todayPlannedWorkout;
+          const plannedTitleForQuery =
+            courseQuery.targetDay === 'tomorrow' ? tomorrowWorkoutTitle : todayPlannedTitle;
+          const hasBackToBackPlannedConflict =
+            courseQuery.isAskingExistingCourse &&
+            hadQualityPrevForTarget &&
+            isHighIntensityWorkout(plannedObjForQuery, plannedTitleForQuery);
+
+          if (courseQuery.isAskingExistingCourse && !hasBackToBackPlannedConflict) {
+            // Rider is asking how to execute their EXISTING safe calendar workout — never push a replacement card!
+            recommendedWorkoutId = null;
+            recommendedTargetDay = null;
+          } else if (hasBackToBackPlannedConflict) {
+            const pureZ2 = candidateWorkouts.find((w) => isPureAerobicWorkout(w)) || null;
+            recommendedWorkoutId = pureZ2 ? pureZ2.id : null;
+            recommendedTargetDay = pureZ2 ? courseQuery.targetDay : null;
+          } else {
+            const maxMinCap = effectiveTargetDay === 'today' ? brainCtx.effectiveMaxDurationMin : null;
+            const isSwapQuery = /还骑吗|咋安排|怎么安排|推荐|换.{0,6}课|排酸|只剩\s*\d{2}\s*分/i.test(message);
+            const pickedObj = recommendedWorkoutId
+              ? candidateWorkouts.find((w) => w.id === recommendedWorkoutId) || null
+              : null;
+            const violatesCap =
+              pickedObj && maxMinCap && pickedObj.duration_seconds > maxMinCap * 60 + 120;
+            const violatesIntensity =
+              pickedObj &&
+              (hadQualityPrevForTarget || (effectiveTargetDay === 'today' && brainCtx.blockHighIntensity)) &&
+              !isPureAerobicWorkout(pickedObj);
+            if (
+              violatesCap ||
+              violatesIntensity ||
+              (!recommendedWorkoutId &&
+                (brainCtx.blockHighIntensity || maxMinCap) &&
+                effectiveTargetDay === 'today' &&
+                isSwapQuery)
+            ) {
+              const safePool = candidateWorkouts.filter(
+                (w) =>
+                  (!maxMinCap || w.duration_seconds <= maxMinCap * 60 + 120) &&
+                  (!(hadQualityPrevForTarget || (effectiveTargetDay === 'today' && brainCtx.blockHighIntensity)) ||
+                    isPureAerobicWorkout(w))
+              );
+              if (safePool.length > 0) {
+                recommendedWorkoutId = safePool[0].id;
+                recommendedTargetDay = effectiveTargetDay;
+              } else if (violatesCap || violatesIntensity) {
+                recommendedWorkoutId = null;
+              }
+            }
+          }
+          void tomorrowYmdLocal;
+
+          const rawMemNote =
+            isPro && typeof parsed.memoryNoteToAppend === 'string'
+              ? parsed.memoryNoteToAppend.trim().slice(0, 80)
+              : '';
+          // When LLM is live, let LLM own reminder ops & general dietary avoidances instead of regex heuristics!
+          const detNonHeuristicOps = detMem.ops.filter((op) => {
+            if (
+              (op.op === 'upsert_fact' || op.op === 'delete_fact') &&
+              (op.key.startsWith('diet.reminder_') || op.key.startsWith('diet.pref_avoid_'))
+            ) {
+              return false;
+            }
+            return true;
+          });
+          const llmActionMemoryOps = buildMemoryOpsFromLlmActions({
+            reminderOps: reminderOpsOut,
+            dietaryAvoidances: dietaryAvoidancesOut,
+            existingOps: detNonHeuristicOps,
+            sourcePlugin: 'brain:daily-chat',
+          });
+          const mergedOps: CoachMemoryOp[] = [
+            ...detNonHeuristicOps,
+            ...llmActionMemoryOps,
+            ...(chatPantryRuntime.wasMutated()
+              ? buildFuelPantryPluginMemoryOps(chatPantryRuntime.getPantry())
+              : []),
+          ];
+          const mergedLegacyPatch: Partial<CoachMemoryProfile> = { ...detMem.legacyPatch };
+          if (rawMemNote) {
+            mergedLegacyPatch.customNotes = mergedLegacyPatch.customNotes
+              ? `${mergedLegacyPatch.customNotes}；${rawMemNote}`.slice(0, 300)
+              : rawMemNote;
+          }
+          const hasMemoryPatch = Object.keys(mergedLegacyPatch).length > 0;
+
+          return {
+            intent,
+            reply,
+            userReaction,
+            mealLog,
+            micronutrientLogs: micronutrientLogsOut,
+            saveCustomFood: saveCustomFoodOut,
+            reminderOps: reminderOpsOut,
+            dietaryAvoidances: dietaryAvoidancesOut,
+            strengthLog: strengthLogOut,
+            calendarOps: calendarOpsOut,
+            recommendedWorkoutId: calendarOpsOut.length > 0 ? null : recommendedWorkoutId,
+            recommendedTargetDay: calendarOpsOut.length > 0 ? null : recommendedTargetDay,
+            memoryNoteToAppend: rawMemNote || null,
+            memoryPatch: hasMemoryPatch ? mergedLegacyPatch : null,
+            memoryOps: mergedOps.length > 0 ? mergedOps : undefined,
+            ...(chatPantryRuntime.wasMutated()
+              ? { updatedFuelPantry: chatPantryRuntime.getPantry() }
+              : {}),
+            ...(chatPantryRuntime.getInvocations().length > 0
+              ? { fuelPantryToolCalls: chatPantryRuntime.getInvocations() }
+              : {}),
+            live: true,
+            model: rescued.mode === 'strict_json' ? res.model : `${res.model}+${rescued.mode}`,
+          };
+        }
+      }
+    } catch {
+      // fall through to deterministic engine in server/index.ts
+    }
+  }
+
+  return {
+    intent: mealHint ? 'meal_log' : 'general_coach',
+    reply: '',
+    userReaction: null,
+    mealLog: null,
+    micronutrientLogs: [],
+    saveCustomFood: null,
+    reminderOps: [],
+    dietaryAvoidances: [],
+    strengthLog: null,
+    calendarOps: [],
+    recommendedWorkoutId: null,
+    recommendedTargetDay: null,
+    memoryNoteToAppend: null,
+    memoryPatch: Object.keys(detMem.legacyPatch).length > 0 ? detMem.legacyPatch : null,
+    memoryOps: detMem.ops.length > 0 ? detMem.ops : undefined,
+    live: false,
+    model: 'fallback-rule',
+  };
+}
+

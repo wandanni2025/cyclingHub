@@ -503,37 +503,66 @@ export type SubjectiveLegFeel = 'fresh' | 'normal' | 'heavy';
  */
 export function buildSubjectiveFeelPluginMemoryOps(params: {
   activity: ActivityRecord;
-  subjectiveFeel: SubjectiveLegFeel;
+  subjectiveFeel?: SubjectiveLegFeel | null;
   rpe?: number | null;
+  existingRpe?: number | null;
   todayYmd: string;
 }): {
-  feelNum: number;
-  rpeNum: number;
+  feelNum: number | null;
+  rpeNum: number | null;
   ops: CoachMemoryOp[];
   coachingEchoZh: string;
   coachingEchoEn: string;
 } {
-  const { activity, subjectiveFeel, todayYmd } = params;
-  const feelNum = subjectiveFeel === 'fresh' ? 1 : subjectiveFeel === 'heavy' ? 5 : 3;
-  const defaultRpe = subjectiveFeel === 'fresh' ? 4 : subjectiveFeel === 'heavy' ? 8 : 6;
-  const rpeNum =
-    typeof params.rpe === 'number' && Number.isFinite(params.rpe)
-      ? Math.max(1, Math.min(10, Math.round(params.rpe)))
-      : defaultRpe;
+  const { activity, todayYmd } = params;
+  const effectiveFeel: SubjectiveLegFeel | null = params.subjectiveFeel ?? null;
+  const feelNum: number | null =
+    effectiveFeel === 'fresh'
+      ? 1
+      : effectiveFeel === 'heavy'
+        ? 5
+        : effectiveFeel === 'normal'
+          ? 3
+          : null;
 
-  const labelZh = subjectiveFeel === 'fresh' ? '轻松' : subjectiveFeel === 'heavy' ? '偏累' : '刚好';
-  const labelEn = subjectiveFeel === 'fresh' ? 'Fresh' : subjectiveFeel === 'heavy' ? 'Heavy' : 'Solid';
+  // Strictly preserve any explicit or existing RPE; only fall back to default 4/6/8 when NO rpe exists yet.
+  let rpeNum: number | null = null;
+  if (typeof params.rpe === 'number' && Number.isFinite(params.rpe)) {
+    rpeNum = Math.max(1, Math.min(10, Math.round(params.rpe)));
+  } else if (typeof params.existingRpe === 'number' && Number.isFinite(params.existingRpe)) {
+    rpeNum = Math.max(1, Math.min(10, Math.round(params.existingRpe)));
+  } else if (effectiveFeel) {
+    rpeNum = effectiveFeel === 'fresh' ? 4 : effectiveFeel === 'heavy' ? 8 : 6;
+  }
+
+  const labelZh = effectiveFeel === 'fresh' ? '轻松' : effectiveFeel === 'heavy' ? '偏累' : '刚好';
   const npPart = activity.npWatts > 0 ? ` · NP ${Math.round(activity.npWatts)}W · IF ${activity.intensityFactor.toFixed(2)}` : '';
+  const rpePart = rpeNum !== null ? `RPE ${rpeNum}` : '';
+  const episodeSummary = effectiveFeel
+    ? `[feel] 「${activity.name}」骑后体感${labelZh}（${[rpePart, npPart.replace(/^ · /, '')].filter(Boolean).join(' · ')}）`
+    : `[feel] 「${activity.name}」骑后记录 ${rpePart}${npPart}`;
 
   const ops: CoachMemoryOp[] = [
     {
       op: 'append_episode',
       date: activity.date || todayYmd,
       tag: 'ride',
-      summary: `[feel] 「${activity.name}」骑后体感${labelZh}（RPE ${rpeNum}${npPart}）`,
+      summary: episodeSummary,
       sourcePlugin: 'plugin:subjective-feel',
+      episodeKey: `feel:${activity.id}`,
+      activityId: activity.id,
     },
   ];
+
+  if (!effectiveFeel) {
+    return {
+      feelNum,
+      rpeNum,
+      ops,
+      coachingEchoZh: rpeNum !== null ? `已记下这场 RPE ${rpeNum}。` : '已更新记录。',
+      coachingEchoEn: rpeNum !== null ? `Saved RPE ${rpeNum} for this ride.` : 'Check-in updated.',
+    };
+  }
 
   const diffDays = Math.round(
     (Date.parse(`${todayYmd.slice(0, 10)}T00:00:00Z`) - Date.parse(`${(activity.date || todayYmd).slice(0, 10)}T00:00:00Z`)) /
@@ -541,12 +570,12 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
   );
   const isRecentRide = diffDays >= -1 && diffDays <= 2;
   const isAerobicHeavy =
-    subjectiveFeel === 'heavy' && !activity.countsAsQuality && activity.intensityFactor < 0.78;
+    effectiveFeel === 'heavy' && !activity.countsAsQuality && activity.intensityFactor < 0.78;
 
   let coachingEchoZh = `已记下这场体感刚好（RPE ${rpeNum}），后续会结合你的功率与体感变化帮你调整训练强度。`;
   let coachingEchoEn = `Got it — solid feel (RPE ${rpeNum}) saved to help calibrate your upcoming workouts.`;
 
-  if (subjectiveFeel === 'heavy') {
+  if (effectiveFeel === 'heavy') {
     if (isRecentRide) {
       ops.push({
         op: 'set_active_state',
@@ -586,7 +615,7 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
     coachingEchoEn = isAerobicHeavy
       ? `Saved — heavy legs on an aerobic ride (RPE ${rpeNum}) often mean hidden fatigue or low glycogen. Tomorrow will favor easy recovery & carbs.`
       : `Saved — heavy legs (RPE ${rpeNum}) noted so tomorrow prioritizes recovery.`;
-  } else if (subjectiveFeel === 'fresh') {
+  } else if (effectiveFeel === 'fresh') {
     if (isRecentRide) {
       ops.push({ op: 'clear_active_state', stateKey: 'subjective_heavy_legs' });
     }
@@ -596,6 +625,34 @@ export function buildSubjectiveFeelPluginMemoryOps(params: {
 
   return { feelNum, rpeNum, ops, coachingEchoZh, coachingEchoEn };
 }
+
+export {
+  NUTRITION_WORKOUT_FUELING_PLUGIN_ID,
+  computeFuelingPlanCacheKey,
+  extractFuelingDietaryConstraints,
+  parseAndValidateLlmFuelingJson,
+  resetFuelingPlanMemoryCache,
+  resolveWorkoutFuelingPlan,
+  type ResolveWorkoutFuelingParams,
+  type WorkoutFuelingDietaryConstraints,
+} from './workoutFuelingPlugin.ts';
+
+/**
+ * Registered silent specialist plugins integrated with the global `st.coachBrain` bus.
+ * Architectural invariant: Plugins own ZERO private memory.
+ */
+export const COACH_PLUGIN_REGISTRY = [
+  { id: 'plugin:nutrition', domain: 'nutrition', mode: 'read-write-global-brain' },
+  {
+    id: 'plugin:nutrition-workout-fueling',
+    domain: 'nutrition',
+    mode: 'read-global-brain-dietary-constraints',
+  },
+  { id: 'plugin:fuel-pantry', domain: 'nutrition', mode: 'read-write-global-brain' },
+  { id: 'plugin:ride-review', domain: 'ride', mode: 'read-write-global-brain' },
+  { id: 'plugin:strength', domain: 'strength', mode: 'read-write-global-brain' },
+  { id: 'plugin:subjective-feel', domain: 'recovery', mode: 'read-write-global-brain' },
+] as const;
 
 /**
  * Plugin: Gel / Fuel Pantry -> persists the rider's exact on-bike fueling inventory
