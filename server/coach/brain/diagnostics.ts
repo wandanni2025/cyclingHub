@@ -139,7 +139,9 @@ export function scanNutritionAndMicronutrientSignals(params: {
         confirmedYesterdayLowCarb
           ? `昨日已记三餐仅 ${yesterdayCarbG}g 碳水`
           : textMentionsLowCarbYesterday
-            ? '昨日减脂碳水严重偏低'
+            ? todayMealsText
+              ? `餐食备注显示：${todayMealsText.slice(0, 60)}`
+              : '昨日减脂碳水严重偏低'
             : `今日已记全天餐食仅 ${todayConsumedCarbG}g 碳水`
       }），肌糖原槽处于亏空状态！`
     : null;
@@ -219,7 +221,7 @@ export function scanNutritionAndMicronutrientSignals(params: {
   // 5. Evening 19:00-21:00 Chrono-Nutrition Rules
   const eveningNoCaffeineRuleZh =
     dossier.chrono.slotType === 'evening_fixed_end' || /19:00|7点到9点|9点结束|21:00/.test(userMessage)
-      ? `晚课固定收工生物钟营养铁律（${dossier.chrono.dailyWindowSummaryZh}）：① 16:30–17:30 骑前 1.5–2h 吃轻量易消化碳水加餐（约 0.8–1.0g/kg，避免临上车吃正餐顶胃）；② 19:00–21:00 骑中严禁使用含咖啡因能量胶/黑咖啡（距 23:30 睡太近必毁深睡与次日 HRV）；③ 21:00 收工后夜餐必须「低脂、快吸收、好消化」（适量快碳 + 25–30g 乳清/清蒸鱼等低脂蛋白，严禁高油高脂拖慢胃排空拉高夜间静息心率）。`
+      ? `晚课固定收工生物钟营养铁律（${dossier.chrono.dailyWindowSummaryZh}；体重 ${safeW}kg，个人常态睡眠 ${dossier.chrono.habitualSleepHours}h）：① 16:30–17:30 骑前 1.5–2h 吃轻量易消化碳水加餐（约 ${Math.round(safeW * 0.8)}–${Math.round(safeW * 1.0)}g 碳水，避免临上车吃正餐顶胃）；② 19:00–21:00 骑中请明确写清「选无咖啡因胶、避开含咖啡因胶与黑咖啡」（距 ${dossier.chrono.typicalBedtimeHHMM || '23:30'} 入睡太近必毁深睡与次日 HRV）；③ 21:00 收工后夜餐必须「低脂、快吸收、好消化」（约 ${Math.round(safeW * 0.9)}–${Math.round(safeW * 1.2)}g 快碳 + ${Math.round(safeW * 0.5)}–${Math.round(safeW * 0.6)}g 乳清/清蒸鱼等低脂蛋白，严禁高油高脂拖慢胃排空拉高夜间静息心率）。`
       : null;
 
   // 6. Creatine intracellular water retention guard & 14d micronutrient adherence summary
@@ -336,7 +338,7 @@ export function diagnoseDeadLegs(params: {
     return {
       triggered: true,
       primaryCause: 'glycogen_depletion',
-      verdictDirectiveZh: `【六维排障锁定头号真凶：外周肌糖原枯竭（腿里没油）】核心铁证：今早 HRV ${dossier.baselines.hrvLatest ?? '正常'}/RHR ${dossier.baselines.rhrLatest ?? '正常'}/睡眠 ${dossier.chrono.lastNightSleepHours ?? '正常'}h 全正常，但踩瓦时心率死活推不上去（心肺想干活、肌肉糖原不足）！${evidenceClause}严禁罗列 1-2-3-4 万金油清单！立刻叫停别勉强撑完，建议晚餐补足 100–130g 易消化快碳（约 1.5 碗米饭）+ 30g 蛋白，把阈值课顺延 1–2 天满油再打。`,
+      verdictDirectiveZh: `【六维排障锁定头号真凶：外周肌糖原枯竭（腿里没油）】核心铁证：今早 HRV ${dossier.baselines.hrvLatest ?? '正常'}/RHR ${dossier.baselines.rhrLatest ?? '正常'}/睡眠 ${dossier.chrono.lastNightSleepHours ?? '正常'}h 全正常，但踩瓦时心率死活推不上去（心肺想干活、肌肉糖原不足）！${evidenceClause}严禁罗列 1-2-3-4 万金油清单！立刻叫停别勉强撑完，建议晚餐补足 100–130g 易消化快碳（约 2 碗熟米饭，或 1.5 碗米饭配 1 根香蕉）+ 30g 蛋白，把阈值课顺延 1–2 天满油再打。`,
     };
   }
 

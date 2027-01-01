@@ -430,6 +430,7 @@ export async function handlePlanAndSyncRoutes(ctx: AuthedApiRequestContext): Pro
         activities: st.activities,
         wellnessRecent: st.wellnessRecent,
         strengthActivities: st.strengthActivities,
+        scheduledWorkouts: st.scheduledWorkouts,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         coachBrain: st.coachBrain,
         customFuelPantry: st.customFuelPantry,

@@ -21,6 +21,7 @@ import type {
   ScheduledWorkoutItem,
   StrengthActivityRecord,
   TrainingPlan,
+  WellnessSnapshot,
   Workout,
   WorkoutBlock,
 } from '../../src/types.ts';
@@ -57,6 +58,8 @@ import {
   shiftYmdUtc,
   type DayEffectiveLoadSnapshot,
   type DayIntensityEligibilityResult,
+  type EligibilityTier,
+  type EnforcementLevel,
   type PersonalWeekHabitBlueprint,
   type WeekdayHabitSlot,
 } from '../../src/utils/coachScheduleArbitrator.ts';
@@ -85,6 +88,8 @@ export {
   type CompiledWorkoutReceipt,
   type DayEffectiveLoadSnapshot,
   type DayIntensityEligibilityResult,
+  type EligibilityTier,
+  type EnforcementLevel,
   type PersonalWeekHabitBlueprint,
   type StructuredSetSpec,
   type StructuredWorkoutSpec,
@@ -1594,6 +1599,11 @@ export function executeCoachCalendarOps(params: {
   blockHighIntensityToday?: boolean;
   explicitTodayMinOverride?: number | null;
   replaceWindow?: { from: string; to: string } | null;
+  ctl?: number | null;
+  tsb?: number | null;
+  wellnessRecent?: WellnessSnapshot[];
+  hardVetoReasons?: string[];
+  softCautionReasons?: string[];
 }): {
   nextScheduledWorkouts: ScheduledWorkoutItem[];
   receipt: CoachChatScheduledCalendar | null;
@@ -1610,6 +1620,11 @@ export function executeCoachCalendarOps(params: {
     blockHighIntensityToday,
     explicitTodayMinOverride = null,
     replaceWindow = null,
+    ctl = null,
+    tsb = null,
+    wellnessRecent,
+    hardVetoReasons,
+    softCautionReasons,
   } = params;
   if (!ops || ops.length === 0) {
     return { nextScheduledWorkouts: scheduledWorkouts, receipt: null };
@@ -1651,8 +1666,13 @@ export function executeCoachCalendarOps(params: {
         activePlan,
         explicitTodayMinOverride,
         simulatedOverrides: simLoads,
+        ctl,
+        tsb,
+        wellnessRecent,
+        hardVetoReasons,
+        softCautionReasons,
       });
-      if (!elig.allowHighIntensity) {
+      if (elig.eligibilityTier === 'HARD_VETO') {
         focus = durationMin >= 75 ? 'endurance' : 'recovery';
         title = durationMin >= 75 ? '低强度稳态有氧耐力' : '轻松排酸恢复骑';
       }

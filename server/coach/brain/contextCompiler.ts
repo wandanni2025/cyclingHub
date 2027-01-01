@@ -20,8 +20,13 @@ import type {
   MicronutrientLogEntry,
   ScheduledWorkoutItem,
   StrengthActivityRecord,
+  TrainingPlan,
   WellnessSnapshot,
 } from '../../../src/types.ts';
+import {
+  buildPersonalWeekHabitBlueprint,
+  type PersonalWeekHabitBlueprint,
+} from '../../../src/utils/coachScheduleArbitrator.ts';
 import {
   buildConsultativeAbProposalLoop,
   findCompletedAgreedWorkoutLoop,
@@ -43,6 +48,11 @@ import {
 } from './diagnostics.ts';
 import { evaluateGlobalArbitration, type CoachConstraint } from './arbitration.ts';
 import { selectTriggeredKnowledgeNodes } from './knowledgeGraph.ts';
+import {
+  computeWeeklyTrainingBudget,
+  formatWeeklyBudgetForPrompt,
+  type WeeklyTrainingBudget,
+} from './weeklyBudget.ts';
 
 export type CoachSurfaceId =
   | 'opening_hook'
@@ -56,12 +66,17 @@ export type CoachSurfaceId =
 export interface CompiledCoachContext {
   dossier: AthleteDossier;
   brain: CoachBrainState;
+  weeklyBudget: WeeklyTrainingBudget;
   nutrSignals: MicronutrientAndFuelSignals;
   deadLegs: DeadLegsDiagnosis;
   biomech: RideBiomechanicsAlert | null;
   constraints: CoachConstraint[];
   effectiveMaxDurationMin: number | null;
   blockHighIntensity: boolean;
+  hardVetoHighIntensity: boolean;
+  softCautionActive: boolean;
+  hardVetoReasons: string[];
+  softCautionReasons: string[];
   triggeredKnowledge: string[];
   /** Compact, high-density prompt block ready to inject into ANY LLM surface */
   promptBriefZh: string;
@@ -80,6 +95,9 @@ export function compileCoachContext(params: {
   nutritionLogs?: Record<string, MealLogEntry[]>;
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   scheduledWorkouts?: ScheduledWorkoutItem[];
+  activePlan?: TrainingPlan | null;
+  blueprint?: PersonalWeekHabitBlueprint | null;
+  isRestPeriod?: boolean;
   todayDashboard?: DailyNutritionDashboard | null;
   customFuelPantry?: CustomFuelProduct[] | null;
   coachMemory?: CoachMemoryProfile | null;
@@ -137,7 +155,15 @@ export function compileCoachContext(params: {
       })
     : null;
 
-  const { constraints, effectiveMaxDurationMin, blockHighIntensity } = evaluateGlobalArbitration({
+  const {
+    constraints,
+    effectiveMaxDurationMin,
+    blockHighIntensity,
+    hardVetoHighIntensity,
+    softCautionActive,
+    hardVetoReasons,
+    softCautionReasons,
+  } = evaluateGlobalArbitration({
     todayYmd: params.todayYmd,
     userText: params.userText,
     availableMin: params.availableMin,
@@ -152,6 +178,32 @@ export function compileCoachContext(params: {
     biomech,
     todayPlannedTitle: params.todayPlannedTitle,
   });
+
+  const effectiveBlueprint =
+    params.blueprint ||
+    buildPersonalWeekHabitBlueprint({
+      todayYmd: params.todayYmd,
+      activities: safeActivities,
+      strengthActivities: params.strengthActivities,
+      coachBrain: brain,
+      coachMemory: params.coachMemory,
+    });
+
+  const weeklyBudget = computeWeeklyTrainingBudget({
+    todayYmd: params.todayYmd,
+    activities: safeActivities,
+    scheduledWorkouts: params.scheduledWorkouts,
+    activePlan: params.activePlan,
+    strengthActivities: params.strengthActivities,
+    blueprint: effectiveBlueprint,
+    ftp: params.ftp,
+    isRestPeriod: params.isRestPeriod,
+    usePlanTargetEvenIfUnapplied: params.surface === 'plan_revise',
+  });
+  const includeWeeklyBudgetInPrompt =
+    params.surface === 'daily_chat' ||
+    params.surface === 'today_adjust' ||
+    params.surface === 'plan_revise';
 
   const isFatLossGoal =
     params.todayDashboard?.budget.goal === 'fat_loss' ||
@@ -209,6 +261,9 @@ export function compileCoachContext(params: {
   if (fp.personalDriftTriggerZh) zhLines.push(`- ${fp.personalDriftTriggerZh}`);
   if (fp.fourWeekSplitLedgerZh) zhLines.push(`- ${fp.fourWeekSplitLedgerZh}`);
   if (fp.workoutPreferenceZh) zhLines.push(`- ${fp.workoutPreferenceZh}`);
+  if (includeWeeklyBudgetInPrompt) {
+    zhLines.push(formatWeeklyBudgetForPrompt(weeklyBudget, 'zh'));
+  }
 
   // Continuity Follow-Through: check if rider just completed a previously agreed workout loop!
   const completedLoop = findCompletedAgreedWorkoutLoop({
@@ -330,11 +385,11 @@ export function compileCoachContext(params: {
     );
   }
 
-  // 4-Tier Arbitrated Constraints (P0 > P1 > P2 > P3)
+  // 4-Tier Arbitrated Constraints (P0 > P1 > P2 > P3) with explicit HARD_VETO vs SOFT_CAUTION tiers
   if (constraints.length > 0) {
-    zhLines.push('【最高优先级仲裁指令与诊断结论（严格照此决策，禁止违背或自相矛盾）】');
+    zhLines.push('【最高优先级仲裁指令与诊断结论（严格区分 HARD_VETO 硬拦截 vs SOFT_CAUTION 软警示，禁止违背或自相矛盾）】');
     for (const c of constraints) {
-      zhLines.push(`- (${c.priority}) ${c.directiveZh}`);
+      zhLines.push(`- (${c.priority} · ${c.enforcementLevel}) ${c.directiveZh}`);
     }
   }
 
@@ -381,6 +436,9 @@ export function compileCoachContext(params: {
   if (fp.personalDriftTriggerEn) enLines.push(`- ${fp.personalDriftTriggerEn}`);
   if (fp.fourWeekSplitLedgerEn) enLines.push(`- ${fp.fourWeekSplitLedgerEn}`);
   if (fp.workoutPreferenceEn) enLines.push(`- ${fp.workoutPreferenceEn}`);
+  if (includeWeeklyBudgetInPrompt) {
+    enLines.push(formatWeeklyBudgetForPrompt(weeklyBudget, 'en'));
+  }
   if (activeCorrections.length > 0) {
     enLines.push('[Active Retraction Ledger — strictly obey]');
     for (const c of activeCorrections.slice(0, 4)) {
@@ -415,9 +473,9 @@ export function compileCoachContext(params: {
     );
   }
   if (constraints.length > 0) {
-    enLines.push('[Priority Arbitration Rules]');
+    enLines.push('[Priority Arbitration Rules (HARD_VETO blocks; SOFT_CAUTION allows with Bailout Rule)]');
     for (const c of constraints) {
-      enLines.push(`- (${c.priority}) ${c.directiveEn}`);
+      enLines.push(`- (${c.priority} · ${c.enforcementLevel}) ${c.directiveEn}`);
     }
   }
   if (triggeredKnowledgeEn.length > 0) {
@@ -428,12 +486,17 @@ export function compileCoachContext(params: {
   return {
     dossier,
     brain,
+    weeklyBudget,
     nutrSignals,
     deadLegs,
     biomech,
     constraints,
     effectiveMaxDurationMin,
     blockHighIntensity,
+    hardVetoHighIntensity,
+    softCautionActive,
+    hardVetoReasons,
+    softCautionReasons,
     triggeredKnowledge: params.locale === 'en' ? triggeredKnowledgeEn : triggeredKnowledgeZh,
     promptBriefZh: zhLines.join('\n'),
     promptBriefEn: enLines.join('\n'),

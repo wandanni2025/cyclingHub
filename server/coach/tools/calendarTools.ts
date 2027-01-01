@@ -16,7 +16,9 @@
 import type {
   ActivityRecord,
   ScheduledWorkoutItem,
+  StrengthActivityRecord,
   TrainingPlan,
+  WellnessSnapshot,
   Workout,
 } from '../../../src/types.ts';
 import {
@@ -39,6 +41,11 @@ import {
   sanitizeStructuredSets,
   type StructuredWorkoutSpec,
 } from '../workoutCompiler.ts';
+import {
+  computeWeeklyTrainingBudget,
+  toWeeklyBudgetToolSummary,
+  type WeeklyTrainingBudget,
+} from '../brain/weeklyBudget.ts';
 import { resolveCalendarDay } from '../calendarDay.ts';
 import type { StepFunToolDef } from './fuelPantryTools.ts';
 
@@ -56,7 +63,7 @@ export const TOOL_GET_CALENDAR_DAY: StepFunToolDef = {
   function: {
     name: 'get_calendar_day',
     description:
-      'Read what is actually on the rider’s training calendar for ONE date (any date, past or future, YYYY-MM-DD): scheduled session title/workout/duration, rest-day flag, whether high-intensity is physiologically allowed that day (48h recovery guard + reason), and (when sufficient history exists) the rider’s observed habitual ride duration for that weekday. Call this before answering anything about what is planned on a day, or before scheduling.',
+      'Read what is actually on the rider’s training calendar for ONE date (any date, past or future, YYYY-MM-DD): scheduled session title/workout/duration, rest-day flag, two-tier intensity eligibility (`ALLOW` / `SOFT_CAUTION` / `HARD_VETO` + recovery reason & caution guidance), current Mon–Sun `weeklyBudget` (TSS progress, quality quota, open days, long-ride anchor), and observed habitual ride duration when sufficient history exists. Call this before answering anything about what is planned on a day, or before scheduling.',
     parameters: {
       type: 'object',
       properties: {
@@ -72,7 +79,7 @@ export const TOOL_LIST_CALENDAR_DAYS: StepFunToolDef = {
   function: {
     name: 'list_calendar_days',
     description:
-      'Read the rider’s calendar + recovery eligibility for a range of consecutive days (e.g. next week, or this weekend). Returns one compact entry per day.',
+      'Read the rider’s calendar + two-tier recovery eligibility (`ALLOW` / `SOFT_CAUTION` / `HARD_VETO`) for a range of consecutive days, plus the current Mon–Sun `weeklyBudget` (TSS progress, quality quota, long-ride anchor, and rebalance hint).',
     parameters: {
       type: 'object',
       properties: {
@@ -113,7 +120,7 @@ export const TOOL_SCHEDULE_WORKOUT: StepFunToolDef = {
   function: {
     name: 'schedule_workout',
     description:
-      'Compile and write a structured workout onto the rider’s training calendar for a specific date — ONLY when the rider explicitly asked you to arrange, move, adjust, or build that session. Pass structured main sets in `sets` (or `sets: []` + `basePctFtp` for pure aerobic/recovery spins) to get an immediate deterministic `compiledReceipt` with exact %FTP, Watts, rest durations, and timeline; your reply MUST match `compiledReceipt` 100%. Refuses high-intensity focus or high-intensity sets on a date whose recovery window is closed and returns exact recent load dates/TSS.',
+      'Compile and write a structured workout onto the rider’s training calendar for a specific date — ONLY when the rider explicitly asked you to arrange, move, adjust, or build that session. Pass structured main sets in `sets` (or `sets: []` + `basePctFtp` for pure aerobic/recovery spins) to get an immediate deterministic `compiledReceipt` with exact %FTP, Watts, rest durations, and timeline; your reply MUST match `compiledReceipt` 100%. Enforces two-tier risk control: refuses high-intensity on `HARD_VETO` days (48h back-to-back, 3d block cap, injury/DOMS/glycogen/sleep<4.5h) with exact `recentLoad3d`; ALLOWS high-intensity on `SOFT_CAUTION` days (moderate negative TSB / veteran accumulation with normal HRV & sleep) and returns `eligibilityTier: "SOFT_CAUTION"` plus `softCautionGuidance` (extended warmup, 3–5% FTP / -1 rep option, >5% drop Bailout Rule) that your reply MUST relay.',
     parameters: {
       type: 'object',
       properties: {
@@ -271,9 +278,17 @@ export function createCalendarToolRuntime(params: {
   scheduledWorkouts?: ScheduledWorkoutItem[] | null;
   activePlan?: TrainingPlan | null;
   recentActivities?: ActivityRecord[];
+  strengthActivities?: StrengthActivityRecord[];
+  wellnessRecent?: WellnessSnapshot[];
   blueprint?: PersonalWeekHabitBlueprint | null;
   catalog?: Workout[];
   athleteFtp?: number | null;
+  ctl?: number | null;
+  tsb?: number | null;
+  hardVetoReasons?: string[];
+  softCautionReasons?: string[];
+  weeklyBudget?: WeeklyTrainingBudget | null;
+  isRestPeriod?: boolean;
   locale?: 'zh' | 'en';
   allowWrite?: boolean;
 }): CalendarToolRuntime {
@@ -284,12 +299,20 @@ export function createCalendarToolRuntime(params: {
   const scheduledWorkouts = params.scheduledWorkouts || [];
   const activePlan = params.activePlan || null;
   const recentActivities = params.recentActivities || [];
+  const strengthActivities = params.strengthActivities || [];
+  const wellnessRecent = params.wellnessRecent || [];
   const blueprint = params.blueprint || null;
   const catalog = params.catalog || [];
   const athleteFtp =
     typeof params.athleteFtp === 'number' && Number.isFinite(params.athleteFtp) && params.athleteFtp >= 60
       ? Math.round(params.athleteFtp)
       : null;
+  const ctl = typeof params.ctl === 'number' && Number.isFinite(params.ctl) ? params.ctl : null;
+  const tsb = typeof params.tsb === 'number' && Number.isFinite(params.tsb) ? params.tsb : null;
+  const hardVetoReasons = Array.isArray(params.hardVetoReasons) ? params.hardVetoReasons : [];
+  const softCautionReasons = Array.isArray(params.softCautionReasons) ? params.softCautionReasons : [];
+  const precomputedWeeklyBudget = params.weeklyBudget || null;
+  const isRestPeriod = Boolean(params.isRestPeriod);
   const allowWrite = params.allowWrite !== false;
 
   const invocations: CalendarToolInvocation[] = [];
@@ -334,7 +357,98 @@ export function createCalendarToolRuntime(params: {
       activePlan,
       blueprint,
       simulatedOverrides: proposedOps.length > 0 ? buildSimulatedOverrides() : undefined,
+      ctl,
+      tsb,
+      wellnessRecent,
+      hardVetoReasons,
+      softCautionReasons,
     });
+
+  const getCurrentWeeklyBudget = (): WeeklyTrainingBudget => {
+    if (precomputedWeeklyBudget && proposedOps.length === 0) {
+      return precomputedWeeklyBudget;
+    }
+    const mergedScheduled: ScheduledWorkoutItem[] = [...scheduledWorkouts];
+    if (proposedOps.length > 0) {
+      const touched = new Set(proposedOps.map((o) => o.date));
+      const kept = mergedScheduled.filter((s) => s && !touched.has(s.date));
+      for (let i = 0; i < proposedOps.length; i++) {
+        const op = proposedOps[i];
+        if (op.action === 'clear') {
+          kept.push({
+            id: `sim_clear_${i}`,
+            date: op.date,
+            source: 'plan_override',
+            status: 'skipped',
+            workoutId: `sim_rest_${op.date}`,
+            title: 'Rest',
+            workout: {
+              id: `sim_rest_${op.date}`,
+              name: 'Rest',
+              description: '',
+              category: 'recovery',
+              source: 'CyclingHub Coach',
+              sportType: 'bike',
+              tags: [],
+              author: 'CyclingHub Coach',
+              duration_seconds: 0,
+              normalized_power_pct: 0.5,
+              blocks: [],
+              raw_zwo_file: '',
+            },
+            createdAt: todayYmd,
+          });
+        } else {
+          const w: Workout =
+            op.compiledWorkout || {
+              id: `sim_sched_${i}`,
+              name: op.title || op.focus || 'endurance',
+              description: op.note || '',
+              category: op.focus || 'endurance',
+              source: 'CyclingHub Coach',
+              sportType: 'bike',
+              tags: op.focus ? [op.focus] : [],
+              author: 'CyclingHub Coach',
+              duration_seconds: (op.durationMin || 60) * 60,
+              normalized_power_pct:
+                op.focus && HIGH_INTENSITY_FOCUSES.has(op.focus) ? 0.85 : 0.66,
+              blocks: [],
+              raw_zwo_file: '',
+            };
+          kept.push({
+            id: `sim_sched_${i}`,
+            date: op.date,
+            source: 'today_coach',
+            status: 'planned',
+            workoutId: w.id,
+            title: op.title || w.name,
+            workout: w,
+            createdAt: todayYmd,
+          });
+        }
+      }
+      return computeWeeklyTrainingBudget({
+        todayYmd,
+        activities: recentActivities,
+        scheduledWorkouts: kept,
+        activePlan,
+        strengthActivities,
+        blueprint,
+        ftp: athleteFtp ?? undefined,
+        isRestPeriod,
+      });
+    }
+    return computeWeeklyTrainingBudget({
+      todayYmd,
+      activities: recentActivities,
+      scheduledWorkouts,
+      activePlan,
+      strengthActivities,
+      blueprint,
+      ftp: athleteFtp ?? undefined,
+      isRestPeriod,
+    });
+  };
 
   const habitMinFor = (date: string): number => {
     if (!blueprint) return 90;
@@ -399,7 +513,15 @@ export function createCalendarToolRuntime(params: {
       isRestDay,
       planned,
       allowHighIntensity: elig.allowHighIntensity,
+      eligibilityTier: elig.eligibilityTier,
+      enforcementLevel: elig.enforcementLevel,
       recoveryReason: elig.reason,
+      ...(elig.eligibilityTier === 'SOFT_CAUTION'
+        ? {
+            cautionNote: isEn ? elig.cautionNoteEn : elig.cautionNoteZh,
+            softCautionGuidance: isEn ? elig.softCautionGuidanceEn : elig.softCautionGuidanceZh,
+          }
+        : {}),
       recommendRest: elig.recommendRest,
       habitDurationMin: habitObs.habitDurationMin,
       habitDurationObserved: habitObs.observed,
@@ -431,7 +553,11 @@ export function createCalendarToolRuntime(params: {
       const date = safeYmd(args.date);
       if (!date) return { ok: false, error: 'date must be YYYY-MM-DD' };
       if (!queriedDates.includes(date)) queriedDates.push(date);
-      return { ok: true, ...describeDay(date) };
+      return {
+        ok: true,
+        ...describeDay(date),
+        weeklyBudget: toWeeklyBudgetToolSummary(getCurrentWeeklyBudget(), locale),
+      };
     }
 
     if (name === 'list_calendar_days') {
@@ -444,7 +570,13 @@ export function createCalendarToolRuntime(params: {
         if (!queriedDates.includes(d)) queriedDates.push(d);
         days.push(describeDay(d));
       }
-      return { ok: true, startDate: start, count, days };
+      return {
+        ok: true,
+        startDate: start,
+        count,
+        days,
+        weeklyBudget: toWeeklyBudgetToolSummary(getCurrentWeeklyBudget(), locale),
+      };
     }
 
     if (name === 'pick_workout_for_date') {
@@ -516,7 +648,15 @@ export function createCalendarToolRuntime(params: {
         habitDurationObserved: habitObs.observed,
         ...(habitObs.habitNote ? { habitNote: habitObs.habitNote } : {}),
         allowHighIntensity: elig.allowHighIntensity,
+        eligibilityTier: elig.eligibilityTier,
+        enforcementLevel: elig.enforcementLevel,
         recoveryReason: elig.reason,
+        ...(elig.eligibilityTier === 'SOFT_CAUTION'
+          ? {
+              cautionNote: isEn ? elig.cautionNoteEn : elig.cautionNoteZh,
+              softCautionGuidance: isEn ? elig.softCautionGuidanceEn : elig.softCautionGuidanceZh,
+            }
+          : {}),
         cardHint: isEn
           ? `If your reply names one of these sessions, you MUST set recommendedWorkoutId to its id and recommendedTargetDate to "${date}". Leaving recommendedWorkoutId null while naming a session is a failure.`
           : `如果你在回复里点名了下面某一节课，就必须把它的 id 填进 recommendedWorkoutId、把日期填成 "${date}"；点了课名却把 recommendedWorkoutId 留成 null ＝ 失败。`,
@@ -564,7 +704,8 @@ export function createCalendarToolRuntime(params: {
       const setsHaveHighIntensity = hasHighIntensityStructuredSet(sanitizedSets);
 
       const elig = eligibilityFor(date);
-      if ((HIGH_INTENSITY_FOCUSES.has(focus) || setsHaveHighIntensity) && !elig.allowHighIntensity) {
+      const requestsHighIntensity = HIGH_INTENSITY_FOCUSES.has(focus) || setsHaveHighIntensity;
+      if (requestsHighIntensity && elig.eligibilityTier === 'HARD_VETO') {
         const habitObs = habitObservationFor(date);
         const recentLoad3d = [elig.dMinus3, elig.dMinus2, elig.dMinus1]
           .filter((d) => d && (d.min > 0 || d.tss > 0))
@@ -578,13 +719,18 @@ export function createCalendarToolRuntime(params: {
           }));
         return {
           ok: false,
+          eligibilityTier: 'HARD_VETO',
+          enforcementLevel: 'HARD_VETO',
           error: isEn
-            ? `High-intensity focus "${focus}" blocked on ${date}: recovery window is closed (${elig.reason}, 3-day total ${elig.sum3dTss} TSS / ${elig.sum3dMin}m). Use endurance or recovery, or pick a later date.`
-            : `${date} 的恢复窗口未打开（${elig.reason}，近 3 天累计 ${elig.sum3dTss} TSS / ${elig.sum3dMin} 分钟），不能排 ${focus} 这类强度课。可以改排纯有氧/排酸，或顺延到后续开放日期。`,
+            ? `High-intensity focus "${focus}" blocked on ${date} (HARD_VETO): recovery window is closed (${elig.reason}, 3-day total ${elig.sum3dTss} TSS / ${elig.sum3dMin}m). Use endurance or recovery, or pick a later date.`
+            : `${date} 触发硬拦截（HARD_VETO · ${elig.reason}，近 3 天累计 ${elig.sum3dTss} TSS / ${elig.sum3dMin} 分钟），恢复窗口未打开，不能排 ${focus} 这类强度课。可以改排纯有氧/排酸，或顺延到后续开放日期。`,
           date,
           weekday: weekdayLabel(date),
           allowHighIntensity: false,
           recoveryReason: elig.reason,
+          ...(elig.cautionNoteZh || elig.cautionNoteEn
+            ? { cautionNote: isEn ? elig.cautionNoteEn : elig.cautionNoteZh }
+            : {}),
           sum3dTss: elig.sum3dTss,
           sum3dMin: elig.sum3dMin,
           recentLoad3d,
@@ -593,6 +739,19 @@ export function createCalendarToolRuntime(params: {
           habitDurationObserved: habitObs.observed,
         };
       }
+      const softCautionPayload =
+        requestsHighIntensity && elig.eligibilityTier === 'SOFT_CAUTION'
+          ? {
+              eligibilityTier: 'SOFT_CAUTION' as const,
+              enforcementLevel: 'SOFT_CAUTION' as const,
+              recoveryReason: elig.reason,
+              cautionNote: isEn ? elig.cautionNoteEn : elig.cautionNoteZh,
+              softCautionGuidance: isEn ? elig.softCautionGuidanceEn : elig.softCautionGuidanceZh,
+            }
+          : {
+              eligibilityTier: elig.eligibilityTier,
+              enforcementLevel: elig.enforcementLevel,
+            };
 
       const rawMin = Number(args.durationMin);
       const durationMin = Number.isFinite(rawMin)
@@ -638,6 +797,7 @@ export function createCalendarToolRuntime(params: {
         proposedOps.push(op);
         return {
           ...compiled.receipt,
+          ...softCautionPayload,
           date,
           weekday: weekdayLabel(date),
           compiledReceipt: compiled.receipt,
@@ -649,9 +809,14 @@ export function createCalendarToolRuntime(params: {
             title: op.title,
             ...(op.note ? { note: op.note } : {}),
           },
-          note: isEn
-            ? 'Compiled deterministically and queued for the calendar — quote the exact %FTP, watts, interval cycles, rests, and timeline from compiledReceipt in your reply.'
-            : '已确定性编译并排入本轮待写入队列 —— 回复正文中的总时长、组数、过欠/微间歇循环、%FTP/瓦数、组间恢复与前后程时间必须严格照此 compiledReceipt 表述。',
+          note:
+            requestsHighIntensity && elig.eligibilityTier === 'SOFT_CAUTION'
+              ? isEn
+                ? 'Compiled deterministically and queued under SOFT_CAUTION — quote exact compiledReceipt numbers AND relay cautionNote + softCautionGuidance (extended warmup, optional 3–5% FTP / -1 rep step-down, >5% watt drop Bailout Rule) in your reply.'
+                : '已确定性编译并按 SOFT_CAUTION（软警示放行）排入日历 —— 回复必须严格照 compiledReceipt 报准数字，同时清楚交代 cautionNote 与 softCautionGuidance（延长热身、可降 3–5% FTP 或少做 1 组、掉瓦 >5% 转 Z2 止损红线）。'
+              : isEn
+                ? 'Compiled deterministically and queued for the calendar — quote the exact %FTP, watts, interval cycles, rests, and timeline from compiledReceipt in your reply.'
+                : '已确定性编译并排入本轮待写入队列 —— 回复正文中的总时长、组数、过欠/微间歇循环、%FTP/瓦数、组间恢复与前后程时间必须严格照此 compiledReceipt 表述。',
         };
       }
 
@@ -666,12 +831,18 @@ export function createCalendarToolRuntime(params: {
       proposedOps.push(op);
       return {
         ok: true,
+        ...softCautionPayload,
         proposedOp: op,
         date,
         weekday: weekdayLabel(date),
-        note: isEn
-          ? 'Queued for the calendar — it will be written on this turn.'
-          : '已排入本轮待写入队列，会在这一轮写进日历。',
+        note:
+          requestsHighIntensity && elig.eligibilityTier === 'SOFT_CAUTION'
+            ? isEn
+              ? 'Queued for the calendar under SOFT_CAUTION — relay cautionNote and softCautionGuidance (extended warmup, step-down option, Bailout Rule) in your reply.'
+              : '已按 SOFT_CAUTION（软警示放行）排入日历 —— 请在回复中交代延长热身、降档预案与场中止损红线。'
+            : isEn
+              ? 'Queued for the calendar — it will be written on this turn.'
+              : '已排入本轮待写入队列，会在这一轮写进日历。',
       };
     }
 

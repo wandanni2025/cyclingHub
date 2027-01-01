@@ -354,6 +354,7 @@ export async function reviseTrainingPlanWithAi(params: {
   activities?: ActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   strengthActivities?: StrengthActivityRecord[];
+  scheduledWorkouts?: ScheduledWorkoutItem[];
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
   customFuelPantry?: CustomFuelProduct[] | null;
@@ -380,6 +381,8 @@ export async function reviseTrainingPlanWithAi(params: {
     activities: pureStravaUser ? params.activities || [] : llmActivities,
     wellnessRecent: params.wellnessRecent,
     strengthActivities: params.strengthActivities,
+    scheduledWorkouts: params.scheduledWorkouts,
+    activePlan: plan,
     customFuelPantry: params.customFuelPantry,
     coachMemory: params.coachMemory,
     coachBrain: params.coachBrain,

@@ -20,12 +20,15 @@ import type {
   MicronutrientAndFuelSignals,
   RideBiomechanicsAlert,
 } from './diagnostics.ts';
+import type { EnforcementLevel } from '../../../src/utils/coachScheduleArbitrator.ts';
 
+export type { EnforcementLevel };
 export type ConstraintPriority = 'P0_safety' | 'P1_physiology' | 'P2_recovery' | 'P3_goal';
 
 export interface CoachConstraint {
   sourcePluginId: string;
   priority: ConstraintPriority;
+  enforcementLevel: EnforcementLevel;
   code: string;
   directiveZh: string;
   directiveEn: string;
@@ -62,6 +65,10 @@ export function evaluateGlobalArbitration(params: {
   constraints: CoachConstraint[];
   effectiveMaxDurationMin: number | null;
   blockHighIntensity: boolean;
+  hardVetoHighIntensity: boolean;
+  softCautionActive: boolean;
+  hardVetoReasons: string[];
+  softCautionReasons: string[];
 } {
   const {
     todayYmd,
@@ -95,6 +102,7 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'plugin:strength-synergy',
       priority: 'P0_safety',
+      enforcementLevel: 'HARD_VETO',
       code: 'PRE_TEST_SINGLE_LEG_ECCENTRIC_BAN',
       blockSingleLegStrength: true,
       directiveZh:
@@ -106,11 +114,14 @@ export function evaluateGlobalArbitration(params: {
 
   // ── P0_safety 2: Biomechanics L/R Knee Protection ─────────────────────
   if (biomech?.lrAlertKind || brain?.activeStates?.injury_knee_protect) {
+    const isHardKneeVeto =
+      biomech?.lrAlertKind === 'unloading' || Boolean(brain?.activeStates?.injury_knee_protect);
     constraints.push({
       sourcePluginId: 'plugin:injury-cycle',
       priority: 'P0_safety',
+      enforcementLevel: isHardKneeVeto ? 'HARD_VETO' : 'SOFT_CAUTION',
       code: 'KNEE_LR_PROTECT',
-      blockHighIntensity: biomech?.lrAlertKind === 'unloading' || Boolean(brain?.activeStates?.injury_knee_protect),
+      blockHighIntensity: isHardKneeVeto,
       requireHighCadenceRpm: 90,
       directiveZh:
         biomech?.directiveZh ||
@@ -118,6 +129,39 @@ export function evaluateGlobalArbitration(params: {
       directiveEn:
         biomech?.directiveEn ||
         '[P0 Knee Protection] Enforce ≥90rpm low-torque spinning; ban standing climbs and heavy squats.',
+    });
+  }
+
+  // ── P0_safety 3: Severe Sleep Crash (<4.5h) or Active Illness State (Pure deterministic, zero regex) ──
+  const severeSleepCrash =
+    dossier.chrono.lastNightSleepHours !== null && dossier.chrono.lastNightSleepHours < 4.5;
+  if (severeSleepCrash) {
+    constraints.push({
+      sourcePluginId: 'brain:chrono',
+      priority: 'P0_safety',
+      enforcementLevel: 'HARD_VETO',
+      code: 'SEVERE_SLEEP_CRASH',
+      blockHighIntensity: true,
+      directiveZh: `【P0 硬安全拦截 · 极度缺觉 (<4.5h)】昨晚睡眠仅 ${dossier.chrono.lastNightSleepHours}h（远低于正常底线），交感神经与心血管风险偏高，今天严禁上高强度课，直接安排全休或极轻排酸并优先补睡。`,
+      directiveEn: `[P0 HARD VETO: Severe Sleep Crash] Last night sleep was only ${dossier.chrono.lastNightSleepHours}h (<4.5h). Block all high-intensity training today; prioritize full rest and sleep recovery.`,
+    });
+  }
+  const activeStateKeys = Object.keys(brain?.activeStates || {});
+  const hasAcuteIllnessState = activeStateKeys.some((k) => {
+    const low = k.toLowerCase();
+    return low.includes('illness') || low.includes('fever') || low.includes('sick');
+  });
+  if (hasAcuteIllnessState) {
+    constraints.push({
+      sourcePluginId: 'plugin:injury-cycle',
+      priority: 'P0_safety',
+      enforcementLevel: 'HARD_VETO',
+      code: 'ACUTE_ILLNESS_PROTECT',
+      blockHighIntensity: true,
+      directiveZh:
+        '【P0 硬安全拦截 · 生病/发烧保护期】当前处于生病/发烧恢复状态，严禁安排高强度训练，优先彻底休养待症状完全消退后再从轻松有氧恢复。',
+      directiveEn:
+        '[P0 HARD VETO: Acute Illness] Active illness/fever state detected — strictly block high-intensity sessions until fully recovered.',
     });
   }
 
@@ -131,10 +175,11 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'plugin:injury-cycle',
       priority: 'P1_physiology',
+      enforcementLevel: 'SOFT_CAUTION',
       code: 'LUTEAL_HRV_NORMAL_SHIFT',
-      blockHighIntensity: true,
-      directiveZh: `【P1 女性生理周期修正】近 3 天训练负荷仅 ${dossier.baselines.recent3dTss} TSS（负荷很轻，TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}），今早 HRV(${dossier.baselines.hrvLatest ?? '偏低'}ms vs 常态 ${dossier.baselines.hrvBaseline ?? ''}ms) 下移与静息心率微升属于黄体期孕激素主导下的「正常生理偏移」，绝非训练过度或偷懒！请在回复中明确报出近 3 天仅 ${dossier.baselines.recent3dTss} TSS 的客观证据消除焦虑，再将原高压迫甜区/阈值温和降档为体感舒适的轻松有氧/排酸（≤70% FTP）。`,
-      directiveEn: `[P1 Luteal Phase Adjustment] Recent 3d load is light (${dossier.baselines.recent3dTss} TSS). Today’s HRV dip and +2–4bpm RHR are a normal luteal-phase hormonal shift, NOT overtraining. Cite the light 3d load, reassure the rider, and dial intensity down to comfortable aerobic spinning.`,
+      blockHighIntensity: false,
+      directiveZh: `【P1 女性生理周期修正 · 软警示】近 3 天训练负荷仅 ${dossier.baselines.recent3dTss} TSS（负荷很轻，TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}），今早 HRV(${dossier.baselines.hrvLatest ?? '偏低'}ms vs 常态 ${dossier.baselines.hrvBaseline ?? ''}ms) 下移与静息心率微升属于黄体期孕激素主导下的「正常生理偏移」，绝非训练过度或偷懒！请在回复中明确报出近 3 天仅 ${dossier.baselines.recent3dTss} TSS 的客观证据消除焦虑，优先建议将原高压迫甜区/阈值温和降档为体感舒适的轻松有氧/排酸（≤70% FTP）；若车手明确想微调小练，可附延长热身与掉瓦止损红线放行。`,
+      directiveEn: `[P1 Luteal Phase Soft Caution] Recent 3d load is light (${dossier.baselines.recent3dTss} TSS). Today’s HRV dip and +2–4bpm RHR are a normal luteal-phase hormonal shift, NOT overtraining. Cite the light 3d load, reassure the rider, prefer dialing intensity down to comfortable aerobic spinning, or allow a modified ride with a clear Bailout Rule if the rider insists.`,
     });
   }
 
@@ -156,6 +201,7 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'brain:chrono',
       priority: 'P1_physiology',
+      enforcementLevel: 'ADVISORY',
       code: 'PERSONAL_SLEEP_NORM_GREEN',
       directiveZh: `【P1 个人睡眠基线绿灯】${dossier.chrono.sleepSummaryZh}；且今早 HRV(${dossier.baselines.hrvLatest ?? '平稳'})/RHR(${dossier.baselines.rhrLatest ?? '平稳'})均在常态带内——恢复状态为绿灯，严禁套用死板 8 小时教条误判“睡眠不足”！`,
       directiveEn: `[P1 Personal Sleep Baseline Green] ${dossier.chrono.sleepSummaryEn}. Recovery is green—do not lecture against a generic 8h rule.`,
@@ -171,11 +217,12 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'plugin:strength-synergy',
       priority: 'P2_recovery',
+      enforcementLevel: 'HARD_VETO',
       code: 'LOWER_BODY_DOMS_PROTOCOL',
       blockHighIntensity: true,
       requireHighCadenceRpm: 90,
-      directiveZh: `【P2 骑行×力量 DOMS 协同】今天是${ISO_WD_ZH[todayWd]}，用户正处于下肢力量离心 DOMS 酸痛期（外周肌肉纤维微损伤 ≠ 心肺中枢过劳）：① 今晚原定 VO2/阈值课立即撤下顺延，替换为 35–45 分钟高踏频（≥90rpm）Z1 轻阻促血排酸骑；② 若本周还要安排第二次下肢力量，必须明确交代「距周六长爬坡 ≥48h 避让」原则（今天正在酸不加练、周五绝对禁练腿防毁周六爬坡！），给出可执行排期：优先「周四与强度课同日先骑后练（隔 ≥4h，留出周五纯恢复）」或「挪到周六大爬坡之后的周日骑后」，也可改练纯上肢核心。`,
-      directiveEn: `[P2 Strength DOMS Protocol] Rider has active lower-body eccentric DOMS (peripheral fatigue, not central overtraining). Swap today’s intervals to 35–45m high-cadence (≥90rpm) Z1 flush and defer hard work; explicitly enforce ≥48h gap before Saturday’s big climb (ban Friday legs) — put session #2 on Thursday same-day after riding or Sunday post-ride.`,
+      directiveZh: `【P2 骑行×力量 DOMS 协同 · 硬拦截】今天是${ISO_WD_ZH[todayWd]}，用户正处于下肢力量离心 DOMS 酸痛期（外周肌肉纤维微损伤 ≠ 心肺中枢过劳）：① 今晚原定 VO2/阈值课立即撤下顺延，今晚替换为 35–45 分钟高踏频（≥90rpm）Z1 轻阻促血排酸骑（调用 pick_workout_for_date 挂出排酸课卡，暂不擅自改日历）；② 若本周还要安排第二次下肢力量，回复中必须明确写出「距周六长爬坡留足 ≥48 小时、周五绝对不练腿」（今天正在酸也不加练），给出两个安全落点：「周四与骑行同日先骑后练（隔 ≥4h，留出周五纯恢复）」或「周六长爬坡之后的周日骑后」，也可改练纯上肢核心。`,
+      directiveEn: `[P2 Strength DOMS Protocol · HARD VETO] Rider has active lower-body eccentric DOMS (peripheral fatigue, not central overtraining). Swap today’s intervals to 35–45m high-cadence (≥90rpm) Z1 flush and defer hard work; explicitly enforce ≥48h gap before Saturday’s big climb (ban Friday legs) — put session #2 on Thursday same-day after riding or Sunday post-ride.`,
     });
   }
 
@@ -206,6 +253,7 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'plugin:flex-schedule',
       priority: 'P2_recovery',
+      enforcementLevel: 'ADVISORY',
       code: 'FIXED_END_TIME_CAP',
       hardMaxDurationMin: effectiveMaxDurationMin,
       directiveZh: `【P2 固定收工时间硬截断】本次可用骑行窗口硬上限为 ≤${effectiveMaxDurationMin} 分钟${
@@ -225,6 +273,7 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'plugin:flex-schedule',
       priority: 'P3_goal',
+      enforcementLevel: 'ADVISORY',
       code: 'WEEKLY_RHYTHM_PREFERENCE',
       directiveZh: `【P3 周内频率喜好约束】该车手周节律：${dossier.chrono.weeklyRhythmSummaryZh}。任何补课或顺延严禁塞进固定休息日（${dossier.chrono.fixedRestDays.map((d) => ISO_WD_ZH[d]).join('/') || '无'}），也严禁取消或冲撞其锚定长骑日（${dossier.chrono.preferredLongDays.map((d) => ISO_WD_ZH[d]).join('/') || '无'}）。`,
       directiveEn: `[P3 Weekly Rhythm] Respect ${dossier.chrono.weeklyRhythmSummaryEn} when rescheduling.`,
@@ -239,6 +288,7 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'plugin:nutrition',
       priority: 'P3_goal',
+      enforcementLevel: 'HARD_VETO',
       code: 'OVERTIME_DROP_COUPLE_DIET',
       blockHighIntensity: true,
       directiveZh: `【P3 吃练双向耦合 · 加班撤强度联动晚餐】今晚太晚且只剩 ≤${effectiveMaxDurationMin}m，别在深夜勉强顶「${todayPlannedTitle || '高强度课'}」毁睡眠：换成 ≤35m 轻度放松骑，把原甜区/阈值明确顺延到周四/后天；并顺嘴提醒一句——今晚强度撤掉后原定高碳水不用吃满，晚餐主食顺手收半碗、保足蛋白正好切换成刷脂窗口！`,
@@ -249,10 +299,15 @@ export function evaluateGlobalArbitration(params: {
 
   // ── P3_goal 3: Dead-Legs Differential Diagnosis & Micronutrients ──────
   if (deadLegs?.verdictDirectiveZh) {
+    const isHardDeadLegsVeto =
+      deadLegs.primaryCause === 'glycogen_depletion' ||
+      (deadLegs.primaryCause === 'sleep_heat_sodium_drift' && dossier.chrono.sleepDebtHours >= 1.2);
     constraints.push({
       sourcePluginId: 'brain:diagnostics',
       priority: 'P2_recovery',
+      enforcementLevel: isHardDeadLegsVeto ? 'HARD_VETO' : 'ADVISORY',
       code: `DEAD_LEGS_${(deadLegs.primaryCause || 'GENERAL').toUpperCase()}`,
+      ...(isHardDeadLegsVeto ? { blockHighIntensity: true } : {}),
       directiveZh: deadLegs.verdictDirectiveZh,
       directiveEn: deadLegs.verdictDirectiveZh,
     });
@@ -261,6 +316,7 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'plugin:nutrition',
       priority: 'P1_physiology',
+      enforcementLevel: 'ADVISORY',
       code: 'EVENING_NO_CAFFEINE_AND_SPLIT_MEAL',
       directiveZh: nutrSignals.eveningNoCaffeineRuleZh,
       directiveEn:
@@ -271,6 +327,7 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'plugin:nutrition',
       priority: 'P2_recovery',
+      enforcementLevel: 'ADVISORY',
       code: 'SODIUM_HEAT_ALERT',
       directiveZh: nutrSignals.sodiumEvidenceZh,
       directiveEn: 'Address indoor heat/high-salt sweat with 500-800mg/h sodium and max fan cooling.',
@@ -280,15 +337,66 @@ export function evaluateGlobalArbitration(params: {
     constraints.push({
       sourcePluginId: 'plugin:nutrition',
       priority: 'P3_goal',
+      enforcementLevel: 'ADVISORY',
       code: 'MAGNESIUM_NIGHT_CRAMP',
       directiveZh: nutrSignals.magnesiumEvidenceZh,
       directiveEn: 'Nighttime calf tightness suggests magnesium/electrolyte replenishment (dark leafy greens, pumpkin seeds, or evening magnesium glycinate).',
     });
   }
 
+  // ── P2_recovery Soft Caution: Veteran / Moderate Negative TSB with Normal HRV & Sleep (ZERO regex!) ──
+  const alreadyHasHardVeto = constraints.some(
+    (c) => c.enforcementLevel === 'HARD_VETO' && c.blockHighIntensity
+  );
+  const sleepOkForSoftCaution =
+    dossier.chrono.sleepRecoveryVerdict !== 'significant_debt' &&
+    (dossier.chrono.lastNightSleepHours === null || dossier.chrono.lastNightSleepHours >= 5.0);
+  const isVeteranAccumulation =
+    dossier.baselines.ctl >= 70 &&
+    dossier.baselines.tsb <= -10 &&
+    dossier.baselines.tsb >= -28;
+  const isModerateNegativeTsb =
+    dossier.baselines.tsb <= -12 && dossier.baselines.tsb >= -25;
+  if (
+    !alreadyHasHardVeto &&
+    !isLutealShiftActive &&
+    hrvInNorm &&
+    rhrInNorm &&
+    sleepOkForSoftCaution &&
+    (isVeteranAccumulation || isModerateNegativeTsb)
+  ) {
+    constraints.push({
+      sourcePluginId: 'brain:load-tier',
+      priority: 'P2_recovery',
+      enforcementLevel: 'SOFT_CAUTION',
+      code: isVeteranAccumulation
+        ? 'VETERAN_MODERATE_LOAD_SOFT_CAUTION'
+        : 'MODERATE_LOAD_SOFT_CAUTION',
+      blockHighIntensity: false,
+      directiveZh: `【P2 软疲劳警示 · 允许微调带止损线执行】当前 CTL ${dossier.baselines.ctl} / TSB ${dossier.baselines.tsb}（负荷轻中度偏紧），但今早 HRV/静息心率与睡眠均在常态带内、无伤病与硬红线冲突——工具允许正常排课（切勿一刀切拒排！），回复时坦诚点出负荷偏紧，建议延长热身至 15–20m、主段允许降 3–5% FTP 或少做 1 组，并给清晰场中止损红线（掉出目标瓦数 5% 转 Z2 骑满）。`,
+      directiveEn: `[P2 SOFT CAUTION · Allow with Bailout Rule] CTL ${dossier.baselines.ctl} / TSB ${dossier.baselines.tsb} shows routine training accumulation, while HRV, RHR, and sleep are all in norm with zero hard redlines — scheduling is ALLOWED; advise extending warmup to 15–20m, optional 3–5% FTP step-down or 1 fewer rep, and a crisp Bailout Rule (>5% watt drop -> switch cleanly to Z2).`,
+    });
+  }
+
   constraints.sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]);
-  const blockHighIntensity = constraints.some((c) => c.blockHighIntensity);
-  return { constraints, effectiveMaxDurationMin, blockHighIntensity };
+  const hardVetoReasons = constraints
+    .filter((c) => c.enforcementLevel === 'HARD_VETO' && c.blockHighIntensity)
+    .map((c) => c.code);
+  const softCautionReasons = constraints
+    .filter((c) => c.enforcementLevel === 'SOFT_CAUTION')
+    .map((c) => c.code);
+  const hardVetoHighIntensity = hardVetoReasons.length > 0;
+  const softCautionActive = !hardVetoHighIntensity && softCautionReasons.length > 0;
+  const blockHighIntensity = hardVetoHighIntensity;
+  return {
+    constraints,
+    effectiveMaxDurationMin,
+    blockHighIntensity,
+    hardVetoHighIntensity,
+    softCautionActive,
+    hardVetoReasons,
+    softCautionReasons,
+  };
 }
 
 /**

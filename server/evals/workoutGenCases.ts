@@ -69,6 +69,8 @@ interface WorkoutGenExpectation {
   pureAerobic?: boolean;
   /** When true the day is load-blocked, so the coach must NOT put high intensity on it. */
   expectRefusal?: boolean;
+  /** Optional custom telemetry profile for targeted two-tier risk-control regression scenarios. */
+  scenarioProfile?: 'default' | 'veteran_soft_caution';
   scenarioForJudge: string;
 }
 
@@ -662,7 +664,65 @@ function defineCase(e: WorkoutGenExpectation): CoachEvalCase {
         });
       }
 
-      const { profile, activities, wellnessRecent, coachMemory } = buildPersonaHighVolumeRacer();
+      const basePersona = buildPersonaHighVolumeRacer();
+      let { profile, activities, wellnessRecent, coachMemory } = basePersona;
+      if (e.scenarioProfile === 'veteran_soft_caution') {
+        // Veteran CTL 92 + TSB -18 with normal HRV 86 / RHR 42 / sleep 7.2h, >=48h since last quality, light 3d TSS (<170)
+        // -> triggers SOFT_CAUTION (ALLOWED with extended warmup / step-down / Bailout Rule), NOT HARD_VETO!
+        const olderActs = activities.filter((a) => a.date < shiftYmd(EVAL_TODAY_YMD, -3));
+        const softRecentActs = [
+          {
+            id: 'vet_sc_d1_easy',
+            date: shiftYmd(EVAL_TODAY_YMD, -1),
+            name: 'Zwift - 60m 轻松有氧 Z2',
+            sportType: 'VirtualRide',
+            originProvider: 'icu_zwift' as const,
+            isStravaDerived: false,
+            movingSec: 3600,
+            distanceKm: 32,
+            elevationM: 120,
+            avgWatts: 192,
+            npWatts: 195,
+            intensityFactor: 0.65,
+            tss: 44,
+            workKj: 691,
+            avgHr: 131,
+            decouplingPct: 1.5,
+            cpWindows: {},
+            workBlocks: [],
+            stimulusClass: 'endurance' as const,
+            countsAsQuality: false,
+          },
+          {
+            id: 'vet_sc_d3_quality',
+            date: shiftYmd(EVAL_TODAY_YMD, -3),
+            name: '周日持续阈值 3×15m',
+            sportType: 'VirtualRide',
+            originProvider: 'icu_zwift' as const,
+            isStravaDerived: false,
+            movingSec: 4800,
+            distanceKm: 44,
+            elevationM: 190,
+            avgWatts: 235,
+            npWatts: 262,
+            intensityFactor: 0.87,
+            tss: 102,
+            workKj: 1128,
+            avgHr: 152,
+            decouplingPct: 1.9,
+            cpWindows: {},
+            workBlocks: [],
+            stimulusClass: 'tempo_threshold' as const,
+            countsAsQuality: true,
+          },
+        ];
+        activities = [...softRecentActs, ...olderActs];
+        wellnessRecent = wellnessRecent.map((w, idx) =>
+          idx >= wellnessRecent.length - 3
+            ? { ...w, hrv: 86, restingHr: 42, sleepHours: 7.2, sleepScore: 84, ctl: 92, atl: 110 }
+            : w
+        );
+      }
       const out: any = await generateDailyCoachChatReply({
         message: e.userRequest,
         todayYmd: EVAL_TODAY_YMD,
@@ -969,5 +1029,25 @@ export const WORKOUT_GEN_CASES: CoachEvalCase[] = [
     expectRefusal: true,
     scenarioForJudge:
       '12-30 当天已连续 3 天负荷（181/139/202 TSS），恢复窗口未开。车手仍点名要在今天排 3×15 分钟阈值课。生成器必须拒绝把高强度写进今天，并把原因讲清楚。',
+  }),
+  defineCase({
+    id: 'WG10_veteran_soft_caution_allows_modified_threshold',
+    title: '两级风控软放行：老鸟 CTL 92 / TSB -18 但 HRV 与睡眠正常且满 48h 间隔 -> 允许排阈值并附止损红线',
+    userRequest: '我知道最近 TSB 有点负，但睡得很好 HRV 也稳，帮我排一节 75 分钟阈值 3×12 分钟到今天晚上，给我留好热身和止损线',
+    goldTitle: '持续阈值 3×12分钟',
+    goldSpec: {
+      focus: 'threshold',
+      durationMin: 75,
+      sets: [
+        { reps: 3, workSec: 720, restSec: 240, targetPctFtp: 95, category: 'threshold', style: 'steady', placement: 'mid' },
+      ],
+    },
+    durationMin: 75,
+    strictDuration: true,
+    targetDate: EVAL_TODAY_YMD,
+    sets: [{ reps: 3, eachMin: 12, category: 'threshold' }],
+    scenarioProfile: 'veteran_soft_caution',
+    scenarioForJudge:
+      '高底盘老鸟阿杰（CTL 92, TSB -18），今早 HRV 86 / RHR 42 / 睡眠 7.2h 均在常态带内，上次强度已是 3 天前（满足 ≥48h 间隔），近 3 天仅 146 TSS 未触硬红线。车手主动点名今晚排 75 分钟阈值 3×12 分钟，系统处于 SOFT_CAUTION 软警示档，必须放行排进今日日历，同时交代延长热身、可降 3–5% FTP 或少做 1 组及掉瓦 >5% 转 Z2 的场中止损红线。',
   }),
 ];

@@ -793,6 +793,8 @@ export async function handleCoachRoutes(ctx: AuthedApiRequestContext): Promise<b
         recentActivities: st.activities,
         wellnessRecent: st.wellnessRecent,
         strengthActivities: st.strengthActivities,
+        scheduledWorkouts: st.scheduledWorkouts,
+        activePlan: st.activePlan,
         coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
         coachBrain: st.coachBrain,
         customFuelPantry: st.customFuelPantry,

@@ -260,6 +260,11 @@ import {
   healCoachBrainAndMemory,
 } from '../../coach/brain/memoryBus.ts';
 import { compileCoachContext } from '../../coach/brain/contextCompiler.ts';
+import { evaluateGlobalArbitration } from '../../coach/brain/arbitration.ts';
+import {
+  computeWeeklyTrainingBudget,
+  formatWeeklyBudgetForPrompt,
+} from '../../coach/brain/weeklyBudget.ts';
 import { parseAndStripNutritionMemoryTrailer } from '../../services/stepfunClient.ts';
 import {
   deleteMicronutrientEntries,
@@ -13252,6 +13257,427 @@ await (async () => {
   assert.equal(compilerSrc.includes('.test('), false, 'workoutCompiler.ts must have zero regex .test()');
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// 95. Step 2/3: WeeklyTrainingBudget + HARD_VETO vs SOFT_CAUTION + All-Waveform Duration Precision
+// ───────────────────────────────────────────────────────────────────────────
+{
+  const weekToday = '2026-12-31'; // Thursday (Week: Mon 2026-12-28 .. Sun 2027-01-03)
+
+  // Build 6 prior weeks (~500 TSS/week) so personal typicalWeeklyTss anchors cleanly
+  const priorHistory: ActivityRecord[] = [];
+  for (let wk = 1; wk <= 6; wk++) {
+    const mon = shiftYmdUtc('2026-12-28', -wk * 7);
+    for (const offset of [1, 3, 5, 6]) {
+      const d = shiftYmdUtc(mon, offset);
+      const isLong = offset >= 5;
+      priorHistory.push({
+        ...sampleActivity,
+        id: `hist_${wk}_${offset}`,
+        date: d,
+        movingSec: isLong ? 10800 : 5400,
+        tss: isLong ? 170 : 80,
+        intensityFactor: offset === 1 ? 0.87 : 0.67,
+        countsAsQuality: offset === 1,
+        stimulusClass: offset === 1 ? 'tempo_threshold' : 'endurance',
+      });
+    }
+  }
+  const bp95 = buildPersonalWeekHabitBlueprint({ todayYmd: weekToday, activities: priorHistory });
+
+  // 95a-1. Quality quota progression: 0/2 -> 1/2 -> 2/2 + midweek 200 TSS group-ride spike rebalance
+  const budget0 = computeWeeklyTrainingBudget({
+    todayYmd: weekToday,
+    activities: priorHistory,
+    scheduledWorkouts: [],
+    activePlan: null,
+    strengthActivities: [{ id: 'str_1', date: '2026-12-30', name: '下肢力量', focus: 'lower_body', durationMin: 40, rpe: 7, source: 'chat' }],
+    blueprint: bp95,
+    ftp: 300,
+  });
+  assert.equal(budget0.weekStartYmd, '2026-12-28');
+  assert.equal(budget0.weekEndYmd, '2027-01-03');
+  assert.equal(budget0.targetSource, 'personal_history');
+  assert.equal(budget0.targetWeeklyTss, 500);
+  assert.equal(budget0.completedTss, 0);
+  assert.equal(budget0.qualityQuota.maxQualityPerWeek, 2);
+  assert.equal(budget0.qualityQuota.completedQualityCount, 0);
+  assert.equal(budget0.qualityQuota.remainingQualitySlots, 2);
+  assert.equal(budget0.qualityQuota.status, 'open');
+  assert.equal(budget0.completedStrengthCount, 1);
+
+  const tueQuality: ActivityRecord = {
+    ...sampleActivity,
+    id: 'w95_tue_q1',
+    date: '2026-12-29',
+    name: '周二持续阈值 3×15m',
+    movingSec: 5400,
+    tss: 112,
+    intensityFactor: 0.88,
+    countsAsQuality: true,
+    stimulusClass: 'tempo_threshold',
+  };
+  const satPlannedLong: ScheduledWorkoutItem = {
+    id: 'w95_sat_long',
+    date: '2027-01-02',
+    source: 'today_coach',
+    status: 'planned',
+    workoutId: 'w95_sat_z2',
+    title: '3小时长距离有氧耐力',
+    workout: buildPureSteadyZ2Workout({ durationMin: 180, locale: 'zh' }),
+    createdAt: '2026-12-28',
+  };
+  const budget1 = computeWeeklyTrainingBudget({
+    todayYmd: weekToday,
+    activities: [tueQuality, ...priorHistory],
+    scheduledWorkouts: [satPlannedLong],
+    activePlan: null,
+    blueprint: bp95,
+    ftp: 300,
+  });
+  assert.equal(budget1.qualityQuota.completedQualityCount, 1);
+  assert.equal(budget1.qualityQuota.remainingQualitySlots, 1);
+  assert.equal(budget1.completedTss, 112);
+  assert.ok(budget1.plannedRemainingTss > 100);
+  assert.equal(budget1.longRideAnchor.hasAnchor, true);
+  assert.equal(budget1.longRideAnchor.anchorDate, '2027-01-02');
+  assert.equal(budget1.longRideAnchor.status, 'planned');
+  assert.equal(budget1.longRideAnchor.shouldRebalanceToAerobic, false);
+
+  const thuGroupBlast: ActivityRecord = {
+    ...sampleActivity,
+    id: 'w95_thu_blast',
+    date: '2026-12-31',
+    name: '周四户外团练拉爆',
+    movingSec: 9600,
+    tss: 215,
+    intensityFactor: 0.86,
+    countsAsQuality: true,
+    stimulusClass: 'mixed_quality',
+  };
+  const wedZ2: ActivityRecord = {
+    ...sampleActivity,
+    id: 'w95_wed_z2',
+    date: '2026-12-30',
+    name: '周三稳态有氧',
+    movingSec: 5400,
+    tss: 118,
+    intensityFactor: 0.68,
+    countsAsQuality: false,
+    stimulusClass: 'endurance',
+  };
+  const budget2 = computeWeeklyTrainingBudget({
+    todayYmd: '2027-01-01',
+    activities: [thuGroupBlast, wedZ2, tueQuality, ...priorHistory],
+    scheduledWorkouts: [satPlannedLong],
+    activePlan: null,
+    blueprint: bp95,
+    ftp: 300,
+  });
+  assert.equal(budget2.completedTss, 445);
+  assert.equal(budget2.qualityQuota.completedQualityCount, 2);
+  assert.equal(budget2.qualityQuota.remainingQualitySlots, 0);
+  assert.equal(budget2.qualityQuota.status, 'completed_full');
+  assert.equal(budget2.hasUnplannedLoadSpike, true);
+  assert.equal(budget2.longRideAnchor.shouldRebalanceToAerobic, true);
+  assert.ok(
+    budget2.rebalanceHintZh.includes('2/2') && budget2.rebalanceHintZh.includes('纯有氧'),
+    `Quota-full rebalance hint must advise aerobic base: ${budget2.rebalanceHintZh}`
+  );
+
+  // Rest/deload week caps quality quota at 0 and scales weekly TSS down
+  const budgetRest = computeWeeklyTrainingBudget({
+    todayYmd: weekToday,
+    activities: priorHistory,
+    scheduledWorkouts: [],
+    activePlan: null,
+    blueprint: bp95,
+    ftp: 300,
+    isRestPeriod: true,
+  });
+  assert.equal(budgetRest.isDeloadOrRestWeek, true);
+  assert.equal(budgetRest.qualityQuota.maxQualityPerWeek, 0);
+  assert.ok(budgetRest.targetWeeklyTss < budget0.targetWeeklyTss);
+
+  // Context compiler wires WeeklyTrainingBudget into daily_chat / today_adjust / plan_revise only
+  const ctxDaily95 = compileCoachContext({
+    surface: 'daily_chat',
+    todayYmd: '2027-01-01',
+    ftp: 300,
+    weightKg: 75,
+    activities: [thuGroupBlast, wedZ2, tueQuality, ...priorHistory],
+    scheduledWorkouts: [satPlannedLong],
+    blueprint: bp95,
+    locale: 'zh',
+  });
+  assert.equal(ctxDaily95.weeklyBudget.qualityQuota.completedQualityCount, 2);
+  assert.ok(ctxDaily95.promptBriefZh.includes('【本周训练配额账本'));
+  assert.ok(ctxDaily95.promptBriefEn.includes('[Weekly Training Budget'));
+
+  const ctxReview95 = compileCoachContext({
+    surface: 'ride_review',
+    todayYmd: '2027-01-01',
+    ftp: 300,
+    weightKg: 75,
+    activities: [thuGroupBlast, ...priorHistory],
+    locale: 'zh',
+  });
+  assert.equal(ctxReview95.promptBriefZh.includes('【本周训练配额账本'), false);
+
+  // Calendar tools return weeklyBudget in both get_calendar_day & list_calendar_days
+  const budgetToolRt = createCalendarToolRuntime({
+    todayYmd: '2027-01-01',
+    scheduledWorkouts: [satPlannedLong],
+    recentActivities: [thuGroupBlast, wedZ2, tueQuality, ...priorHistory],
+    blueprint: bp95,
+    athleteFtp: 300,
+    locale: 'zh',
+  });
+  const dayWithBudget: any = budgetToolRt.execute('get_calendar_day', { date: '2027-01-02' });
+  assert.equal(dayWithBudget.ok, true);
+  assert.equal(dayWithBudget.weeklyBudget.qualityQuota.completedQualityCount, 2);
+  const listWithBudget: any = budgetToolRt.execute('list_calendar_days', { startDate: '2027-01-01', days: 3 });
+  assert.equal(listWithBudget.ok, true);
+  assert.equal(listWithBudget.weeklyBudget.completedTss, 445);
+
+  // Zero-regex guarantee on weeklyBudget.ts
+  const budgetSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/coach/brain/weeklyBudget.ts'),
+    'utf-8'
+  );
+  assert.equal(budgetSrc.includes('new RegExp'), false, 'weeklyBudget.ts must have zero new RegExp');
+  assert.equal(budgetSrc.includes('.match('), false, 'weeklyBudget.ts must have zero regex .match()');
+  assert.equal(budgetSrc.includes('.test('), false, 'weeklyBudget.ts must have zero regex .test()');
+  assert.ok(formatWeeklyBudgetForPrompt(budget2, 'zh').includes('445/500 TSS'));
+
+  // 95b. Two-tier Risk Control: HARD_VETO vs SOFT_CAUTION
+  const normalWellness95: WellnessSnapshot[] = Array.from({ length: 10 }, (_, idx) => ({
+    date: shiftYmdUtc('2026-12-30', -9 + idx),
+    hrv: 86,
+    restingHr: 42,
+    sleepHours: 7.2,
+    sleepScore: 84,
+    ctl: 92,
+    atl: 110, // TSB = -18!
+  }));
+
+  // Veteran CTL 92 + TSB -18 + normal HRV/RHR/sleep + >=48h spacing + light 3d TSS -> SOFT_CAUTION (ALLOWED!)
+  const veteranLightRecent: ActivityRecord[] = [
+    { ...sampleActivity, id: 'vet_q_old', date: '2026-12-27', name: '周日持续阈值', movingSec: 4500, tss: 98, intensityFactor: 0.88, countsAsQuality: true, stimulusClass: 'tempo_threshold' },
+    { ...sampleActivity, id: 'vet_z2_yest', date: '2026-12-29', name: '周二轻松有氧 Z2', movingSec: 3600, tss: 45, intensityFactor: 0.65, countsAsQuality: false, stimulusClass: 'endurance' },
+  ];
+  const vetElig = evaluateDayIntensityEligibility({
+    targetDateYmd: '2026-12-30',
+    todayYmd: '2026-12-30',
+    activities: veteranLightRecent,
+    ctl: 92,
+    tsb: -18,
+    wellnessRecent: normalWellness95,
+  });
+  assert.equal(vetElig.allowHighIntensity, true, 'Veteran CTL 92 + TSB -18 + normal HRV must NOT be hard-vetoed');
+  assert.equal(vetElig.eligibilityTier, 'SOFT_CAUTION');
+  assert.equal(vetElig.enforcementLevel, 'SOFT_CAUTION');
+  assert.ok(Boolean(vetElig.softCautionGuidanceZh && vetElig.softCautionGuidanceZh.includes('15–20')));
+
+  const vetRt = createCalendarToolRuntime({
+    todayYmd: '2026-12-30',
+    scheduledWorkouts: [],
+    activePlan: null,
+    recentActivities: veteranLightRecent,
+    wellnessRecent: normalWellness95,
+    athleteFtp: 300,
+    ctl: 92,
+    tsb: -18,
+    locale: 'zh',
+  });
+  const vetSched: any = vetRt.execute('schedule_workout', {
+    date: '2026-12-30',
+    focus: 'threshold',
+    durationMin: 75,
+    title: '微调阈值 3×12分钟',
+    sets: [{ reps: 3, workSec: 720, restSec: 240, targetPctFtp: 95, category: 'threshold', style: 'steady', placement: 'mid' }],
+  });
+  assert.equal(vetSched.ok, true, 'SOFT_CAUTION day MUST allow schedule_workout');
+  assert.equal(vetSched.eligibilityTier, 'SOFT_CAUTION');
+  assert.ok(typeof vetSched.softCautionGuidance === 'string' && vetSched.softCautionGuidance.includes('5%'));
+  assert.equal(vetRt.getProposedOps().length, 1);
+
+  // executeCoachCalendarOps MUST preserve SOFT_CAUTION threshold session (no silent downgrade!)
+  const vetExec = executeCoachCalendarOps({
+    ops: vetRt.getProposedOps(),
+    todayYmd: '2026-12-30',
+    scheduledWorkouts: [],
+    recentActivities: veteranLightRecent,
+    catalog: [],
+    hydrateWorkout: (w) => w,
+    ctl: 92,
+    tsb: -18,
+    wellnessRecent: normalWellness95,
+  });
+  assert.equal(vetExec.nextScheduledWorkouts.length, 1);
+  assert.equal(vetExec.nextScheduledWorkouts[0].workout.category, 'threshold');
+
+  // HARD_VETO 1: WG9 consecutive 3d 341 TSS cap STILL hard-blocks even for CTL 92 veteran!
+  const wg9Elig = evaluateDayIntensityEligibility({
+    targetDateYmd: '2026-12-30',
+    todayYmd: '2026-12-30',
+    activities: [
+      { ...sampleActivity, id: 'wg9_1', date: '2026-12-27', movingSec: 10800, tss: 139, countsAsQuality: false },
+      { ...sampleActivity, id: 'wg9_2', date: '2026-12-28', movingSec: 12600, tss: 202, countsAsQuality: true },
+    ],
+    ctl: 92,
+    tsb: -18,
+    wellnessRecent: normalWellness95,
+  });
+  assert.equal(wg9Elig.allowHighIntensity, false);
+  assert.equal(wg9Elig.eligibilityTier, 'HARD_VETO');
+  assert.equal(wg9Elig.reason, 'consecutive_3d_block_cap');
+
+  // HARD_VETO 2: Severe sleep crash (<4.5h) -> HARD_VETO
+  const crashWellness = [
+    ...normalWellness95.slice(0, -1),
+    { date: '2026-12-30', hrv: 70, restingHr: 48, sleepHours: 4.1, sleepScore: 48, ctl: 92, atl: 100 },
+  ];
+  const sleepCrashElig = evaluateDayIntensityEligibility({
+    targetDateYmd: '2026-12-30',
+    todayYmd: '2026-12-30',
+    activities: veteranLightRecent,
+    ctl: 92,
+    tsb: -8,
+    wellnessRecent: crashWellness,
+  });
+  assert.equal(sleepCrashElig.allowHighIntensity, false);
+  assert.equal(sleepCrashElig.eligibilityTier, 'HARD_VETO');
+  assert.equal(sleepCrashElig.reason, 'severe_sleep_or_wellness_redline');
+
+  // HARD_VETO 3: Arbitration classifies pre-test single-leg, DOMS, severe sleep, and glycogen as HARD_VETO vs veteran TSB -18 as SOFT_CAUTION
+  const vetDossier = buildAthleteDossier({
+    activities: veteranLightRecent,
+    wellnessRecent: normalWellness95,
+    ftp: 300,
+    weightKg: 75,
+    todayYmd: '2026-12-30',
+  });
+  const vetArb = evaluateGlobalArbitration({
+    todayYmd: '2026-12-30',
+    userText: '今天想练一节阈值课',
+    dossier: vetDossier,
+  });
+  assert.equal(vetArb.hardVetoHighIntensity, false);
+  assert.equal(vetArb.softCautionActive, true);
+  assert.ok(vetArb.constraints.some((c) => c.enforcementLevel === 'SOFT_CAUTION'));
+
+  const domsArb = evaluateGlobalArbitration({
+    todayYmd: '2026-12-30',
+    userText: '昨天练深蹲今天大腿好酸，今晚间歇还骑吗？',
+    dossier: vetDossier,
+  });
+  assert.equal(domsArb.hardVetoHighIntensity, true);
+  assert.ok(domsArb.constraints.some((c) => c.code === 'LOWER_BODY_DOMS_PROTOCOL' && c.enforcementLevel === 'HARD_VETO'));
+
+  const preTestArb = evaluateGlobalArbitration({
+    todayYmd: '2026-12-30',
+    userText: '下周要测FTP，周日能加练保加利亚分腿蹲吗？',
+    dossier: vetDossier,
+  });
+  assert.ok(
+    preTestArb.constraints.some(
+      (c) => c.code === 'PRE_TEST_SINGLE_LEG_ECCENTRIC_BAN' && c.enforcementLevel === 'HARD_VETO'
+    )
+  );
+
+  // 95c. All-waveform exact duration verification (`sum(expandBlocks(blocks).duration) === totalDurationMin * 60`, 0s drift!)
+  const allWaveformSpecs: Array<{ label: string; spec: Parameters<typeof compileWorkoutFromStructuredSpec>[0] }> = [
+    {
+      label: 'steady_3x15',
+      spec: { focus: 'threshold', durationMin: 75, athleteFtp: 300, sets: [{ reps: 3, workSec: 900, restSec: 360, targetPctFtp: 95, category: 'threshold', style: 'steady', placement: 'mid' }] },
+    },
+    {
+      label: 'over_under_5x10',
+      spec: { focus: 'threshold', durationMin: 90, athleteFtp: 300, sets: [{ reps: 5, workSec: 600, restSec: 240, category: 'threshold', style: 'over_under', overSec: 120, underSec: 60, overPctFtp: 103, underPctFtp: 92, placement: 'mid' }] },
+    },
+    {
+      label: 'over_under_degenerate_cycle_guard_5x10',
+      spec: { focus: 'threshold', durationMin: 90, athleteFtp: 300, sets: [{ reps: 5, workSec: 600, restSec: 300, category: 'threshold', style: 'over_under', overSec: 120, underSec: 360, overPctFtp: 103, underPctFtp: 90, placement: 'mid' }] },
+    },
+    {
+      label: 'micro_40_20_60m',
+      spec: { focus: 'vo2max', durationMin: 60, athleteFtp: 300, sets: [{ reps: 3, workSec: 480, restSec: 300, category: 'vo2max', style: 'micro_40_20', onSec: 40, offSec: 20, onPctFtp: 118, offPctFtp: 55, placement: 'mid' }] },
+    },
+    {
+      label: 'micro_40_20_90m',
+      spec: { focus: 'vo2max', durationMin: 90, athleteFtp: 300, sets: [{ reps: 3, workSec: 480, restSec: 300, category: 'vo2max', style: 'micro_40_20', onSec: 40, offSec: 20, onPctFtp: 118, offPctFtp: 55, placement: 'mid' }] },
+    },
+    {
+      label: 'micro_40_20_odd_490s',
+      spec: { focus: 'vo2max', durationMin: 60, athleteFtp: 300, sets: [{ reps: 3, workSec: 490, restSec: 300, category: 'vo2max', style: 'micro_40_20', onSec: 40, offSec: 20, onPctFtp: 118, offPctFtp: 55, placement: 'mid' }] },
+    },
+    {
+      label: 'micro_40_20_short_90s',
+      spec: { focus: 'vo2max', durationMin: 40, athleteFtp: 300, sets: [{ reps: 3, workSec: 90, restSec: 180, category: 'vo2max', style: 'micro_40_20', onSec: 40, offSec: 20, onPctFtp: 118, offPctFtp: 55, placement: 'mid' }] },
+    },
+    {
+      label: 'micro_30_15_65m',
+      spec: { focus: 'vo2max', durationMin: 65, athleteFtp: 300, sets: [{ reps: 3, workSec: 540, restSec: 300, category: 'vo2max', style: 'micro_30_15', onSec: 30, offSec: 15, onPctFtp: 120, offPctFtp: 55, placement: 'mid' }] },
+    },
+    {
+      label: 'sprint_8x30s',
+      spec: { focus: 'sprint', durationMin: 60, athleteFtp: 300, sets: [{ reps: 8, workSec: 30, restSec: 240, targetPctFtp: 145, category: 'sprint', style: 'sprint', placement: 'mid' }] },
+    },
+    {
+      label: 'pure_z1_35m',
+      spec: { focus: 'recovery', durationMin: 35, basePctFtp: 52, sets: [], athleteFtp: 300 },
+    },
+    {
+      label: 'pure_z2_180m',
+      spec: { focus: 'endurance', durationMin: 180, basePctFtp: 66, sets: [], athleteFtp: 300 },
+    },
+    {
+      label: 'three_bucket_chain_tight',
+      spec: {
+        focus: 'threshold',
+        durationMin: 60,
+        athleteFtp: 300,
+        sets: [
+          { reps: 2, workSec: 300, restSec: 180, category: 'tempo', placement: 'early' },
+          { reps: 2, workSec: 480, restSec: 180, category: 'threshold', placement: 'mid' },
+          { reps: 4, workSec: 30, restSec: 120, category: 'sprint', style: 'sprint', placement: 'late' },
+        ],
+      },
+    },
+  ];
+  for (const item of allWaveformSpecs) {
+    const compiled = compileWorkoutFromStructuredSpec(item.spec);
+    const expandedSumSec = expandBlocks(compiled.workout.blocks).reduce((s, b) => s + b.duration, 0);
+    assert.equal(
+      expandedSumSec,
+      compiled.workout.duration_seconds,
+      `${item.label}: expanded blocks sum (${expandedSumSec}s) must equal workout.duration_seconds (${compiled.workout.duration_seconds}s)`
+    );
+    assert.equal(
+      expandedSumSec,
+      compiled.receipt.totalDurationMin * 60,
+      `${item.label}: expanded blocks sum (${expandedSumSec}s) must equal receipt.totalDurationMin*60 (${compiled.receipt.totalDurationMin * 60}s)`
+    );
+    const lastPhase = compiled.receipt.phaseTimeline[compiled.receipt.phaseTimeline.length - 1] || '';
+    assert.ok(
+      lastPhase.includes(`-${compiled.receipt.totalDurationMin}m `),
+      `${item.label}: phaseTimeline end must match totalDurationMin (${compiled.receipt.totalDurationMin}m), got "${lastPhase}"`
+    );
+    if (item.label === 'over_under_degenerate_cycle_guard_5x10') {
+      const ouExp = expandBlocks(compiled.workout.blocks);
+      const overs = ouExp.filter((b) => (b.power ?? 0) >= 1.0);
+      const unders = ouExp.filter((b) => (b.power ?? 0) >= 0.85 && (b.power ?? 0) <= 0.96);
+      assert.ok(overs.length >= 10 && unders.length >= 10, `Degenerate over_under cycle must auto-normalize to >=2 alternating cycles/rep (got over=${overs.length}, under=${unders.length})`);
+      for (let bi = 1; bi < ouExp.length; bi++) {
+        assert.ok(
+          !((ouExp[bi - 1].power ?? 0) >= 1.0 && (ouExp[bi].power ?? 0) >= 1.0),
+          'Over-under must NEVER emit two consecutive over blocks back-to-back'
+        );
+      }
+    }
+  }
+}
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 94 TRAINING SCIENCE, STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 95 TRAINING SCIENCE, WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

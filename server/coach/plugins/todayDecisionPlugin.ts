@@ -122,6 +122,8 @@ export async function generateTodayCoachDecision(params: {
   recentActivities: ActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   strengthActivities?: StrengthActivityRecord[];
+  scheduledWorkouts?: ScheduledWorkoutItem[];
+  activePlan?: TrainingPlan | null;
   coachMemory?: CoachMemoryProfile | null;
   coachBrain?: CoachBrainState | null;
   customFuelPantry?: CustomFuelProduct[] | null;
@@ -154,6 +156,8 @@ export async function generateTodayCoachDecision(params: {
     activities: contextActivities,
     wellnessRecent: params.wellnessRecent,
     strengthActivities: params.strengthActivities,
+    scheduledWorkouts: params.scheduledWorkouts,
+    activePlan: params.activePlan,
     customFuelPantry: params.customFuelPantry,
     coachMemory: params.coachMemory,
     coachBrain: params.coachBrain,

@@ -1318,6 +1318,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
             catalog,
             hydrateWorkout: hydrateWorkoutServerSide,
             explicitTodayMinOverride,
+            wellnessRecent: st.wellnessRecent,
           });
           if (calExec.receipt) {
             st.scheduledWorkouts = calExec.nextScheduledWorkouts;

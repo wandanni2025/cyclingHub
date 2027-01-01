@@ -500,9 +500,15 @@ function normalizeSetForCompile(
   const bounds = CATEGORY_PCT_BOUNDS[category];
 
   if (style === 'over_under') {
-    const defCycle = pickDefaultOverUnderCycle(workSec);
-    const overSec = clamp(Math.round(raw.overSec ?? defCycle.overSec), 15, 360);
-    const underSec = clamp(Math.round(raw.underSec ?? defCycle.underSec), 15, 360);
+    const ouWorkSec = Math.max(60, workSec);
+    const defCycle = pickDefaultOverUnderCycle(ouWorkSec);
+    let overSec = clamp(Math.round(raw.overSec ?? defCycle.overSec), 15, 360);
+    let underSec = clamp(Math.round(raw.underSec ?? defCycle.underSec), 15, 360);
+    // An authentic over-under rep MUST fit at least 2 full alternating cycles (never collapse to 1 single wave!).
+    if (overSec + underSec > Math.floor(ouWorkSec / 2)) {
+      overSec = defCycle.overSec;
+      underSec = defCycle.underSec;
+    }
     const rawOver = normalizePctFtp(raw.overPctFtp);
     const rawUnder = normalizePctFtp(raw.underPctFtp);
     const underPctFtp = clamp(rawUnder ?? 0.92, 0.85, 0.98);
@@ -516,7 +522,7 @@ function normalizeSetForCompile(
     const effTarget = round2(Math.pow(weightedP4, 0.25));
     return {
       reps,
-      workSec,
+      workSec: ouWorkSec,
       restSec,
       restPctFtp,
       targetPctFtp: effTarget,
@@ -542,6 +548,12 @@ function normalizeSetForCompile(
       15,
       90
     );
+    const cycleSec = onSec + offSec;
+    const clampedWorkSec = Math.max(cycleSec * 2, workSec);
+    const cycles = Math.max(2, Math.floor(clampedWorkSec / cycleSec));
+    const remSec = clampedWorkSec - cycles * cycleSec;
+    // Align normalized workSec to exact emitted micro duration so blocks sum === totalDurationMin * 60 with zero drift!
+    const exactMicroWorkSec = remSec >= 15 ? clampedWorkSec : cycles * cycleSec;
     const onPctFtp = clamp(
       normalizePctFtp(raw.onPctFtp) ?? normalizePctFtp(raw.targetPctFtp) ?? 1.18,
       1.05,
@@ -550,7 +562,7 @@ function normalizeSetForCompile(
     const offPctFtp = clamp(normalizePctFtp(raw.offPctFtp) ?? 0.55, 0.45, 0.7);
     return {
       reps,
-      workSec,
+      workSec: exactMicroWorkSec,
       restSec,
       restPctFtp,
       targetPctFtp: onPctFtp,
@@ -671,23 +683,17 @@ function buildOverUnderRepBlocks(
     }
   }
   if (leftoverSec > 0) {
-    if (leftoverSec >= overSec && !overFirst) {
-      blocks.push({ type: 'SteadyState', duration: overSec, power: overP, cadence: 93 });
-      const rem2 = leftoverSec - overSec;
-      if (rem2 > 0) {
-        blocks.push({ type: 'SteadyState', duration: rem2, power: underP, cadence: 90 });
-      }
-    } else {
-      blocks.push({
-        type: 'SteadyState',
-        duration: leftoverSec,
-        power: underP,
-        cadence: 90,
-        text: isEn
-          ? `Set ${repIdx + 1}/${s.reps} closing under ${Math.round(underP * 100)}% FTP`
-          : `第 ${repIdx + 1}/${s.reps} 组收尾欠载 ${Math.round(underP * 100)}% FTP`,
-      });
-    }
+    // Always close any leftover seconds at `underP` (lactate clearance finish) to stay 100% consistent
+    // with `buildSetSummaryAndCompact` and never emit two consecutive `over` blocks back-to-back.
+    blocks.push({
+      type: 'SteadyState',
+      duration: leftoverSec,
+      power: underP,
+      cadence: 90,
+      text: isEn
+        ? `Set ${repIdx + 1}/${s.reps} closing under ${Math.round(underP * 100)}% FTP`
+        : `第 ${repIdx + 1}/${s.reps} 组收尾欠载 ${Math.round(underP * 100)}% FTP`,
+    });
   }
   return { blocks, fullCycles, leftoverSec, overFirst };
 }
@@ -775,9 +781,10 @@ function buildSetSummaryAndCompact(
     const onP = s.onPctFtp ?? 1.18;
     const offP = s.offPctFtp ?? 0.55;
     const cycles = Math.max(2, Math.floor(s.workSec / (onSec + offSec)));
+    const totalSetSpan = fmtSecCompact(setSpanSec(s));
     const formula = isEn
-      ? `${onSec}/${offSec} Micro-Intervals ${s.reps}×${workStr} (${cycles}×(${onSec}s@${fmtPctInline(onP, athleteFtp)} + ${offSec}s@${fmtPctInline(offP, athleteFtp)}))${restDesc}`
-      : `${onSec}/${offSec} 微间歇 ${s.reps}×${workStr}（每组 ${cycles}×(${onSec}s@${fmtPctInline(onP, athleteFtp)} + ${offSec}s@${fmtPctInline(offP, athleteFtp)})）${restDesc}`;
+      ? `${onSec}/${offSec} Micro-Intervals ${s.reps}×${workStr} (${cycles}×(${onSec}s@${fmtPctInline(onP, athleteFtp)} + ${offSec}s@${fmtPctInline(offP, athleteFtp)}))${restDesc} [main set total ${totalSetSpan}]`
+      : `${onSec}/${offSec} 微间歇 ${s.reps}×${workStr}（每组 ${cycles}×(${onSec}s@${fmtPctInline(onP, athleteFtp)} + ${offSec}s@${fmtPctInline(offP, athleteFtp)})）${restDesc}（主课含休共 ${totalSetSpan}）`;
     const compact = `${s.reps}×${workStr}[${cycles}×(${onSec}s@${Math.round(onP * 100)}%+${offSec}s@${Math.round(offP * 100)}%)]${restCompact}`;
 
     return {
@@ -1206,6 +1213,7 @@ export function compileWorkoutFromStructuredSpec(
         setsSummary.push(summary);
         compactParts.push(compact);
 
+        const beforeSetSec = expandBlocks(blocks).reduce((sum, b) => sum + b.duration, 0);
         const cadence = CATEGORY_PCT_BOUNDS[s.category].cadence;
         for (let r = 0; r < s.reps; r++) {
           if (s.style === 'over_under') {
@@ -1268,7 +1276,8 @@ export function compileWorkoutFromStructuredSpec(
             });
           }
         }
-        pushTimeline(setSpanSec(s), summary.formula);
+        const afterSetSec = expandBlocks(blocks).reduce((sum, b) => sum + b.duration, 0);
+        pushTimeline(afterSetSec - beforeSetSec, summary.formula);
       }
     };
 
@@ -1299,9 +1308,12 @@ export function compileWorkoutFromStructuredSpec(
         : `有氧底盘段共 ${fmtSecCompact(totalBaseSec)} @ ${fmtPctAndWatts(basePctFtp, athleteFtp)}`;
     }
 
-    // 3. Cooldown (absorb any residual seconds to hit exact requestedSec)
+    // 3. Cooldown (absorb any residual seconds to hit exact integer-minute requestedSec with zero drift!)
     const sumBeforeCool = expandBlocks(blocks).reduce((sum, b) => sum + b.duration, 0);
-    const exactCoolSec = Math.max(240, requestedSec - sumBeforeCool);
+    if (requestedSec - sumBeforeCool < 240) {
+      requestedSec = Math.ceil((sumBeforeCool + 240) / 60) * 60;
+    }
+    const exactCoolSec = requestedSec - sumBeforeCool;
     blocks.push({
       type: 'Cooldown',
       duration: exactCoolSec,

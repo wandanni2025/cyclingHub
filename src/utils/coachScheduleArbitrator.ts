@@ -18,6 +18,7 @@ import type {
   ScheduledWorkoutItem,
   StrengthActivityRecord,
   TrainingPlan,
+  WellnessSnapshot,
   Workout,
   WorkoutBlock,
 } from '../types';
@@ -63,15 +64,30 @@ export interface DayEffectiveLoadSnapshot {
   source: 'completed' | 'planned' | 'override' | 'none';
 }
 
+export type EnforcementLevel = 'HARD_VETO' | 'SOFT_CAUTION' | 'ADVISORY';
+export type EligibilityTier = 'ALLOW' | 'SOFT_CAUTION' | 'HARD_VETO';
+
 export interface DayIntensityEligibilityResult {
   allowHighIntensity: boolean;
+  /** Two-tier risk boundary: HARD_VETO blocks scheduling; SOFT_CAUTION allows with warmup/step-down/bailout guidance; ALLOW is fresh green. */
+  eligibilityTier: EligibilityTier;
+  enforcementLevel: EnforcementLevel;
   recommendRest: boolean;
   reason:
     | 'fresh'
     | 'prev_day_quality'
     | 'quality_plus_long_endurance_block'
     | 'consecutive_3d_block_cap'
-    | 'prev_day_ultra_long';
+    | 'prev_day_ultra_long'
+    | 'hard_safety_veto'
+    | 'severe_sleep_or_wellness_redline'
+    | 'moderate_load_soft_caution'
+    | 'veteran_accumulation_soft_caution'
+    | 'physiology_soft_caution';
+  cautionNoteZh?: string | null;
+  cautionNoteEn?: string | null;
+  softCautionGuidanceZh?: string | null;
+  softCautionGuidanceEn?: string | null;
   dMinus1: DayEffectiveLoadSnapshot;
   dMinus2: DayEffectiveLoadSnapshot;
   dMinus3: DayEffectiveLoadSnapshot;
@@ -860,8 +876,11 @@ export function getDayEffectiveRideLoad(params: {
 
 /**
  * Evaluates whether `targetDateYmd` is physiologically eligible for a Sweet Spot / Threshold / Over-Under / VO2
- * high-intensity session, preventing naive "48h since threshold" recommendations when the middle day was a
- * >=135m (2.25h–3h+) long endurance ride or after 3 consecutive heavy training days!
+ * high-intensity session, cleanly separating TWO enforcement tiers:
+ *   - `HARD_VETO` (`allowHighIntensity: false`): injury/DOMS/glycogen/illness/sleep<4.5h/48h back-to-back/3d heavy cap/ultra-long
+ *   - `SOFT_CAUTION` (`allowHighIntensity: true`): moderate negative TSB (-12..-28) or veteran high-CTL accumulation
+ *     with normal HRV/sleep, or mild physiological offset — scheduling is ALLOWED with explicit warmup/step-down/bailout guidance.
+ *   - `ALLOW` (`allowHighIntensity: true`): fresh green window.
  */
 export function evaluateDayIntensityEligibility(params: {
   targetDateYmd: string;
@@ -872,6 +891,11 @@ export function evaluateDayIntensityEligibility(params: {
   blueprint?: PersonalWeekHabitBlueprint | null;
   explicitTodayMinOverride?: number | null;
   simulatedOverrides?: Map<string, { min: number; tss: number; isQuality: boolean }>;
+  ctl?: number | null;
+  tsb?: number | null;
+  wellnessRecent?: WellnessSnapshot[];
+  hardVetoReasons?: string[];
+  softCautionReasons?: string[];
 }): DayIntensityEligibilityResult {
   const {
     targetDateYmd,
@@ -882,6 +906,11 @@ export function evaluateDayIntensityEligibility(params: {
     blueprint,
     explicitTodayMinOverride,
     simulatedOverrides,
+    ctl = null,
+    tsb = null,
+    wellnessRecent,
+    hardVetoReasons = [],
+    softCautionReasons = [],
   } = params;
 
   const loadAt = (delta: number) =>
@@ -901,12 +930,90 @@ export function evaluateDayIntensityEligibility(params: {
   const sum3dMin = dMinus1.min + dMinus2.min + dMinus3.min;
   const sum3dTss = dMinus1.tss + dMinus2.tss + dMinus3.tss;
   const isHabitRest = Boolean(blueprint?.days[getIsoWeekday(targetDateYmd)]?.isHabitualRest);
+  const isToday = targetDateYmd === todayYmd;
+
+  // Deterministic wellness check (zero regex)
+  let latestSleep: number | null = null;
+  let latestHrv: number | null = null;
+  let hrvBase: number | null = null;
+  let latestRhr: number | null = null;
+  let rhrBase: number | null = null;
+  if (Array.isArray(wellnessRecent) && wellnessRecent.length > 0) {
+    const sortedW = [...wellnessRecent].sort((a, b) => a.date.localeCompare(b.date));
+    const latestW = sortedW[sortedW.length - 1];
+    latestSleep = typeof latestW?.sleepHours === 'number' && latestW.sleepHours > 0 ? latestW.sleepHours : null;
+    latestHrv = typeof latestW?.hrv === 'number' && latestW.hrv > 5 ? latestW.hrv : null;
+    latestRhr = typeof latestW?.restingHr === 'number' && latestW.restingHr > 25 ? latestW.restingHr : null;
+    const hrvArr = sortedW.map((w) => w.hrv).filter((v): v is number => typeof v === 'number' && v > 5);
+    const rhrArr = sortedW.map((w) => w.restingHr).filter((v): v is number => typeof v === 'number' && v > 25);
+    const baseHrvPool = (hrvArr.length >= 5 ? hrvArr.slice(0, -1) : hrvArr).sort((a, b) => a - b);
+    const baseRhrPool = (rhrArr.length >= 5 ? rhrArr.slice(0, -1) : rhrArr).sort((a, b) => a - b);
+    hrvBase = baseHrvPool.length > 0 ? percentileAsc(baseHrvPool, 0.5) : null;
+    rhrBase = baseRhrPool.length > 0 ? percentileAsc(baseRhrPool, 0.5) : null;
+  }
+
+  const severeSleepCrash = latestSleep !== null && latestSleep < 4.5;
+  const hrvDropRatio = hrvBase && latestHrv ? (hrvBase - latestHrv) / hrvBase : 0;
+  const rhrRiseBpm = rhrBase && latestRhr ? latestRhr - rhrBase : 0;
+  const severeWellnessRedline = hrvDropRatio >= 0.18 && rhrRiseBpm >= 5;
+  const hrvInNorm = hrvBase === null || latestHrv === null || latestHrv >= hrvBase - 5;
+  const rhrInNorm = rhrBase === null || latestRhr === null || latestRhr <= rhrBase + 2;
+  const sleepInNorm = latestSleep === null || latestSleep >= 5.5;
+
+  // ── TIER 1: HARD_VETO (tool-level hard block for objective safety & recovery closure) ──
+  if (isToday && hardVetoReasons.length > 0) {
+    return {
+      allowHighIntensity: false,
+      eligibilityTier: 'HARD_VETO',
+      enforcementLevel: 'HARD_VETO',
+      recommendRest: true,
+      reason: 'hard_safety_veto',
+      cautionNoteZh: `触发硬安全红线（${hardVetoReasons.join('、')}），禁止今日安排高强度课。`,
+      cautionNoteEn: `Hard safety redline active (${hardVetoReasons.join(', ')}); high-intensity scheduling blocked today.`,
+      softCautionGuidanceZh: null,
+      softCautionGuidanceEn: null,
+      dMinus1,
+      dMinus2,
+      dMinus3,
+      sum3dMin,
+      sum3dTss,
+    };
+  }
+
+  if (isToday && (severeSleepCrash || severeWellnessRedline)) {
+    return {
+      allowHighIntensity: false,
+      eligibilityTier: 'HARD_VETO',
+      enforcementLevel: 'HARD_VETO',
+      recommendRest: true,
+      reason: 'severe_sleep_or_wellness_redline',
+      cautionNoteZh: severeSleepCrash
+        ? `昨晚严重缺觉（仅 ${latestSleep}h < 4.5h），触发硬安全保护窗，禁止排高强度。`
+        : `今早 HRV 骤降 ${Math.round(hrvDropRatio * 100)}% 叠加静息心率飙升 +${Math.round(rhrRiseBpm)}bpm，触发硬生理保护窗。`,
+      cautionNoteEn: severeSleepCrash
+        ? `Severe sleep crash (${latestSleep}h < 4.5h) — hard safety veto on high-intensity today.`
+        : `Objective physiological redline (HRV -${Math.round(hrvDropRatio * 100)}% & RHR +${Math.round(rhrRiseBpm)}bpm) — hard veto on intensity today.`,
+      softCautionGuidanceZh: null,
+      softCautionGuidanceEn: null,
+      dMinus1,
+      dMinus2,
+      dMinus3,
+      sum3dMin,
+      sum3dTss,
+    };
+  }
 
   if (dMinus1.isQuality) {
     return {
       allowHighIntensity: false,
+      eligibilityTier: 'HARD_VETO',
+      enforcementLevel: 'HARD_VETO',
       recommendRest: isHabitRest,
       reason: 'prev_day_quality',
+      cautionNoteZh: null,
+      cautionNoteEn: null,
+      softCautionGuidanceZh: null,
+      softCautionGuidanceEn: null,
       dMinus1,
       dMinus2,
       dMinus3,
@@ -918,8 +1025,14 @@ export function evaluateDayIntensityEligibility(params: {
   if (dMinus2.isQuality && (dMinus1.min >= 135 || dMinus1.tss >= 105)) {
     return {
       allowHighIntensity: false,
+      eligibilityTier: 'HARD_VETO',
+      enforcementLevel: 'HARD_VETO',
       recommendRest: true,
       reason: 'quality_plus_long_endurance_block',
+      cautionNoteZh: null,
+      cautionNoteEn: null,
+      softCautionGuidanceZh: null,
+      softCautionGuidanceEn: null,
       dMinus1,
       dMinus2,
       dMinus3,
@@ -935,9 +1048,15 @@ export function evaluateDayIntensityEligibility(params: {
   ) {
     return {
       allowHighIntensity: false,
+      eligibilityTier: 'HARD_VETO',
+      enforcementLevel: 'HARD_VETO',
       recommendRest:
         rodeAll3Days && ((isHabitRest && Boolean(blueprint?.hasEnoughHistory)) || sum3dMin >= 360),
       reason: 'consecutive_3d_block_cap',
+      cautionNoteZh: null,
+      cautionNoteEn: null,
+      softCautionGuidanceZh: null,
+      softCautionGuidanceEn: null,
       dMinus1,
       dMinus2,
       dMinus3,
@@ -949,8 +1068,89 @@ export function evaluateDayIntensityEligibility(params: {
   if (dMinus1.min >= 210 || dMinus1.tss >= 165) {
     return {
       allowHighIntensity: false,
+      eligibilityTier: 'HARD_VETO',
+      enforcementLevel: 'HARD_VETO',
       recommendRest: isHabitRest,
       reason: 'prev_day_ultra_long',
+      cautionNoteZh: null,
+      cautionNoteEn: null,
+      softCautionGuidanceZh: null,
+      softCautionGuidanceEn: null,
+      dMinus1,
+      dMinus2,
+      dMinus3,
+      sum3dMin,
+      sum3dTss,
+    };
+  }
+
+  // ── TIER 2: SOFT_CAUTION (allow scheduling with explicit warmup, step-down, and bailout guidance!) ──
+  const defaultGuidanceZh =
+    '建议延长热身至 15–20 分钟确认双腿打开度；主段可按体感微调降 3–5% FTP 或少做 1 组；守住清晰场中止损红线：一旦主段功率持续掉出目标瓦数 5% 以上或踏频明显发沉，立刻体面收手转 62–66% FTP 稳态 Z2 骑满时长。';
+  const defaultGuidanceEn =
+    'Extend warmup to 15–20 min to check leg opening; allow a 3–5% FTP step-down or 1 fewer rep if legs feel tight; Bailout Rule: if watts stay >5% below target or cadence bogs down, pull the plug cleanly and finish in steady 62–66% Z2.';
+
+  const nearToday = diffDaysUtc(targetDateYmd, todayYmd) >= 0 && diffDaysUtc(targetDateYmd, todayYmd) <= 1;
+  const hasEffectiveCtl = typeof ctl === 'number' && Number.isFinite(ctl) && ctl > 0;
+  const hasEffectiveTsb = typeof tsb === 'number' && Number.isFinite(tsb);
+  const isVeteranCtl = hasEffectiveCtl && ctl! >= 70;
+  const moderateNegativeTsb =
+    hasEffectiveTsb &&
+    ((isVeteranCtl && tsb! <= -10 && tsb! >= -28) || (!isVeteranCtl && tsb! <= -12 && tsb! >= -25));
+
+  if (isToday && softCautionReasons.length > 0) {
+    return {
+      allowHighIntensity: true,
+      eligibilityTier: 'SOFT_CAUTION',
+      enforcementLevel: 'SOFT_CAUTION',
+      recommendRest: false,
+      reason: 'physiology_soft_caution',
+      cautionNoteZh: `当前存在软疲劳/生理偏移提示（${softCautionReasons.join('、')}），无硬安全红线冲突，允许带微调与止损线排课。`,
+      cautionNoteEn: `Soft physiological caution active (${softCautionReasons.join(', ')}), no hard safety veto — scheduling allowed with step-down & bailout guidance.`,
+      softCautionGuidanceZh: defaultGuidanceZh,
+      softCautionGuidanceEn: defaultGuidanceEn,
+      dMinus1,
+      dMinus2,
+      dMinus3,
+      sum3dMin,
+      sum3dTss,
+    };
+  }
+
+  if (nearToday && moderateNegativeTsb && hrvInNorm && rhrInNorm && sleepInNorm) {
+    return {
+      allowHighIntensity: true,
+      eligibilityTier: 'SOFT_CAUTION',
+      enforcementLevel: 'SOFT_CAUTION',
+      recommendRest: false,
+      reason: isVeteranCtl ? 'veteran_accumulation_soft_caution' : 'moderate_load_soft_caution',
+      cautionNoteZh: isVeteranCtl
+        ? `老鸟常规蓄积期软警示：CTL ${Math.round(ctl!)} / TSB ${Math.round(tsb!)} 偏负，但 HRV、静息心率与睡眠均在常态带内且已满足 48h 强度间隔，允许按需排课，请附带热身延长与场中止损红线。`
+        : `负荷轻中度偏紧软警示：当前 TSB ${Math.round(tsb!)}，但 HRV 与睡眠正常且无背靠背冲突，允许按需微调排课并附带止损红线。`,
+      cautionNoteEn: isVeteranCtl
+        ? `Veteran accumulation soft caution: CTL ${Math.round(ctl!)} / TSB ${Math.round(tsb!)} with normal HRV, RHR, and sleep plus >=48h intensity spacing — scheduling allowed with extended warmup and Bailout Rule.`
+        : `Moderate negative TSB (${Math.round(tsb!)}) with normal HRV/sleep and clean 48h spacing — scheduling allowed with step-down & Bailout Rule.`,
+      softCautionGuidanceZh: defaultGuidanceZh,
+      softCautionGuidanceEn: defaultGuidanceEn,
+      dMinus1,
+      dMinus2,
+      dMinus3,
+      sum3dMin,
+      sum3dTss,
+    };
+  }
+
+  if (sum3dTss >= 170 || (rodeAll3Days && sum3dMin >= 240)) {
+    return {
+      allowHighIntensity: true,
+      eligibilityTier: 'SOFT_CAUTION',
+      enforcementLevel: 'SOFT_CAUTION',
+      recommendRest: false,
+      reason: 'moderate_load_soft_caution',
+      cautionNoteZh: `近 3 天已累积 ${sum3dTss} TSS（${sum3dMin} 分钟），未触及硬保护拦截但下肢有一定蓄积疲劳，允许排课但建议附带延长热身与止损红线。`,
+      cautionNoteEn: `Moderate 3-day accumulation (${sum3dTss} TSS / ${sum3dMin}m) — below hard veto cap, scheduling allowed with extended warmup and Bailout Rule.`,
+      softCautionGuidanceZh: defaultGuidanceZh,
+      softCautionGuidanceEn: defaultGuidanceEn,
       dMinus1,
       dMinus2,
       dMinus3,
@@ -961,8 +1161,14 @@ export function evaluateDayIntensityEligibility(params: {
 
   return {
     allowHighIntensity: true,
+    eligibilityTier: 'ALLOW',
+    enforcementLevel: 'ADVISORY',
     recommendRest: false,
     reason: 'fresh',
+    cautionNoteZh: null,
+    cautionNoteEn: null,
+    softCautionGuidanceZh: null,
+    softCautionGuidanceEn: null,
     dMinus1,
     dMinus2,
     dMinus3,

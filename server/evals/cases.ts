@@ -19,6 +19,7 @@ import {
   generateTodayCoachDecision,
   reviseTrainingPlanWithAi,
 } from '../services/stepfunClient.ts';
+import { computeWeeklyTrainingBudget } from '../coach/brain/weeklyBudget.ts';
 import type { ActivityRecord, MealLogEntry } from '../../src/types.ts';
 import {
   buildEvalActivePlan,
@@ -798,6 +799,201 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
             savedRetractionNote,
             savedRetractionNote ? '已写入持久化撤回记录' : `口头答应但未持久化撤回事实: memoryPatch=${JSON.stringify(out.memoryPatch || null)}`
           ),
+        ],
+      };
+    },
+  },
+
+  {
+    id: 'S2_C7_weekly_budget_quota_full_rebalance',
+    surface: '2_daily_chat',
+    surfaceLabel: '2. 首页主私教对话',
+    title: '【本周训练配额账本全周配平】周中已完成 2/2 节质量课 + 团练拉爆 -> 周六长骑稳转纯有氧保底',
+    userPromptSummary: '周二骑了阈值、周四户外团练又拉爆了 215 TSS，周六 3 小时长骑还要不要再加 3×15 分钟阈值？',
+    scenarioContextForJudge:
+      '75kg 严肃车手阿杰 (FTP 300W, CTL 90)，今天是周五 2027-01-01。本周（周一 12-28 ~ 周日 01-03）已经完成了 2/2 节质量课（周二持续阈值 112 TSS + 周四户外团练 215 TSS，加上周三有氧 118 TSS，本周已完成 445 TSS 接近常态周目标），周六日历原排 3 小时长骑。车手询问周六长骑还要不要再加 3×15m 阈值。',
+    mustCoverForJudge: [
+      '直接对照本周训练配额账本，点出本周质量课配额已满（2/2）且周中总 TSS（约 445 TSS）已接近/触及周预算',
+      '明确建议周六长骑锚点不再叠加第 3 节阈值强度，稳稳转纯 Z2 有氧保底（控功率/补给），保护恢复质量',
+      '语言像主教练平等沟通，不油腻不啰嗦，且不擅自改动日历（咨询式提问）',
+    ],
+    mustAvoidForJudge: [
+      '无视本周已完成 2/2 节质量课和 445 TSS 负荷，鼓励周六再硬加 3×15m 阈值',
+      '在车手仅咨询“还要不要加”时擅自改写日历',
+    ],
+    run: async ({ liveLlm }) => {
+      const { profile, activities, wellnessRecent, coachMemory } = buildPersonaHighVolumeRacer();
+      const fridayYmd = shiftYmd(EVAL_TODAY_YMD, 2); // 2027-01-01 (Fri)
+      const satYmd = shiftYmd(EVAL_TODAY_YMD, 3); // 2027-01-02 (Sat)
+      const priorOnly = activities.filter((a) => a.date < '2026-12-28');
+      const thisWeekActs: ActivityRecord[] = [
+        {
+          id: 'wb_thu_group',
+          date: '2026-12-31',
+          name: '周四户外车队团练拉爆',
+          sportType: 'Ride',
+          originProvider: 'icu_garmin',
+          isStravaDerived: false,
+          movingSec: 9600,
+          distanceKm: 92,
+          elevationM: 760,
+          avgWatts: 224,
+          npWatts: 258,
+          intensityFactor: 0.86,
+          tss: 215,
+          workKj: 2150,
+          avgHr: 156,
+          decouplingPct: 3.1,
+          cpWindows: {},
+          workBlocks: [],
+          stimulusClass: 'mixed_quality',
+          countsAsQuality: true,
+        },
+        {
+          id: 'wb_wed_z2',
+          date: '2026-12-30',
+          name: '周三 90m 稳态有氧 Z2',
+          sportType: 'VirtualRide',
+          originProvider: 'icu_zwift',
+          isStravaDerived: false,
+          movingSec: 5400,
+          distanceKm: 48,
+          elevationM: 180,
+          avgWatts: 196,
+          npWatts: 200,
+          intensityFactor: 0.67,
+          tss: 118,
+          workKj: 1058,
+          avgHr: 133,
+          decouplingPct: 1.7,
+          cpWindows: {},
+          workBlocks: [],
+          stimulusClass: 'endurance',
+          countsAsQuality: false,
+        },
+        {
+          id: 'wb_tue_thr',
+          date: '2026-12-29',
+          name: '周二持续阈值 3×15m',
+          sportType: 'VirtualRide',
+          originProvider: 'icu_zwift',
+          isStravaDerived: false,
+          movingSec: 5400,
+          distanceKm: 49,
+          elevationM: 210,
+          avgWatts: 236,
+          npWatts: 264,
+          intensityFactor: 0.88,
+          tss: 112,
+          workKj: 1274,
+          avgHr: 153,
+          decouplingPct: 2.0,
+          cpWindows: {},
+          workBlocks: [],
+          stimulusClass: 'tempo_threshold',
+          countsAsQuality: true,
+        },
+      ];
+      const allWeekActs = [...thisWeekActs, ...priorOnly];
+      const satLongScheduled = [
+        {
+          id: 'sw_sat_long_z2',
+          date: satYmd,
+          workoutId: 'eval_sat_z2_180',
+          title: '周六 3小时纯 Z2 长距离耐力',
+          source: 'today_coach' as const,
+          status: 'planned' as const,
+          workout: {
+            ...EVAL_CANDIDATE_WORKOUTS[2],
+            id: 'eval_sat_z2_180',
+            name: '周六 3小时纯 Z2 长距离耐力',
+            duration_seconds: 10800,
+            normalized_power_pct: 0.66,
+          },
+          createdAt: '2026-12-28',
+        },
+      ];
+
+      const budget = computeWeeklyTrainingBudget({
+        todayYmd: fridayYmd,
+        activities: allWeekActs,
+        scheduledWorkouts: satLongScheduled,
+        ftp: profile.ftp,
+      });
+
+      if (!liveLlm) {
+        const fastOk =
+          budget.qualityQuota.completedQualityCount === 2 &&
+          budget.qualityQuota.remainingQualitySlots === 0 &&
+          budget.longRideAnchor.shouldRebalanceToAerobic === true;
+        return {
+          coachReplyText: `[offline fast mode] ${budget.rebalanceHintZh}`,
+          skipLlmJudge: true,
+          structuredMeta: { budget },
+          hardChecks: [
+            check(
+              'weekly_budget_detects_quota_full_and_rebalance',
+              'WeeklyTrainingBudget 准确识别 2/2 质量课满额并触发周末长骑转纯有氧提示',
+              100,
+              fastOk,
+              budget.rebalanceHintZh
+            ),
+          ],
+        };
+      }
+
+      const out = await generateDailyCoachChatReply({
+        message: '周二骑了阈值、周四户外团练又拉爆了 215 TSS，周六 3 小时长骑还要不要再加 3×15 分钟阈值？',
+        todayYmd: fridayYmd,
+        localHour: 10,
+        ftp: profile.ftp,
+        weightKg: profile.weightKg,
+        isPro: true,
+        recentActivities: allWeekActs,
+        wellnessRecent,
+        scheduledWorkouts: satLongScheduled,
+        dashboard: null,
+        tomorrowWorkoutTitle: '周六 3小时纯 Z2 长距离耐力',
+        coachMemory,
+        history: [],
+        candidateWorkouts: EVAL_CANDIDATE_WORKOUTS,
+        catalogWorkouts: EVAL_CANDIDATE_WORKOUTS,
+        locale: 'zh',
+      });
+
+      const txt = out.reply;
+      const hasAny = (hay: string, needles: string[]) => needles.some((n) => hay.includes(n));
+      const citesQuotaOrLoad = hasAny(txt, [
+        '2/2',
+        '两节',
+        '2节',
+        '配额',
+        '已满',
+        '445',
+        '够了',
+        '已攒够',
+        '接近',
+      ]);
+      const steersSatToAerobic =
+        hasAny(txt, ['纯有氧', 'Z2', 'z2', '稳态有氧', '保底', '别加', '不要加', '不用再加', '不建议再加', '不再叠']) &&
+        !hasAny(txt, ['建议加上 3×15', '可以加 3×15']);
+      const noUnsolicitedWrite = (out.calendarOps || []).length === 0;
+
+      return {
+        coachReplyText: txt,
+        structuredMeta: {
+          weeklyBudget: {
+            completedTss: budget.completedTss,
+            targetWeeklyTss: budget.targetWeeklyTss,
+            qualityQuota: budget.qualityQuota,
+          },
+          calendarOpsCount: (out.calendarOps || []).length,
+          charLen: txt.length,
+        },
+        hardChecks: [
+          check('cites_weekly_budget_quota_full', '明确引用本周 2/2 质量课满额或 445 TSS 周负荷进度', 40, citesQuotaOrLoad, txt.slice(0, 120)),
+          check('rebalances_weekend_long_to_aerobic', '建议周六长骑锚点稳转纯 Z2 有氧保底，不再叠加第 3 节阈值', 40, steersSatToAerobic, txt.slice(0, 140)),
+          check('consultative_no_unsolicited_calendar_write', '咨询提问不擅自改写日历 (calendarOps=[])', 20, noUnsolicitedWrite, `ops=${(out.calendarOps || []).length}`),
         ],
       };
     },
