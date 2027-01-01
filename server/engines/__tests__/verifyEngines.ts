@@ -3,12 +3,14 @@
  * Run with: npx tsx server/engines/__tests__/verifyEngines.ts
  */
 import {
+  getFuelUnitLabel,
   buildMultiGelMealLogPayload,
   buildPresetTargetWorkout,
   detectMainIntervalOffsetMin,
   FUEL_PANTRY_STORAGE_KEY,
   getDefaultFuelPantry,
   hasRedundantSpecInName,
+  inferFuelFoodProfile,
   MAX_SAFE_CAFFEINE_MG,
   planMultiGelMix,
   readFuelPantry,
@@ -10577,24 +10579,7 @@ await (async () => {
     assert.ok(todayRec.recommendedWorkouts.length > 0);
     assert.ok(todayRec.verdictTitle.length > 5);
 
-    // 4. Daily Coach Chat for pure Strava user -> 0 fetch calls + live:false
-    const chatOut = await generateDailyCoachChatReply({
-      message: 'Review my latest ride',
-      todayYmd: '2026-12-30',
-      localHour: 19,
-      ftp: 250,
-      weightKg: 65,
-      isPro: true,
-      recentActivities: [stravaOnlyRide],
-      dashboard: null,
-      history: [],
-      candidateWorkouts: complianceCatalog,
-      locale: 'en',
-    });
-    assert.equal(chatOut.live, false);
-    assert.equal(chatOut.model, DETERMINISTIC_POWER_MODEL);
-
-    // 5. Hexagon Advice, Race Plan Brief, Custom Plan Composer, Nutrition Advice (pure Strava)
+    // 4. Hexagon Advice, Race Plan Brief, Custom Plan Composer, Nutrition Advice (pure Strava) -> 0 fetch calls
     const hexReport = buildHexagonReport({
       profile: { ...profile, ftp: 250, weightKg: 65 },
       activities: [stravaOnlyRide],
@@ -10641,7 +10626,85 @@ await (async () => {
     });
     assert.equal(nutrOut.live, false);
 
-    assert.equal(fetchCalls, 0, `Expected 0 external LLM calls for pure Strava flows, got ${fetchCalls}`);
+    assert.equal(fetchCalls, 0, `Expected 0 external LLM calls for pure Strava ride-analysis flows, got ${fetchCalls}`);
+
+    // (b2) Pure-Strava user conversational Daily Coach Chat (e.g. asking about their own typed schedule/FTP):
+    // MUST still answer live (`live: true`) while leaking ZERO bytes of Strava API activity data or ride-derived brain entries!
+    const stravaPollutedBrain = {
+      version: 1 as const,
+      updatedAt: '2026-12-30T08:00:00Z',
+      facts: {
+        'pref.outdoor_feel': {
+          key: 'pref.outdoor_feel',
+          category: 'preference' as const,
+          summaryZh: '户外按体感骑',
+          summaryEn: 'Ride outdoors by feel',
+          confidence: 'confirmed' as const,
+          sourcePlugin: 'legacy:coachMemory',
+          updatedAt: '2026-12-30T08:00:00Z',
+        },
+        'ride.strava_secret': {
+          key: 'ride.strava_secret',
+          category: 'physiology' as const,
+          summaryZh: `包含 ${secretStravaName} 228W`,
+          summaryEn: `Contains ${secretStravaName} 228W`,
+          confidence: 'inferred' as const,
+          sourcePlugin: 'plugin:ride-review',
+          updatedAt: '2026-12-30T08:00:00Z',
+        },
+      },
+      correctionLedger: [],
+      episodicTimeline: [
+        {
+          date: '2026-12-30',
+          tag: 'ride' as const,
+          summary: `[feel] ${secretStravaName} 228W`,
+          sourcePlugin: 'plugin:subjective-feel',
+        },
+      ],
+      activeStates: {},
+    };
+    const pureStravaChatBodies: string[] = [];
+    globalThis.fetch = (async (_url: any, init?: any) => {
+      pureStravaChatBodies.push(String(init?.body || ''));
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  intent: 'workout_recommend',
+                  reply: 'With 4h at 0.67 tomorrow and 2.5h at 0.60 the day after, Monday is a great slot for 3x12m Threshold at 315W.',
+                  userReaction: '🤝',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+    const pureStravaChat = await generateDailyCoachChatReply({
+      message: '明天4小时0.67，后天2.5小时0.6，大后天休息，下周一安排什么强度课？',
+      todayYmd: '2026-12-30',
+      localHour: 20,
+      ftp: 332,
+      weightKg: 68,
+      isPro: true,
+      recentActivities: [stravaOnlyRide],
+      coachBrain: stravaPollutedBrain,
+      dashboard: { ...sanitizedDash, dayActivities: [stravaOnlyRide] },
+      history: [],
+      candidateWorkouts: complianceCatalog,
+      locale: 'zh',
+    });
+    assert.equal(pureStravaChat.live, true, 'Pure Strava user asking own typed schedule question must get live coach chat');
+    assert.ok(pureStravaChatBodies.length >= 1, 'Expected live LLM request for user-authored chat');
+    const joinedPureStravaBody = pureStravaChatBodies.join('\n');
+    assert.ok(!joinedPureStravaBody.includes(secretStravaName), 'Pure Strava ride name MUST NEVER leak into Daily Coach Chat LLM body');
+    assert.ok(!joinedPureStravaBody.includes('7770001'), 'Pure Strava activity ID MUST NEVER leak into Daily Coach Chat LLM body');
+    assert.ok(!joinedPureStravaBody.includes('228W'), 'Pure Strava NP MUST NEVER leak into Daily Coach Chat LLM body');
+    assert.ok(joinedPureStravaBody.includes('332W'), 'User own CyclingHub profile FTP should remain available');
 
     // (c) Mixed user (ICU + Strava): outbound LLM payload MUST contain ICU ride and ZERO Strava bytes!
     globalThis.fetch = (async (_url: any, init?: any) => {
@@ -14030,6 +14093,279 @@ await (async () => {
   }
 }
 
+// 97. Semantic Food-Category Fuel Recognition (馒头/固态真食物) + Zero "根" Unit + Long-Z2 Snapping & Drink-Mix Timeline Dedup
+{
+  // (a) Auto-heals misclassified everyday food ("馒头" saved under default `isotonic_gel` -> `solid_bar` / real_solid_food)
+  const rawPantry97 = sanitizeFuelPantry([
+    { id: 'p_iso', name: '等渗胶', kind: 'isotonic_gel', carbG: 50, kcal: 200, sodiumMg: 110, caffeineMg: 0, inStock: true },
+    { id: 'p_caf', name: '咖啡因胶', kind: 'caffeine_gel', carbG: 30, kcal: 120, sodiumMg: 100, caffeineMg: 75, inStock: true },
+    { id: 'p_mix', name: '电解质碳水粉', kind: 'drink_mix', carbG: 40, kcal: 160, sodiumMg: 300, caffeineMg: 0, inStock: true },
+    { id: 'p_hc', name: 'SiS Beta 双源胶', kind: 'high_carb_gel', carbG: 40, kcal: 160, sodiumMg: 50, caffeineMg: 0, inStock: true },
+    { id: 'p_bun', name: '馒头', kind: 'isotonic_gel', carbG: 40, kcal: 160, sodiumMg: 0, caffeineMg: 0, inStock: true },
+  ]);
+  const healedBun = rawPantry97.find((p) => p.id === 'p_bun');
+  assert.equal(healedBun?.kind, 'solid_bar', '馒头 saved under default isotonic_gel must self-heal to solid_bar');
+  const bunProfile = inferFuelFoodProfile('馒头', 'isotonic_gel', 0);
+  assert.equal(bunProfile.effectiveKind, 'solid_bar');
+  assert.equal(bunProfile.isRealSolidFood, true);
+
+  // (b) Unit labels never produce "根" for 馒头 or gels
+  assert.equal(getFuelUnitLabel('solid_bar', 1, 'zh', '馒头'), '个');
+  assert.equal(getFuelUnitLabel('isotonic_gel', 2, 'zh', 'SiS Beta 双源胶'), '条');
+  assert.equal(getFuelUnitLabel('solid_bar', 1, 'zh', '碳水软糖'), '包');
+
+  // (c) Local 4h calendar ride with 115m early Z2 + late VO2: 馒头 lands in early Z2 cruising (NOT 0' pre-interval or inside VO2), zero "根"
+  const ride4h97: Workout = {
+    id: 'cal_4h_97',
+    name: '室内4h长距离耐力+后程VO2',
+    description: '',
+    category: 'vo2max',
+    source: 'calendar',
+    sportType: 'bike',
+    tags: [],
+    author: 'CyclingHub',
+    duration_seconds: 14400,
+    normalized_power_pct: 0.72,
+    blocks: [
+      { type: 'Warmup', duration: 900, powerLow: 0.5, powerHigh: 0.65 },
+      { type: 'SteadyState', duration: 6900, power: 0.66 },
+      { type: 'IntervalsT', repeat: 6, onDuration: 180, offDuration: 180, onPower: 1.13, offPower: 0.52 },
+      { type: 'Cooldown', duration: 900, powerLow: 0.58, powerHigh: 0.45 },
+    ],
+    raw_zwo_file: '',
+  };
+  const local4h = buildLocalWorkoutFuelingPlan({
+    workout: ride4h97,
+    ftp: 210,
+    weightKg: 50,
+    pantry: rawPantry97,
+    locale: 'zh',
+  });
+  assert.equal(local4h.packSummary.includes('根'), false, `packSummary must NEVER contain "根": ${local4h.packSummary}`);
+  assert.ok(local4h.packSummary.includes('馒头 ×1'), `packSummary should format as 馒头 ×1, got: ${local4h.packSummary}`);
+  const bunStep = local4h.timeline.find((s) => s.itemText.includes('馒头'));
+  assert.ok(bunStep, '4h endurance ride must schedule 馒头 in timeline');
+  assert.ok(
+    bunStep.phaseAnchor.includes('Z2') || bunStep.phaseAnchor.includes('开骑前'),
+    `馒头 must land in early Z2 cruising or pre-ride, got: ${bunStep.minuteLabel} ${bunStep.phaseAnchor}`
+  );
+
+  // (d) Short 60m threshold skips 馒头 when fast gels exist
+  const thr60_97: Workout = {
+    ...ride4h97,
+    id: 'thr_60_97',
+    name: '60m 阈值课',
+    category: 'threshold',
+    duration_seconds: 3600,
+    normalized_power_pct: 0.88,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.45, powerHigh: 0.65 },
+      { type: 'SteadyState', duration: 600, power: 0.95 },
+      { type: 'SteadyState', duration: 300, power: 0.5 },
+      { type: 'SteadyState', duration: 600, power: 0.95 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.6, powerHigh: 0.4 },
+    ],
+  };
+  const local60 = buildLocalWorkoutFuelingPlan({
+    workout: thr60_97,
+    ftp: 210,
+    weightKg: 50,
+    pantry: rawPantry97,
+    locale: 'zh',
+  });
+  assert.equal(
+    local60.packItems.some((i) => i.name === '馒头'),
+    false,
+    'Short 60m high-intensity threshold must skip 馒头 when fast gels/mix are stocked'
+  );
+
+  // (e) LLM JSON validator deduplicates single-minute drink_mix rows into ONE clean "全程" row & scrubs "1根馒头"
+  const llmDupMixJson = JSON.stringify({
+    packItems: [
+      { name: '电解质碳水粉', kind: 'drink_mix', count: 3 },
+      { name: '馒头', kind: 'solid_bar', count: 1 },
+      { name: 'SiS Beta 双源胶', kind: 'high_carb_gel', count: 2 },
+      { name: '咖啡因胶', kind: 'caffeine_gel', count: 1 },
+    ],
+    bottles: 3.5,
+    timeline: [
+      { minuteLabel: "15'", phaseAnchor: '热身末', itemText: '电解质碳水粉 ×1', carbG: 40 },
+      { minuteLabel: "50'", phaseAnchor: '前半程 Z2 稳态巡航配水慢吃', itemText: '馒头 ×1', carbG: 40 },
+      { minuteLabel: "115'", phaseAnchor: '首组 VO2 前 20m', itemText: '咖啡因胶 ×1', carbG: 30, isCaffeine: true },
+      { minuteLabel: "145'", phaseAnchor: '组间恢复谷', itemText: 'SiS Beta 双源胶 ×1', carbG: 40 },
+      { minuteLabel: "170'", phaseAnchor: '组间恢复谷', itemText: 'SiS Beta 双源胶 ×1', carbG: 40 },
+      { minuteLabel: '全程', phaseAnchor: '每15分钟小口补水', itemText: '电解质碳水粉 ×1', carbG: 40 },
+    ],
+    rationale: '前半程低强度先吃1根馒头配水垫底，进主间歇前换2根双源胶与咖啡因胶，总碳水270g。',
+  });
+  const parsed97 = parseAndValidateLlmFuelingJson({
+    rawText: llmDupMixJson,
+    pool: rawPantry97,
+    structure: analyzeWorkoutStructure(ride4h97),
+    targetHighG: 280,
+    maxSafeCarbG: 320,
+    bottles: 3.5,
+    fluidMl: 1750,
+    baseSodiumMg: 1200,
+    usingDefaultPantry: false,
+    sourceLabel: '按你的补剂柜',
+    locale: 'zh',
+  });
+  assert.ok(parsed97, 'Valid 4h LLM fueling JSON must pass validation');
+  assert.equal(parsed97!.packSummary.includes('根'), false);
+  assert.equal(parsed97!.rationale.includes('根馒头'), false, 'Awkward 1根馒头 must be scrubbed to 1个馒头');
+  assert.equal(
+    parsed97!.timeline.filter((r) => r.itemText.includes('电解质碳水粉')).length,
+    1,
+    'Drink mix must ONLY appear once in the 全程 row'
+  );
+  assert.ok(
+    parsed97!.timeline.some((r) => r.minuteLabel === '全程' && r.itemText.includes('电解质碳水粉 ×3')),
+    'All-ride row must summarize total drink mix count ×3'
+  );
+}
+
+// 98. 7-Class Food Taxonomy (咖啡液 0g / 碳水软糖 / 燕麦棒) + Evening Weekday Caffeine Lock + Bottle/Order/1:1 Parity Guards
+{
+  const diverse98 = sanitizeFuelPantry([
+    { id: 'f_cof', name: '黑咖啡液', kind: 'isotonic_gel', carbG: 0, kcal: 0, sodiumMg: 0, caffeineMg: 80, inStock: true },
+    { id: 'f_chew', name: '碳水软糖', kind: 'solid_bar', carbG: 42, kcal: 168, sodiumMg: 50, caffeineMg: 0, inStock: true },
+    { id: 'f_oat', name: '燕麦能量棒', kind: 'solid_bar', carbG: 35, kcal: 170, sodiumMg: 90, caffeineMg: 0, inStock: true },
+    { id: 'f_iso', name: '等渗胶', kind: 'isotonic_gel', carbG: 25, kcal: 100, sodiumMg: 110, caffeineMg: 0, inStock: true },
+    { id: 'f_mix', name: '电解质碳水粉', kind: 'drink_mix', carbG: 40, kcal: 160, sodiumMg: 300, caffeineMg: 0, inStock: true },
+  ]);
+  const coffeeItem = diverse98.find((x) => x.id === 'f_cof')!;
+  assert.equal(coffeeItem.carbG, 0, '0g-carb coffee liquid must NOT be coerced to 1g');
+  assert.equal(coffeeItem.kcal, 0, '0g-carb black coffee must keep 0 kcal');
+  assert.equal(coffeeItem.kind, 'caffeine_gel', 'Coffee liquid must auto-heal to caffeine_gel kind');
+  assert.equal(inferFuelFoodProfile('黑咖啡液', 'isotonic_gel', 80, 0).subType, 'coffee_liquid');
+  assert.equal(inferFuelFoodProfile('碳水软糖', 'solid_bar', 0, 42).subType, 'carb_chew');
+  assert.equal(inferFuelFoodProfile('燕麦能量棒', 'solid_bar', 0, 35).subType, 'oat_energy_bar');
+
+  // Evening fixed-end rider on 90m weekday sweetspot -> proactively removes coffee liquid (0mg) while keeping avoidCaffeine=false for weekend long rides
+  const eveBrain98 = createEmptyCoachBrain();
+  eveBrain98.facts['chrono.window'] = {
+    key: 'chrono.window',
+    category: 'chrono_habit',
+    summaryZh: '周中固定 19:00–21:00 晚间骑台子，23:30 睡',
+    summaryEn: 'Weekday evening training 19:00-21:00',
+    structuredValue: { slotType: 'evening_fixed_end', hardEndHHMM: '21:00' },
+    confidence: 'confirmed',
+    sourcePlugin: 'test',
+    updatedAt: '2027-01-01T00:00:00Z',
+  };
+  const sst90_98: Workout = {
+    id: 'sst90_98',
+    name: '90m 甜区 3×15m',
+    description: '',
+    category: 'sweetspot',
+    source: 'test',
+    sportType: 'bike',
+    tags: [],
+    author: 'Test',
+    duration_seconds: 5400,
+    normalized_power_pct: 0.86,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.45, powerHigh: 0.68 },
+      { type: 'SteadyState', duration: 900, power: 0.89 },
+      { type: 'SteadyState', duration: 300, power: 0.55 },
+      { type: 'SteadyState', duration: 900, power: 0.89 },
+      { type: 'SteadyState', duration: 300, power: 0.55 },
+      { type: 'SteadyState', duration: 900, power: 0.89 },
+      { type: 'Cooldown', duration: 900, powerLow: 0.6, powerHigh: 0.45 },
+    ],
+    raw_zwo_file: '',
+  };
+  const evePlan98 = buildLocalWorkoutFuelingPlan({
+    workout: sst90_98,
+    ftp: 220,
+    weightKg: 62,
+    pantry: diverse98,
+    locale: 'zh',
+    dietaryConstraints: extractFuelingDietaryConstraints({ coachBrain: eveBrain98 }),
+  });
+  assert.equal(evePlan98.caffeineMg, 0, 'Evening weekday 90m session must proactively drop coffee liquid to protect sleep');
+  assert.ok(evePlan98.appliedConstraints?.includes('晚课无咖'));
+  assert.equal(evePlan98.packItems.some((i) => i.name === '燕麦能量棒'), false, '90m sweetspot must drop slow-digesting oat bar');
+
+  // Post-LLM validator guards: rejects single-row ×2 dump, enforces chronological order & bottle minimum for 3 scoops drink mix
+  const w180_98: Workout = {
+    ...sst90_98,
+    id: 'thr180_98',
+    name: '3h 耐力 + 后程阈值',
+    category: 'threshold',
+    duration_seconds: 10800,
+    normalized_power_pct: 0.76,
+    blocks: [
+      { type: 'Warmup', duration: 900, powerLow: 0.5, powerHigh: 0.65 },
+      { type: 'SteadyState', duration: 5100, power: 0.66 },
+      { type: 'IntervalsT', repeat: 3, onDuration: 720, offDuration: 300, onPower: 0.96, offPower: 0.55 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.58, powerHigh: 0.45 },
+    ],
+  };
+  const st180 = analyzeWorkoutStructure(w180_98);
+  const badDoubleCoffee = parseAndValidateLlmFuelingJson({
+    rawText: JSON.stringify({
+      packItems: [
+        { name: '电解质碳水粉', kind: 'drink_mix', count: 3 },
+        { name: '黑咖啡液', kind: 'caffeine_gel', count: 2 },
+      ],
+      bottles: 3,
+      timeline: [
+        { minuteLabel: "开骑前 10'", phaseAnchor: '提神', itemText: '黑咖啡液 ×2', carbG: 0, isCaffeine: true },
+        { minuteLabel: '全程', phaseAnchor: '补水', itemText: '电解质碳水粉 ×3（3 壶）', carbG: 120 },
+      ],
+      rationale: '测试拦截单次连喝两份咖啡液。',
+    }),
+    pool: diverse98,
+    structure: st180,
+    targetHighG: 240,
+    maxSafeCarbG: 260,
+    bottles: 3,
+    fluidMl: 1500,
+    baseSodiumMg: 1000,
+    usingDefaultPantry: false,
+    sourceLabel: '按你的补剂柜',
+    locale: 'zh',
+  });
+  assert.equal(badDoubleCoffee, null, 'Must reject single-row ×2 coffee shot dump');
+
+  // Out-of-order timeline + under-sized bottles (1.5 bottles for 3 scoops!) auto-healed cleanly
+  const unsortedOut = parseAndValidateLlmFuelingJson({
+    rawText: JSON.stringify({
+      packItems: [
+        { name: '电解质碳水粉', kind: 'drink_mix', count: 3 },
+        { name: '燕麦能量棒', kind: 'solid_bar', count: 1 },
+        { name: '碳水软糖', kind: 'solid_bar', count: 1 },
+        { name: '黑咖啡液', kind: 'caffeine_gel', count: 1 },
+      ],
+      bottles: 1.5, // Too concentrated for 3 scoops on 3h ride!
+      timeline: [
+        { minuteLabel: "75'", phaseAnchor: '阈值前提神', itemText: '黑咖啡液 ×1', carbG: 0, isCaffeine: true },
+        { minuteLabel: "92'", phaseAnchor: '晚吃燕麦棒会被自动前移', itemText: '燕麦能量棒 ×1', carbG: 35 },
+        { minuteLabel: "50'", phaseAnchor: 'Z2 稳态轻嚼', itemText: '碳水软糖 ×1', carbG: 42 },
+        { minuteLabel: '全程', phaseAnchor: '每15分钟小口补水', itemText: '电解质碳水粉 ×3（1.5 壶）', carbG: 120 },
+      ],
+      rationale: '燕麦棒早吃、软糖稳态嚼、咖啡液阈值前25m喝，总碳水197g。',
+    }),
+    pool: diverse98,
+    structure: st180,
+    targetHighG: 240,
+    maxSafeCarbG: 260,
+    bottles: 3,
+    fluidMl: 1500,
+    baseSodiumMg: 1000,
+    usingDefaultPantry: false,
+    sourceLabel: '按你的补剂柜',
+    locale: 'zh',
+  });
+  assert.ok(unsortedOut, 'Valid 1:1 count plan must pass and auto-heal order/bottles/slow-oat timing');
+  assert.ok(unsortedOut!.bottles >= 2.5, `3 scoops on 3h ride must clamp bottles >= 2.5, got ${unsortedOut!.bottles}`);
+  const oatRow98 = unsortedOut!.timeline.find((r) => r.itemText.includes('燕麦能量棒'))!;
+  assert.ok(!oatRow98.minuteLabel.includes('92'), `Oat bar at 92' (8m before 100' threshold) must be snapped earlier, got ${oatRow98.minuteLabel}`);
+  assert.equal(unsortedOut!.timeline[unsortedOut!.timeline.length - 1].minuteLabel, '全程');
+}
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 96 TRAINING SCIENCE, THIN-BRAIN FUNCTION ACTION TOOLS + 1S THUMBS FEEDBACK FLYWHEEL (STEP 3/3), WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 98 TRAINING SCIENCE, 7-CLASS FUEL TAXONOMY (0G COFFEE LIQUID / CHEW / OAT BAR / MANTOU) + EVENING CAF LOCK + 1:1 TIMELINE PARITY, SEMANTIC REAL-FOOD FUELING TIMING (ZERO-根 + LONG-Z2 + LLM DRINK-MIX DEDUP), THIN-BRAIN FUNCTION ACTION TOOLS + 1S THUMBS FEEDBACK FLYWHEEL (STEP 3/3), WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

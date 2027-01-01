@@ -2,9 +2,9 @@
  * Coach Plugin: Proactive Daily Coach Conversation, Structured Actions & JSON Rescue.
  */
 import {
-  DETERMINISTIC_POWER_MODEL,
   filterLlmEligibleActivities,
   hasOnlyStravaActivities,
+  sanitizeCoachBrainForLlm,
   sanitizeDashboardForLlm,
 } from '../../services/stravaCompliance.ts';
 import {
@@ -589,10 +589,14 @@ export async function generateDailyCoachChatReply(params: {
   } = params;
   const isEn = locale === 'en';
 
-  // HARD COMPLIANCE LOCK: Strip pure Strava API activities before any LLM serialization.
+  // HARD COMPLIANCE LOCK: Strip pure Strava API activities & ride-derived brain entries before
+  // any LLM serialization (0 bytes of Strava API data ever enter LLM prompts), while still
+  // allowing live conversational coaching from the rider's own chat messages, CyclingHub profile
+  // (FTP/weight), CyclingHub calendar, meal/strength logs, and supplement cabinet.
   const pureStravaUser = hasOnlyStravaActivities(recentActivities);
   const llmActivities = filterLlmEligibleActivities(recentActivities);
   const dashboard = rawDashboard ? sanitizeDashboardForLlm(rawDashboard) : rawDashboard;
+  const safeCoachBrain = sanitizeCoachBrainForLlm(coachBrain, pureStravaUser) ?? null;
 
   // Deterministic zero-miss extraction of user corrections, weekly strength days, chrono habits, and DOMS follow-ups
   const detMem = extractDeterministicMemoryOps({
@@ -602,28 +606,6 @@ export async function generateDailyCoachChatReply(params: {
     sourcePlugin: 'brain:daily-chat',
   });
 
-  if (pureStravaUser) {
-    return {
-      intent: detectMealLogIntent(message) ? 'meal_log' : 'general_coach',
-      reply: '',
-      userReaction: null,
-      mealLog: null,
-      micronutrientLogs: [],
-      saveCustomFood: null,
-      reminderOps: [],
-      dietaryAvoidances: [],
-      strengthLog: null,
-      calendarOps: [],
-      recommendedWorkoutId: null,
-      recommendedTargetDay: null,
-      memoryNoteToAppend: null,
-      memoryPatch: Object.keys(detMem.legacyPatch).length > 0 ? detMem.legacyPatch : null,
-      memoryOps: detMem.ops.length > 0 ? detMem.ops : undefined,
-      live: false,
-      model: DETERMINISTIC_POWER_MODEL,
-    };
-  }
-
   const recentUserMessages = history
     .filter((m) => m.role === 'user')
     .slice(-4)
@@ -631,14 +613,14 @@ export async function generateDailyCoachChatReply(params: {
   const restPeriodMode = detectRestPeriodMode({
     userMessage: message,
     recentUserMessages,
-    coachBrain,
+    coachBrain: safeCoachBrain,
     coachMemory,
   });
   const personalHabitBlueprint = buildPersonalWeekHabitBlueprint({
     todayYmd,
     activities: llmActivities,
     strengthActivities,
-    coachBrain,
+    coachBrain: safeCoachBrain,
     coachMemory,
   });
 
@@ -660,7 +642,7 @@ export async function generateDailyCoachChatReply(params: {
     todayDashboard: dashboard,
     customFuelPantry,
     coachMemory,
-    coachBrain,
+    coachBrain: safeCoachBrain,
     userText: message,
     localHour,
     todayPlannedTitle,
@@ -1165,7 +1147,12 @@ export async function generateDailyCoachChatReply(params: {
     multiDayBlockGuardPrompt,
     isEn ? brainCtx.promptBriefEn : brainCtx.promptBriefZh,
     recoveryContext,
-    latestRideDetail || 'Recent rides: none synced yet',
+    latestRideDetail ||
+      (pureStravaUser
+        ? isEn
+          ? 'Recent rides: omitted (coach strictly from the rider’s CyclingHub profile FTP/weight, CyclingHub calendar, logged meals/strength, supplement cabinet, and what the rider states directly in chat; never claim to see external ride history).'
+          : '近期骑行记录：当前对话上下文未引入第三方同步骑行明细（请严格依据车手的 CyclingHub 档案 FTP/体重、本站训练日历、已记饮食/力量、补剂柜以及车手在本轮对话里亲口说明的安排与体感直接给出专业建议，切勿编造或声称看到了历史骑行）。'
+        : 'Recent rides: none synced yet'),
     priorRidesSummary ? `Earlier rides:\n${priorRidesSummary}` : '',
     todayDisplay
       ? `Today (${todayYmd} ${todayWdLabel}) planned workout in calendar: ${todayDisplay}`

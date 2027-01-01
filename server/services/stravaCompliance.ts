@@ -11,6 +11,7 @@
  */
 import type {
   ActivityRecord,
+  CoachBrainState,
   DailyNutritionDashboard,
   OutdoorWorkBlock,
 } from '../../src/types.ts';
@@ -52,6 +53,51 @@ export function hasAnyStravaActivity(
 ): boolean {
   if (!Array.isArray(activities) || activities.length === 0) return false;
   return activities.some((a) => Boolean(a) && a.isStravaDerived === true);
+}
+
+/**
+ * Strips ride-derived episodic entries and ride-telemetry facts from a CoachBrainState copy
+ * before sending to an external LLM for pure-Strava users, guaranteeing zero indirect leakage
+ * of Strava activity names/watts/HR while keeping user-entered preferences, diet, and strength.
+ */
+export function sanitizeCoachBrainForLlm(
+  brain: CoachBrainState | null | undefined,
+  stripRideDerived: boolean
+): CoachBrainState | null | undefined {
+  if (!brain || !stripRideDerived) return brain;
+  const RIDE_SOURCE_PLUGINS = new Set([
+    'plugin:subjective-feel',
+    'plugin:ride-review',
+    'plugin:biomechanics',
+    'plugin:power-profile',
+  ]);
+  const cleanFacts: CoachBrainState['facts'] = {};
+  for (const [k, fact] of Object.entries(brain.facts || {})) {
+    if (!fact) continue;
+    if (RIDE_SOURCE_PLUGINS.has(fact.sourcePlugin) || k.startsWith('ride.') || k.startsWith('biomech.')) {
+      continue;
+    }
+    cleanFacts[k] = fact;
+  }
+  const cleanTimeline = Array.isArray(brain.episodicTimeline)
+    ? brain.episodicTimeline.filter(
+        (ep) =>
+          ep &&
+          ep.tag !== 'ride' &&
+          !RIDE_SOURCE_PLUGINS.has(ep.sourcePlugin) &&
+          !ep.summary.startsWith('[feel]')
+      )
+    : [];
+  const cleanPendingFollowUp =
+    brain.pendingFollowUp && brain.pendingFollowUp.kind === 'ride_checkin'
+      ? null
+      : brain.pendingFollowUp;
+  return {
+    ...brain,
+    facts: cleanFacts,
+    episodicTimeline: cleanTimeline,
+    pendingFollowUp: cleanPendingFollowUp,
+  };
 }
 
 /**

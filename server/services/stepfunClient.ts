@@ -49,6 +49,7 @@ export {
   hasAnyStravaActivity,
   hasOnlyStravaActivities,
   isStravaDerivedActivity,
+  sanitizeCoachBrainForLlm,
   sanitizeDashboardForLlm,
 } from './stravaCompliance.ts';
 export {

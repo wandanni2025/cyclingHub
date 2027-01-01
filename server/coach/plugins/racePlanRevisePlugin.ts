@@ -2,9 +2,9 @@
  * Coach Plugin: Natural-Language Training Plan Revision & Custom Workout Synthesis.
  */
 import {
-  DETERMINISTIC_POWER_MODEL,
   filterLlmEligibleActivities,
   hasOnlyStravaActivities,
+  sanitizeCoachBrainForLlm,
 } from '../../services/stravaCompliance.ts';
 import {
   callStepFunChat,
@@ -372,20 +372,21 @@ export async function reviseTrainingPlanWithAi(params: {
   const todayYmd = params.todayYmd || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
   const pureStravaUser = hasOnlyStravaActivities(params.activities);
   const llmActivities = filterLlmEligibleActivities(params.activities);
+  const safeCoachBrain = sanitizeCoachBrainForLlm(params.coachBrain, pureStravaUser) ?? null;
   const brainCtx = compileCoachContext({
     surface: 'plan_revise',
     todayYmd,
     ftp,
     weightKg,
     gender: params.gender,
-    activities: pureStravaUser ? params.activities || [] : llmActivities,
+    activities: llmActivities,
     wellnessRecent: params.wellnessRecent,
     strengthActivities: params.strengthActivities,
     scheduledWorkouts: params.scheduledWorkouts,
     activePlan: plan,
     customFuelPantry: params.customFuelPantry,
     coachMemory: params.coachMemory,
-    coachBrain: params.coachBrain,
+    coachBrain: safeCoachBrain,
     userText: feedback,
     locale,
   });
@@ -533,17 +534,15 @@ export async function reviseTrainingPlanWithAi(params: {
     .filter(Boolean)
     .join('\n');
 
-  const res = pureStravaUser
-    ? { text: '', model: DETERMINISTIC_POWER_MODEL, live: false }
-    : await callStepFunChat({
-        system: systemPrompt,
-        user: userPrompt,
-        maxTokens: 3200,
-        timeoutMs: 28000,
-        reasoningEffort: 'low',
-        tools: revisePantryRuntime.tools,
-        onToolCall: revisePantryRuntime.execute,
-      });
+  const res = await callStepFunChat({
+    system: systemPrompt,
+    user: userPrompt,
+    maxTokens: 3200,
+    timeoutMs: 28000,
+    reasoningEffort: 'low',
+    tools: revisePantryRuntime.tools,
+    onToolCall: revisePantryRuntime.execute,
+  });
 
   const validDates = new Set(plan.days.map((d) => d.date));
   const validCats = new Set([

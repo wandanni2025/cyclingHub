@@ -2,10 +2,10 @@
  * Coach Plugin: Conversational Race/Block Plan Intake & Diagnosis.
  */
 import {
-  DETERMINISTIC_POWER_MODEL,
   filterLlmEligibleActivities,
   hasAnyStravaActivity,
   hasOnlyStravaActivities,
+  sanitizeCoachBrainForLlm,
 } from '../../services/stravaCompliance.ts';
 import {
   callStepFunChat,
@@ -155,6 +155,7 @@ export async function chatForRacePlanIntake(params: {
   const llmActivities = filterLlmEligibleActivities(params.recentActivities);
   const hasMixedStrava = !pureStravaUser && hasAnyStravaActivity(params.recentActivities);
 
+  const safeCoachBrain = sanitizeCoachBrainForLlm(params.coachBrain, pureStravaUser) ?? null;
   const userTurnsAll = params.messages.filter((m) => m.role === 'user');
   const latestUserForBrain = userTurnsAll[userTurnsAll.length - 1]?.content || '';
   const brainCtx = compileCoachContext({
@@ -163,12 +164,12 @@ export async function chatForRacePlanIntake(params: {
     ftp: params.ftp,
     weightKg: params.weightKg,
     gender: params.gender,
-    activities: pureStravaUser ? params.recentActivities : llmActivities,
+    activities: llmActivities,
     wellnessRecent: params.wellnessRecent,
     strengthActivities: params.strengthActivities,
     customFuelPantry: params.customFuelPantry,
     coachMemory: params.coachMemory,
-    coachBrain: params.coachBrain,
+    coachBrain: safeCoachBrain,
     userText: latestUserForBrain,
     locale: isEn ? 'en' : 'zh',
   });
@@ -341,17 +342,15 @@ export async function chatForRacePlanIntake(params: {
     .filter(Boolean)
     .join('\n');
 
-  const res = pureStravaUser
-    ? { text: '', model: DETERMINISTIC_POWER_MODEL, live: false }
-    : await callStepFunChat({
-        system: systemPrompt,
-        user: userPrompt,
-        maxTokens: 3200,
-        timeoutMs: 28000,
-        reasoningEffort: 'low',
-        tools: intakePantryRuntime.tools,
-        onToolCall: intakePantryRuntime.execute,
-      });
+  const res = await callStepFunChat({
+    system: systemPrompt,
+    user: userPrompt,
+    maxTokens: 3200,
+    timeoutMs: 28000,
+    reasoningEffort: 'low',
+    tools: intakePantryRuntime.tools,
+    onToolCall: intakePantryRuntime.execute,
+  });
 
   const validTypes: RaceType[] = ['climb', 'gran_fondo', 'lake_endurance', 'criterium'];
   const validLimiters = ['sprint', 'anaerobic', 'vo2max', 'threshold', 'durability', 'climbing'] as const;
