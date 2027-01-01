@@ -533,14 +533,14 @@ export function formatPersonalHabitBlueprintForPrompt(params: {
   if (!includeNextWeekTemplate) {
     return isEn
       ? [
-          `Rider's 7-Day Personal Habit Blueprint (based on ${sampleRideCount} synced rides in 90d — match recommended workout duration to observed weekday habits!):`,
+          `Rider's 7-Day Historical Habit Reference (based on ${sampleRideCount} rides in 90d — reference ONLY when recommending/scheduling new workouts; NEVER treat habitual weekdays as scheduled rides when Upcoming Training Calendar shows Open / Rest!):`,
           `- Typical weekly volume: ~${blueprint.typicalWeeklyHours}h/week across ${blueprint.habitualActiveDays.length} ride days (${activeDaysEn}); Habitual REST days: ${restDaysEn}.`,
-          `- Per-weekday habits: ${daySummaries.join(' | ')}`,
+          `- Per-weekday historical pattern: ${daySummaries.join(' | ')}`,
         ].join('\n')
       : [
-          `【用户 7 天个人骑行习惯指纹（基于近 90 天 ${sampleRideCount} 场有效骑行统计；推荐单日课或评估时长时，贴合已观测到的该星期几真实习惯时长）】：`,
+          `【用户 7 天历史骑行习惯参考（基于近 90 天 ${sampleRideCount} 场有效骑行统计；仅在推荐/排新课时作时长参考，绝不可把习惯日当成已排课——若【未来训练日历】某天显示“空 / 休息”，则当天按休息日看待！）】：`,
           `- 常态周总容量：约 ${blueprint.typicalWeeklyHours} 小时/周（习惯骑行日：${activeDaysZh}；习惯休息日：${restDaysZh}）。`,
-          `- 每日真实习惯：${daySummaries.join(' ｜ ')}`,
+          `- 历史分布参考：${daySummaries.join(' ｜ ')}`,
         ].join('\n');
   }
 

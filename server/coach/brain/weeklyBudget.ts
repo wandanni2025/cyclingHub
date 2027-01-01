@@ -669,7 +669,7 @@ export function formatWeeklyBudgetForPrompt(
     return [
       `[Weekly Training Budget (${budget.weekStartYmd.slice(5)} Mon – ${budget.weekEndYmd.slice(5)} Sun${budget.isDeloadOrRestWeek ? ' · Deload/Rest' : ''})]`,
       `- Weekly TSS: ${budget.completedTss}/${budget.targetWeeklyTss} TSS (${budget.completionPct}%) | Remaining planned +${budget.plannedRemainingTss} TSS (projected ${budget.projectedWeeklyTss} TSS, ${budget.projectedCompletionPct}%) | Strength done: ${budget.completedStrengthCount}`,
-      `- Quality Quota: ${q.completedQualityCount}/${q.maxQualityPerWeek} completed, ${q.plannedRemainingQualityCount} scheduled remaining, ${q.remainingQualitySlots} slot(s) open | Open ride days: ${openDaysList} | Long-ride anchor: ${anchorDescEn}`,
+      `- Quality Quota: ${q.completedQualityCount}/${q.maxQualityPerWeek} completed, ${q.plannedRemainingQualityCount} scheduled remaining, ${q.remainingQualitySlots} slot(s) open | Unscheduled/Rest days: ${openDaysList} | Long-ride anchor: ${anchorDescEn}`,
       `- Rebalance Note: ${budget.rebalanceHintEn}`,
     ].join('\n');
   }
@@ -679,7 +679,7 @@ export function formatWeeklyBudgetForPrompt(
     `- 周负荷进度：已完成 ${budget.completedTss}/${budget.targetWeeklyTss} TSS（${budget.completionPct}%）｜待骑排课 +${budget.plannedRemainingTss} TSS（预计总计 ${budget.projectedWeeklyTss} TSS，${budget.projectedCompletionPct}%）｜本周已完成力量 ${budget.completedStrengthCount} 次`,
     `- 质量课配额：已完成 ${q.completedQualityCount}/${q.maxQualityPerWeek} 节${
       q.completedQualityDates.length > 0 ? `（${q.completedQualityDates.map((d) => d.slice(5)).join('、')}）` : ''
-    }，待骑已排 ${q.plannedRemainingQualityCount} 节，还剩 ${q.remainingQualitySlots} 节配额｜剩余空档常骑日：${openDaysList}｜周末长骑锚点：${anchorDescZh}`,
+    }，待骑已排 ${q.plannedRemainingQualityCount} 节，还剩 ${q.remainingQualitySlots} 节配额｜日历未排课/休息空档：${openDaysList}｜周末长骑锚点：${anchorDescZh}`,
     `- 全周配平观察：${budget.rebalanceHintZh}`,
   ].join('\n');
 }

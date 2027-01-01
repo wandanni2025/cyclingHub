@@ -1152,8 +1152,11 @@ export async function generateDailyCoachChatReply(params: {
     todayYmd,
     locale,
   });
+  const tomorrowYmd = shiftYmdUtc(todayYmd, 1);
+  const todayWdLabel = (isEn ? WEEKDAY_EN_LIST : WD_ZH_LITE)[isoWdOf(todayYmd)] || '';
+  const tomorrowWdLabel = (isEn ? WEEKDAY_EN_LIST : WD_ZH_LITE)[isoWdOf(tomorrowYmd)] || '';
   const userPrompt = [
-    `Date: ${todayYmd} | Local hour: ${localHour}:00 | Default meal slot if logging: ${defaultSlot}`,
+    `Date: ${todayYmd} (${todayWdLabel}) | Local hour: ${localHour}:00 | Default meal slot if logging: ${defaultSlot}`,
     depthGearPromptLine,
     allowNameThisTurn ? `Athlete name (you may use it once naturally this turn): ${athleteName}` : '',
     `Athlete: FTP ${ftp}W, weight ${weightKg}kg (${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg) | Tier: ${isPro ? 'Pro' : 'Free'}`,
@@ -1164,8 +1167,16 @@ export async function generateDailyCoachChatReply(params: {
     recoveryContext,
     latestRideDetail || 'Recent rides: none synced yet',
     priorRidesSummary ? `Earlier rides:\n${priorRidesSummary}` : '',
-    todayDisplay ? `Today planned workout (in calendar): ${todayDisplay}` : 'Today planned workout (in calendar): none',
-    tomorrowDisplay ? `Tomorrow planned workout (in calendar): ${tomorrowDisplay}` : 'Tomorrow planned workout (in calendar): none',
+    todayDisplay
+      ? `Today (${todayYmd} ${todayWdLabel}) planned workout in calendar: ${todayDisplay}`
+      : isEn
+        ? `Today (${todayYmd} ${todayWdLabel}) in calendar: REST / no workout scheduled (do NOT treat weekday habits or unapplied draft plans as scheduled today!)`
+        : `今天 (${todayYmd} ${todayWdLabel}) 实际训练日历：休息 / 暂未排课（严禁把星期几历史习惯或未应用草稿脑补成今天已排课！）`,
+    tomorrowDisplay
+      ? `Tomorrow (${tomorrowYmd} ${tomorrowWdLabel}) planned workout in calendar: ${tomorrowDisplay}`
+      : isEn
+        ? `Tomorrow (${tomorrowYmd} ${tomorrowWdLabel}) in calendar: REST / no workout scheduled (do NOT assume tomorrow has a ride or say "fuel up for tomorrow's long ride" based on weekday habits — check Upcoming Training Calendar below for the ACTUAL next scheduled ride date!)`
+        : `明天 (${tomorrowYmd} ${tomorrowWdLabel}) 实际训练日历：休息 / 暂未排课（严禁仅凭星期几历史习惯脑补成“明天长骑/明天有课”或说“给明天长骑蓄力”——下一场真正已排课的日期与内容一律以【未来训练日历】为准！）`,
     personalHabitPromptBlock,
     upcomingCalendarBlock,
     dateIndexBlock,
