@@ -81,7 +81,15 @@ const MICRO_META: Record<
 };
 
 export function getMicroReminderMeta(key: MicronutrientKey) {
-  return MICRO_META[key];
+  return (
+    MICRO_META[key] || {
+      labelZh: String(key || '补剂'),
+      labelEn: String(key || 'Supplement'),
+      defaultAmtZh: '1份',
+      defaultAmtEn: '1 srv',
+      promptZh: `每天提醒我吃${String(key || '补剂')}`,
+    }
+  );
 }
 
 export function getReminderFactKey(key: MicronutrientKey): string {

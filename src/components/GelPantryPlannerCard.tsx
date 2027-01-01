@@ -5,6 +5,7 @@ import type {
   CustomFuelProductKind,
   DailyNutritionDashboard,
   Workout,
+  WorkoutFuelingPlan,
 } from '../types';
 import { formatDuration } from '../types';
 import { localizeWorkoutName, useI18n } from '../i18n';
@@ -12,11 +13,18 @@ import { analytics } from '../services/analytics';
 import { apiClient } from '../services/apiClient';
 import { useFuelPantry } from '../hooks/useFuelPantry';
 import {
-  buildMultiGelMealLogPayload,
+  FUEL_QUICK_ADD_TEMPLATES,
+  type FuelQuickAddTemplate,
+} from '../utils/fuelPantryStorage';
+import {
+  buildPresetTargetWorkout,
   getFuelKindLabel,
+  getFuelUnitLabel,
   hasRedundantSpecInName,
   planMultiGelMix,
+  type QuickMixIntensity,
 } from '../utils/multiGelPlanner';
+import { buildLocalWorkoutFuelingPlan } from '../utils/workoutFuelingSchedule';
 
 export interface CalendarFuelTarget {
   id: string;
@@ -28,6 +36,7 @@ interface GelPantryPlannerCardProps {
   authenticated: boolean;
   ftp: number;
   weightKg: number;
+  coachBrainUpdatedAt?: string;
   selectedDate?: string;
   extraKj?: number;
   extraMin?: number;
@@ -53,6 +62,72 @@ const FUEL_KIND_OPTIONS: CustomFuelProductKind[] = [
   'solid_bar',
 ];
 
+const SCENARIO_PRESETS: ReadonlyArray<{
+  id: string;
+  durationMin: number;
+  intensity: QuickMixIntensity;
+  labelZh: string;
+  labelEn: string;
+  blocks: Workout['blocks'];
+}> = [
+  {
+    id: 'sc_60_thr',
+    durationMin: 60,
+    intensity: 'sweetspot_threshold',
+    labelZh: '60m 阈值课',
+    labelEn: '60m Threshold',
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.45, powerHigh: 0.65 },
+      { type: 'SteadyState', duration: 600, power: 0.95 },
+      { type: 'SteadyState', duration: 300, power: 0.5 },
+      { type: 'SteadyState', duration: 600, power: 0.95 },
+      { type: 'SteadyState', duration: 300, power: 0.5 },
+      { type: 'SteadyState', duration: 600, power: 0.95 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.6, powerHigh: 0.4 },
+    ],
+  },
+  {
+    id: 'sc_90_sst',
+    durationMin: 90,
+    intensity: 'sweetspot_threshold',
+    labelZh: '90m 甜区课',
+    labelEn: '90m Sweet Spot',
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.45, powerHigh: 0.68 },
+      { type: 'SteadyState', duration: 1200, power: 0.89 },
+      { type: 'SteadyState', duration: 300, power: 0.55 },
+      { type: 'SteadyState', duration: 1200, power: 0.89 },
+      { type: 'SteadyState', duration: 300, power: 0.55 },
+      { type: 'SteadyState', duration: 1200, power: 0.89 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.6, powerHigh: 0.4 },
+    ],
+  },
+  {
+    id: 'sc_150_end',
+    durationMin: 150,
+    intensity: 'endurance',
+    labelZh: '2.5h 耐力骑',
+    labelEn: '2.5h Endurance',
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.45, powerHigh: 0.62 },
+      { type: 'SteadyState', duration: 7800, power: 0.68 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.62, powerHigh: 0.42 },
+    ],
+  },
+  {
+    id: 'sc_240_end',
+    durationMin: 240,
+    intensity: 'endurance',
+    labelZh: '4h 长距离拉练',
+    labelEn: '4h Long Ride',
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.45, powerHigh: 0.62 },
+      { type: 'SteadyState', duration: 13200, power: 0.68 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.62, powerHigh: 0.42 },
+    ],
+  },
+];
+
 function formatCalendarChipDate(ymd: string, todayYmd: string, isEn: boolean): string {
   if (ymd === todayYmd) return isEn ? 'Today' : '今日';
   return ymd.slice(5).replace('-', '/');
@@ -62,6 +137,7 @@ export function GelPantryPlannerCard({
   authenticated,
   ftp,
   weightKg,
+  coachBrainUpdatedAt,
   selectedDate,
   extraKj = 0,
   extraMin = 0,
@@ -71,8 +147,6 @@ export function GelPantryPlannerCard({
   calendarWorkouts = [],
   focusNonce = 0,
   onClearTargetWorkout,
-  onOpenCalendar,
-  onOpenLibrary,
   onPantrySynced,
   onBrainUpdated,
   onMealLogged,
@@ -80,7 +154,7 @@ export function GelPantryPlannerCard({
 }: GelPantryPlannerCardProps) {
   const { locale, isEn, pick } = useI18n();
   const cardRef = useRef<HTMLElement>(null);
-  const { pantry, toggleInStock, saveProduct, deleteProduct, resetDefaults } = useFuelPantry({
+  const { pantry, toggleInStock, saveProduct, deleteProduct } = useFuelPantry({
     authenticated,
     serverPantry,
     locale,
@@ -97,6 +171,9 @@ export function GelPantryPlannerCard({
 
   const [customWorkout, setCustomWorkout] = useState<Workout | null>(initialTargetWorkout || null);
   const [selectedCalId, setSelectedCalId] = useState<string | null>(null);
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string>(
+    calendarWorkouts.length > 0 ? '' : 'sc_90_sst'
+  );
   const [highlighted, setHighlighted] = useState(false);
 
   const [showForm, setShowForm] = useState(false);
@@ -111,6 +188,7 @@ export function GelPantryPlannerCard({
 
   const [logging, setLogging] = useState(false);
   const [logStatus, setLogStatus] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [enhancedPlan, setEnhancedPlan] = useState<{ reqKey: string; plan: WorkoutFuelingPlan } | null>(null);
 
   useEffect(() => {
     if (initialTargetWorkout) {
@@ -122,18 +200,20 @@ export function GelPantryPlannerCard({
   useEffect(() => {
     if (!focusNonce || !cardRef.current) return;
     setHighlighted(true);
-    cardRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    const reScroll = window.setTimeout(() => {
-      cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 320);
-    const timer = window.setTimeout(() => setHighlighted(false), 2000);
-    return () => {
-      window.clearTimeout(reScroll);
-      window.clearTimeout(timer);
-    };
+    const timer = window.setTimeout(() => setHighlighted(false), 1600);
+    return () => window.clearTimeout(timer);
   }, [focusNonce]);
 
+  const inStockCount = useMemo(() => pantry.filter((p) => p.inStock).length, [pantry]);
+
+  const existingIds = useMemo(() => new Set(pantry.map((p) => p.id)), [pantry]);
+  const availableTemplates = useMemo(
+    () => FUEL_QUICK_ADD_TEMPLATES.filter((t) => !existingIds.has(t.id)),
+    [existingIds]
+  );
+
   const activeCalendarEntry = useMemo<CalendarFuelTarget | null>(() => {
+    if (selectedScenarioId) return null;
     if (calendarWorkouts.length === 0) return null;
     if (selectedCalId) {
       const hit = calendarWorkouts.find((c) => c.id === selectedCalId);
@@ -144,28 +224,139 @@ export function GelPantryPlannerCard({
       if (onDate) return onDate;
     }
     return calendarWorkouts[0];
-  }, [calendarWorkouts, selectedCalId, selectedDate]);
+  }, [calendarWorkouts, selectedCalId, selectedDate, selectedScenarioId]);
 
   const activeTarget = useMemo(() => {
     if (customWorkout) return customWorkout;
-    return activeCalendarEntry?.workout || null;
-  }, [customWorkout, activeCalendarEntry]);
+    if (activeCalendarEntry) return activeCalendarEntry.workout;
+    const sc =
+      SCENARIO_PRESETS.find((s) => s.id === selectedScenarioId) || SCENARIO_PRESETS[0];
+    return {
+      ...buildPresetTargetWorkout(sc.durationMin, sc.intensity, locale),
+      blocks: sc.blocks,
+    };
+  }, [customWorkout, activeCalendarEntry, selectedScenarioId, locale]);
+
+  const inStockItems = useMemo(() => pantry.filter((p) => p.inStock), [pantry]);
+  const usingDefaultPantry = inStockItems.length === 0;
 
   const mixPlan = useMemo(
     () =>
-      activeTarget
-        ? planMultiGelMix({
-            workout: activeTarget,
-            pantry,
-            ftp,
-            weightKg,
-            locale,
-          })
-        : null,
-    [activeTarget, pantry, ftp, weightKg, locale]
+      planMultiGelMix({
+        workout: activeTarget,
+        pantry: inStockItems,
+        ftp,
+        weightKg,
+        locale,
+      }),
+    [activeTarget, inStockItems, ftp, weightKg, locale]
   );
 
-  const inStockCount = useMemo(() => pantry.filter((p) => p.inStock).length, [pantry]);
+  const localFuelingPlan = useMemo(
+    () =>
+      buildLocalWorkoutFuelingPlan({
+        workout: activeTarget,
+        pantry: inStockItems,
+        usingDefaultPantry,
+        ftp,
+        weightKg,
+        locale,
+      }),
+    [activeTarget, inStockItems, usingDefaultPantry, ftp, weightKg, locale]
+  );
+
+  const enhancedReqKey = useMemo(() => {
+    const pantrySig = usingDefaultPantry
+      ? 'DEFAULT'
+      : inStockItems
+          .map((p) => `${p.id}:${p.name}:${p.kind}:${p.carbG}:${p.sodiumMg}:${p.caffeineMg}`)
+          .sort()
+          .join('|');
+    return `${activeTarget.id}|${activeTarget.duration_seconds}|${Math.round(activeTarget.normalized_power_pct * 100)}|${activeTarget.blocks?.length || 0}|${Math.round(ftp / 25) * 25}|${Math.round(weightKg / 5) * 5}|${pantrySig}|${locale}|${coachBrainUpdatedAt || ''}`;
+  }, [
+    activeTarget.id,
+    activeTarget.duration_seconds,
+    activeTarget.normalized_power_pct,
+    activeTarget.blocks,
+    ftp,
+    weightKg,
+    usingDefaultPantry,
+    inStockItems,
+    locale,
+    coachBrainUpdatedAt,
+  ]);
+
+  useEffect(() => {
+    if (!mixPlan.needsCarbs || (activeTarget.duration_seconds || 0) <= 0) return;
+    const controller = new AbortController();
+    let active = true;
+    const keySnapshot = enhancedReqKey;
+    apiClient
+      .getWorkoutFuelingPlan(
+        {
+          workout: {
+            id: activeTarget.id,
+            name: activeTarget.name,
+            category: activeTarget.category,
+            duration_seconds: activeTarget.duration_seconds,
+            normalized_power_pct: activeTarget.normalized_power_pct,
+            blocks: activeTarget.blocks || [],
+          },
+          ftp,
+          weightKg,
+          pantryItems: inStockItems,
+          usingDefaultPantry,
+        },
+        { signal: controller.signal }
+      )
+      .then((res) => {
+        if (!active || !res?.plan) return;
+        setEnhancedPlan({ reqKey: keySnapshot, plan: res.plan });
+      })
+      .catch(() => {
+        // Keep instant 0ms local plan on abort/network error
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [
+    mixPlan.needsCarbs,
+    enhancedReqKey,
+    activeTarget.id,
+    activeTarget.name,
+    activeTarget.category,
+    activeTarget.duration_seconds,
+    activeTarget.normalized_power_pct,
+    activeTarget.blocks,
+    ftp,
+    weightKg,
+    inStockItems,
+    usingDefaultPantry,
+  ]);
+
+  const activePlan =
+    enhancedPlan && enhancedPlan.reqKey === enhancedReqKey ? enhancedPlan.plan : localFuelingPlan;
+
+  const displayFuel = useMemo(() => {
+    const estKcal = activePlan.packItems.reduce((sum, it) => {
+      const matched = inStockItems.find(
+        (p) => p.name === it.name && p.kind === it.kind
+      );
+      return sum + (matched ? matched.kcal * it.count : Math.round(it.carbG * 4));
+    }, 0);
+    const hours = Math.max(0.5, (activeTarget.duration_seconds || 3600) / 3600);
+    return {
+      packSummary: activePlan.packSummary,
+      totalCarbG: activePlan.totalCarbG,
+      totalKcal: estKcal,
+      totalSodiumMg: activePlan.sodiumMg,
+      totalCaffeineMg: activePlan.caffeineMg,
+      bottles: activePlan.bottles,
+      fluidMl: activePlan.fluidMl,
+      actualCarbGPerHour: Math.round(activePlan.totalCarbG / hours),
+    };
+  }, [activePlan, inStockItems, activeTarget.duration_seconds]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -209,6 +400,27 @@ export function GelPantryPlannerCard({
     if (nextKind === 'drink_mix' && !editingId && draftSodium === '100') {
       setDraftSodium('300');
     }
+  };
+
+  const handleQuickAddTemplate = (tpl: FuelQuickAddTemplate) => {
+    const prod = tpl.product;
+    saveProduct({
+      id: prod.id,
+      name: isEn ? tpl.chipLabelEn.replace(/\s*\(.*?\)/g, '') : prod.name,
+      kind: prod.kind,
+      carbG: prod.carbG,
+      kcal: prod.kcal,
+      sodiumMg: prod.sodiumMg,
+      caffeineMg: prod.caffeineMg,
+      inStock: true,
+    });
+    analytics.track('nutrition_gel_pantry_save', {
+      kind: prod.kind,
+      carbG: prod.carbG,
+      hasCaffeine: prod.caffeineMg > 0,
+      quickAdd: true,
+    });
+    setLogStatus(null);
   };
 
   const handleToggleProduct = (item: CustomFuelProduct) => {
@@ -256,14 +468,47 @@ export function GelPantryPlannerCard({
   };
 
   const handleLogMixToMeals = async () => {
-    if (!mixPlan || !activeTarget || !mixPlan.needsCarbs || mixPlan.items.length === 0) return;
+    if (!mixPlan.needsCarbs || activePlan.packItems.length === 0) return;
     if (!authenticated) {
       onRequireAuth?.();
       return;
     }
     const logDate = selectedDate || activeCalendarEntry?.date || todayYmd;
     const targetName = localizeWorkoutName(activeTarget.name, locale);
-    const payload = buildMultiGelMealLogPayload(mixPlan, targetName, locale);
+    const payload = {
+      slot: 'ride_fuel' as const,
+      rawText: isEn
+        ? `On-bike mix (${targetName}): ${activePlan.packSummary}`
+        : `车上补给（${targetName}）：${activePlan.packSummary}`,
+      structuredItems: activePlan.packItems.map((it) => {
+        const matched = inStockItems.find(
+          (p) => p.name === it.name && p.kind === it.kind
+        );
+        return {
+          name: it.name,
+          portion: `${it.count}${getFuelUnitLabel(it.kind, it.count, locale)}`,
+          kcal: matched ? matched.kcal * it.count : Math.round(it.carbG * 4),
+          carbG: it.carbG,
+          proteinG: 0,
+          fatG: 0,
+          source: 'custom' as const,
+        };
+      }),
+      aiNote: [
+        displayFuel.totalSodiumMg > 0
+          ? isEn
+            ? `Sodium ${displayFuel.totalSodiumMg}mg`
+            : `含钠 ${displayFuel.totalSodiumMg}mg`
+          : '',
+        displayFuel.totalCaffeineMg > 0
+          ? isEn
+            ? `Caffeine ${displayFuel.totalCaffeineMg}mg`
+            : `咖啡因 ${displayFuel.totalCaffeineMg}mg`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    };
     setLogging(true);
     setLogStatus(null);
     try {
@@ -278,15 +523,15 @@ export function GelPantryPlannerCard({
         includePlanned,
       });
       analytics.track('nutrition_gel_mix_log_meal', {
-        totalCarbG: mixPlan.totalCarbG,
-        kcal: mixPlan.totalKcal,
+        totalCarbG: displayFuel.totalCarbG,
+        kcal: displayFuel.totalKcal,
       });
       onMealLogged?.(res.dashboard);
       setLogStatus({
         tone: 'ok',
         text: pick(
-          `✓ 已记入 ${logDate}（+${mixPlan.totalKcal} kcal · ${mixPlan.totalCarbG}g 碳水）`,
-          `✓ Logged to ${logDate} (+${mixPlan.totalKcal} kcal · ${mixPlan.totalCarbG}g carbs)`
+          `✓ 已记入 ${logDate}（+${displayFuel.totalKcal} kcal · ${displayFuel.totalCarbG}g 碳水）`,
+          `✓ Logged to ${logDate} (+${displayFuel.totalKcal} kcal · ${displayFuel.totalCarbG}g carbs)`
         ),
       });
     } catch (err: any) {
@@ -303,153 +548,91 @@ export function GelPantryPlannerCard({
     <section
       id="gel-pantry-planner"
       ref={cardRef}
-      className={`bg-white rounded-[20px] p-5 sm:p-6 space-y-3 transition-shadow duration-500 ${
-        highlighted ? 'ring-1 ring-[#D4D4CE]' : ''
+      className={`bg-white rounded-[20px] p-5 sm:p-6 space-y-4 transition-shadow duration-500 ${
+        highlighted ? 'ring-1 ring-[#D94E1F]/35' : ''
       }`}
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-[#18181B]">
-            {pick('能量胶 / 补给柜', 'Gel Pantry & Mix')}
+            {pick('车上补给', 'On-Bike Fuel')}
           </h2>
-          <span className="text-[11px] text-[#A1A1AA] num-tabular">
-            {inStockCount}/{pantry.length}
-          </span>
+          {pantry.length > 0 && (
+            <span className="text-[11px] text-[#A1A1AA] num-tabular">
+              {inStockCount}/{pantry.length}
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-3 text-xs">
-          <button
-            type="button"
-            onClick={() => {
-              if (showForm && !editingId) {
-                resetForm();
-              } else {
-                setEditingId(null);
-                setDraftName('');
-                setDraftKind('isotonic_gel');
-                setDraftCarbG('25');
-                setDraftKcal('100');
-                setKcalManual(false);
-                setDraftSodium('100');
-                setDraftCaffeine('0');
-                setShowForm(true);
-              }
-            }}
-            className="text-[#71717A] hover:text-[#18181B] transition-colors"
-          >
-            {showForm && !editingId ? pick('收起', 'Close') : pick('+ 新增补给', '+ Add')}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              resetDefaults();
-              setLogStatus(null);
-            }}
-            className="text-[#A1A1AA] hover:text-[#18181B] transition-colors"
-          >
-            {pick('重置预设', 'Reset')}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            if (showForm && !editingId) {
+              resetForm();
+            } else {
+              setEditingId(null);
+              setDraftName('');
+              setDraftKind('isotonic_gel');
+              setDraftCarbG('25');
+              setDraftKcal('100');
+              setKcalManual(false);
+              setDraftSodium('100');
+              setDraftCaffeine('0');
+              setShowForm(true);
+            }
+          }}
+          className="text-xs font-medium text-[#71717A] hover:text-[#18181B] transition-colors shrink-0"
+        >
+          {showForm && !editingId
+            ? pick('收起', 'Close')
+            : pick('+ 自定义能量胶/饮品', '+ Custom Fuel')}
+        </button>
       </div>
 
-      {/* Pantry Chips: direct 1-tap toggle, edit & delete on every item (including defaults) */}
-      <div className="space-y-2.5">
+      {/* Quick-add Templates */}
+      {availableTemplates.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {pantry.map((item) => {
-            const { hideCarb, hideCaf } = hasRedundantSpecInName(
-              item.name,
-              item.carbG,
-              item.caffeineMg
-            );
-            const isEditingThis = showForm && editingId === item.id;
-            return (
-              <div
-                key={item.id}
-                className={`inline-flex items-center rounded-lg text-xs transition-colors num-tabular ${
-                  item.inStock ? 'chip-selected' : 'chip-selectable'
-                } ${isEditingThis ? 'ring-1 ring-[#18181B]/25' : ''}`}
-              >
-                <button
-                  type="button"
-                  aria-pressed={item.inStock}
-                  onClick={() => handleToggleProduct(item)}
-                  className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5"
-                >
-                  {item.inStock && <span className="text-[10.5px] leading-none">✓</span>}
-                  <span>{item.name}</span>
-                  {!hideCarb && (
-                    <span
-                      className={`text-[10.5px] font-normal ${
-                        item.inStock ? 'text-[#52525B]' : 'text-[#A1A1AA]'
-                      }`}
-                    >
-                      {item.carbG}g
-                    </span>
-                  )}
-                  {item.caffeineMg > 0 && !hideCaf && (
-                    <span className="text-[10.5px] font-normal text-[#D94E1F]">
-                      {item.caffeineMg}mg
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openEditForm(item)}
-                  aria-label={pick(`修改 ${item.name}`, `Edit ${item.name}`)}
-                  title={pick('修改', 'Edit')}
-                  className="px-1 py-1.5 text-[#A1A1AA] hover:text-[#18181B] transition-colors"
-                >
-                  <svg
-                    viewBox="0 0 16 16"
-                    className="w-3 h-3"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L5.4 12.8l-3 .8.8-3 8.1-8.1Z" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteProduct(item)}
-                  aria-label={pick(`删除 ${item.name}`, `Delete ${item.name}`)}
-                  title={pick('删除', 'Delete')}
-                  className="pl-0.5 pr-2 py-1.5 text-[#A1A1AA] hover:text-[#D94E1F] leading-none transition-colors"
-                >
-                  ×
-                </button>
-              </div>
-            );
-          })}
+          {availableTemplates.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => handleQuickAddTemplate(tpl)}
+              className="chip-selectable px-2.5 py-1.5 rounded-lg text-xs transition-colors min-h-[34px] num-tabular"
+            >
+              + {isEn ? tpl.chipLabelEn : tpl.chipLabelZh}
+            </button>
+          ))}
         </div>
+      )}
 
-        {/* Inline Add / Edit Form */}
-        {showForm && (
-          <form onSubmit={handleSaveForm} className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-2.5 text-xs">
-            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-              <input
-                type="text"
-                required
-                value={draftName}
-                onChange={(e) => setDraftName(e.target.value)}
-                placeholder={pick('名称（如 迈胜等渗胶）', 'Name (e.g. Maurten Gel)')}
-                className="col-span-2 h-8.5 px-3 rounded-[9px] bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-              />
-              <select
-                value={draftKind}
-                onChange={(e) => handleKindChange(e.target.value as CustomFuelProductKind)}
-                className="col-span-2 h-8.5 px-2.5 rounded-[9px] bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-              >
-                {FUEL_KIND_OPTIONS.map((k) => (
-                  <option key={k} value={k}>
-                    {getFuelKindLabel(k, locale)}
-                  </option>
-                ))}
-              </select>
+      {/* Inline Add / Edit Form */}
+      {showForm && (
+        <form onSubmit={handleSaveForm} className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-2.5 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+            <input
+              type="text"
+              required
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              placeholder={pick('品牌/名称（如 迈胜等渗胶）', 'Brand / Name (e.g. SiS Beta)')}
+              className="col-span-2 h-9 px-3 rounded-[9px] bg-white text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+            />
+            <select
+              value={draftKind}
+              onChange={(e) => handleKindChange(e.target.value as CustomFuelProductKind)}
+              className="col-span-2 h-9 px-2.5 rounded-[9px] bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+            >
+              {FUEL_KIND_OPTIONS.map((k) => (
+                <option key={k} value={k}>
+                  {getFuelKindLabel(k, locale)}
+                </option>
+              ))}
+            </select>
+            <label className="relative block">
+              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[#A1A1AA]">
+                {pick('碳水', 'Carbs')}
+              </span>
               <input
                 type="number"
                 min={1}
@@ -457,10 +640,17 @@ export function GelPantryPlannerCard({
                 required
                 value={draftCarbG}
                 onChange={(e) => handleCarbChange(e.target.value)}
-                placeholder={pick('碳水 g', 'Carbs g')}
-                aria-label={pick('碳水 g', 'Carbs g')}
-                className="h-8.5 px-2.5 rounded-[9px] bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                aria-label={pick('每份碳水（g）', 'Carbs per serving (g)')}
+                className="w-full h-9 pl-10 pr-6 rounded-[9px] bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
               />
+              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[#A1A1AA]">
+                g
+              </span>
+            </label>
+            <label className="relative block">
+              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[#A1A1AA]">
+                {pick('热量', 'Energy')}
+              </span>
               <input
                 type="number"
                 min={1}
@@ -470,270 +660,375 @@ export function GelPantryPlannerCard({
                   setKcalManual(true);
                   setDraftKcal(e.target.value);
                 }}
-                placeholder="kcal"
-                aria-label="kcal"
-                className="h-8.5 px-2.5 rounded-[9px] bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                aria-label={pick('每份热量（kcal）', 'Energy per serving (kcal)')}
+                className="w-full h-9 pl-10 pr-9 rounded-[9px] bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
               />
+              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[#A1A1AA]">
+                kcal
+              </span>
+            </label>
+          </div>
+          <div className="text-[11px] text-[#A1A1AA] -mt-1">
+            {pick('以上均为每根 / 每份的含量', 'All values are per gel / serving')}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <label className="flex items-center gap-1.5 text-[#71717A]">
+                <span>{pick('钠', 'Na')}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={2000}
+                  value={draftSodium}
+                  onChange={(e) => setDraftSodium(e.target.value)}
+                  className="w-16 h-8.5 px-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                />
+                <span>mg</span>
+              </label>
+              <label className="flex items-center gap-1.5 text-[#71717A]">
+                <span>{pick('咖啡因', 'Caf')}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={400}
+                  value={draftCaffeine}
+                  onChange={(e) => setDraftCaffeine(e.target.value)}
+                  className="w-16 h-8.5 px-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                />
+                <span>mg</span>
+              </label>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <label className="flex items-center gap-1.5 text-[#71717A]">
-                  <span>{pick('钠', 'Na')}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={2000}
-                    value={draftSodium}
-                    onChange={(e) => setDraftSodium(e.target.value)}
-                    className="w-16 h-8 px-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                  />
-                  <span>mg</span>
-                </label>
-                <label className="flex items-center gap-1.5 text-[#71717A]">
-                  <span>{pick('咖啡因', 'Caf')}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={400}
-                    value={draftCaffeine}
-                    onChange={(e) => setDraftCaffeine(e.target.value)}
-                    className="w-16 h-8 px-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                  />
-                  <span>mg</span>
-                </label>
-              </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={resetForm}
+                className="btn-surface h-8.5 px-3 rounded-lg"
+              >
+                {pick('取消', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={!draftName.trim()}
+                className="btn-primary h-8.5 px-3.5 rounded-lg font-medium disabled:opacity-45"
+              >
+                {editingId ? pick('更新', 'Update') : pick('入柜', 'Add')}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
 
-              <div className="flex items-center gap-1.5">
+      {/* Stocked Items List */}
+      {pantry.length > 0 && (
+        <div className="divide-y divide-[#F2F2EE]">
+          {pantry.map((item) => {
+            const { hideCarb, hideCaf } = hasRedundantSpecInName(
+              item.name,
+              item.carbG,
+              item.caffeineMg
+            );
+            return (
+              <div
+                key={item.id}
+                className="py-2.5 flex items-center justify-between gap-2 text-xs num-tabular"
+              >
                 <button
                   type="button"
-                  onClick={resetForm}
-                  className="btn-surface h-8 px-3 rounded-lg"
+                  aria-pressed={item.inStock}
+                  onClick={() => handleToggleProduct(item)}
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left py-0.5"
                 >
-                  {pick('取消', 'Cancel')}
+                  <span
+                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 text-[11px] font-semibold transition-colors ${
+                      item.inStock
+                        ? 'bg-[#18181B] text-white'
+                        : 'bg-[#EFEFED] text-transparent'
+                    }`}
+                  >
+                    ✓
+                  </span>
+                  <span
+                    className={`font-medium truncate ${
+                      item.inStock ? 'text-[#18181B]' : 'text-[#A1A1AA]'
+                    }`}
+                  >
+                    {item.name}
+                  </span>
+                  <span className="text-[11px] text-[#71717A] shrink-0">
+                    {!hideCarb && `${item.carbG}g`}
+                    {item.sodiumMg > 0 && item.kind === 'drink_mix' ? ` · ${item.sodiumMg}mg` : ''}
+                    {item.caffeineMg > 0 && !hideCaf && (
+                      <span className="text-[#D94E1F]"> · {item.caffeineMg}mg</span>
+                    )}
+                  </span>
                 </button>
-                <button
-                  type="submit"
-                  disabled={!draftName.trim()}
-                  className="btn-primary h-8 px-3.5 rounded-lg font-medium disabled:opacity-45"
-                >
-                  {editingId ? pick('更新', 'Update') : pick('保存', 'Save')}
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
-      </div>
 
-      {/* Calendar / Library Workout Target Selector */}
-      {(customWorkout || calendarWorkouts.length > 0) && (
-        <div className="pt-3 border-t border-[#F2F2EE] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openEditForm(item)}
+                    aria-label={pick(`修改 ${item.name}`, `Edit ${item.name}`)}
+                    className="w-7 h-7 flex items-center justify-center rounded-md text-[#A1A1AA] hover:text-[#18181B] hover:bg-[#F4F4F0] transition-colors"
+                  >
+                    <svg
+                      viewBox="0 0 16 16"
+                      className="w-3 h-3"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L5.4 12.8l-3 .8.8-3 8.1-8.1Z" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteProduct(item)}
+                    aria-label={pick(`删除 ${item.name}`, `Delete ${item.name}`)}
+                    className="w-7 h-7 flex items-center justify-center rounded-md text-[#A1A1AA] hover:text-[#D94E1F] hover:bg-[#FEF2F0] transition-colors leading-none"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Multi-Gel Mix Planner — ALWAYS active (uses default standard multi-gel pool when cabinet is empty) */}
+      <div className={`${pantry.length > 0 ? 'pt-4 border-t border-[#F2F2EE]' : 'pt-2'} space-y-3`}>
+          {/* Workout / Scenario Target Selector */}
           {customWorkout ? (
-            <div className="flex items-center gap-2 flex-wrap text-xs">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
-              <span className="font-medium text-[#18181B]">
-                {localizeWorkoutName(customWorkout.name, locale)}
-              </span>
-              <span className="text-[#71717A] num-tabular">
-                {formatDuration(customWorkout.duration_seconds, locale)} · NP {Math.round(customWorkout.normalized_power_pct * 100)}%
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+                <span className="font-semibold text-[#18181B] truncate">
+                  {localizeWorkoutName(customWorkout.name, locale)}
+                </span>
+                <span className="text-[#71717A] num-tabular shrink-0">
+                  {formatDuration(customWorkout.duration_seconds, locale)} · NP{' '}
+                  {Math.round(customWorkout.normalized_power_pct * 100)}%
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => {
                   setCustomWorkout(null);
+                  setSelectedScenarioId(calendarWorkouts.length > 0 ? '' : 'sc_90_sst');
                   onClearTargetWorkout?.();
                   setLogStatus(null);
                   analytics.track('nutrition_gel_mix_target_change', {
                     mode: 'clear_workout',
                   });
                 }}
-                className="text-[11px] text-[#71717A] hover:text-[#18181B]"
+                className="text-[11px] text-[#71717A] hover:text-[#18181B] shrink-0"
               >
-                {calendarWorkouts.length > 0
-                  ? pick('× 切回日历课表', '× Calendar')
-                  : pick('× 清除', '× Clear')}
+                {pick('× 切换场景', '× Switch')}
               </button>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {calendarWorkouts.map((item) => {
-                const active = activeCalendarEntry?.id === item.id;
-                const dateTag = formatCalendarChipDate(item.date, todayYmd, isEn);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => {
-                      setSelectedCalId(item.id);
-                      setLogStatus(null);
-                      analytics.track('nutrition_gel_mix_target_change', {
-                        mode: 'calendar_planned',
-                        workoutId: item.workout.id,
-                        date: item.date,
-                      });
-                    }}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs transition-colors truncate max-w-[240px] num-tabular ${
-                      active ? 'chip-selected' : 'chip-selectable'
-                    }`}
-                  >
-                    {dateTag}
-                    {isEn ? ': ' : '：'}
-                    {localizeWorkoutName(item.workout.name, locale)}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {mixPlan && (
-            <span className="text-[11px] text-[#A1A1AA] num-tabular shrink-0">
-              {mixPlan.needsCarbs
-                ? pick(
-                    `目标 ~${mixPlan.targetCarbG}g · ${mixPlan.bottles} 壶`,
-                    `Target ~${mixPlan.targetCarbG}g · ${mixPlan.bottles} btl`
-                  )
-                : pick(`${mixPlan.bottles} 壶`, `${mixPlan.bottles} btl`)}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Flat Output Panel */}
-      <div className="rounded-2xl bg-[#F7F7F5] p-4 space-y-2.5">
-        {!mixPlan ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="text-xs text-[#52525B]">
-              {pick('日历暂无待骑课表', 'No workouts scheduled on your calendar')}
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {onOpenLibrary && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    analytics.track('nutrition_gel_go_library', { authenticated });
-                    onOpenLibrary();
-                  }}
-                  className="bg-white hover:bg-[#EAEAE4] text-[#18181B] h-8 px-3 rounded-[9px] text-xs font-medium transition-colors"
-                >
-                  {pick('去课表库选课', 'Browse Library')}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  analytics.track('nutrition_gel_go_calendar', { authenticated });
-                  onOpenCalendar?.();
-                }}
-                className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium"
-              >
-                {pick('前往日历排课 →', 'Schedule on Calendar →')}
-              </button>
-            </div>
-          </div>
-        ) : !mixPlan.needsCarbs ? (
-          <div className="text-xs font-medium text-[#18181B] num-tabular">{mixPlan.packSummary}</div>
-        ) : mixPlan.emptyPantry ? (
-          <div className="text-xs text-[#71717A]">
-            {pick('暂未勾选在用补给', 'No active items')}
-          </div>
-        ) : (
-          <>
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-[#18181B] num-tabular">
-                {mixPlan.packSummary}
-              </div>
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[#71717A] num-tabular">
-                <span>
-                  <strong className="text-[#18181B] font-medium">{mixPlan.totalCarbG}g</strong>{' '}
-                  {pick('碳水', 'carbs')}
-                </span>
-                <span>·</span>
-                <span>~{mixPlan.actualCarbGPerHour} g/h</span>
-                <span>·</span>
-                <span>{mixPlan.totalKcal} kcal</span>
-                <span>·</span>
-                <span>
-                  {pick('钠', 'Na')} {mixPlan.totalSodiumMg}mg
-                </span>
-                {mixPlan.totalCaffeineMg > 0 && (
-                  <>
-                    <span>·</span>
-                    <span className="text-[#D94E1F]">
-                      {pick('咖啡因', 'Caf')} {mixPlan.totalCaffeineMg}mg
-                    </span>
-                  </>
-                )}
-                <span>·</span>
-                <span>
-                  {mixPlan.bottles} {pick('壶', 'btl')} / {mixPlan.fluidMl}ml
-                </span>
-              </div>
-            </div>
-
-            {mixPlan.timeline.length > 0 && (
-              <div className="divide-y divide-[#ECECE7]">
-                {mixPlan.timeline.map((step) => {
-                  const isCaf = step.role === 'caffeine_boost';
-                  const stepName =
-                    step.role === 'drink_mix' && (step.count || 1) > 1
-                      ? `${step.product.name} ×${step.count}`
-                      : step.product.name;
-                  return (
-                    <div
-                      key={step.id}
-                      className="flex items-center justify-between gap-3 py-1.5 text-xs num-tabular"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          className={`w-10 shrink-0 font-medium ${
-                            isCaf ? 'text-[#D94E1F]' : 'text-[#71717A]'
-                          }`}
-                        >
-                          {step.timingLabel}
-                        </span>
-                        <span className="text-[#18181B] font-medium truncate">{stepName}</span>
-                      </div>
-                      <span
-                        className={`text-[11px] shrink-0 ${
-                          isCaf ? 'text-[#D94E1F]' : 'text-[#71717A]'
+            <div className="space-y-2">
+              {calendarWorkouts.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {calendarWorkouts.map((item) => {
+                    const active = activeCalendarEntry?.id === item.id;
+                    const dateTag = formatCalendarChipDate(item.date, todayYmd, isEn);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setSelectedScenarioId('');
+                          setSelectedCalId(item.id);
+                          setLogStatus(null);
+                          analytics.track('nutrition_gel_mix_target_change', {
+                            mode: 'calendar_planned',
+                            workoutId: item.workout.id,
+                            date: item.date,
+                          });
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs transition-colors shrink-0 max-w-[220px] truncate num-tabular ${
+                          active ? 'chip-selected' : 'chip-selectable'
                         }`}
                       >
-                        {step.note}
-                      </span>
-                    </div>
+                        {dateTag}
+                        {isEn ? ': ' : '：'}
+                        {localizeWorkoutName(item.workout.name, locale)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SCENARIO_PRESETS.map((sc) => {
+                  const active = !activeCalendarEntry && selectedScenarioId === sc.id;
+                  return (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setSelectedScenarioId(sc.id);
+                        setLogStatus(null);
+                        analytics.track('nutrition_gel_mix_target_change', {
+                          mode: 'scenario_preset',
+                          durationMin: sc.durationMin,
+                          intensity: sc.intensity,
+                        });
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs transition-colors num-tabular ${
+                        active ? 'chip-selected' : 'chip-selectable'
+                      }`}
+                    >
+                      {isEn ? sc.labelEn : sc.labelZh}
+                    </button>
                   );
                 })}
               </div>
-            )}
-
-            <div className="pt-2.5 border-t border-[#ECECE7] flex flex-wrap items-center justify-between gap-2.5">
-              <div className="text-[11px] num-tabular">
-                {logStatus ? (
-                  <span className={logStatus.tone === 'ok' ? 'text-[#15803D] font-medium' : 'text-[#B42318]'}>
-                    {logStatus.text}
-                  </span>
-                ) : mixPlan.caffeineSafetyNote ? (
-                  <span className={mixPlan.caffeineBlockedByCap ? 'text-[#D94E1F]' : 'text-[#A1A1AA]'}>
-                    {mixPlan.caffeineSafetyNote}
-                  </span>
-                ) : null}
-              </div>
-
-              <button
-                type="button"
-                disabled={logging || mixPlan.items.length === 0}
-                onClick={handleLogMixToMeals}
-                className="bg-white hover:bg-[#EAEAE4] text-[#18181B] h-8 px-3.5 rounded-[9px] text-xs font-medium transition-colors shrink-0 disabled:opacity-50"
-              >
-                {logging
-                  ? pick('记入中…', 'Logging…')
-                  : pick('+ 记入今日饮食账本', '+ Log to Nutrition')}
-              </button>
             </div>
-          </>
-        )}
-      </div>
+          )}
+
+          {/* Plan Output Panel */}
+          <div className="rounded-2xl bg-[#F7F7F5] p-4 space-y-2.5">
+            {!mixPlan.needsCarbs ? (
+              <div className="text-xs font-medium text-[#18181B] num-tabular">
+                {mixPlan.packSummary}
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-medium text-[#71717A]">
+                      {activePlan.sourceLabel}
+                    </span>
+                    {activePlan.appliedConstraints?.map((label) => (
+                      <span
+                        key={label}
+                        className="px-1.5 py-0.5 rounded bg-[#EEF6F0] text-[#15803D] text-[10.5px] font-medium"
+                      >
+                        {label}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="text-sm font-semibold text-[#18181B] num-tabular">
+                    {displayFuel.packSummary}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[#71717A] num-tabular">
+                    <span>
+                      <strong className="text-[#18181B] font-medium">{displayFuel.totalCarbG}g</strong>{' '}
+                      {pick('碳水', 'carbs')}
+                    </span>
+                    <span>·</span>
+                    <span>~{displayFuel.actualCarbGPerHour} g/h</span>
+                    <span>·</span>
+                    <span>{displayFuel.totalKcal} kcal</span>
+                    <span>·</span>
+                    <span>
+                      {pick('钠', 'Na')} {displayFuel.totalSodiumMg}mg
+                    </span>
+                    {displayFuel.totalCaffeineMg > 0 && (
+                      <>
+                        <span>·</span>
+                        <span className="text-[#D94E1F]">
+                          {pick('咖啡因', 'Caf')} {displayFuel.totalCaffeineMg}mg
+                        </span>
+                      </>
+                    )}
+                    <span>·</span>
+                    <span>
+                      {displayFuel.bottles} {pick('壶', 'btl')} / {displayFuel.fluidMl}ml
+                    </span>
+                  </div>
+                </div>
+
+                {activePlan.timeline.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="divide-y divide-[#ECECE7]">
+                      {activePlan.timeline.map((step, idx) => {
+                        const isCaf = Boolean(step.isCaffeine);
+                        return (
+                          <div
+                            key={`${step.minuteLabel}_${idx}`}
+                            className="flex items-start sm:items-baseline justify-between gap-2.5 py-1.5 text-xs num-tabular"
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2.5 min-w-0 flex-1">
+                              <span
+                                className={`sm:w-[4.75rem] shrink-0 font-semibold ${
+                                  isCaf ? 'text-[#D94E1F]' : 'text-[#52525B]'
+                                }`}
+                              >
+                                {step.minuteLabel}
+                              </span>
+                              <span className="text-[#71717A] min-w-0 leading-snug">
+                                {step.phaseAnchor}
+                              </span>
+                            </div>
+                            <span
+                              className={`font-medium text-right shrink-0 ${
+                                isCaf ? 'text-[#D94E1F]' : 'text-[#18181B]'
+                              }`}
+                            >
+                              {step.itemText}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {activePlan.rationale && (
+                      <p className="text-[11px] text-[#52525B] leading-relaxed">
+                        {activePlan.rationale}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="pt-2.5 border-t border-[#ECECE7] flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="text-[11px] num-tabular">
+                    {logStatus ? (
+                      <span
+                        className={
+                          logStatus.tone === 'ok'
+                            ? 'text-[#15803D] font-medium'
+                            : 'text-[#B42318]'
+                        }
+                      >
+                        {logStatus.text}
+                      </span>
+                    ) : activePlan.caffeineSafetyNote ? (
+                      <span
+                        className={
+                          activePlan.caffeineMg > 0 || activePlan.appliedConstraints?.length
+                            ? 'text-[#71717A]'
+                            : 'text-[#D94E1F]'
+                        }
+                      >
+                        {activePlan.caffeineSafetyNote}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={logging || activePlan.packItems.length === 0}
+                    onClick={handleLogMixToMeals}
+                    className="bg-white hover:bg-[#EAEAE4] text-[#18181B] h-8.5 px-3.5 rounded-[9px] text-xs font-medium transition-colors shrink-0 disabled:opacity-50"
+                  >
+                    {logging
+                      ? pick('记入中…', 'Logging…')
+                      : pick('+ 记入今日饮食', '+ Log to Today')}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
     </section>
   );
 }

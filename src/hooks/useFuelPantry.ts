@@ -8,7 +8,7 @@ import {
   readFuelPantry,
   sanitizeFuelPantry,
   writeFuelPantry,
-} from '../utils/multiGelPlanner';
+} from '../utils/fuelPantryStorage';
 
 interface UseFuelPantryOptions {
   authenticated?: boolean;
@@ -26,8 +26,8 @@ interface UseFuelPantryOptions {
 export function useFuelPantry(opts: UseFuelPantryOptions = {}) {
   const { authenticated = false, serverPantry, locale = 'zh', onServerSynced, onBrainSynced } = opts;
   const [pantry, setPantryState] = useState<CustomFuelProduct[]>(() => {
-    if (authenticated && Array.isArray(serverPantry)) {
-      return sanitizeFuelPantry(serverPantry);
+    if (authenticated) {
+      return Array.isArray(serverPantry) ? sanitizeFuelPantry(serverPantry) : [];
     }
     return readFuelPantry(locale);
   });
@@ -36,7 +36,14 @@ export function useFuelPantry(opts: UseFuelPantryOptions = {}) {
 
   // Sync incoming server pantry (only when authenticated & server explicitly returned an array)
   useEffect(() => {
-    if (!authenticated || !Array.isArray(serverPantry)) return;
+    if (!authenticated) return;
+    if (!Array.isArray(serverPantry)) {
+      if (hydratedServerRef.current !== '__empty__') {
+        hydratedServerRef.current = '__empty__';
+        setPantryState([]);
+      }
+      return;
+    }
     const clean = sanitizeFuelPantry(serverPantry);
     const sig = JSON.stringify(clean);
     if (hydratedServerRef.current === sig) return;
@@ -151,6 +158,10 @@ export function useFuelPantry(opts: UseFuelPantryOptions = {}) {
     void commitPantry(getDefaultFuelPantry(locale));
   }, [locale, commitPantry]);
 
+  const clearPantry = useCallback(() => {
+    void commitPantry([]);
+  }, [commitPantry]);
+
   return {
     pantry,
     syncing,
@@ -158,6 +169,7 @@ export function useFuelPantry(opts: UseFuelPantryOptions = {}) {
     saveProduct,
     deleteProduct,
     resetDefaults,
+    clearPantry,
     commitPantry,
   };
 }

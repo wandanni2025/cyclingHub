@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { offlineCache } from '../services/offlineCache';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { DAY_TYPE_LABELS_I18N, NUTRITION_GOAL_LABELS_I18N, useI18n } from '../i18n';
 import type {
-  ActivityRecord,
-  AthleteProfile,
   CoachBrainState,
+  CustomDailySupplement,
   CustomFoodItem,
   CustomFuelProduct,
   DailyNutritionBudget,
@@ -17,33 +17,40 @@ import type {
   NutritionGapFillPlan,
   NutritionGapSuggestionOption,
   NutritionGoal,
-  RaceCarbLoadDay,
-  RaceCarbLoadPlan,
   Workout,
 } from '../types';
 import { formatDuration } from '../types';
-import { GelPantryPlannerCard, type CalendarFuelTarget } from './GelPantryPlannerCard';
+import type { CalendarFuelTarget } from './GelPantryPlannerCard';
+import { DailySupplementCabinetCard } from './DailySupplementCabinetCard';
 import {
   buildCustomFoodPayloadFromItem,
   normalizeFoodNameKey,
 } from '../utils/customFoodFromMealItem';
-import { writeFuelPantry } from '../utils/multiGelPlanner';
-import {
-  buildPendingSupplementReminders,
-  getMicroReminderMeta,
-  getReminderFactKey,
-  ROUTINE_REMINDER_KEYS,
-} from '../utils/supplementReminders';
+import { writeFuelPantry } from '../utils/fuelPantryStorage';
+import { BUILTIN_MICRONUTRIENT_KEY_SET, getSupplementDisplayMeta } from '../utils/dailySupplements';
+import { useFuelPantry } from '../hooks/useFuelPantry';
+
+const GelPantryPlannerCard = lazyWithRetry(() =>
+  import('./GelPantryPlannerCard').then((m) => ({ default: m.GelPantryPlannerCard }))
+);
+
+export type NutritionSubtab = 'daily' | 'cabinet';
 
 interface NutritionViewProps {
-  profile: AthleteProfile;
-  activities: ActivityRecord[];
+  profile: {
+    id: string;
+    ftp: number;
+    weightKg: number;
+    gender: 'M' | 'F';
+    membership?: string;
+  };
   coachBrain?: CoachBrainState;
   initialDate?: string;
   initialGoal?: NutritionGoal;
   initialCustomDeficit?: number | null;
   initialDynamicProtect?: boolean;
   serverPantry?: CustomFuelProduct[];
+  serverDailySupplements?: CustomDailySupplement[];
   initialTargetWorkout?: Workout | null;
   calendarWorkouts?: CalendarFuelTarget[];
   focusGelPlannerNonce?: number;
@@ -52,67 +59,27 @@ interface NutritionViewProps {
   onOpenCalendar?: () => void;
   onOpenLibrary?: () => void;
   onPantrySynced?: (items: CustomFuelProduct[]) => void;
+  onDailySupplementsSynced?: (items: CustomDailySupplement[]) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onOpenPro: (trigger?: string) => void;
 }
 
 const GOAL_META: Array<{ id: NutritionGoal; shortDeltaZh: string; shortDeltaEn: string }> = [
-  { id: 'fat_loss', shortDeltaZh: '-350 kcal', shortDeltaEn: '-350 kcal' },
-  { id: 'maintain', shortDeltaZh: '0 缺口', shortDeltaEn: '0 deficit' },
-  { id: 'performance', shortDeltaZh: '+150 kcal', shortDeltaEn: '+150 kcal' },
+  { id: 'fat_loss', shortDeltaZh: '-350', shortDeltaEn: '-350' },
+  { id: 'maintain', shortDeltaZh: '0', shortDeltaEn: '0' },
+  { id: 'performance', shortDeltaZh: '+150', shortDeltaEn: '+150' },
 ];
 
 const MEAL_SLOT_IDS: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'ride_fuel', 'snack'];
 
-const MICRONUTRIENT_PILLS: Array<{
-  key: MicronutrientKey;
-  labelZh: string;
-  labelEn: string;
-  defaultAmtZh: string;
-  defaultAmtEn: string;
-  tipZh: string;
-  tipEn: string;
-}> = [
-  { key: 'sodium', labelZh: '钠/电解质', labelEn: 'Sodium', defaultAmtZh: '500mg', defaultAmtEn: '500mg', tipZh: '防台子/长骑掉钠与心率漂移', tipEn: 'Prevents sweat-sodium drift & cramps' },
-  { key: 'iron', labelZh: '铁', labelEn: 'Iron', defaultAmtZh: '1份', defaultAmtEn: '1 dose', tipZh: '保携氧能力（错开咖啡浓茶1-2h）', tipEn: 'Oxygen transport (separate from coffee/tea)' },
-  { key: 'magnesium', labelZh: '镁', labelEn: 'Magnesium', defaultAmtZh: '200mg', defaultAmtEn: '200mg', tipZh: '夜间放松防抽筋、稳深睡 HRV', tipEn: 'Muscle relaxation, sleep & HRV' },
-  { key: 'vitamin_d', labelZh: '维D/钙', labelEn: 'Vit D/Ca', defaultAmtZh: '2000IU', defaultAmtEn: '2000IU', tipZh: '室内骑行党护骨密度与免疫', tipEn: 'Bone density & immunity for cyclists' },
-  { key: 'creatine', labelZh: '肌酸', labelEn: 'Creatine', defaultAmtZh: '5g', defaultAmtEn: '5g', tipZh: '力量/冲刺协同（储水0.8-1.5kg正常）', tipEn: 'Strength/sprint synergy (+0.8-1.5kg water normal)' },
-  { key: 'caffeine', labelZh: '咖啡因', labelEn: 'Caffeine', defaultAmtZh: '100mg', defaultAmtEn: '100mg', tipZh: '晨练提神（晚课党15点后慎用）', tipEn: 'AM boost (avoid after 3pm for evening rides)' },
-];
-
 const SLOT_SHORT_LABELS: Record<'zh' | 'en', Record<MealSlot, string>> = {
-  zh: {
-    breakfast: '早餐',
-    lunch: '午餐',
-    dinner: '晚餐',
-    ride_fuel: '补给',
-    snack: '加餐',
-  },
-  en: {
-    breakfast: 'Breakfast',
-    lunch: 'Lunch',
-    dinner: 'Dinner',
-    ride_fuel: 'Fuel',
-    snack: 'Snack',
-  },
+  zh: { breakfast: '早餐', lunch: '午餐', dinner: '晚餐', ride_fuel: '补给', snack: '加餐' },
+  en: { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', ride_fuel: 'Fuel', snack: 'Snack' },
 };
 
 const SLOT_FULL_LABELS: Record<'zh' | 'en', Record<MealSlot, string>> = {
-  zh: {
-    breakfast: '早餐',
-    lunch: '午餐',
-    dinner: '晚餐',
-    ride_fuel: '骑行补给',
-    snack: '加餐',
-  },
-  en: {
-    breakfast: 'Breakfast',
-    lunch: 'Lunch',
-    dinner: 'Dinner',
-    ride_fuel: 'On-bike Fuel',
-    snack: 'Snack',
-  },
+  zh: { breakfast: '早餐', lunch: '午餐', dinner: '晚餐', ride_fuel: '骑行补给', snack: '加餐' },
+  en: { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', ride_fuel: 'On-bike Fuel', snack: 'Snack' },
 };
 
 const QUICK_FOOD_CHIPS_ZH = [
@@ -167,27 +134,21 @@ function buildPersonalizedNutritionQuestions(
   const { budget, remaining, consumed, meals, dayActivities } = dashboard;
   const microList = dashboard.micronutrients || [];
   const hasSodium = microList.some((m) => m.key === 'sodium');
-  const hasIron = microList.some((m) => m.key === 'iron');
   const totalKj = dayActivities.reduce((s, a) => s + (a.workKj || 0), 0);
   const totalRideMin = Math.round(dayActivities.reduce((s, a) => s + (a.movingSec || 0), 0) / 60);
   const hasQualityRide = dayActivities.some((a) => a.countsAsQuality);
   const qs: string[] = [];
 
-  // Q1: Anchored to today's actual ride / planned ride / strength / rest state
   if (dayActivities.length > 0 && totalKj > 0) {
-    if (isEn) {
-      qs.push(
-        hasQualityRide
+    qs.push(
+      isEn
+        ? hasQualityRide
           ? `Finished ${totalKj} kJ quality ride — best recovery meal now?`
           : `Rode ${totalKj} kJ today — how should I fuel my next meal?`
-      );
-    } else {
-      qs.push(
-        hasQualityRide
+        : hasQualityRide
           ? `刚骑完 ${totalKj} kJ 质量课，下顿碳水和蛋白怎么配？`
           : `刚骑完 ${totalKj} kJ，下顿怎么吃既恢复又不囤脂？`
-      );
-    }
+    );
   } else if (dashboard.plannedWorkoutTitle) {
     const title = shortenLabel(dashboard.plannedWorkoutTitle, isEn ? 20 : 12);
     qs.push(
@@ -214,7 +175,6 @@ function buildPersonalizedNutritionQuestions(
     );
   }
 
-  // Q2: Anchored to tomorrow's real calendar workout OR today's actual macro/calorie gap
   if (remaining.kcal < -150) {
     qs.push(
       isEn
@@ -227,12 +187,6 @@ function buildPersonalizedNutritionQuestions(
       isEn
         ? `Tomorrow is "${tmr}" — how much extra carbs tonight?`
         : `明天有「${tmr}」，今晚主食要垫多少碳水？`
-    );
-  } else if (budget.goal === 'fat_loss' && budget.deltaKcal === 0) {
-    qs.push(
-      isEn
-        ? `0-deficit quality day — how to hit ${budget.carbTargetG}g carbs comfortably?`
-        : `今天质量课 0 缺口，${budget.carbTargetG}g 碳水怎么吃不撑胃？`
     );
   } else if (meals.length > 0 && remaining.proteinG >= 35) {
     qs.push(
@@ -248,18 +202,11 @@ function buildPersonalizedNutritionQuestions(
     );
   }
 
-  // Q3: Anchored to real micronutrient / intake signal
   if (totalRideMin >= 55 && !hasSodium) {
     qs.push(
       isEn
-        ? `Rode ${totalRideMin}m without logging sodium — how much electrolyte next time?`
+        ? `Rode ${totalRideMin}m without logging sodium — how much electrolyte?`
         : `今天骑了 ${totalRideMin}m 没记补钠，水壶补多少电解质合适？`
-    );
-  } else if (meals.length > 0 && !hasIron && !dashboard.inferredIronFromMeals) {
-    qs.push(
-      isEn
-        ? `Today’s meals are light on red meat — easy ways to cover iron & Mg?`
-        : `今天餐食偏清淡无红肉，怎么搭配补铁和镁？`
     );
   } else if (consumed.kcal === 0) {
     qs.push(
@@ -270,8 +217,8 @@ function buildPersonalizedNutritionQuestions(
   } else {
     qs.push(
       isEn
-        ? `Check my macros & micronutrients so far — what’s missing?`
-        : `看下我今天已吃的碳蛋脂和微量元素，哪里最需要补？`
+        ? `Check my macros so far — what’s missing?`
+        : `看下我今天已吃的碳蛋脂，哪里最需要补？`
     );
   }
 
@@ -308,59 +255,18 @@ function formatDayTypeLabel(budget: DailyNutritionBudget, locale: 'zh' | 'en'): 
   return `${formatDuration(budget.movingSec, 'en')} ${base}`;
 }
 
-function formatRideFuelTip(
-  budget: DailyNutritionBudget,
-  hasCompletedRide: boolean,
-  isEn: boolean
-): string {
-  if (!isEn || !hasCjk(budget.rideFuelTip)) return budget.rideFuelTip;
-  const hours = budget.movingSec / 3600;
-  if (budget.dayType === 'rest' && budget.movingSec <= 0 && budget.trainingKj <= 0) {
-    return 'No on-the-bike fueling needed on a rest day. Split carbs and protein evenly across your meals.';
-  }
-  if (budget.dayType === 'quality' || budget.dayType === 'long' || budget.movingSec >= 5400) {
-    if (hasCompletedRide) {
-      return budget.goal === 'fat_loss'
-        ? `Completed ${formatDuration(budget.movingSec, 'en')} (${budget.trainingKj} kJ). Refuel your next meal with 60–90g quality carbs + 30–40g protein (log any gels/drinks too), then keep other meals lean to hold your deficit.`
-        : `Completed ${formatDuration(budget.movingSec, 'en')} (${budget.trainingKj} kJ). Prioritize 70–110g easy-to-digest carbs + 30–40g protein in your next meal to replenish glycogen (remember to log on-bike gels/drinks).`;
-    }
-    const fatLossHigh = Math.max(budget.rideFuelCarbLowG, Math.round((hours * 75) / 5) * 5);
-    return budget.goal === 'fat_loss'
-      ? `Target 60–75 g/hr on the bike (~${budget.rideFuelCarbLowG}–${fatLossHigh}g total, included in daily carbs). Fuel the work, trim outside the ride to protect power.`
-      : `Target 60–90 g/hr on the bike (~${budget.rideFuelCarbLowG}–${budget.rideFuelCarbHighG}g total, included in daily carbs). Eat 60–80g carbs 2–3h pre-ride, and 60–80g carbs + 20–30g protein within 1h post-ride.`;
-  }
-  if (budget.movingSec > 0) {
-    if (hasCompletedRide) {
-      return `Completed ${formatDuration(budget.movingSec, 'en')} easy ride (${budget.trainingKj} kJ). No extra carb loading needed — eat a normal balanced meal with protein, carbs, and greens.`;
-    }
-    if (budget.movingSec <= 3600) {
-      return 'Water and electrolytes are plenty for easy rides ≤60 min. Eat a balanced meal afterward.';
-    }
-    return `For ~${formatDuration(budget.movingSec, 'en')} of easy endurance, aim for 30–45 g/hr (~${budget.rideFuelCarbLowG}–${budget.rideFuelCarbHighG}g total), included in your daily carb target.`;
-  }
-  return budget.rideFuelTip;
-}
-
 function formatGapOptionTitle(opt: NutritionGapSuggestionOption, idx: number, isEn: boolean): string {
   if (!isEn || !hasCjk(opt.title)) return opt.title;
   const letter = String.fromCharCode(65 + idx);
-  if (opt.tag === '自定义轻补') {
-    return `Option ${letter} · Light Bedtime Snack (Your Custom Foods)`;
-  }
+  if (opt.tag === '自定义轻补') return `Option ${letter} · Light Snack (Saved Foods)`;
   if (opt.tag === '睡前轻补' || /睡前/.test(opt.title)) {
     return /补碳/.test(opt.title)
-      ? `Option ${letter} · Light Pre-Sleep Carbs (Easy to Digest)`
-      : `Option ${letter} · Light Bedtime Protein (Sleep-Safe)`;
+      ? `Option ${letter} · Light Pre-Sleep Carbs`
+      : `Option ${letter} · Light Bedtime Protein`;
   }
-  if (opt.tag === '自定义表优先' || /自定义/.test(opt.title)) {
-    return `Option ${letter} · From Your Custom Foods`;
-  }
-  if (opt.tag === '精准克重' || /称重/.test(opt.title)) {
-    return `Option ${letter} · Calibrated Weighed Meal`;
-  }
-  if (opt.tag === '低脂好消化' || /轻食快补/.test(opt.title)) {
-    return `Option ${letter} · Light Snack (Work / Pre-Ride)`;
-  }
+  if (opt.tag === '自定义表优先' || /自定义/.test(opt.title)) return `Option ${letter} · From Your Saved Foods`;
+  if (opt.tag === '精准克重' || /称重/.test(opt.title)) return `Option ${letter} · Calibrated Weighed Meal`;
+  if (opt.tag === '低脂好消化' || /轻食快补/.test(opt.title)) return `Option ${letter} · Light Snack`;
   return `Option ${letter}`;
 }
 
@@ -405,52 +311,15 @@ function formatGapPortion(portion: string, isEn: boolean): string {
     .trim();
 }
 
-function formatRaceCarbDay(d: RaceCarbLoadDay, isEn: boolean): { label: string; focus: string } {
-  if (!isEn) return { label: d.dayLabel, focus: d.focus };
-  let label = d.dayLabel;
-  let focus = d.focus;
-  if (/赛前 3 天/.test(label)) {
-    label = '3 Days Out (D-3)';
-    if (hasCjk(focus)) focus = 'Normal tapering intake. Trim heavy oils, fried foods, and raw roughage.';
-  } else if (/赛前 2 天/.test(label)) {
-    label = '2 Days Out (D-2)';
-    if (hasCjk(focus)) focus = 'Begin moderate carb loading (rice, pasta, toast). Keep fat and fiber low.';
-  } else if (/赛前 1 天/.test(label)) {
-    label = '1 Day Out (D-1)';
-    if (hasCjk(focus)) focus = 'Top off glycogen stores with measured carbs + electrolytes (+0.5–1 kg water weight is normal).';
-  } else if (/比赛日早餐/.test(label)) {
-    label = 'Race Morning Breakfast';
-    if (hasCjk(focus)) focus = 'Simple, easy-to-digest carbs (porridge, toast + honey). Save protein for post-race.';
-  }
-  return { label, focus };
-}
-
-function formatGelScheduleLine(line: string, isEn: boolean): string {
-  if (!isEn || !hasCjk(line)) return line;
-  if (/发枪前 10 分钟/.test(line)) {
-    return '10 min pre-start: 0.5–1 regular gel to top off blood glucose';
-  }
-  if (/骑行第 25–30 分钟/.test(line)) {
-    return '25–30 min: 2nd gel (use caffeinated here if planned, ~20m ahead of the key climb/finish)';
-  }
-  const match = line.match(/第\s*(\d+)\s*分钟：第\s*(\d+)\s*根能量胶（(\d+)g 碳水([^）]*)）/);
-  if (match) {
-    const [, atMin, idx, carbG, extra] = match;
-    const isCaff = /咖啡因/.test(extra);
-    return `Min ${atMin}: Gel #${idx} (${carbG}g carbs${isCaff ? ', caffeinated option for late climbs/surges' : ''}) + 2–3 sips of water`;
-  }
-  return line;
-}
-
 export function NutritionView({
   profile,
-  activities,
   coachBrain,
   initialDate,
   initialGoal,
   initialCustomDeficit,
   initialDynamicProtect,
   serverPantry,
+  serverDailySupplements,
   initialTargetWorkout,
   calendarWorkouts = [],
   focusGelPlannerNonce = 0,
@@ -459,6 +328,7 @@ export function NutritionView({
   onOpenCalendar,
   onOpenLibrary,
   onPantrySynced,
+  onDailySupplementsSynced,
   onBrainUpdated,
   onOpenPro,
 }: NutritionViewProps) {
@@ -468,6 +338,45 @@ export function NutritionView({
   const slotFull = SLOT_FULL_LABELS[locale];
   const customFoodPresets = isEn ? CUSTOM_FOOD_PRESETS_EN : CUSTOM_FOOD_PRESETS_ZH;
   const quickFoodChips = isEn ? QUICK_FOOD_CHIPS_EN : QUICK_FOOD_CHIPS_ZH;
+
+  // Top-level two-view switch: Daily Fueling vs Supplement Cabinet
+  const [subtab, setSubtab] = useState<NutritionSubtab>(() =>
+    focusGelPlannerNonce > 0 ? 'cabinet' : 'daily'
+  );
+  const [dailyJumpTargetWorkout, setDailyJumpTargetWorkout] = useState<Workout | null>(null);
+  const [dailyFocusNonce, setDailyFocusNonce] = useState(0);
+  const lastFocusNonceRef = useRef(focusGelPlannerNonce);
+  useEffect(() => {
+    if (focusGelPlannerNonce > 0 && focusGelPlannerNonce !== lastFocusNonceRef.current) {
+      lastFocusNonceRef.current = focusGelPlannerNonce;
+      setSubtab('cabinet');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  }, [focusGelPlannerNonce]);
+
+  const switchSubtab = useCallback((next: NutritionSubtab, trigger: string) => {
+    setSubtab((prev) => {
+      if (prev !== next) {
+        analytics.track('nutrition_subtab_switch', { subtab: next, trigger });
+      }
+      return next;
+    });
+    if (next === 'cabinet' && typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  // Reactive on-bike fuel pantry count for top-tab badge
+  const { pantry } = useFuelPantry({
+    authenticated: true,
+    serverPantry,
+    locale,
+    onServerSynced: onPantrySynced,
+    onBrainSynced: onBrainUpdated,
+  });
+  const activeFuelCount = useMemo(() => pantry.filter((p) => p.inStock).length, [pantry]);
 
   const goalCacheKey = `chub_nutr_goal_${profile.id}`;
   const [selectedGoal, setSelectedGoal] = useState<NutritionGoal>(() => {
@@ -503,7 +412,6 @@ export function NutritionView({
       setSelectedDate(initialDate);
     }
   }, [initialDate]);
-  // Include planned/scheduled workout by default on today & future dates (so macros adapt BEFORE riding!)
   const [includePlanned, setIncludePlanned] = useState(() => (initialDate || getTodayYmd()) >= getTodayYmd());
   const [dashboard, setDashboard] = useState<DailyNutritionDashboard | null>(() => {
     const initDay = initialDate || getTodayYmd();
@@ -518,17 +426,35 @@ export function NutritionView({
   const [extraMin, setExtraMin] = useState(60);
   const effectiveExtraMin = extraKj > 0 ? extraMin : 0;
 
+  // Daily supplements cabinet state
+  const [savingSupplements, setSavingSupplements] = useState(false);
+  const [togglingMicroKey, setTogglingMicroKey] = useState<string | null>(null);
+  const [copyingYesterdayMicro, setCopyingYesterdayMicro] = useState(false);
+
+  const dailySupplements = useMemo<CustomDailySupplement[]>(() => {
+    if (Array.isArray(dashboard?.customDailySupplements)) {
+      return dashboard.customDailySupplements;
+    }
+    if (Array.isArray(serverDailySupplements)) {
+      return serverDailySupplements;
+    }
+    return [];
+  }, [dashboard?.customDailySupplements, serverDailySupplements]);
+
+  const activeDailySupplements = useMemo(
+    () => dailySupplements.filter((s) => s.active),
+    [dailySupplements]
+  );
+
+  const activeCabinetCount = activeFuelCount + activeDailySupplements.length;
+
   // Meal input
   const [slot, setSlot] = useState<MealSlot>('lunch');
   const [mealText, setMealText] = useState('');
   const [loggingMeal, setLoggingMeal] = useState(false);
-  const [togglingMicroKey, setTogglingMicroKey] = useState<MicronutrientKey | null>(null);
-  const [copyingYesterdayMicro, setCopyingYesterdayMicro] = useState(false);
-  const [showMicroReminderConfig, setShowMicroReminderConfig] = useState(false);
-  const [togglingReminderKey, setTogglingReminderKey] = useState<MicronutrientKey | null>(null);
 
-  // Custom Food Table state
-  const [showCustomFoods, setShowCustomFoods] = useState(false);
+  // Custom Food Modal / Bottom Sheet state
+  const [showCustomFoodsModal, setShowCustomFoodsModal] = useState(false);
   const [editingFoodId, setEditingFoodId] = useState<string | null>(null);
   const [foodName, setFoodName] = useState('');
   const [foodUnit, setFoodUnit] = useState(() => (isEn ? 'gel' : '条'));
@@ -539,8 +465,28 @@ export function NutritionView({
   const [foodLinkedMicros, setFoodLinkedMicros] = useState<MicronutrientKey[]>([]);
   const [savingFood, setSavingFood] = useState(false);
   const [quickSavingFoodKey, setQuickSavingFoodKey] = useState<string | null>(null);
+  const [presetFlash, setPresetFlash] = useState(false);
+  const customFoodFormRef = useRef<HTMLFormElement>(null);
+  const presetFlashTimerRef = useRef<number | null>(null);
 
-  // AI flexible coach (Pro) + Global dietary preference chips
+  useEffect(() => {
+    return () => {
+      if (presetFlashTimerRef.current !== null) {
+        window.clearTimeout(presetFlashTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showCustomFoodsModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowCustomFoodsModal(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showCustomFoodsModal]);
+
+  // AI flexible coach (Pro) + dietary preferences
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiAdvice, setAiAdvice] = useState('');
   const [aiSavedMemories, setAiSavedMemories] = useState<string[]>([]);
@@ -549,15 +495,10 @@ export function NutritionView({
   const [nutrPrefDraft, setNutrPrefDraft] = useState('');
   const [savingNutrPref, setSavingNutrPref] = useState(false);
 
-  // Reverse macro gap-filler & Race 3-day gram-level carb load card
+  // Reverse macro gap-filler
   const [gapFill, setGapFill] = useState<NutritionGapFillPlan | null>(null);
   const [loadingGapFill, setLoadingGapFill] = useState(false);
   const gapFillSyncKeyRef = useRef<string>('');
-  const [showRaceCarb, setShowRaceCarb] = useState(false);
-  const [raceDurMin, setRaceDurMin] = useState(90);
-  const [gelCarbG, setGelCarbG] = useState(30);
-  const [raceCarbPlan, setRaceCarbPlan] = useState<RaceCarbLoadPlan | null>(null);
-  const [loadingRaceCarb, setLoadingRaceCarb] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
 
@@ -579,66 +520,24 @@ export function NutritionView({
         localMinute: now.getMinutes(),
       });
       if (!silent) {
-        analytics.track('nutrition_gap_fill', {
-          ok: true,
-          optionCount: res.plan.options.length,
-        });
+        analytics.track('nutrition_gap_fill', { ok: true, optionCount: res.plan.options.length });
       }
       gapFillSyncKeyRef.current = currentGapSyncKey;
       setGapFill(res.plan);
     } catch (err: any) {
       if (!silent) {
         analytics.track('nutrition_gap_fill', { ok: false });
-        setError(
-          err?.message ||
-            pick('倒推凑餐失败', 'Failed to generate meal gap suggestions')
-        );
+        setError(err?.message || pick('倒推凑餐失败', 'Failed to generate meal gap suggestions'));
       }
     } finally {
       setLoadingGapFill(false);
     }
   }, [selectedDate, extraKj, effectiveExtraMin, includePlanned, currentGapSyncKey, pick]);
 
-  // Keep an open Gap-Filler card live-synced whenever remaining calories, meals, goal, or date change
   useEffect(() => {
     if (!gapFill || !currentGapSyncKey || gapFillSyncKeyRef.current === currentGapSyncKey) return;
     void handleLoadGapFill(true);
   }, [gapFill, currentGapSyncKey, handleLoadGapFill]);
-
-  const handleLoadRaceCarb = async (dur = raceDurMin, gel = gelCarbG) => {
-    setLoadingRaceCarb(true);
-    setError(null);
-    try {
-      const res = await apiClient.getRaceCarbLoadPlan(dur, gel);
-      analytics.track('nutrition_race_carb', {
-        durationMin: dur,
-        gelCarbG: gel,
-        ok: true,
-      });
-      setRaceCarbPlan(res.plan);
-    } catch (err: any) {
-      analytics.track('nutrition_race_carb', { durationMin: dur, gelCarbG: gel, ok: false });
-      setError(
-        err?.message ||
-          pick('生成赛前充碳表失败', 'Failed to generate race carb-loading plan')
-      );
-    } finally {
-      setLoadingRaceCarb(false);
-    }
-  };
-
-  const recentRideDates = useMemo(() => {
-    const seen = new Set<string>();
-    const list: Array<{ date: string; name: string; kj: number }> = [];
-    for (const a of activities) {
-      if (a.workKj > 0 && !seen.has(a.date)) {
-        seen.add(a.date);
-        list.push({ date: a.date, name: a.name, kj: a.workKj });
-        if (list.length >= 3) break;
-      }
-    }
-    return list;
-  }, [activities]);
 
   useEffect(() => {
     if (dashboard && extraKj === 0 && dashboard.date) {
@@ -696,6 +595,29 @@ export function NutritionView({
     }
   }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const handleSaveDailySupplements = async (next: CustomDailySupplement[]) => {
+    setSavingSupplements(true);
+    setError(null);
+    setDashboard((prev) => (prev ? { ...prev, customDailySupplements: next } : prev));
+    try {
+      const res = await apiClient.saveDailySupplements({
+        items: next,
+        date: selectedDate,
+        extraKj,
+        extraMin: effectiveExtraMin,
+        includePlanned,
+      });
+      setDashboard(res.dashboard);
+      onDailySupplementsSynced?.(res.customDailySupplements);
+      if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
+    } catch (err: any) {
+      setError(err?.message || pick('保存日常补剂柜失败', 'Failed to save daily supplements'));
+      void loadDay(selectedDate, extraKj, effectiveExtraMin, includePlanned);
+    } finally {
+      setSavingSupplements(false);
+    }
+  };
+
   const handleToggleIncludePlanned = () => {
     const next = !includePlanned;
     analytics.track('nutrition_planned_preview_toggle', { includePlanned: next });
@@ -741,9 +663,7 @@ export function NutritionView({
         ? patch.dynamicDeficitProtectQuality
         : optProtectQuality;
     const nextCustom =
-      patch.customDeficitKcal !== undefined
-        ? patch.customDeficitKcal
-        : optCustomDeficit;
+      patch.customDeficitKcal !== undefined ? patch.customDeficitKcal : optCustomDeficit;
     setOptProtectQuality(nextProtect);
     setOptCustomDeficit(nextCustom);
     analytics.track('nutrition_fatloss_setting_change', {
@@ -817,53 +737,36 @@ export function NutritionView({
     }
   };
 
-  const handleToggleMicronutrient = async (key: MicronutrientKey) => {
+  const handleToggleDailySupplement = async (supp: CustomDailySupplement) => {
     if (togglingMicroKey) return;
-    analytics.track('nutrition_micronutrient_toggle', { key, date: selectedDate });
-    setTogglingMicroKey(key);
+    setTogglingMicroKey(supp.id);
     setError(null);
     try {
       const res = await apiClient.toggleNutritionMicronutrient({
         date: selectedDate,
-        key,
+        key: supp.id,
+        label: supp.name,
+        amountText: supp.dose,
         extraKj,
         extraMin: effectiveExtraMin,
         includePlanned,
       });
+      analytics.track('nutrition_daily_supplement_toggle', {
+        key: supp.id,
+        added: Boolean(res.added),
+        isCustom: !BUILTIN_MICRONUTRIENT_KEY_SET.has(supp.id),
+        date: selectedDate,
+      });
       setDashboard(res.dashboard);
       if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
     } catch (err: any) {
-      setError(err?.message || pick('微量元素打卡失败', 'Failed to update micronutrient log'));
+      setError(err?.message || pick('补剂打卡失败', 'Failed to update supplement check-in'));
     } finally {
       setTogglingMicroKey(null);
     }
   };
 
-  const handleToggleDailyReminder = async (key: MicronutrientKey, currentlyEnabled: boolean) => {
-    if (togglingReminderKey) return;
-    setTogglingReminderKey(key);
-    setError(null);
-    try {
-      const factKey = getReminderFactKey(key);
-      if (currentlyEnabled) {
-        const res = await apiClient.deleteCoachBrainItem({ kind: 'fact', keyOrId: factKey });
-        if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
-        analytics.track('nutrition_micronutrient_reminder_toggle', { key, enabled: false });
-      } else {
-        const meta = getMicroReminderMeta(key);
-        const res = await apiClient.addCoachBrainItem(meta.promptZh, 'diet_micronutrient');
-        if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
-        analytics.track('nutrition_micronutrient_reminder_toggle', { key, enabled: true });
-      }
-      await loadDay(selectedDate, extraKj, effectiveExtraMin, includePlanned);
-    } catch (err: any) {
-      setError(err?.message || pick('更新补剂提醒失败', 'Failed to update supplement reminder'));
-    } finally {
-      setTogglingReminderKey(null);
-    }
-  };
-
-  const handleCopyYesterdayMicronutrients = async () => {
+  const handleCopyYesterdaySupplements = async () => {
     if (copyingYesterdayMicro) return;
     analytics.track('nutrition_micronutrient_copy_yesterday', { date: selectedDate });
     setCopyingYesterdayMicro(true);
@@ -904,6 +807,17 @@ export function NutritionView({
     setFoodProtein(String(preset.proteinG));
     setFoodFat(String(preset.fatG));
     setFoodLinkedMicros((preset.linkedMicronutrients || []).map((m) => m.key));
+    setPresetFlash(true);
+    if (presetFlashTimerRef.current !== null) {
+      window.clearTimeout(presetFlashTimerRef.current);
+    }
+    presetFlashTimerRef.current = window.setTimeout(() => {
+      setPresetFlash(false);
+      presetFlashTimerRef.current = null;
+    }, 650);
+    window.requestAnimationFrame(() => {
+      customFoodFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
   };
 
   const handleStartEditFood = (item: CustomFoodItem) => {
@@ -915,7 +829,7 @@ export function NutritionView({
     setFoodProtein(String(item.proteinG));
     setFoodFat(String(item.fatG));
     setFoodLinkedMicros((item.linkedMicronutrients || []).map((m) => m.key));
-    setShowCustomFoods(true);
+    setShowCustomFoodsModal(true);
   };
 
   const handleSaveCustomFood = async (e: React.FormEvent) => {
@@ -1063,1341 +977,1237 @@ export function NutritionView({
   };
 
   const customFoods = dashboard?.customFoods || [];
+  const pantryQuickChips = useMemo(() => {
+    const customNames = new Set(customFoods.map((f) => f.name.trim().toLowerCase()));
+    return pantry
+      .filter((p) => p.inStock && p.name.trim() && !customNames.has(p.name.trim().toLowerCase()))
+      .map((p) => {
+        const unit =
+          p.kind === 'drink_mix'
+            ? isEn ? 'scoop' : '份'
+            : isEn ? (p.kind === 'solid_bar' ? 'bar' : 'gel') : '根';
+        return {
+          id: p.id,
+          text: isEn ? `1 ${unit} ${p.name.trim()}` : `1${unit}${p.name.trim()}`,
+          carbG: p.carbG,
+        };
+      });
+  }, [pantry, customFoods, isEn]);
   const defaultQuickChips = useMemo(() => {
     const customNames = new Set(customFoods.map((f) => f.name.trim().toLowerCase()));
+    const hasPantryFuel = pantryQuickChips.length > 0;
     return quickFoodChips.filter((chip) => {
       const lower = chip.toLowerCase();
+      // Generic gel / sports-drink presets are redundant once the rider's own pantry is shown
+      if (hasPantryFuel && /能量胶|energy gel|运动饮料|sports drink/i.test(chip)) return false;
       return !Array.from(customNames).some((cn) => lower.includes(cn));
     });
-  }, [customFoods, quickFoodChips]);
+  }, [customFoods, quickFoodChips, pantryQuickChips]);
 
   const budget = dashboard?.budget;
   const consumed = dashboard?.consumed;
   const remaining = dashboard?.remaining;
+  const netDeficit7d = dashboard?.weeklyPayoff?.netDeficitBankedKcal7d ?? 0;
 
   return (
-    <div className="space-y-6">
-      {/* Compact Top Control Bar: Goal Segmented Switcher + Date Nav */}
-      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="segmented-track inline-grid grid-cols-3 p-[3px] rounded-[10px] gap-0.5">
-          {GOAL_META.map((g) => {
-            const active = selectedGoal === g.id;
-            return (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => handleGoalChange(g.id)}
-                className={`px-3.5 py-1.5 rounded-[8px] text-xs transition-all flex items-center justify-center gap-1.5 ${
-                  active ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+    <div className="space-y-4 sm:space-y-5">
+      {/* Top-Level Segmented Navigation: Daily Fueling | Supplement Cabinet (+ Date Picker ONLY on Daily) */}
+      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div
+          role="tablist"
+          aria-label={pick('营养模块视图', 'Nutrition views')}
+          className="segmented-track grid grid-cols-2 sm:inline-grid p-[3px] rounded-[11px] gap-0.5 w-full sm:w-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subtab === 'daily'}
+            onClick={() => switchSubtab('daily', 'top_tab')}
+            className={`h-9 sm:h-8.5 px-5 rounded-[8px] text-xs transition-all flex items-center justify-center ${
+              subtab === 'daily' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+            }`}
+          >
+            {pick('今日饮食', 'Daily Fueling')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subtab === 'cabinet'}
+            onClick={() => switchSubtab('cabinet', 'top_tab')}
+            className={`h-9 sm:h-8.5 px-5 rounded-[8px] text-xs transition-all flex items-center justify-center gap-1.5 num-tabular ${
+              subtab === 'cabinet' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+            }`}
+          >
+            <span>{pick('补剂柜', 'Cabinet')}</span>
+            {activeCabinetCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold ${
+                  subtab === 'cabinet'
+                    ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                    : 'bg-[#E4E4DF] text-[#52525B]'
                 }`}
               >
-                <span>
-                  {isEn
-                    ? NUTRITION_GOAL_LABELS_I18N[g.id].en
-                    : g.id === 'fat_loss'
-                      ? '科学减脂'
-                      : g.id === 'maintain'
-                        ? '维持平衡'
-                        : '备赛充碳'}
-                </span>
-                <span className={`hidden md:inline text-[10px] num-tabular ${active ? 'text-[#71717A]' : 'text-[#A1A1AA]'}`}>
-                  {isEn ? g.shortDeltaEn : g.shortDeltaZh}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center justify-between sm:justify-end gap-2">
-          <div className="inline-flex items-center gap-1 bg-white rounded-[9px] px-1.5 h-8.5">
-            <button
-              type="button"
-              onClick={() => {
-                analytics.track('nutrition_date_change', { via: 'prev' });
-                setSelectedDate((d) => shiftDate(d, -1));
-              }}
-              aria-label={pick('前一天', 'Previous day')}
-              className="w-7 h-7 rounded-md hover:bg-[#F5F5F2] text-xs text-[#71717A] hover:text-[#18181B]"
-            >
-              ‹
-            </button>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => {
-                if (e.target.value) {
-                  analytics.track('nutrition_date_change', { via: 'picker', date: e.target.value });
-                  setSelectedDate(e.target.value);
-                }
-              }}
-              className="px-1.5 h-7 bg-transparent text-xs text-[#18181B] num-tabular focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                analytics.track('nutrition_date_change', { via: 'next' });
-                setSelectedDate((d) => shiftDate(d, 1));
-              }}
-              aria-label={pick('后一天', 'Next day')}
-              className="w-7 h-7 rounded-md hover:bg-[#F5F5F2] text-xs text-[#71717A] hover:text-[#18181B]"
-            >
-              ›
-            </button>
-          </div>
-          {selectedDate !== getTodayYmd() && (
-            <button
-              type="button"
-              onClick={() => {
-                analytics.track('nutrition_date_change', { via: 'today' });
-                setSelectedDate(getTodayYmd());
-              }}
-              className="btn-surface px-3 h-8.5 rounded-[9px] text-xs font-medium shrink-0"
-            >
-              {pick('今天', 'Today')}
-            </button>
-          )}
-        </div>
-      </section>
-
-      {/* Periodized Fat-Loss Controls: Dynamic Quality-Day Protection Toggle + Optional Deficit Size */}
-      {selectedGoal === 'fat_loss' && (
-        <section className="rounded-2xl bg-white px-4 py-3 sm:px-5 sm:py-3.5 flex flex-col gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={optProtectQuality}
-                onClick={() =>
-                  handleFatLossSettingChange({
-                    dynamicDeficitProtectQuality: !optProtectQuality,
-                  })
-                }
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                  optProtectQuality ? 'bg-[#18181B]' : 'bg-[#D4D4D8]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                    optProtectQuality ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                  }`}
-                />
-              </button>
-              <span className="text-xs font-medium text-[#18181B]">
-                {pick('动态热量缺口调整（保证质量课）', 'Dynamic Deficit (Protect Quality Days)')}
+                {activeCabinetCount}
               </span>
-            </label>
-
-            <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-              <span className="text-[#8A8A93]">{pick('缺口幅度', 'Deficit')}</span>
-              {[
-                { val: null, labelZh: '标准 -350', labelEn: 'Std -350' },
-                { val: -250, labelZh: '-250', labelEn: '-250' },
-                { val: -450, labelZh: '-450', labelEn: '-450' },
-                { val: -550, labelZh: '-550', labelEn: '-550' },
-              ].map((opt) => {
-                const active = optCustomDeficit === opt.val;
-                return (
-                  <button
-                    key={String(opt.val)}
-                    type="button"
-                    onClick={() => handleFatLossSettingChange({ customDeficitKcal: opt.val })}
-                    className={`px-2.5 py-1 rounded-lg num-tabular transition-colors ${
-                      active ? 'chip-selected' : 'chip-selectable'
-                    }`}
-                  >
-                    {isEn ? opt.labelEn : opt.labelZh}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <p className="text-[11px] text-[#71717A] leading-relaxed">
-            {optProtectQuality
-              ? pick(
-                  '已开启：休息与轻松 Z1/Z2 日执行缺口，自动切换「低碳 + 高蛋白 + 稳激素脂肪」；阈值 / VO2 质量课日自动切 0 缺口并拉高碳水、下调脂肪，护住瓦数与吸收。',
-                  'On: Rest & easy Z1/Z2 days run the deficit with low carbs, higher protein & healthy fats; Threshold/VO2 quality days switch to 0 deficit with high carbs & leaner fat to fuel watts.'
-                )
-              : pick(
-                  '已关闭：将严格按你选定的固定热量缺口执行所有训练日（包括质量课日），三大营养素仍会随课程强度调整。',
-                  'Off: Your selected fixed calorie deficit applies across every day (including quality sessions), while C/P/F ratios still adapt to workout intensity.'
-                )}
-          </p>
-        </section>
-      )}
-
-      {/* 7-Day Eat-Train Payoff & Coach Emotional Affirmation Card */}
-      {dashboard?.weeklyPayoff && dashboard.weeklyPayoff.activeRecordDays7d >= 1 && (() => {
-        const p = dashboard.weeklyPayoff;
-        const affirm = isEn ? p.coachAffirmationEn : p.coachAffirmationZh;
-        if (!affirm) return null;
-        return (
-          <section className="rounded-2xl bg-white px-4 py-3.5 sm:px-5 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold num-tabular ${
-                    p.unlocked5d
-                      ? 'bg-[#EEFDF3] text-[#15803D]'
-                      : 'bg-[#F4F4F0] text-[#52525B]'
-                  }`}
-                >
-                  {p.unlocked5d
-                    ? pick('✓ 本周已记满 5 天', '✓ 5 Days Logged')
-                    : pick(`本周记录 ${p.activeRecordDays7d}/5 天`, `${p.activeRecordDays7d}/5 days logged`)}
-                </span>
-                <span className="font-medium text-[#18181B] num-tabular">
-                  {isEn ? p.headlineEn : p.headlineZh}
-                </span>
-              </div>
-              <div className="inline-flex items-center gap-1" aria-hidden="true">
-                {[1, 2, 3, 4, 5].map((step) => (
-                  <span
-                    key={step}
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      step <= p.activeRecordDays7d
-                        ? p.unlocked5d
-                          ? 'bg-[#15803D]'
-                          : 'bg-[#18181B]'
-                        : 'bg-[#E4E4E7]'
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
-            <p className="text-xs text-[#52525B] leading-relaxed">{affirm}</p>
-          </section>
-        );
-      })()}
-
-      {/* Recent Ride Days Quick Chips */}
-      {recentRideDates.length > 0 && (
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar text-xs">
-          {recentRideDates.map((r) => (
-            <button
-              key={r.date}
-              type="button"
-              onClick={() => {
-                analytics.track('nutrition_date_change', { via: 'ride_chip', date: r.date, kj: r.kj });
-                setSelectedDate(r.date);
-              }}
-              className={`px-3 py-1 rounded-lg shrink-0 num-tabular ${
-                selectedDate === r.date ? 'chip-selected' : 'chip-selectable'
-              }`}
-            >
-              {r.date.slice(5)} · {r.kj} kJ
-            </button>
-          ))}
+            )}
+          </button>
         </div>
-      )}
+
+        {subtab === 'daily' && (
+          <div className="flex items-center justify-between sm:justify-end gap-2">
+            <div className="inline-flex items-center gap-0.5 bg-white rounded-[9px] px-1 h-8.5">
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('nutrition_date_change', { via: 'prev' });
+                  setSelectedDate((d) => shiftDate(d, -1));
+                }}
+                aria-label={pick('前一天', 'Previous day')}
+                className="w-7 h-7 rounded-md hover:bg-[#F5F5F2] text-xs text-[#71717A] hover:text-[#18181B]"
+              >
+                ‹
+              </button>
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    analytics.track('nutrition_date_change', { via: 'picker', date: e.target.value });
+                    setSelectedDate(e.target.value);
+                  }
+                }}
+                className="px-1.5 h-7 bg-transparent text-xs text-[#18181B] num-tabular focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('nutrition_date_change', { via: 'next' });
+                  setSelectedDate((d) => shiftDate(d, 1));
+                }}
+                aria-label={pick('后一天', 'Next day')}
+                className="w-7 h-7 rounded-md hover:bg-[#F5F5F2] text-xs text-[#71717A] hover:text-[#18181B]"
+              >
+                ›
+              </button>
+            </div>
+            {selectedDate !== getTodayYmd() && (
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('nutrition_date_change', { via: 'today' });
+                  setSelectedDate(getTodayYmd());
+                }}
+                className="btn-surface px-3 h-8.5 rounded-[9px] text-xs font-medium shrink-0"
+              >
+                {pick('今天', 'Today')}
+              </button>
+            )}
+          </div>
+        )}
+      </section>
 
       {error && (
         <div className="px-4 py-3 rounded-[14px] bg-[#FEF2F0] text-xs text-[#B42318]">{error}</div>
       )}
 
-      {loading && !dashboard ? (
-        <div className="skeleton-surface grid grid-cols-1 lg:grid-cols-12 gap-6" aria-busy="true" inert aria-hidden="true">
-          <div className="lg:col-span-7 bg-white rounded-[20px] p-6 sm:p-8 space-y-5">
-            <div className="skeleton-block h-10 w-44" />
-            <div className="grid grid-cols-3 gap-3">
-              <div className="skeleton-block h-16 rounded-2xl" />
-              <div className="skeleton-block h-16 rounded-2xl" />
-              <div className="skeleton-block h-16 rounded-2xl" />
-            </div>
-            <div className="skeleton-block h-24 w-full rounded-2xl" />
+      {subtab === 'cabinet' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-7">
+            <Suspense
+              fallback={
+                <div className="skeleton-surface bg-white rounded-[20px] p-6 space-y-3" aria-busy="true">
+                  <div className="skeleton-block h-5 w-28" />
+                  <div className="skeleton-block h-20 w-full rounded-xl" />
+                </div>
+              }
+            >
+              <GelPantryPlannerCard
+                authenticated
+                ftp={profile.ftp}
+                weightKg={profile.weightKg}
+                coachBrainUpdatedAt={coachBrain?.updatedAt}
+                selectedDate={selectedDate}
+                extraKj={extraKj}
+                extraMin={effectiveExtraMin}
+                includePlanned={includePlanned}
+                serverPantry={serverPantry}
+                initialTargetWorkout={dailyJumpTargetWorkout ?? initialTargetWorkout}
+                calendarWorkouts={calendarWorkouts}
+                focusNonce={focusGelPlannerNonce + dailyFocusNonce}
+                onClearTargetWorkout={() => {
+                  setDailyJumpTargetWorkout(null);
+                  onClearTargetWorkout?.();
+                }}
+                onOpenCalendar={onOpenCalendar}
+                onOpenLibrary={onOpenLibrary}
+                onPantrySynced={onPantrySynced}
+                onBrainUpdated={onBrainUpdated}
+                onMealLogged={(nextDashboard) => setDashboard(nextDashboard)}
+              />
+            </Suspense>
           </div>
-          <div className="lg:col-span-5 bg-white rounded-[20px] p-6 space-y-4">
-            <div className="skeleton-block h-6 w-32" />
-            <div className="skeleton-block h-36 w-full rounded-2xl" />
+          <div className="lg:col-span-5">
+            <DailySupplementCabinetCard
+              authenticated
+              supplements={dailySupplements}
+              saving={savingSupplements}
+              onSaveList={handleSaveDailySupplements}
+            />
           </div>
         </div>
-      ) : budget && consumed && remaining && dashboard ? (
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Primary Column: Borderless Calorie HUD + 3-Col Macros + Instant Meal Logger */}
-          <div className="lg:col-span-7 bg-white rounded-[20px] p-6 sm:p-8 space-y-6">
-            {/* Calorie Balance HUD */}
-            <div className="flex items-start justify-between gap-4 pb-5 border-b border-[#F2F2EE]">
-              <div>
-                <div className="flex items-center gap-2 text-xs text-[#A1A1AA]">
-                  <span>
-                    {remaining.kcal >= 0
-                      ? pick('剩余可摄入', 'Remaining Today')
-                      : pick('超出预算', 'Over Target')}
-                  </span>
-                  <span>·</span>
-                  <span>{formatDayTypeLabel(budget, locale)}</span>
-                </div>
-                <div className="mt-2 flex items-baseline gap-1.5">
-                  <span
-                    className={`text-3xl sm:text-4xl font-bold num-tabular tracking-tight ${
-                      remaining.kcal < 0 ? 'text-[#D94E1F]' : 'text-[#18181B]'
+      ) : (
+        <div className="space-y-4">
+          {/* Goal Switcher + Ultra-Compact Dynamic Deficit Row */}
+          <div className="flex flex-col gap-2.5">
+            <div className="segmented-track grid grid-cols-3 sm:inline-grid p-[3px] rounded-[10px] gap-0.5 w-full sm:w-auto sm:self-start">
+              {GOAL_META.map((g) => {
+                const active = selectedGoal === g.id;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => handleGoalChange(g.id)}
+                    className={`px-3.5 py-1.5 rounded-[8px] text-xs transition-all flex items-center justify-center gap-1.5 ${
+                      active ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
                     }`}
                   >
-                    {remaining.kcal >= 0 ? remaining.kcal.toLocaleString() : `+${Math.abs(remaining.kcal).toLocaleString()}`}
-                  </span>
-                  <span className="text-xs text-[#A1A1AA] num-tabular">kcal</span>
-                </div>
-                <div className="mt-2 text-xs text-[#A1A1AA] num-tabular">
-                  {pick('日常', 'Base')} {budget.nonTrainingMidKcal} +{' '}
-                  {dashboard.dayActivities.length > 0
-                    ? pick('已骑', 'Ridden')
-                    : includePlanned
-                      ? pick('今日课表', 'Planned')
-                      : pick('已骑', 'Ridden')}{' '}
-                  {budget.trainingKj} kJ
-                  {budget.deltaKcal !== 0 ? ` ${budget.deltaKcal < 0 ? '−' : '+'} ${Math.abs(budget.deltaKcal)}` : ''} ={' '}
-                  {pick('目标', 'Target')}{' '}
-                  <strong className="text-[#52525B] font-medium">{budget.targetKcal}</strong>
-                </div>
-                {budget.goal === 'fat_loss' && (budget.deficitExplanation || budget.macroStrategyEn) && (
-                  <p className="mt-1.5 text-[11px] text-[#71717A] leading-relaxed">
-                    {isEn ? budget.macroStrategyEn : budget.deficitExplanation}
-                  </p>
-                )}
-              </div>
-
-              <div className="text-right text-xs space-y-2 num-tabular shrink-0">
-                <div className="text-[#71717A]">
-                  {pick('已吃', 'Logged')}{' '}
-                  <strong className="text-[#18181B] text-sm">{consumed.kcal.toLocaleString()}</strong>
-                  <span className="text-[#A1A1AA]"> / {budget.targetKcal.toLocaleString()}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    analytics.track('nutrition_extra_ride_toggle', { open: !showExtraRide });
-                    setShowExtraRide((v) => !v);
-                  }}
-                  className="text-xs text-[#71717A] hover:text-[#18181B] transition-colors"
-                >
-                  {showExtraRide
-                    ? pick('收起预估', 'Hide estimate')
-                    : pick('+ 预估骑行 kJ', '+ Est. ride kJ')}
-                </button>
-              </div>
-            </div>
-
-            {showExtraRide && (
-              <div className="p-3.5 rounded-2xl bg-[#F7F7F5] flex flex-wrap items-center gap-3 text-xs">
-                <label className="flex items-center gap-1.5 text-[#71717A]">
-                  {pick('做功', 'Work')}
-                  <input
-                    type="number"
-                    min={0}
-                    max={6000}
-                    step={50}
-                    value={extraKj}
-                    onChange={(e) => setExtraKj(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-20 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                  />
-                  kJ
-                </label>
-                <label className="flex items-center gap-1.5 text-[#71717A]">
-                  {pick('时长', 'Dur')}
-                  <input
-                    type="number"
-                    min={15}
-                    max={600}
-                    step={15}
-                    value={extraMin}
-                    onChange={(e) => setExtraMin(Math.max(15, Number(e.target.value) || 60))}
-                    className="w-16 px-2.5 py-1.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                  />
-                  m
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    analytics.track('nutrition_extra_ride_recalc', { extraKj, extraMin });
-                    void loadDay(selectedDate, extraKj, extraMin, includePlanned);
-                  }}
-                  className="btn-primary px-3.5 py-1.5 rounded-lg font-medium"
-                >
-                  {pick('重算', 'Recalc')}
-                </button>
-              </div>
-            )}
-
-            {dashboard.dayActivities.length === 0 && dashboard.plannedRideEstimate && (
-              <div className="px-3.5 py-2.5 rounded-2xl bg-[#F7F7F5] flex items-center justify-between gap-3 text-xs">
-                <span className="text-[#52525B] min-w-0 truncate">
-                  {dashboard.plannedRideEstimate.included
-                    ? dashboard.plannedRideEstimate.isQuality
-                      ? pick(
-                          `已按质量课「${dashboard.plannedRideEstimate.title}」（+${dashboard.plannedRideEstimate.kj} kJ）自动配高碳低脂预算`,
-                          `Aligned to quality session "${dashboard.plannedRideEstimate.title}" (+${dashboard.plannedRideEstimate.kj} kJ · high-carb, lower-fat)`
-                        )
-                      : pick(
-                          `已按课表「${dashboard.plannedRideEstimate.title}」（+${dashboard.plannedRideEstimate.kj} kJ）配比碳/蛋/脂`,
-                          `Aligned to planned "${dashboard.plannedRideEstimate.title}" (+${dashboard.plannedRideEstimate.kj} kJ)`
-                        )
-                    : pick(
-                        `已切回休息日基准（跳过「${dashboard.plannedRideEstimate.title}」约 ${dashboard.plannedRideEstimate.kj} kJ）`,
-                        `Using rest-day baseline (excluding "${dashboard.plannedRideEstimate.title}" ~${dashboard.plannedRideEstimate.kj} kJ)`
-                      )}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleToggleIncludePlanned}
-                  className="text-[11px] font-medium text-[#D94E1F] hover:opacity-80 shrink-0"
-                >
-                  {dashboard.plannedRideEstimate.included
-                    ? pick('按休息日看', 'Rest baseline')
-                    : pick('按课表算', 'Use planned')}
-                </button>
-              </div>
-            )}
-
-            {dashboard.dayActivities.length > 0 && (
-              <div className="space-y-1 text-xs text-[#71717A] num-tabular">
-                {dashboard.dayActivities.map((a) => (
-                  <div key={a.id} className="flex items-center justify-between gap-2 min-w-0">
-                    <span className="truncate min-w-0">{a.name}</span>
-                    <span className="shrink-0 whitespace-nowrap">
-                      {formatDuration(a.movingSec, locale)} ·{' '}
-                      <strong className="text-[#18181B] font-medium">{a.workKj} kJ</strong>
+                    <span>
+                      {isEn
+                        ? NUTRITION_GOAL_LABELS_I18N[g.id].en
+                        : g.id === 'fat_loss'
+                          ? '科学减脂'
+                          : g.id === 'maintain'
+                            ? '维持平衡'
+                            : '备赛充碳'}
                     </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Borderless 3-Column Macro Telemetry Strip */}
-            <div className="grid grid-cols-3 gap-2 sm:gap-3">
-              {(() => {
-                const safeWeight = Math.max(40, profile.weightKg || 60);
-                return [
-                  {
-                    key: 'carbs',
-                    label: pick('碳水', 'Carbs'),
-                    eaten: consumed.carbG,
-                    target: budget.carbTargetG,
-                    rem: remaining.carbG,
-                    perKg: budget.carbGPerKg ?? Math.round((budget.carbTargetG / safeWeight) * 10) / 10,
-                    barColor: 'bg-[#D94E1F]',
-                  },
-                  {
-                    key: 'protein',
-                    label: pick('蛋白质', 'Protein'),
-                    eaten: consumed.proteinG,
-                    target: budget.proteinTargetG,
-                    rem: remaining.proteinG,
-                    perKg: budget.proteinGPerKg ?? Math.round((budget.proteinTargetG / safeWeight) * 10) / 10,
-                    barColor: 'bg-[#52555E]',
-                  },
-                  {
-                    key: 'fat',
-                    label: pick('脂肪', 'Fat'),
-                    eaten: consumed.fatG,
-                    target: budget.fatTargetG,
-                    rem: remaining.fatG,
-                    perKg: budget.fatGPerKg ?? Math.round((budget.fatTargetG / safeWeight) * 10) / 10,
-                    barColor: 'bg-[#B8B8B2]',
-                  },
-                ];
-              })().map((m) => {
-                const pct = Math.min(100, Math.round((m.eaten / Math.max(1, m.target)) * 100));
-                return (
-                  <div key={m.key} className="p-2.5 sm:p-3.5 rounded-2xl bg-[#F7F7F5] space-y-1.5 sm:space-y-2 min-w-0">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-1 text-xs">
-                      <span className="font-medium text-[#18181B] whitespace-nowrap">{m.label}</span>
-                      <span className="text-[10.5px] sm:text-[11px] text-[#A1A1AA] num-tabular whitespace-nowrap">
-                        {m.rem >= 0
-                          ? pick(`余 ${m.rem}g`, `${m.rem}g left`)
-                          : pick(`超 ${Math.abs(m.rem)}g`, `${Math.abs(m.rem)}g over`)}
-                      </span>
-                    </div>
-                    <div className="h-1 rounded-full bg-[#E5E5E0] overflow-hidden">
-                      <div className={`h-full rounded-full transition-all ${m.barColor}`} style={{ width: `${pct}%` }} />
-                    </div>
-                    <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-1 text-[11px] sm:text-xs num-tabular text-[#71717A]">
-                      <span className="whitespace-nowrap">
-                        <strong className="text-[#18181B]">{m.eaten}</strong> / {m.target}g
-                      </span>
-                      <span className="text-[10.5px] text-[#A1A1AA] whitespace-nowrap">{m.perKg.toFixed(1)} g/kg</span>
-                    </div>
-                  </div>
+                    <span
+                      className={`hidden md:inline text-[10px] num-tabular ${
+                        active ? 'text-[#71717A]' : 'text-[#A1A1AA]'
+                      }`}
+                    >
+                      {isEn ? g.shortDeltaEn : g.shortDeltaZh}
+                    </span>
+                  </button>
                 );
               })}
             </div>
 
-            {/* 6-Item Cycling Micronutrient & Supplement 1-Tap Strip (Zero Forms!) */}
-            {(() => {
-              const loggedList = dashboard.micronutrients || [];
-              const loggedByKey = new Map(loggedList.map((e) => [e.key, e]));
-              const yestKeys = dashboard.yesterdayMicronutrientKeys || [];
-              const canCopyYesterday =
-                yestKeys.length > 0 && yestKeys.some((k) => !loggedByKey.has(k));
-              const activeReminderSet = new Set<MicronutrientKey>(
-                dashboard.activeReminderKeys || []
-              );
-              for (const k of Object.keys(coachBrain?.facts || {})) {
-                if (k.startsWith('diet.reminder_')) {
-                  activeReminderSet.add(k.slice('diet.reminder_'.length) as MicronutrientKey);
-                }
-              }
-              const pendingReminderMap = new Map(
-                (selectedDate === getTodayYmd()
-                  ? buildPendingSupplementReminders({
-                      coachBrain,
-                      nutritionToday: dashboard,
-                      activities,
-                      todayYmd: selectedDate,
-                    })
-                  : []
-                ).map((item) => [item.key, item])
-              );
-              const activeRoutineCount = ROUTINE_REMINDER_KEYS.filter((k) =>
-                activeReminderSet.has(k)
-              ).length;
-              const actualRideMin = Math.round(
-                (dashboard.dayActivities || []).reduce((s, a) => s + (a.movingSec || 0), 0) / 60
-              );
-              const actualRideKj = Math.round(
-                (dashboard.dayActivities || []).reduce((s, a) => s + (a.workKj || 0), 0)
-              );
-              const plannedRideMin = dashboard.plannedRideEstimate?.included
-                ? Math.round(dashboard.plannedRideEstimate.durationMin || 0)
-                : 0;
-              const plannedRideKj = dashboard.plannedRideEstimate?.included
-                ? Math.round(dashboard.plannedRideEstimate.kj || 0)
-                : 0;
-              const dayRideMin = actualRideMin + plannedRideMin + Math.round(effectiveExtraMin || 0);
-              const dayRideKj = actualRideKj + plannedRideKj + Math.round(extraKj || 0);
-              const prioritizeSodium =
-                (dayRideMin >= 55 || dayRideKj >= 500) && !loggedByKey.has('sodium');
-              const hasStrengthDay = Boolean(dashboard.todayStrengthName);
-              const isStrengthPriority = (key: MicronutrientKey) =>
-                hasStrengthDay && (key === 'creatine' || key === 'magnesium') && !loggedByKey.has(key);
-              const orderedMicroPills = [...MICRONUTRIENT_PILLS].sort((a, b) => {
-                const rank = (k: MicronutrientKey) => {
-                  if (prioritizeSodium && k === 'sodium') return 0;
-                  if (isStrengthPriority(k)) return k === 'creatine' ? 1 : 2;
-                  return 3;
-                };
-                return rank(a.key) - rank(b.key);
-              });
-              const sodiumSceneTag =
-                dayRideMin >= 55 && dayRideKj >= 500
-                  ? `${dayRideMin}m · ${dayRideKj}kJ`
-                  : dayRideMin >= 55
-                    ? `${dayRideMin}m`
-                    : `${dayRideKj}kJ`;
-              return (
-                <div className="pt-4 border-t border-[#F2F2EE] space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-[#18181B]">
-                        {pick('骑行微量元素', 'Cycling Micronutrients')}
-                      </span>
-                      <span className="text-[11px] text-[#A1A1AA] num-tabular">
-                        {loggedList.length}/6
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0">
+            {selectedGoal === 'fat_loss' && (
+              <div className="rounded-2xl bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={optProtectQuality}
+                    onClick={() =>
+                      handleFatLossSettingChange({
+                        dynamicDeficitProtectQuality: !optProtectQuality,
+                      })
+                    }
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                      optProtectQuality ? 'bg-[#18181B]' : 'bg-[#D4D4D8]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                        optProtectQuality ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                      }`}
+                    />
+                  </button>
+                  <span className="text-xs font-medium text-[#18181B]">
+                    {pick('动态缺口保护质量课', 'Protect quality days')}
+                  </span>
+                </label>
+
+                <div className="flex items-center gap-1 flex-wrap text-[11px] num-tabular">
+                  {[
+                    { val: -250, label: '-250' },
+                    { val: null, label: '-350' },
+                    { val: -450, label: '-450' },
+                    { val: -550, label: '-550' },
+                  ].map((opt) => {
+                    const active = optCustomDeficit === opt.val;
+                    return (
                       <button
+                        key={opt.label}
                         type="button"
-                        onClick={() => setShowMicroReminderConfig((v) => !v)}
-                        className={`text-[11px] font-medium transition-colors ${
-                          showMicroReminderConfig || activeRoutineCount > 0
-                            ? 'text-[#D94E1F] hover:opacity-80'
-                            : 'text-[#71717A] hover:text-[#18181B]'
+                        onClick={() => handleFatLossSettingChange({ customDeficitKcal: opt.val })}
+                        className={`px-2.5 py-1 rounded-lg transition-colors ${
+                          active ? 'chip-selected' : 'chip-selectable'
                         }`}
                       >
-                        {showMicroReminderConfig
-                          ? pick('收起提醒', 'Done')
-                          : activeRoutineCount > 0
-                            ? pick(`每日提醒 · ${activeRoutineCount}`, `Reminders · ${activeRoutineCount}`)
-                            : pick('每日提醒', 'Reminders')}
+                        {opt.label}
                       </button>
-                      {canCopyYesterday && (
-                        <button
-                          type="button"
-                          disabled={copyingYesterdayMicro}
-                          onClick={handleCopyYesterdayMicronutrients}
-                          className="text-[11px] font-medium text-[#71717A] hover:text-[#18181B] transition-colors disabled:opacity-45"
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {loading && !dashboard ? (
+            <div className="skeleton-surface grid grid-cols-1 lg:grid-cols-12 gap-5" aria-busy="true" inert aria-hidden="true">
+              <div className="lg:col-span-7 bg-white rounded-[20px] p-5 sm:p-7 space-y-5">
+                <div className="skeleton-block h-10 w-44" />
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="skeleton-block h-16 rounded-2xl" />
+                  <div className="skeleton-block h-16 rounded-2xl" />
+                  <div className="skeleton-block h-16 rounded-2xl" />
+                </div>
+                <div className="skeleton-block h-20 w-full rounded-2xl" />
+              </div>
+              <div className="lg:col-span-5 bg-white rounded-[20px] p-5 space-y-4">
+                <div className="skeleton-block h-6 w-32" />
+                <div className="skeleton-block h-28 w-full rounded-2xl" />
+              </div>
+            </div>
+          ) : budget && consumed && remaining && dashboard ? (
+            <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left Primary Column: Calorie HUD + Macros + Cabinet-Driven Supplements + 1-Line Meal Logger */}
+              <div className="lg:col-span-7 bg-white rounded-[20px] p-5 sm:p-7 space-y-5">
+                {/* Calorie Balance HUD */}
+                <div className="space-y-3 pb-4 border-b border-[#F2F2EE]">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-xs text-[#A1A1AA] flex-wrap">
+                        <span>
+                          {remaining.kcal >= 0
+                            ? pick('剩余可摄入', 'Remaining')
+                            : pick('超出预算', 'Over')}
+                        </span>
+                        <span>·</span>
+                        <span>{formatDayTypeLabel(budget, locale)}</span>
+                      </div>
+                      <div className="mt-1.5 flex items-baseline gap-1.5">
+                        <span
+                          className={`font-display text-4xl sm:text-[42px] font-bold num-tabular tracking-tight leading-none ${
+                            remaining.kcal < 0 ? 'text-[#D94E1F]' : 'text-[#18181B]'
+                          }`}
                         >
-                          {copyingYesterdayMicro
-                            ? pick('复刻中…', 'Copying…')
-                            : pick('复刻昨日补剂', 'Copy yesterday')}
-                        </button>
+                          {remaining.kcal >= 0
+                            ? remaining.kcal.toLocaleString()
+                            : `+${Math.abs(remaining.kcal).toLocaleString()}`}
+                        </span>
+                        <span className="text-xs text-[#A1A1AA] num-tabular">kcal</span>
+                      </div>
+                      <div className="mt-2 text-xs text-[#A1A1AA] num-tabular">
+                        {pick('日常', 'Base')} {budget.nonTrainingMidKcal} +{' '}
+                        {dashboard.dayActivities.length > 0
+                          ? pick('已骑', 'Ride')
+                          : includePlanned
+                            ? pick('课表', 'Plan')
+                            : pick('已骑', 'Ride')}{' '}
+                        {budget.trainingKj}
+                        {budget.deltaKcal !== 0
+                          ? ` ${budget.deltaKcal < 0 ? '−' : '+'} ${Math.abs(budget.deltaKcal)}`
+                          : ''}{' '}
+                        = <strong className="text-[#52525B] font-medium">{budget.targetKcal}</strong>
+                      </div>
+                    </div>
+
+                    <div className="text-right text-xs space-y-2 num-tabular shrink-0">
+                      {netDeficit7d < 0 && (
+                        <div className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#F7F7F5] text-[11px] font-medium text-[#18181B] num-tabular whitespace-nowrap">
+                          {pick(
+                            `近 7 天累计缺口 −${Math.abs(netDeficit7d).toLocaleString()} kcal`,
+                            `7d deficit −${Math.abs(netDeficit7d).toLocaleString()} kcal`
+                          )}
+                        </div>
                       )}
+                      <div className="text-[#71717A]">
+                        {pick('已吃', 'Logged')}{' '}
+                        <strong className="text-[#18181B] text-sm">
+                          {consumed.kcal.toLocaleString()}
+                        </strong>
+                        <span className="text-[#A1A1AA]"> / {budget.targetKcal.toLocaleString()}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          analytics.track('nutrition_extra_ride_toggle', { open: !showExtraRide });
+                          setShowExtraRide((v) => !v);
+                        }}
+                        className="text-[11px] text-[#71717A] hover:text-[#18181B] transition-colors"
+                      >
+                        {showExtraRide
+                          ? pick('收起预估', 'Hide kJ')
+                          : pick('+ 预估 kJ', '+ Est. kJ')}
+                      </button>
                     </div>
                   </div>
 
-                  {showMicroReminderConfig && (
-                    <div className="rounded-xl bg-[#F7F7F5] px-3 py-2.5">
+                  {showExtraRide && (
+                    <div className="p-3 rounded-2xl bg-[#F7F7F5] flex flex-wrap items-center gap-2.5 text-xs">
+                      <label className="flex items-center gap-1.5 text-[#71717A]">
+                        {pick('做功', 'Work')}
+                        <input
+                          type="number"
+                          min={0}
+                          max={6000}
+                          step={50}
+                          value={extraKj}
+                          onChange={(e) => setExtraKj(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-20 h-8.5 px-2.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                        />
+                        kJ
+                      </label>
+                      <label className="flex items-center gap-1.5 text-[#71717A]">
+                        {pick('时长', 'Dur')}
+                        <input
+                          type="number"
+                          min={15}
+                          max={600}
+                          step={15}
+                          value={extraMin}
+                          onChange={(e) => setExtraMin(Math.max(15, Number(e.target.value) || 60))}
+                          className="w-16 h-8.5 px-2.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                        />
+                        m
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          analytics.track('nutrition_extra_ride_recalc', { extraKj, extraMin });
+                          void loadDay(selectedDate, extraKj, extraMin, includePlanned);
+                        }}
+                        className="btn-primary h-8.5 px-3.5 rounded-lg font-medium"
+                      >
+                        {pick('重算', 'Recalc')}
+                      </button>
+                    </div>
+                  )}
+
+                  {dashboard.dayActivities.length === 0 && dashboard.plannedRideEstimate && (
+                    <div className="px-3 py-2 rounded-xl bg-[#F7F7F5] flex items-center justify-between gap-2 text-xs">
+                      <span className="text-[#52525B] min-w-0 truncate num-tabular">
+                        {dashboard.plannedRideEstimate.title} · {dashboard.plannedRideEstimate.kj} kJ
+                      </span>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleToggleIncludePlanned}
+                          className="text-[11px] font-medium text-[#71717A] hover:text-[#18181B] transition-colors shrink-0"
+                        >
+                          {dashboard.plannedRideEstimate.included
+                            ? pick('按休息日', 'Rest day')
+                            : pick('按课表算', 'Use plan')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const titleNorm = dashboard.plannedRideEstimate!.title.trim().toLowerCase();
+                            const matched =
+                              calendarWorkouts.find((c) => c.date === selectedDate) ||
+                              calendarWorkouts.find(
+                                (c) => (c.workout.name || '').trim().toLowerCase() === titleNorm
+                              );
+                            setDailyJumpTargetWorkout(matched?.workout || null);
+                            setDailyFocusNonce((n) => n + 1);
+                            switchSubtab('cabinet', 'daily_planned_ride_fuel_link');
+                          }}
+                          className="text-[11px] font-medium text-[#D94E1F] hover:opacity-80 transition-opacity shrink-0"
+                        >
+                          {pick('查看车上排胶 →', 'Fuel Plan →')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {dashboard.dayActivities.length > 0 && (
+                    <div className="space-y-1 text-xs text-[#71717A] num-tabular">
+                      {dashboard.dayActivities.map((a) => (
+                        <div key={a.id} className="flex items-center justify-between gap-2 min-w-0">
+                          <span className="truncate min-w-0">{a.name}</span>
+                          <span className="shrink-0 whitespace-nowrap">
+                            {formatDuration(a.movingSec, locale)} ·{' '}
+                            <strong className="text-[#18181B] font-medium">{a.workKj} kJ</strong>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Borderless 3-Column Macro Strip */}
+                <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                  {(() => {
+                    const safeWeight = Math.max(40, profile.weightKg || 60);
+                    return [
+                      {
+                        key: 'carbs',
+                        label: pick('碳水', 'Carbs'),
+                        eaten: consumed.carbG,
+                        target: budget.carbTargetG,
+                        rem: remaining.carbG,
+                        perKg: budget.carbGPerKg ?? Math.round((budget.carbTargetG / safeWeight) * 10) / 10,
+                        barColor: 'bg-[#D94E1F]',
+                      },
+                      {
+                        key: 'protein',
+                        label: pick('蛋白质', 'Protein'),
+                        eaten: consumed.proteinG,
+                        target: budget.proteinTargetG,
+                        rem: remaining.proteinG,
+                        perKg: budget.proteinGPerKg ?? Math.round((budget.proteinTargetG / safeWeight) * 10) / 10,
+                        barColor: 'bg-[#52555E]',
+                      },
+                      {
+                        key: 'fat',
+                        label: pick('脂肪', 'Fat'),
+                        eaten: consumed.fatG,
+                        target: budget.fatTargetG,
+                        rem: remaining.fatG,
+                        perKg: budget.fatGPerKg ?? Math.round((budget.fatTargetG / safeWeight) * 10) / 10,
+                        barColor: 'bg-[#B8B8B2]',
+                      },
+                    ];
+                  })().map((m) => {
+                    const pct = Math.min(100, Math.round((m.eaten / Math.max(1, m.target)) * 100));
+                    return (
+                      <div key={m.key} className="p-2.5 sm:p-3.5 rounded-2xl bg-[#F7F7F5] space-y-1.5 sm:space-y-2 min-w-0">
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-1 text-xs">
+                          <span className="font-medium text-[#18181B] whitespace-nowrap">{m.label}</span>
+                          <span className="text-[10.5px] sm:text-[11px] text-[#A1A1AA] num-tabular whitespace-nowrap">
+                            {m.rem >= 0
+                              ? pick(`余 ${m.rem}g`, `${m.rem}g left`)
+                              : pick(`超 ${Math.abs(m.rem)}g`, `${Math.abs(m.rem)}g over`)}
+                          </span>
+                        </div>
+                        <div className="h-1 rounded-full bg-[#E5E5E0] overflow-hidden">
+                          <div className={`h-full rounded-full transition-all ${m.barColor}`} style={{ width: `${pct}%` }} />
+                        </div>
+                        <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-1 text-[11px] sm:text-xs num-tabular text-[#71717A]">
+                          <span className="whitespace-nowrap">
+                            <strong className="text-[#18181B]">{m.eaten}</strong> / {m.target}g
+                          </span>
+                          <span className="text-[10.5px] text-[#A1A1AA] whitespace-nowrap">
+                            {m.perKg.toFixed(1)} g/kg
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Cabinet-Driven Today's Supplements Check-in Strip (Zero Hardcoded Pills!) */}
+                {(() => {
+                  const loggedByKey = new Map(
+                    (dashboard.micronutrients || []).map((e) => [e.key, e])
+                  );
+                  if (activeDailySupplements.length === 0) {
+                    return (
+                      <div className="pt-4 border-t border-[#F2F2EE] flex items-center justify-between gap-3 text-xs">
+                        <span className="font-medium text-[#18181B]">
+                          {pick('日常补剂', 'Daily Supplements')}
+                          {activeFuelCount > 0 && (
+                            <span className="ml-2 font-normal text-[11px] text-[#A1A1AA]">
+                              {pick(
+                                `骑行补给 ${activeFuelCount} 款已放进下方快捷记录`,
+                                `${activeFuelCount} on-bike fuels in quick-log below`
+                              )}
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => switchSubtab('cabinet', 'empty_daily_strip')}
+                          className="text-xs font-medium text-[#D94E1F] hover:opacity-80 transition-opacity shrink-0"
+                        >
+                          {pick('去补剂柜添加 →', 'Add in Cabinet →')}
+                        </button>
+                      </div>
+                    );
+                  }
+                  const checkedCount = activeDailySupplements.filter((s) =>
+                    loggedByKey.has(s.id)
+                  ).length;
+                  const activeIdSet = new Set(activeDailySupplements.map((s) => s.id));
+                  const yestKeys = (dashboard.yesterdayMicronutrientKeys || []).filter((k) =>
+                    activeIdSet.has(k)
+                  );
+                  const canCopyYesterday =
+                    yestKeys.length > 0 && yestKeys.some((k) => !loggedByKey.has(k));
+
+                  return (
+                    <div className="pt-4 border-t border-[#F2F2EE] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 num-tabular">
+                          <span className="font-medium text-[#18181B]">
+                            {pick('今日补剂', 'Today’s Stack')}
+                          </span>
+                          <span className="text-[11px] text-[#A1A1AA]">
+                            {pick(
+                              `已打卡 ${checkedCount} / ${activeDailySupplements.length}`,
+                              `${checkedCount} / ${activeDailySupplements.length}`
+                            )}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          {canCopyYesterday && (
+                            <button
+                              type="button"
+                              disabled={copyingYesterdayMicro}
+                              onClick={handleCopyYesterdaySupplements}
+                              className="text-[11px] font-medium text-[#71717A] hover:text-[#18181B] transition-colors disabled:opacity-45"
+                            >
+                              {copyingYesterdayMicro
+                                ? pick('复刻中…', 'Copying…')
+                                : pick('复刻昨日', 'Copy yesterday')}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => switchSubtab('cabinet', 'daily_manage_link')}
+                            className="text-[11px] font-medium text-[#71717A] hover:text-[#18181B] transition-colors"
+                          >
+                            {pick('补剂柜 →', 'Cabinet →')}
+                          </button>
+                        </div>
+                      </div>
+
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {ROUTINE_REMINDER_KEYS.map((rKey) => {
-                          const meta = getMicroReminderMeta(rKey);
-                          const enabled = activeReminderSet.has(rKey);
-                          const busy = togglingReminderKey === rKey;
+                        {activeDailySupplements.map((supp) => {
+                          const logged = loggedByKey.get(supp.id);
+                          const busy = togglingMicroKey === supp.id;
                           return (
                             <button
-                              key={rKey}
+                              key={supp.id}
                               type="button"
-                              disabled={Boolean(togglingReminderKey)}
-                              onClick={() => void handleToggleDailyReminder(rKey, enabled)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors disabled:opacity-50 ${
-                                enabled
-                                  ? 'bg-[#18181B] text-white'
-                                  : 'bg-white text-[#52525B] hover:text-[#18181B]'
+                              aria-pressed={Boolean(logged)}
+                              disabled={busy}
+                              onClick={() => void handleToggleDailySupplement(supp)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-colors min-h-[34px] disabled:opacity-50 ${
+                                logged ? 'chip-selected' : 'chip-selectable'
                               }`}
                             >
-                              <span>{busy ? '…' : enabled ? '✓' : '+'}</span>
-                              <span>{isEn ? meta.labelEn : meta.labelZh}</span>
+                              {logged && <span className="text-[10.5px] leading-none">✓</span>}
+                              <span>{supp.name}</span>
+                              <span
+                                className={`text-[10.5px] num-tabular ${
+                                  logged ? 'text-[#52525B]' : 'text-[#A1A1AA]'
+                                }`}
+                              >
+                                {logged?.amountText || supp.dose}
+                              </span>
                             </button>
                           );
                         })}
                       </div>
                     </div>
-                  )}
+                  );
+                })()}
 
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {orderedMicroPills.map((pill) => {
-                      const logged = loggedByKey.get(pill.key);
-                      const pendingNudge = !logged ? pendingReminderMap.get(pill.key) : undefined;
-                      const isSodiumScene = pill.key === 'sodium' && prioritizeSodium;
-                      const isStrengthScene = isStrengthPriority(pill.key);
-                      const isScenePriority = isSodiumScene || isStrengthScene;
-                      const isIronMealInferred =
-                        pill.key === 'iron' && !logged && Boolean(dashboard.inferredIronFromMeals);
-                      const busy = togglingMicroKey === pill.key;
-                      return (
+                {/* Instant Meal Logger */}
+                <div className="pt-4 border-t border-[#F2F2EE] space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                      {MEAL_SLOT_IDS.map((id) => (
                         <button
-                          key={pill.key}
+                          key={id}
                           type="button"
-                          disabled={busy}
-                          title={
-                            pendingNudge
-                              ? `${isEn ? pendingNudge.reasonEn : pendingNudge.reasonZh} · ${isEn ? pill.tipEn : pill.tipZh}`
-                              : isEn
-                                ? pill.tipEn
-                                : pill.tipZh
-                          }
-                          onClick={() => handleToggleMicronutrient(pill.key)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors disabled:opacity-50 ${
-                            logged
-                              ? 'chip-selected'
-                              : isIronMealInferred
-                                ? 'bg-[#EEFDF3] text-[#15803D] hover:bg-[#DCFCE7]'
-                                : isScenePriority
-                                  ? 'bg-[#FFF8F5] text-[#18181B] ring-1 ring-[#F3DFD6] hover:bg-[#FCEEE7]'
-                                  : 'chip-selectable'
+                          onClick={() => {
+                            if (slot !== id) analytics.track('nutrition_slot_switch', { slot: id });
+                            setSlot(id);
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs shrink-0 ${
+                            slot === id ? 'chip-selected' : 'chip-selectable'
                           }`}
                         >
-                          {logged ? (
-                            <span className="text-[10.5px] leading-none">✓</span>
-                          ) : isIronMealInferred ? (
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                          ) : isScenePriority || pendingNudge ? (
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F]" />
-                          ) : null}
-                          <span>{isEn ? pill.labelEn : pill.labelZh}</span>
-                          <span
-                            className={`text-[10.5px] num-tabular ${
-                              logged
-                                ? 'text-[#52525B]'
-                                : isIronMealInferred
-                                  ? 'text-[#15803D]/80'
-                                  : isScenePriority
-                                    ? 'text-[#D94E1F] font-medium'
-                                    : 'text-[#A1A1AA]'
-                            }`}
-                          >
-                            {logged
-                              ? logged.amountText
-                              : isIronMealInferred
-                                ? pick('餐食已含', 'in meals')
-                                : isSodiumScene
-                                  ? sodiumSceneTag
-                                  : isStrengthScene
-                                    ? pick('力量日', 'Strength')
-                                    : isEn
-                                      ? pill.defaultAmtEn
-                                      : pill.defaultAmtZh}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {dashboard.micronutrientHint && !isEn && (
-                    <p className="text-[11px] text-[#71717A] leading-relaxed">
-                      {dashboard.micronutrientHint}
-                    </p>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Instant Meal Logger */}
-            <div className="pt-5 border-t border-[#F2F2EE] space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                  {MEAL_SLOT_IDS.map((id) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        if (slot !== id) analytics.track('nutrition_slot_switch', { slot: id });
-                        setSlot(id);
-                      }}
-                      className={`px-3 py-1 rounded-lg text-xs shrink-0 ${
-                        slot === id ? 'chip-selected' : 'chip-selectable'
-                      }`}
-                    >
-                      {slotShort[id]}
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    analytics.track('nutrition_custom_food_panel_toggle', {
-                      open: !showCustomFoods,
-                      count: customFoods.length,
-                    });
-                    setShowCustomFoods((v) => !v);
-                  }}
-                  className="text-xs text-[#71717A] hover:text-[#18181B] shrink-0 num-tabular"
-                >
-                  {pick(`食物表 (${customFoods.length})`, `Foods (${customFoods.length})`)}
-                </button>
-              </div>
-
-              {/* Expandable Custom Food Table */}
-              {showCustomFoods && (
-                <div className="p-4 rounded-2xl bg-[#F7F7F5] space-y-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
-                    <span className="font-medium text-[#18181B]">{pick('自定义食物', 'Custom Foods')}</span>
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                      {customFoodPresets.map((p) => (
-                        <button
-                          key={p.name}
-                          type="button"
-                          onClick={() => handlePrefillFood(p)}
-                          className="px-2 py-0.5 rounded-md bg-white hover:bg-[#EAEAE4] text-[11px] text-[#71717A] shrink-0"
-                        >
-                          +{p.name}
+                          {slotShort[id]}
                         </button>
                       ))}
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        analytics.track('nutrition_custom_food_panel_toggle', {
+                          open: !showCustomFoodsModal,
+                          count: customFoods.length,
+                        });
+                        setShowCustomFoodsModal(true);
+                      }}
+                      className="text-xs text-[#71717A] hover:text-[#18181B] shrink-0 num-tabular"
+                    >
+                      {pick(`食物表 (${customFoods.length})`, `Foods (${customFoods.length})`)}
+                    </button>
                   </div>
 
-                  <form onSubmit={handleSaveCustomFood} className="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end text-xs">
-                    <input
-                      type="text"
-                      required
-                      value={foodName}
-                      onChange={(e) => setFoodName(e.target.value)}
-                      placeholder={pick('名称（如迈胜胶）', 'Name (e.g. Maurten Gel)')}
-                      className="col-span-2 px-3 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                    />
-                    <input
-                      type="text"
-                      value={foodUnit}
-                      onChange={(e) => setFoodUnit(e.target.value)}
-                      placeholder={pick('单位(条/碗)', 'Unit (gel/bowl)')}
-                      className="px-2.5 py-2 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      max={3000}
-                      required
-                      value={foodKcal}
-                      onChange={(e) => setFoodKcal(e.target.value)}
-                      placeholder="kcal *"
-                      className="px-2.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      max={500}
-                      step="0.5"
-                      value={foodCarb}
-                      onChange={(e) => setFoodCarb(e.target.value)}
-                      placeholder={pick('碳水 g', 'Carbs g')}
-                      className="px-2.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                    />
-                    <div className="flex gap-1">
+                  <form onSubmit={handleLogMeal} className="space-y-2.5">
+                    <div className="flex gap-2">
                       <input
-                        type="number"
-                        min={0}
-                        max={200}
-                        step="0.5"
-                        value={foodProtein}
-                        onChange={(e) => setFoodProtein(e.target.value)}
-                        placeholder={pick('蛋g', 'P (g)')}
-                        className="w-1/2 px-1.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                        type="text"
+                        value={mealText}
+                        onChange={(e) => setMealText(e.target.value)}
+                        placeholder={pick(
+                          `记录${slotFull[slot]}：如 1碗米饭、150g鸡胸肉…`,
+                          `Log ${slotFull[slot].toLowerCase()}: e.g. 1 bowl rice…`
+                        )}
+                        className="field flex-1 min-w-0 h-11 px-3.5 rounded-[10px] text-sm"
                       />
-                      <input
-                        type="number"
-                        min={0}
-                        max={200}
-                        step="0.5"
-                        value={foodFat}
-                        onChange={(e) => setFoodFat(e.target.value)}
-                        placeholder={pick('脂g', 'F (g)')}
-                        className="w-1/2 px-1.5 py-2 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
-                      />
-                    </div>
-                    <div className="flex gap-1">
                       <button
                         type="submit"
-                        disabled={savingFood || !foodName.trim()}
-                        className="btn-primary flex-1 py-2 px-2.5 rounded-lg font-medium disabled:opacity-40"
+                        disabled={loggingMeal || !mealText.trim()}
+                        className="btn-primary h-11 px-5 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-45"
                       >
-                        {editingFoodId ? pick('更新', 'Update') : pick('保存', 'Save')}
+                        {loggingMeal ? pick('记录中…', 'Logging…') : pick('记录', 'Log')}
                       </button>
-                      {editingFoodId && (
+                    </div>
+
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
+                      {customFoods.map((f) => (
                         <button
+                          key={f.id}
                           type="button"
-                          onClick={resetFoodForm}
-                          aria-label={pick('取消编辑', 'Cancel edit')}
-                          className="btn-surface px-2 py-2 rounded-lg"
+                          onClick={() => appendChip(formatCustomFoodChip(f, isEn), 'custom')}
+                          className="chip-selectable px-3 py-1.5 rounded-lg text-[#18181B] font-medium num-tabular shrink-0"
                         >
-                          ×
+                          + {formatCustomFoodChip(f, isEn)}
                         </button>
-                      )}
+                      ))}
+                      {pantryQuickChips.map((c) => (
+                        <button
+                          key={`pantry_${c.id}`}
+                          type="button"
+                          onClick={() => appendChip(c.text, 'custom')}
+                          title={pick(`补剂柜 · 每份 ${c.carbG}g 碳水`, `Cabinet · ${c.carbG}g carbs each`)}
+                          className="chip-selectable px-3 py-1.5 rounded-lg text-[#18181B] font-medium num-tabular shrink-0"
+                        >
+                          + {c.text}
+                          <span className="ml-1 text-[10.5px] text-[#A1A1AA] font-normal">{c.carbG}g</span>
+                        </button>
+                      ))}
+                      {defaultQuickChips.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => appendChip(c, 'preset')}
+                          className="chip-selectable px-3 py-1.5 rounded-lg shrink-0"
+                        >
+                          + {c}
+                        </button>
+                      ))}
                     </div>
                   </form>
+                </div>
 
-                  <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                    <span className="text-[#71717A] shrink-0">
-                      {pick('关联微量元素：', 'Link micronutrients:')}
-                    </span>
-                    {MICRONUTRIENT_PILLS.map((pill) => {
-                      const active = foodLinkedMicros.includes(pill.key);
-                      return (
-                        <button
-                          key={pill.key}
-                          type="button"
-                          onClick={() =>
-                            setFoodLinkedMicros((prev) =>
-                              prev.includes(pill.key)
-                                ? prev.filter((k) => k !== pill.key)
-                                : [...prev, pill.key]
-                            )
-                          }
-                          className={`px-2 py-0.5 rounded-md transition-colors ${
-                            active
-                              ? 'bg-[#18181B] text-white font-medium'
-                              : 'bg-white text-[#71717A] hover:text-[#18181B]'
-                          }`}
-                        >
-                          {active ? '✓ ' : '+ '}
-                          {isEn ? pill.labelEn : pill.labelZh}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {customFoods.length > 0 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {customFoods.map((f) => (
-                        <div
-                          key={f.id}
-                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white text-xs"
-                        >
-                          <div className="min-w-0 truncate num-tabular">
-                            <strong className="text-[#18181B]">{f.name}</strong>
-                            <span className="text-[#A1A1AA] text-[11px]"> /{f.unit} · {f.kcal}kcal</span>
-                            {f.linkedMicronutrients && f.linkedMicronutrients.length > 0 && (
-                              <span className="ml-1.5 text-[10.5px] text-[#15803D] font-medium">
-                                · {pick('绑', '+')}
-                                {f.linkedMicronutrients
-                                  .map((lm) =>
-                                    isEn
-                                      ? getMicroReminderMeta(lm.key).labelEn
-                                      : getMicroReminderMeta(lm.key).labelZh
-                                  )
-                                  .join('/')}
+                {/* Logged Meals List */}
+                {dashboard.meals.length > 0 && (
+                  <div className="divide-y divide-[#F2F2EE] pt-2 border-t border-[#F2F2EE]">
+                    {dashboard.meals.map((m) => (
+                      <div key={m.id} className="py-3 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-[11px] font-medium text-[#A1A1AA]">
+                                {slotFull[m.slot]}
                               </span>
+                              <span className="text-sm font-medium text-[#18181B]">
+                                {m.rawText}
+                              </span>
+                            </div>
+                            {m.aiNote && (
+                              <div className="text-xs text-[#71717A] mt-0.5">{m.aiNote}</div>
                             )}
                           </div>
-                          <div className="flex items-center gap-2 shrink-0 text-[11px]">
+
+                          <div className="flex items-center gap-2.5 text-xs num-tabular shrink-0">
+                            <span className="font-semibold text-[#18181B]">{m.totalKcal} kcal</span>
+                            <span className="hidden sm:inline text-[#A1A1AA]">
+                              {isEn
+                                ? `C ${m.carbG} · P ${m.proteinG} · F ${m.fatG}`
+                                : `碳${m.carbG} · 蛋${m.proteinG} · 脂${m.fatG}`}
+                            </span>
                             <button
                               type="button"
-                              onClick={() => appendChip(formatCustomFoodChip(f, isEn), 'custom')}
-                              className="font-medium text-[#18181B] hover:text-[#D94E1F]"
-                            >
-                              {pick('+记', '+Add')}
-                            </button>
-                            <button type="button" onClick={() => handleStartEditFood(f)} className="text-[#71717A]">
-                              {pick('改', 'Edit')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteCustomFood(f.id)}
+                              onClick={() => handleDeleteMeal(m.id)}
+                              aria-label={pick('删除此条记录', 'Delete meal log')}
                               className="text-[#A1A1AA] hover:text-[#D94E1F]"
                             >
                               {pick('删', 'Del')}
                             </button>
                           </div>
                         </div>
+
+                        {m.items.length > 0 && (
+                          <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-[#71717A] num-tabular">
+                            {m.items.map((it, idx) => {
+                              const payload = buildCustomFoodPayloadFromItem(it);
+                              const nameKey = normalizeFoodNameKey(payload.name);
+                              const alreadySaved =
+                                it.source === 'custom' ||
+                                customFoods.some((f) => normalizeFoodNameKey(f.name) === nameKey);
+                              const busy = quickSavingFoodKey === `${m.id}:${nameKey}`;
+                              return (
+                                <span
+                                  key={idx}
+                                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#F7F7F5]"
+                                >
+                                  <span>
+                                    {it.name}({it.portion}) {it.kcal}
+                                  </span>
+                                  {alreadySaved ? (
+                                    <span className="text-[#15803D] font-medium">
+                                      {pick('✓ 已入库', '✓ Saved')}
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(quickSavingFoodKey)}
+                                      onClick={() => void handleQuickSaveMealItem(it, m.id)}
+                                      className="text-[#D94E1F] hover:opacity-80 font-medium transition-opacity disabled:opacity-50"
+                                    >
+                                      {busy ? '…' : pick('+ 存食物库', '+ Save')}
+                                    </button>
+                                  )}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Right Secondary Column: Gap-Filler + AI Dietitian Pro */}
+              <div className="lg:col-span-5 space-y-5">
+                {/* 1. Reverse Gram Gap-Filler */}
+                <div className="bg-white rounded-[20px] p-5 sm:p-6 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-[#18181B]">
+                      {pick('缺口克重凑餐', 'Macro Gap Filler')}
+                    </h3>
+                    <button
+                      type="button"
+                      disabled={loadingGapFill}
+                      onClick={() => void handleLoadGapFill(false)}
+                      className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50"
+                    >
+                      {loadingGapFill
+                        ? pick('计算中…', 'Calculating…')
+                        : gapFill
+                          ? pick('重新凑餐', 'Refresh')
+                          : pick('一键凑餐', 'Fill Gaps')}
+                    </button>
+                  </div>
+
+                  {gapFill && (
+                    <div className="space-y-3">
+                      <div className="text-xs text-[#52525B] bg-[#F7F7F5] rounded-xl px-3.5 py-2.5 num-tabular">
+                        {isEn && hasCjk(gapFill.headline)
+                          ? `Remaining today: ~${gapFill.remaining.kcal} kcal (Carbs ${gapFill.remaining.carbG}g · Protein ${gapFill.remaining.proteinG}g · Fat ${gapFill.remaining.fatG}g)`
+                          : gapFill.headline}
+                      </div>
+                      {gapFill.options.map((opt, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-2 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="font-semibold text-[#18181B]">
+                              {formatGapOptionTitle(opt, idx, isEn)}
+                            </span>
+                            <span className="text-[11px] text-[#71717A] num-tabular">
+                              {isEn
+                                ? `${opt.totalKcal} kcal · C ${opt.totalCarbG}g · P ${opt.totalProteinG}g`
+                                : `${opt.totalKcal}kcal · 碳${opt.totalCarbG}g · 蛋${opt.totalProteinG}g`}
+                            </span>
+                          </div>
+                          <div className="divide-y divide-[#ECECE7]">
+                            {opt.items.map((it, j) => (
+                              <div
+                                key={j}
+                                className="flex items-center justify-between gap-2 py-1.5 num-tabular"
+                              >
+                                <span className="text-[#18181B]">
+                                  {formatGapItemName(it.name, isEn)}
+                                  <span className="text-[#D94E1F] font-medium ml-1.5">
+                                    {formatGapPortion(it.portionLabel, isEn)}
+                                  </span>
+                                </span>
+                                <span className="text-[11px] text-[#71717A]">{it.kcal} kcal</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
                       ))}
                     </div>
                   )}
                 </div>
-              )}
 
-              {/* Single-Row Meal Input + Quick Tap Chips */}
-              <form onSubmit={handleLogMeal} className="space-y-3">
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={mealText}
-                    onChange={(e) => setMealText(e.target.value)}
-                    placeholder={pick(
-                      `记录${slotFull[slot]}：如 1碗米饭、150g鸡胸肉…`,
-                      `Log ${slotFull[slot].toLowerCase()}: e.g. 1 bowl rice, 150g chicken…`
+                {/* 2. AI Flexible Nutrition Coach */}
+                <div className="bg-white rounded-[20px] p-5 sm:p-6 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-2">
+                      <h2 className="text-sm font-semibold text-[#18181B]">
+                        {pick('随餐营养顾问', 'Nutrition Coach')}
+                      </h2>
+                      <span className="text-[11px] text-[#A1A1AA]">Pro</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={askingAi}
+                      onClick={() => handleAskAi()}
+                      className={`${isPro ? 'btn-surface' : 'btn-primary'} h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50`}
+                    >
+                      {askingAi
+                        ? pick('分析中…', 'Analyzing…')
+                        : isPro
+                          ? pick('点评今日', 'Review')
+                          : pick('Pro 解锁', 'Unlock Pro')}
+                    </button>
+                  </div>
+
+                  {/* Dietary Preference Chips */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(dashboard.nutritionPreferences || []).map((pref) => {
+                        const label = isEn ? pref.summaryEn : pref.summaryZh;
+                        return (
+                          <span
+                            key={pref.key}
+                            title={label}
+                            className="inline-flex items-center gap-1 max-w-full px-2.5 py-1 rounded-lg bg-[#F7F7F5] text-[11px] text-[#52525B]"
+                          >
+                            <span className="truncate max-w-[200px]">{label}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteNutrPref(pref.key)}
+                              aria-label={pick('移除该饮食偏好', 'Remove preference')}
+                              className="text-[#A1A1AA] hover:text-[#D94E1F] leading-none shrink-0 ml-0.5"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => setAddingNutrPref((v) => !v)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-dashed border-[#D4D4D8] text-[11px] text-[#71717A] hover:text-[#18181B] hover:border-[#A1A1AA] transition-colors"
+                      >
+                        {addingNutrPref ? pick('取消', 'Cancel') : pick('+ 饮食偏好', '+ Diet pref')}
+                      </button>
+                    </div>
+
+                    {addingNutrPref && (
+                      <form onSubmit={handleAddNutrPref} className="flex gap-2">
+                        <input
+                          type="text"
+                          value={nutrPrefDraft}
+                          onChange={(e) => setNutrPrefDraft(e.target.value)}
+                          placeholder={pick('乳糖不耐受 / 不吃海鲜 / 目标 62kg', 'Lactose-free / No shellfish / Goal 62kg')}
+                          className="field flex-1 min-w-0 h-9 px-3 rounded-[9px] text-xs"
+                          autoFocus
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingNutrPref || !nutrPrefDraft.trim()}
+                          className="btn-primary h-9 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-45"
+                        >
+                          {savingNutrPref ? pick('保存中…', 'Saving…') : pick('保存', 'Save')}
+                        </button>
+                      </form>
                     )}
-                    className="field flex-1 min-w-0 h-10 px-4 rounded-[10px] text-sm"
-                  />
-                  <button
-                    type="submit"
-                    disabled={loggingMeal || !mealText.trim()}
-                    className="btn-primary h-10 px-5 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-45"
-                  >
-                    {loggingMeal ? pick('记录中…', 'Logging…') : pick('记录', 'Log')}
-                  </button>
-                </div>
+                  </div>
 
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
-                  {customFoods.map((f) => (
+                  {aiAdvice && (
+                    <div className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-2">
+                      <div className="text-[13px] text-[#3F3F46] leading-relaxed whitespace-pre-line">
+                        {aiAdvice}
+                      </div>
+                      {aiSavedMemories.length > 0 && (
+                        <div className="pt-2 border-t border-[#EAEAE5] text-[11px] text-[#15803D] leading-snug">
+                          {pick('✓ 已记住：', '✓ Saved: ')}
+                          {aiSavedMemories.join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {buildPersonalizedNutritionQuestions(dashboard, isEn).map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        disabled={askingAi}
+                        onClick={() => handleAskAi(q)}
+                        className="chip-selectable px-3 py-1.5 rounded-lg text-xs text-left leading-snug"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleAskAi(undefined, 'nutrition_ai_form');
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={aiQuestion}
+                      onChange={(e) => setAiQuestion(e.target.value)}
+                      placeholder={
+                        isPro
+                          ? pick('外卖怎么点 / 下顿吃什么…', 'Takeout or next-meal ideas…')
+                          : pick('升级 Pro 咨询随餐方案', 'Upgrade to Pro to ask')
+                      }
+                      className="field flex-1 min-w-0 h-10 px-3.5 rounded-[10px] text-xs"
+                    />
                     <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => appendChip(formatCustomFoodChip(f, isEn), 'custom')}
-                      className="chip-selectable px-3 py-1 rounded-lg text-[#18181B] font-medium num-tabular shrink-0"
+                      type="submit"
+                      disabled={askingAi}
+                      className="btn-surface h-10 px-4 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-50"
                     >
-                      + {formatCustomFoodChip(f, isEn)}
+                      {isPro ? pick('咨询', 'Ask') : pick('解锁', 'Unlock')}
                     </button>
-                  ))}
-                  {defaultQuickChips.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => appendChip(c, 'preset')}
-                      className="chip-selectable px-3 py-1 rounded-lg shrink-0"
-                    >
-                      + {c}
-                    </button>
-                  ))}
+                  </form>
                 </div>
-              </form>
+              </div>
+            </section>
+          ) : null}
+        </div>
+      )}
+
+      {/* Custom Foods Modal / Bottom Sheet */}
+      {showCustomFoodsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowCustomFoodsModal(false)}
+        >
+          <div className="absolute inset-0 bg-[#18181B]/35 backdrop-blur-[3px]" />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={pick('自定义食物表', 'Custom Foods')}
+            className="relative w-full max-w-lg max-h-[85dvh] bg-white rounded-t-[20px] sm:rounded-[20px] shadow-2xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 pt-5 pb-3.5 border-b border-[#F2F2EE] flex items-center justify-between gap-3">
+              <h2 className="text-base font-semibold text-[#18181B]">
+                {pick('自定义食物表', 'Custom Foods')}
+                <span className="ml-2 text-xs font-normal text-[#A1A1AA] num-tabular">
+                  {customFoods.length}
+                </span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowCustomFoodsModal(false)}
+                aria-label={pick('关闭', 'Close')}
+                className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[#F5F5F2] text-[#A1A1AA] hover:text-[#18181B]"
+              >
+                ✕
+              </button>
             </div>
 
-            {/* Logged Meals List */}
-            {dashboard.meals.length > 0 && (
-              <div className="divide-y divide-[#F2F2EE] pt-2 border-t border-[#F2F2EE]">
-                {dashboard.meals.map((m) => (
-                  <div key={m.id} className="py-3.5 space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[11px] font-medium text-[#A1A1AA]">{slotFull[m.slot]}</span>
-                          <span className="text-sm font-medium text-[#18181B]">{m.rawText}</span>
-                        </div>
-                        {m.aiNote && <div className="text-xs text-[#71717A] mt-0.5">{m.aiNote}</div>}
-                      </div>
+            <div className="flex-1 overflow-y-auto px-5 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {customFoodPresets.map((p) => {
+                  const isActivePreset =
+                    editingFoodId === null && foodName.trim() === p.name.trim();
+                  return (
+                    <button
+                      key={p.name}
+                      type="button"
+                      aria-pressed={isActivePreset}
+                      onClick={() => handlePrefillFood(p)}
+                      className={`px-2.5 py-1 rounded-lg text-xs transition-colors ${
+                        isActivePreset
+                          ? 'bg-[#18181B] text-white font-medium'
+                          : 'chip-selectable'
+                      }`}
+                    >
+                      {isActivePreset ? '✓ ' : '+ '}
+                      {p.name}
+                    </button>
+                  );
+                })}
+              </div>
 
-                      <div className="flex items-center gap-2.5 text-xs num-tabular shrink-0">
-                        <span className="font-semibold text-[#18181B]">{m.totalKcal} kcal</span>
-                        <span className="hidden sm:inline text-[#A1A1AA]">
-                          {isEn
-                            ? `C ${m.carbG} · P ${m.proteinG} · F ${m.fatG}`
-                            : `碳${m.carbG} · 蛋${m.proteinG} · 脂${m.fatG}`}
+              <form
+                ref={customFoodFormRef}
+                onSubmit={handleSaveCustomFood}
+                className={`p-3.5 rounded-2xl space-y-2.5 text-xs transition-all duration-300 ${
+                  presetFlash
+                    ? 'bg-[#FFF5F0] ring-2 ring-[#D94E1F]/45'
+                    : 'bg-[#F7F7F5] ring-0 ring-transparent'
+                }`}
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={foodName}
+                    onChange={(e) => setFoodName(e.target.value)}
+                    placeholder={pick('名称（如 迈胜胶）', 'Name')}
+                    className="h-9 px-3 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                  />
+                  <input
+                    type="text"
+                    value={foodUnit}
+                    onChange={(e) => setFoodUnit(e.target.value)}
+                    placeholder={pick('单位（条/碗）', 'Unit')}
+                    className="h-9 px-3 rounded-lg bg-white text-[#18181B] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                  />
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={3000}
+                    required
+                    value={foodKcal}
+                    onChange={(e) => setFoodKcal(e.target.value)}
+                    placeholder="kcal *"
+                    className="h-9 px-2.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    step="0.5"
+                    value={foodCarb}
+                    onChange={(e) => setFoodCarb(e.target.value)}
+                    placeholder={pick('碳 g', 'C g')}
+                    className="h-9 px-2.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    step="0.5"
+                    value={foodProtein}
+                    onChange={(e) => setFoodProtein(e.target.value)}
+                    placeholder={pick('蛋 g', 'P g')}
+                    className="h-9 px-2.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    step="0.5"
+                    value={foodFat}
+                    onChange={(e) => setFoodFat(e.target.value)}
+                    placeholder={pick('脂 g', 'F g')}
+                    className="h-9 px-2.5 rounded-lg bg-white text-[#18181B] num-tabular focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
+                  />
+                </div>
+
+                {dailySupplements.some((s) => BUILTIN_MICRONUTRIENT_KEY_SET.has(s.id)) && (
+                  <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                    <span className="text-[#71717A] shrink-0">
+                      {pick('关联补剂', 'Link')}
+                    </span>
+                    {dailySupplements
+                      .filter((s) => BUILTIN_MICRONUTRIENT_KEY_SET.has(s.id))
+                      .map((supp) => {
+                        const active = foodLinkedMicros.includes(supp.id);
+                        return (
+                          <button
+                            key={supp.id}
+                            type="button"
+                            onClick={() =>
+                              setFoodLinkedMicros((prev) =>
+                                prev.includes(supp.id)
+                                  ? prev.filter((k) => k !== supp.id)
+                                  : [...prev, supp.id]
+                              )
+                            }
+                            className={`px-2 py-0.5 rounded-md transition-colors ${
+                              active
+                                ? 'bg-[#18181B] text-white font-medium'
+                                : 'bg-white text-[#71717A] hover:text-[#18181B]'
+                            }`}
+                          >
+                            {active ? '✓ ' : '+ '}
+                            {supp.name}
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  {editingFoodId && (
+                    <button
+                      type="button"
+                      onClick={resetFoodForm}
+                      className="btn-surface h-8.5 px-3 rounded-lg"
+                    >
+                      {pick('取消', 'Cancel')}
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={savingFood || !foodName.trim()}
+                    className="btn-primary h-8.5 px-4 rounded-lg font-medium disabled:opacity-45"
+                  >
+                    {editingFoodId ? pick('更新', 'Update') : pick('保存', 'Save')}
+                  </button>
+                </div>
+              </form>
+
+              {customFoods.length > 0 && (
+                <div className="divide-y divide-[#F2F2EE]">
+                  {customFoods.map((f) => (
+                    <div
+                      key={f.id}
+                      className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 truncate num-tabular">
+                        <strong className="text-[#18181B]">{f.name}</strong>
+                        <span className="text-[#A1A1AA] text-[11px]">
+                          {' '}
+                          /{f.unit} · {f.kcal} kcal
                         </span>
+                        {f.linkedMicronutrients && f.linkedMicronutrients.length > 0 && (
+                          <span className="ml-1.5 text-[10.5px] text-[#15803D] font-medium">
+                            ·{' '}
+                            {f.linkedMicronutrients
+                              .map((lm) => getSupplementDisplayMeta(lm.key, locale, dailySupplements).name)
+                              .join('/')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0 text-[11px]">
                         <button
                           type="button"
-                          onClick={() => handleDeleteMeal(m.id)}
-                          aria-label={pick('删除此条记录', 'Delete meal log')}
+                          onClick={() => {
+                            appendChip(formatCustomFoodChip(f, isEn), 'custom');
+                            setShowCustomFoodsModal(false);
+                          }}
+                          className="font-medium text-[#D94E1F] hover:opacity-80"
+                        >
+                          {pick('+记', '+Add')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditFood(f)}
+                          className="text-[#71717A] hover:text-[#18181B]"
+                        >
+                          {pick('改', 'Edit')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCustomFood(f.id)}
                           className="text-[#A1A1AA] hover:text-[#D94E1F]"
                         >
                           {pick('删', 'Del')}
                         </button>
                       </div>
                     </div>
-
-                    {m.items.length > 0 && (
-                      <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-[#71717A] num-tabular">
-                        {m.items.map((it, idx) => {
-                          const payload = buildCustomFoodPayloadFromItem(it);
-                          const nameKey = normalizeFoodNameKey(payload.name);
-                          const alreadySaved =
-                            it.source === 'custom' ||
-                            customFoods.some((f) => normalizeFoodNameKey(f.name) === nameKey);
-                          const busy = quickSavingFoodKey === `${m.id}:${nameKey}`;
-                          return (
-                            <span
-                              key={idx}
-                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#F7F7F5]"
-                            >
-                              <span>
-                                {it.name}({it.portion}) {it.kcal}
-                              </span>
-                              {alreadySaved ? (
-                                <span
-                                  className="text-[#15803D] font-medium"
-                                  title={pick('已在自定义食物库中', 'Already in your Food Library')}
-                                >
-                                  {pick('✓ 已入库', '✓ Saved')}
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={Boolean(quickSavingFoodKey)}
-                                  onClick={() => void handleQuickSaveMealItem(it, m.id)}
-                                  className="text-[#D94E1F] hover:opacity-80 font-medium transition-opacity disabled:opacity-50"
-                                  title={pick(
-                                    `存入食物库（${payload.name} / ${payload.unit} · ${payload.kcal} kcal）`,
-                                    `Save to Food Library (${payload.name} / ${payload.unit} · ${payload.kcal} kcal)`
-                                  )}
-                                >
-                                  {busy ? '…' : pick('+ 存食物库', '+ Save')}
-                                </button>
-                              )}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Quiet Ride Fuelling / Post-Ride Recovery Line */}
-            {(budget.trainingKj > 0 || showExtraRide) && (
-              <div className="pt-4 border-t border-[#F2F2EE] text-xs text-[#71717A] leading-relaxed">
-                <strong className="text-[#18181B] font-medium">
-                  {dashboard.dayActivities.length > 0
-                    ? pick('骑后恢复：', 'Post-ride Recovery: ')
-                    : pick('骑行补碳：', 'On-bike Fueling: ')}
-                </strong>
-                {formatRideFuelTip(budget, dashboard.dayActivities.length > 0, isEn)}
-              </div>
-            )}
-          </div>
-
-          {/* Right Secondary Column: Gap-Filler + AI Dietitian + Race Carb Table */}
-          <div className="lg:col-span-5 space-y-6">
-            {/* 1. Reverse Gram Gap-Filler */}
-            <div className="bg-white rounded-[20px] p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[#18181B]">
-                  {pick('缺口克重凑餐', 'Macro Gap Filler')}
-                </h3>
-                <button
-                  type="button"
-                  disabled={loadingGapFill}
-                  onClick={() => void handleLoadGapFill(false)}
-                  className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50"
-                >
-                  {loadingGapFill
-                    ? pick('计算中…', 'Calculating…')
-                    : gapFill
-                      ? pick('重新凑餐', 'Refresh')
-                      : pick('一键凑餐', 'Fill Gaps')}
-                </button>
-              </div>
-
-              {gapFill && (
-                <div className="space-y-3 pt-1">
-                  <div className="text-xs text-[#52525B] bg-[#F7F7F5] rounded-xl px-3.5 py-2.5 num-tabular">
-                    {isEn && hasCjk(gapFill.headline)
-                      ? `Remaining today: ~${gapFill.remaining.kcal} kcal (Carbs ${gapFill.remaining.carbG}g · Protein ${gapFill.remaining.proteinG}g · Fat ${gapFill.remaining.fatG}g)`
-                      : gapFill.headline}
-                  </div>
-                  {gapFill.options.map((opt, idx) => (
-                    <div
-                      key={idx}
-                      className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-2 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="font-semibold text-[#18181B]">
-                          {formatGapOptionTitle(opt, idx, isEn)}
-                        </span>
-                        <span className="text-[11px] text-[#71717A] num-tabular">
-                          {isEn
-                            ? `${opt.totalKcal} kcal · C ${opt.totalCarbG}g · P ${opt.totalProteinG}g`
-                            : `${opt.totalKcal}kcal · 碳${opt.totalCarbG}g · 蛋${opt.totalProteinG}g`}
-                        </span>
-                      </div>
-                      <div className="divide-y divide-[#ECECE7]">
-                        {opt.items.map((it, j) => (
-                          <div
-                            key={j}
-                            className="flex items-center justify-between gap-2 py-1.5 num-tabular"
-                          >
-                            <span className="text-[#18181B]">
-                              {formatGapItemName(it.name, isEn)}
-                              <span className="text-[#D94E1F] font-medium ml-1.5">
-                                {formatGapPortion(it.portionLabel, isEn)}
-                              </span>
-                            </span>
-                            <span className="text-[11px] text-[#71717A]">{it.kcal} kcal</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
                   ))}
                 </div>
               )}
             </div>
-
-            {/* 2. AI Flexible Nutrition Coach */}
-            <div className="bg-white rounded-[20px] p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-baseline gap-2">
-                  <h2 className="text-sm font-semibold text-[#18181B]">
-                    {pick('随餐营养顾问', 'Nutrition Coach')}
-                  </h2>
-                  <span className="text-[11px] text-[#A1A1AA]">Pro</span>
-                </div>
-                <button
-                  type="button"
-                  disabled={askingAi}
-                  onClick={() => handleAskAi()}
-                  className={`${isPro ? 'btn-surface' : 'btn-primary'} h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-50`}
-                >
-                  {askingAi
-                    ? pick('分析中…', 'Analyzing…')
-                    : isPro
-                      ? pick('点评今日饮食', 'Review Today')
-                      : pick('Pro 解锁', 'Unlock Pro')}
-                </button>
-              </div>
-
-              {/* Saved Dietary Preferences / Intolerances / Goals (Synced with Global Coach Brain) */}
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(dashboard.nutritionPreferences || []).map((pref) => {
-                    const label = isEn ? pref.summaryEn : pref.summaryZh;
-                    return (
-                      <span
-                        key={pref.key}
-                        title={label}
-                        className="inline-flex items-center gap-1 max-w-full px-2.5 py-1 rounded-lg bg-[#F7F7F5] text-[11px] text-[#52525B]"
-                      >
-                        <span className="truncate max-w-[210px]">{label}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteNutrPref(pref.key)}
-                          aria-label={pick('移除该饮食偏好', 'Remove preference')}
-                          className="text-[#A1A1AA] hover:text-[#D94E1F] leading-none shrink-0 ml-0.5"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => setAddingNutrPref((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-dashed border-[#D4D4D8] text-[11px] text-[#71717A] hover:text-[#18181B] hover:border-[#A1A1AA] transition-colors"
-                  >
-                    {addingNutrPref ? pick('取消', 'Cancel') : pick('+ 饮食偏好', '+ Diet pref')}
-                  </button>
-                </div>
-
-                {addingNutrPref && (
-                  <form onSubmit={handleAddNutrPref} className="flex gap-2">
-                    <input
-                      type="text"
-                      value={nutrPrefDraft}
-                      onChange={(e) => setNutrPrefDraft(e.target.value)}
-                      placeholder={pick(
-                        '如：乳糖不耐受 / 不吃海鲜 / 吃胶易胃胀 / 目标 62kg',
-                        'e.g. Lactose-free / No shellfish / Gels upset stomach / Goal 62kg'
-                      )}
-                      className="field flex-1 min-w-0 h-8.5 px-3 rounded-[9px] text-xs"
-                      autoFocus
-                    />
-                    <button
-                      type="submit"
-                      disabled={savingNutrPref || !nutrPrefDraft.trim()}
-                      className="btn-primary h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-45"
-                    >
-                      {savingNutrPref ? pick('保存中…', 'Saving…') : pick('记住', 'Save')}
-                    </button>
-                  </form>
-                )}
-              </div>
-
-              {aiAdvice && (
-                <div className="p-4 rounded-2xl bg-[#F7F7F5] space-y-2.5">
-                  <div className="text-[13px] text-[#3F3F46] leading-relaxed whitespace-pre-line">
-                    {aiAdvice}
-                  </div>
-                  {aiSavedMemories.length > 0 && (
-                    <div className="pt-2 border-t border-[#EAEAE5] text-[11px] text-[#15803D] leading-snug">
-                      {pick('✓ 已记住你的饮食偏好：', '✓ Saved to your nutrition profile: ')}
-                      {aiSavedMemories.join(' · ')}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {buildPersonalizedNutritionQuestions(dashboard, isEn).map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    disabled={askingAi}
-                    onClick={() => handleAskAi(q)}
-                    className="chip-selectable px-3 py-1.5 rounded-lg text-xs text-left leading-snug"
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleAskAi(undefined, 'nutrition_ai_form');
-                }}
-                className="flex gap-2"
-              >
-                <input
-                  type="text"
-                  value={aiQuestion}
-                  onChange={(e) => setAiQuestion(e.target.value)}
-                  placeholder={
-                    isPro
-                      ? pick('如：我乳糖不耐受/常点外卖，今晚吃啥？', 'e.g. Lactose-free takeout dinner ideas tonight?')
-                      : pick('输入忌口或外卖场景做精细化饮食调整（Pro）', 'Tailor meals to your diet preferences & lifestyle (Pro)')
-                  }
-                  className="field flex-1 min-w-0 h-9 px-3.5 rounded-[10px] text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={askingAi}
-                  className="btn-surface h-9 px-4 rounded-[10px] text-xs font-medium shrink-0 disabled:opacity-50"
-                >
-                  {isPro ? pick('咨询', 'Ask') : pick('解锁', 'Unlock')}
-                </button>
-              </form>
-            </div>
-
-            {/* 3. Race-Week 3-Day Carb & Gel Calculator */}
-            <div className="bg-white rounded-[20px] p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[#18181B]">
-                  {pick('赛前 3 天充碳 & 补胶表', '3-Day Carb Loading & Gel Plan')}
-                </h3>
-                <button
-                  type="button"
-                  disabled={loadingRaceCarb}
-                  onClick={() => {
-                    setShowRaceCarb(true);
-                    handleLoadRaceCarb(raceDurMin, gelCarbG);
-                  }}
-                  className="btn-surface h-8.5 px-3.5 rounded-[9px] text-xs font-medium shrink-0"
-                >
-                  {loadingRaceCarb
-                    ? pick('计算中…', 'Calculating…')
-                    : raceCarbPlan
-                      ? pick('刷新', 'Refresh')
-                      : pick('生成克重表', 'Generate')}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <label className="flex items-center justify-between gap-1.5 px-3.5 h-9 rounded-[10px] bg-[#F5F5F2]">
-                  <span className="text-[#71717A]">{pick('完赛(分)', 'Est. Time (min)')}</span>
-                  <input
-                    type="number"
-                    min={30}
-                    max={480}
-                    step={15}
-                    value={raceDurMin}
-                    onChange={(e) => setRaceDurMin(Number(e.target.value) || 90)}
-                    className="w-14 text-right bg-transparent font-semibold text-[#18181B] num-tabular focus:outline-none"
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-1.5 px-3.5 h-9 rounded-[10px] bg-[#F5F5F2]">
-                  <span className="text-[#71717A]">{pick('单胶碳(g)', 'Gel Carbs (g)')}</span>
-                  <input
-                    type="number"
-                    min={20}
-                    max={50}
-                    step={5}
-                    value={gelCarbG}
-                    onChange={(e) => setGelCarbG(Number(e.target.value) || 30)}
-                    className="w-12 text-right bg-transparent font-semibold text-[#18181B] num-tabular focus:outline-none"
-                  />
-                </label>
-              </div>
-
-              {showRaceCarb && raceCarbPlan && (
-                <div className="space-y-3 text-xs pt-2 border-t border-[#F2F2EE]">
-                  <div className="divide-y divide-[#F2F2EE]">
-                    {raceCarbPlan.days.map((d, idx) => {
-                      const localized = formatRaceCarbDay(d, isEn);
-                      return (
-                        <div key={idx} className="py-2.5 space-y-0.5">
-                          <div className="flex items-center justify-between gap-2 num-tabular">
-                            <span className="font-semibold text-[#18181B]">{localized.label}</span>
-                            <span className="text-[#52525B] font-medium">
-                              {isEn
-                                ? `Carbs ${d.carbG}g · Protein ${d.proteinG}g · Fat ${d.fatG}g`
-                                : `碳 ${d.carbG}g · 蛋 ${d.proteinG}g · 脂 ${d.fatG}g`}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-[#A1A1AA]">{localized.focus}</div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="p-3.5 rounded-2xl bg-[#F7F7F5] space-y-1.5">
-                    <div className="font-semibold text-[#18181B] num-tabular">
-                      {pick(
-                        `赛中带 ${raceCarbPlan.gelPlan.recommendedGels} 根胶（~${raceCarbPlan.gelPlan.carbPerHourG}g/h）`,
-                        `Pack ${raceCarbPlan.gelPlan.recommendedGels} gel${
-                          raceCarbPlan.gelPlan.recommendedGels === 1 ? '' : 's'
-                        } (~${raceCarbPlan.gelPlan.carbPerHourG} g/hr)`
-                      )}
-                    </div>
-                    <ul className="space-y-1 text-[11px] text-[#71717A]">
-                      {raceCarbPlan.gelPlan.schedule.map((line, i) => (
-                        <li key={i}>• {formatGelScheduleLine(line, isEn)}</li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
-        </section>
-      ) : null}
-
-      <GelPantryPlannerCard
-        authenticated
-        ftp={profile.ftp}
-        weightKg={profile.weightKg}
-        selectedDate={selectedDate}
-        extraKj={extraKj}
-        extraMin={effectiveExtraMin}
-        includePlanned={includePlanned}
-        serverPantry={serverPantry}
-        initialTargetWorkout={initialTargetWorkout}
-        calendarWorkouts={calendarWorkouts}
-        focusNonce={focusGelPlannerNonce}
-        onClearTargetWorkout={onClearTargetWorkout}
-        onOpenCalendar={onOpenCalendar}
-        onOpenLibrary={onOpenLibrary}
-        onPantrySynced={onPantrySynced}
-        onBrainUpdated={onBrainUpdated}
-        onMealLogged={(nextDashboard) => setDashboard(nextDashboard)}
-      />
+        </div>
+      )}
     </div>
   );
 }

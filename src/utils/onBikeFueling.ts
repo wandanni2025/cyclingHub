@@ -181,7 +181,7 @@ export function calculateOnBikeFueling(input: OnBikeFuelingInput): OnBikeFueling
     tier = 'long_aerobic';
   } else if (minutes >= 75) {
     tier = 'mid';
-  } else if (minutes >= 60 && highIntensity) {
+  } else if (minutes >= 45 && highIntensity) {
     tier = 'short_hard';
   }
 

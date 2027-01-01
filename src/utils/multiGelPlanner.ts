@@ -10,276 +10,37 @@ import type {
 } from '../types.ts';
 import { expandBlocks, getBlockPower } from '../types.ts';
 import { calculateOnBikeFueling } from './onBikeFueling.ts';
+import {
+  FUEL_PANTRY_EVENT,
+  FUEL_PANTRY_STORAGE_KEY,
+  MAX_PANTRY_ITEMS,
+  MAX_SAFE_CAFFEINE_MG,
+  getDefaultFuelPantry,
+  hasRedundantSpecInName,
+  readFuelPantry,
+  sanitizeFuelPantry,
+  sanitizeFuelProduct,
+  writeFuelPantry,
+  type StorageLike,
+} from './fuelPantryStorage.ts';
 
-export const FUEL_PANTRY_STORAGE_KEY = 'chub_fuel_pantry_v1';
-export const FUEL_PANTRY_EVENT = 'chub:fuel-pantry-change';
-export const MAX_SAFE_CAFFEINE_MG = 200;
-export const MAX_PANTRY_ITEMS = 30;
+export {
+  FUEL_PANTRY_EVENT,
+  FUEL_PANTRY_STORAGE_KEY,
+  MAX_PANTRY_ITEMS,
+  MAX_SAFE_CAFFEINE_MG,
+  getDefaultFuelPantry,
+  hasRedundantSpecInName,
+  readFuelPantry,
+  sanitizeFuelPantry,
+  sanitizeFuelProduct,
+  writeFuelPantry,
+  type StorageLike,
+};
 
 export type QuickMixIntensity = 'endurance' | 'sweetspot_threshold' | 'vo2_sprint';
 
 export const QUICK_DURATION_OPTIONS = [60, 90, 120, 180, 240] as const;
-
-const VALID_KINDS = new Set<CustomFuelProductKind>([
-  'isotonic_gel',
-  'high_carb_gel',
-  'caffeine_gel',
-  'drink_mix',
-  'solid_bar',
-]);
-
-interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
-export function getDefaultFuelPantry(locale: 'zh' | 'en' = 'zh'): CustomFuelProduct[] {
-  if (locale === 'en') {
-    return [
-      {
-        id: 'preset_iso_25',
-        name: 'Isotonic Gel',
-        kind: 'isotonic_gel',
-        carbG: 25,
-        kcal: 100,
-        sodiumMg: 110,
-        caffeineMg: 0,
-        inStock: true,
-      },
-      {
-        id: 'preset_caf_30_75',
-        name: 'Caffeine Gel',
-        kind: 'caffeine_gel',
-        carbG: 30,
-        kcal: 120,
-        sodiumMg: 100,
-        caffeineMg: 75,
-        inStock: true,
-      },
-      {
-        id: 'preset_mix_40',
-        name: 'Electrolyte Mix',
-        kind: 'drink_mix',
-        carbG: 40,
-        kcal: 160,
-        sodiumMg: 300,
-        caffeineMg: 0,
-        inStock: true,
-      },
-      {
-        id: 'preset_hc_40',
-        name: 'SiS Beta Gel',
-        kind: 'high_carb_gel',
-        carbG: 40,
-        kcal: 160,
-        sodiumMg: 50,
-        caffeineMg: 0,
-        inStock: false,
-      },
-      {
-        id: 'preset_maurten_caf100',
-        name: 'Maurten Caf 100',
-        kind: 'caffeine_gel',
-        carbG: 25,
-        kcal: 100,
-        sodiumMg: 55,
-        caffeineMg: 100,
-        inStock: false,
-      },
-      {
-        id: 'preset_solid_bar_35',
-        name: 'Energy Bar',
-        kind: 'solid_bar',
-        carbG: 35,
-        kcal: 155,
-        sodiumMg: 120,
-        caffeineMg: 0,
-        inStock: false,
-      },
-    ];
-  }
-
-  return [
-    {
-      id: 'preset_iso_25',
-      name: '等渗胶',
-      kind: 'isotonic_gel',
-      carbG: 25,
-      kcal: 100,
-      sodiumMg: 110,
-      caffeineMg: 0,
-      inStock: true,
-    },
-    {
-      id: 'preset_caf_30_75',
-      name: '咖啡因胶',
-      kind: 'caffeine_gel',
-      carbG: 30,
-      kcal: 120,
-      sodiumMg: 100,
-      caffeineMg: 75,
-      inStock: true,
-    },
-    {
-      id: 'preset_mix_40',
-      name: '电解质碳水粉',
-      kind: 'drink_mix',
-      carbG: 40,
-      kcal: 160,
-      sodiumMg: 300,
-      caffeineMg: 0,
-      inStock: true,
-    },
-    {
-      id: 'preset_hc_40',
-      name: 'SiS Beta 双源胶',
-      kind: 'high_carb_gel',
-      carbG: 40,
-      kcal: 160,
-      sodiumMg: 50,
-      caffeineMg: 0,
-      inStock: false,
-    },
-    {
-      id: 'preset_maurten_caf100',
-      name: 'Maurten Caf 100',
-      kind: 'caffeine_gel',
-      carbG: 25,
-      kcal: 100,
-      sodiumMg: 55,
-      caffeineMg: 100,
-      inStock: false,
-    },
-    {
-      id: 'preset_solid_bar_35',
-      name: '固态能量棒',
-      kind: 'solid_bar',
-      carbG: 35,
-      kcal: 155,
-      sodiumMg: 120,
-      caffeineMg: 0,
-      inStock: false,
-    },
-  ];
-}
-
-const LEGACY_PRESET_NAME_MAP: Record<string, Record<string, string>> = {
-  preset_iso_25: { '25g 等渗胶': '等渗胶', 'Isotonic Gel 25g': 'Isotonic Gel' },
-  preset_caf_30_75: { '30g 咖啡因胶 (75mg)': '咖啡因胶', 'Caffeine Gel 30g': 'Caffeine Gel' },
-  preset_mix_40: { '40g 电解质碳水粉': '电解质碳水粉', 'Electrolyte Carb Mix 40g': 'Electrolyte Mix' },
-  preset_hc_40: { 'SiS Beta Fuel Gel 40g': 'SiS Beta Gel' },
-  preset_solid_bar_35: { 'Solid Energy Bar 35g': 'Energy Bar' },
-};
-
-export function hasRedundantSpecInName(name: string, carbG: number, caffeineMg: number): {
-  hideCarb: boolean;
-  hideCaf: boolean;
-} {
-  const lower = String(name || '').toLowerCase();
-  const hideCarb = new RegExp(`(?:^|[^0-9])${carbG}\\s*g(?:$|[^a-z])`, 'i').test(lower);
-  const hideCaf =
-    caffeineMg > 0 &&
-    (new RegExp(`(?:^|[^0-9])${caffeineMg}\\s*mg`, 'i').test(lower) ||
-      new RegExp(`caf\\s*${caffeineMg}(?:$|[^0-9])`, 'i').test(lower));
-  return { hideCarb, hideCaf };
-}
-
-export function sanitizeFuelProduct(raw: unknown): CustomFuelProduct | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  const rawId = String(obj.id || '').trim().slice(0, 64);
-  const id =
-    rawId && /^[a-zA-Z0-9_-]+$/.test(rawId)
-      ? rawId
-      : `fuel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const rawName = String(obj.name || '').trim().slice(0, 32);
-  const name = LEGACY_PRESET_NAME_MAP[id]?.[rawName] || rawName;
-  if (!name) return null;
-
-  const rawKind = String(obj.kind || 'isotonic_gel') as CustomFuelProductKind;
-  const kind: CustomFuelProductKind = VALID_KINDS.has(rawKind) ? rawKind : 'isotonic_gel';
-
-  const carbG = Math.max(1, Math.min(150, Math.round(Number(obj.carbG) || 0)));
-  const rawKcal = Number(obj.kcal);
-  const kcal =
-    Number.isFinite(rawKcal) && rawKcal > 0
-      ? Math.max(1, Math.min(900, Math.round(rawKcal)))
-      : Math.round(carbG * 4);
-  const sodiumMg = Math.max(0, Math.min(2000, Math.round(Number(obj.sodiumMg) || 0)));
-  const caffeineMg = Math.max(0, Math.min(400, Math.round(Number(obj.caffeineMg) || 0)));
-
-  return {
-    id,
-    name,
-    kind,
-    carbG,
-    kcal,
-    sodiumMg,
-    caffeineMg,
-    inStock: Boolean(obj.inStock),
-  };
-}
-
-export function sanitizeFuelPantry(raw: unknown): CustomFuelProduct[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: CustomFuelProduct[] = [];
-  for (const entry of raw) {
-    if (out.length >= MAX_PANTRY_ITEMS) break;
-    const item = sanitizeFuelProduct(entry);
-    if (!item || seen.has(item.id)) continue;
-    seen.add(item.id);
-    out.push(item);
-  }
-  return out;
-}
-
-export function readFuelPantry(
-  locale: 'zh' | 'en' = 'zh',
-  storage?: StorageLike | null
-): CustomFuelProduct[] {
-  try {
-    const store =
-      storage !== undefined
-        ? storage
-        : typeof window !== 'undefined' && typeof window.localStorage !== 'undefined'
-          ? window.localStorage
-          : null;
-    if (!store) return getDefaultFuelPantry(locale);
-    const raw = store.getItem(FUEL_PANTRY_STORAGE_KEY);
-    if (!raw) return getDefaultFuelPantry(locale);
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return getDefaultFuelPantry(locale);
-    return sanitizeFuelPantry(parsed);
-  } catch {
-    return getDefaultFuelPantry(locale);
-  }
-}
-
-export function writeFuelPantry(
-  items: CustomFuelProduct[],
-  storage?: StorageLike | null
-): void {
-  const clean = sanitizeFuelPantry(items);
-  try {
-    const store =
-      storage !== undefined
-        ? storage
-        : typeof window !== 'undefined' && typeof window.localStorage !== 'undefined'
-          ? window.localStorage
-          : null;
-    store?.setItem(FUEL_PANTRY_STORAGE_KEY, JSON.stringify(clean));
-  } catch {
-    // ignore private-mode or quota errors
-  }
-  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-    try {
-      window.dispatchEvent(new CustomEvent<CustomFuelProduct[]>(FUEL_PANTRY_EVENT, { detail: clean }));
-    } catch {
-      // ignore
-    }
-  }
-}
 
 export function getFuelKindLabel(kind: CustomFuelProductKind, locale: 'zh' | 'en' = 'zh'): string {
   if (locale === 'en') {
@@ -385,6 +146,8 @@ export interface MultiGelPlanInput {
   ftp?: number;
   weightKg?: number;
   locale?: 'zh' | 'en';
+  avoidCaffeine?: boolean;
+  giSensitive?: boolean;
 }
 
 export interface MultiGelPackItem {
@@ -715,13 +478,16 @@ export function planMultiGelMix(input: MultiGelPlanInput): MultiGelMixPlan {
           : `单品碳水粉方案：${qty} 份溶入 ${formatBottleCount(base.bottles)} 壶水（${qty * mix.carbG}g 碳水）。`
       );
     } else if (targetCarbG >= mix.carbG * 0.85 || (regularGels.length === 0 && caffeineGels.length === 0)) {
-      // Target ~33%–48% of ride carbs via bottle mix, leaving room for caffeine/gels
-      const shareTarget = targetCarbG * 0.44;
+      // Target ~33%–48% of ride carbs via bottle mix (raise toward ~58% for GI-sensitive riders)
+      const shareTarget = targetCarbG * (input.giSensitive ? 0.58 : 0.44);
       let mixCount = Math.max(1, Math.round(shareTarget / mix.carbG));
       mixCount = Math.min(mixCount, bottleSlots);
       // Avoid crowding out gels/caffeine on short/mid rides
       const willReserveCaf =
-        caffeineGels.length > 0 && (sweetSpotOrAbove || durationMin >= 90) && caffeineGels[0].caffeineMg <= MAX_SAFE_CAFFEINE_MG;
+        !input.avoidCaffeine &&
+        caffeineGels.length > 0 &&
+        (sweetSpotOrAbove || durationMin >= 90) &&
+        caffeineGels[0].caffeineMg <= MAX_SAFE_CAFFEINE_MG;
       const reserveG = willReserveCaf ? caffeineGels[0].carbG : regularGels.length > 0 ? regularGels[0].carbG : 0;
       while (mixCount > 1 && mixCount * mix.carbG > targetCarbG - reserveG) {
         mixCount -= 1;
@@ -751,8 +517,9 @@ export function planMultiGelMix(input: MultiGelPlanInput): MultiGelMixPlan {
     );
   }
 
-  // 3) Caffeine gel strategic slot & <= 200mg strict safety cap
-  const wantsCaffeine = caffeineGels.length > 0 && (sweetSpotOrAbove || durationMin >= 90);
+  // 3) Caffeine gel strategic slot & <= 200mg strict safety cap (suppressed when rider avoids caffeine)
+  const wantsCaffeine =
+    !input.avoidCaffeine && caffeineGels.length > 0 && (sweetSpotOrAbove || durationMin >= 90);
   if (wantsCaffeine) {
     const safeCafPool = caffeineGels.filter((g) => g.caffeineMg <= MAX_SAFE_CAFFEINE_MG);
     if (safeCafPool.length === 0) {
@@ -836,8 +603,15 @@ export function planMultiGelMix(input: MultiGelPlanInput): MultiGelMixPlan {
         remainingG -= bar.carbG;
       }
     }
-    // Single-caffeine-gel-only pantry fallback (never exceeding 200mg!)
-    if (remainingG >= 18 && caffeineGels.length > 0 && regularGels.length === 0 && drinkMixes.length === 0 && solidBars.length === 0) {
+    // Single-caffeine-gel-only pantry fallback (never exceeding 200mg, skipped if rider avoids caffeine)
+    if (
+      !input.avoidCaffeine &&
+      remainingG >= 18 &&
+      caffeineGels.length > 0 &&
+      regularGels.length === 0 &&
+      drinkMixes.length === 0 &&
+      solidBars.length === 0
+    ) {
       const caf = caffeineGels.find((g) => g.caffeineMg <= MAX_SAFE_CAFFEINE_MG);
       if (caf) {
         while (

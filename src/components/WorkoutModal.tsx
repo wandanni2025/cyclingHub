@@ -9,16 +9,16 @@ import {
 } from '../types';
 import { findScheduledWorkoutOnDate } from '../utils/scheduledWorkoutDedup';
 import { useI18n, localizeWorkoutName, localizeWorkoutDescription } from '../i18n';
-import { useFuelingSpec } from '../hooks/useFuelingSpec';
 import { useFuelPantry } from '../hooks/useFuelPantry';
-import { calculateOnBikeFueling, type FuelingGelSpec } from '../utils/onBikeFueling';
-import { planMultiGelMix } from '../utils/multiGelPlanner';
+import { calculateOnBikeFueling } from '../utils/onBikeFueling';
+import { buildLocalWorkoutFuelingPlan } from '../utils/workoutFuelingSchedule';
 import { WorkoutBarChart, ZoneDistribution } from './WorkoutBarChart';
 import { BlockList } from './BlockList';
 import { syncToIntervals } from '../services/intervalsSync';
 import { hydrateWorkoutDetail } from '../services/workoutCatalog';
 import { apiClient } from '../services/apiClient';
 import { analytics } from '../services/analytics';
+import type { WorkoutFuelingPlan } from '../types';
 import {
   buildCheatCardSummary,
   downloadWorkoutErg,
@@ -43,6 +43,7 @@ interface WorkoutModalProps {
   icuConnected?: boolean;
   scheduledWorkouts?: ScheduledWorkoutItem[];
   customFuelPantry?: CustomFuelProduct[];
+  coachBrainUpdatedAt?: string;
   onClose: () => void;
   isFavorite: boolean;
   onToggleFavorite: (id: string) => void;
@@ -63,6 +64,7 @@ export function WorkoutModal({
   icuConnected = false,
   scheduledWorkouts = [],
   customFuelPantry,
+  coachBrainUpdatedAt,
   onClose,
   isFavorite,
   onToggleFavorite,
@@ -73,7 +75,6 @@ export function WorkoutModal({
   onScheduled,
 }: WorkoutModalProps) {
   const { locale, isEn, pick } = useI18n();
-  const [gelSpec, setGelSpec] = useFuelingSpec();
   const { pantry } = useFuelPantry({
     authenticated,
     serverPantry: customFuelPantry,
@@ -81,11 +82,24 @@ export function WorkoutModal({
   });
   const [hydrated, setHydrated] = useState<Workout>(workout);
   const [loadingDetail, setLoadingDetail] = useState(workout.blocks.length === 0);
+  const [fuelingExpanded, setFuelingExpanded] = useState(false);
+  const [remoteFuelingPlan, setRemoteFuelingPlan] = useState<{
+    reqKey: string;
+    plan: WorkoutFuelingPlan;
+  } | null>(null);
   const [scheduling, setScheduling] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [undoingToast, setUndoingToast] = useState(false);
   const [syncDate, setSyncDate] = useState(defaultDate || toLocalDateString(new Date()));
   const [locallyScheduledDates, setLocallyScheduledDates] = useState<string[]>([]);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error'; showCalendarCta?: boolean } | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    type: 'success' | 'error';
+    showCalendarCta?: boolean;
+    onUndo?: () => Promise<void>;
+  } | null>(null);
   const trackedFuelingViewRef = useRef<string | null>(null);
+  const trackedAiFuelingRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (defaultDate) setSyncDate(defaultDate);
@@ -120,22 +134,66 @@ export function WorkoutModal({
         workout: hydrated,
         ftp,
         weightKg,
-        gelSpec,
+        gelSpec: '25g',
         locale,
       }),
-    [hydrated, ftp, weightKg, gelSpec, locale]
+    [hydrated, ftp, weightKg, locale]
   );
-  const mixPreview = useMemo(
+  const activeStockItems = useMemo(() => pantry.filter((p) => p.inStock), [pantry]);
+  const usingDefaultPantry = activeStockItems.length === 0;
+  const localFuelingPlan = useMemo(
     () =>
-      planMultiGelMix({
+      buildLocalWorkoutFuelingPlan({
         workout: hydrated,
-        pantry,
+        pantry: activeStockItems,
+        usingDefaultPantry,
         ftp,
         weightKg,
         locale,
       }),
-    [hydrated, pantry, ftp, weightKg, locale]
+    [hydrated, activeStockItems, usingDefaultPantry, ftp, weightKg, locale]
   );
+  const fuelingReqKey = useMemo(() => {
+    const pantrySig = usingDefaultPantry
+      ? 'DEFAULT'
+      : activeStockItems
+          .map((p) => `${p.id}:${p.name}:${p.kind}:${p.carbG}:${p.sodiumMg}:${p.caffeineMg}`)
+          .sort()
+          .join('|');
+    return `${hydrated.id}|${hydrated.duration_seconds}|${Math.round(hydrated.normalized_power_pct * 100)}|${hydrated.blocks.length}|${Math.round(ftp / 25) * 25}|${Math.round(weightKg / 5) * 5}|${pantrySig}|${locale}|${coachBrainUpdatedAt || ''}`;
+  }, [
+    hydrated.id,
+    hydrated.duration_seconds,
+    hydrated.normalized_power_pct,
+    hydrated.blocks.length,
+    ftp,
+    weightKg,
+    usingDefaultPantry,
+    activeStockItems,
+    locale,
+    coachBrainUpdatedAt,
+  ]);
+  useEffect(() => {
+    setFuelingExpanded(false);
+  }, [hydrated.id]);
+
+  const hasRemoteFuelingForKey = Boolean(
+    remoteFuelingPlan && remoteFuelingPlan.reqKey === fuelingReqKey
+  );
+  const fuelingPlan = hasRemoteFuelingForKey ? remoteFuelingPlan!.plan : localFuelingPlan;
+
+  const handleToggleFuelingTimeline = () => {
+    const nextExpanded = !fuelingExpanded;
+    setFuelingExpanded(nextExpanded);
+    analytics.track('workout_fueling_timeline_toggle', {
+      expanded: nextExpanded,
+      workoutId: hydrated.id,
+      durationSec: hydrated.duration_seconds,
+      totalCarbG: fuelingPlan.totalCarbG,
+      usingDefaultPantry: fuelingPlan.usingDefaultPantry,
+      hasCaffeine: fuelingPlan.caffeineMg > 0,
+    });
+  };
 
   useEffect(() => {
     if (loadingDetail || !fueling.needsCarbs) return;
@@ -144,20 +202,93 @@ export function WorkoutModal({
     analytics.track('workout_fueling_prescription_view', {
       workoutId: hydrated.id,
       recommendedGels: fueling.recommendedGels,
-      totalCarbG: fueling.totalCarbG,
-      bottles: fueling.bottles,
+      totalCarbG: localFuelingPlan.totalCarbG,
+      bottles: localFuelingPlan.bottles,
+      usingDefaultPantry,
     });
-  }, [loadingDetail, fueling.needsCarbs, fueling.recommendedGels, fueling.totalCarbG, fueling.bottles, hydrated.id]);
+  }, [
+    loadingDetail,
+    fueling.needsCarbs,
+    fueling.recommendedGels,
+    localFuelingPlan.totalCarbG,
+    localFuelingPlan.bottles,
+    usingDefaultPantry,
+    hydrated.id,
+  ]);
 
-  const handleFuelingSpecChange = (spec: FuelingGelSpec) => {
-    if (spec === gelSpec) return;
-    setGelSpec(spec);
-    analytics.track('workout_fueling_spec_switch', {
-      spec,
-      workoutId: hydrated.id,
-      durationSec: hydrated.duration_seconds,
-    });
-  };
+  // Lazy-load cached/LLM structure-aware schedule only when the user expands timing details
+  useEffect(() => {
+    if (
+      !fuelingExpanded ||
+      hasRemoteFuelingForKey ||
+      loadingDetail ||
+      !fueling.needsCarbs ||
+      hydrated.duration_seconds <= 0
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    let active = true;
+    const reqKeySnapshot = fuelingReqKey;
+    apiClient
+      .getWorkoutFuelingPlan(
+        {
+          workout: {
+            id: hydrated.id,
+            name: hydrated.name,
+            category: hydrated.category,
+            duration_seconds: hydrated.duration_seconds,
+            normalized_power_pct: hydrated.normalized_power_pct,
+            blocks: hydrated.blocks,
+            chunk: hydrated.chunk,
+          },
+          ftp,
+          weightKg,
+          pantryItems: activeStockItems,
+          usingDefaultPantry,
+        },
+        { signal: controller.signal }
+      )
+      .then((res) => {
+        if (!active || !res?.plan) return;
+        setRemoteFuelingPlan({ reqKey: reqKeySnapshot, plan: res.plan });
+        if (trackedAiFuelingRef.current !== reqKeySnapshot) {
+          trackedAiFuelingRef.current = reqKeySnapshot;
+          analytics.track('workout_ai_fueling_plan_view', {
+            workoutId: hydrated.id,
+            cached: res.plan.cached,
+            live: res.plan.live,
+            usingDefaultPantry: res.plan.usingDefaultPantry,
+            hasCaffeine: res.plan.caffeineMg > 0,
+            itemCount: res.plan.packItems.length,
+          });
+        }
+      })
+      .catch(() => {
+        // Keep instant 0ms deterministic multi-gel plan silently on network abort/error
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [
+    fuelingExpanded,
+    hasRemoteFuelingForKey,
+    loadingDetail,
+    fueling.needsCarbs,
+    fuelingReqKey,
+    hydrated.id,
+    hydrated.name,
+    hydrated.category,
+    hydrated.duration_seconds,
+    hydrated.normalized_power_pct,
+    hydrated.blocks,
+    hydrated.chunk,
+    ftp,
+    weightKg,
+    activeStockItems,
+    usingDefaultPantry,
+  ]);
 
   const existingScheduledOnDate = useMemo(
     () => findScheduledWorkoutOnDate(scheduledWorkouts, syncDate, hydrated),
@@ -253,6 +384,84 @@ export function WorkoutModal({
       });
     } finally {
       setScheduling(false);
+    }
+  };
+
+  const handleRemoveFromCalendar = async () => {
+    if (!existingScheduledOnDate || removing) return;
+    const targetItem = existingScheduledOnDate;
+    setRemoving(true);
+    setToast(null);
+    try {
+      const res = await apiClient.deleteCalendarItem(targetItem.id);
+      const removed = res.removedItem || targetItem;
+      const shouldRestoreIcu = Boolean(
+        icuConnected && (res.icuDeleted || targetItem.icuSyncedWorkoutId || removed.icuSyncedWorkoutId)
+      );
+      setLocallyScheduledDates((prev) => prev.filter((d) => d !== syncDate));
+      analytics.track('calendar_delete_workout', {
+        date: syncDate,
+        surface: 'workout_modal',
+        icuDeleted: Boolean(res.icuDeleted),
+      });
+      onScheduled?.();
+      setToast({
+        message: res.icuError
+          ? pick(
+              `已移出日历（${syncDate}），Intervals.icu 同步失败：${res.icuError}`,
+              `Removed (${syncDate}), but Intervals.icu sync failed: ${res.icuError}`
+            )
+          : res.icuDeleted
+            ? pick(
+                `已移出日历（${syncDate}），并同步从 Intervals.icu 删除`,
+                `Removed (${syncDate}) and deleted from Intervals.icu`
+              )
+            : pick(`已从训练日历移出（${syncDate}）`, `Removed from calendar (${syncDate})`),
+        type: res.icuError ? 'error' : 'success',
+        onUndo: async () => {
+          const restored = await apiClient.scheduleCalendarItem({
+            date: removed.date || syncDate,
+            source: removed.source || 'library',
+            workout: removed.workout || hydrated,
+            workoutId: removed.workoutId || hydrated.id,
+            title: removed.title || hydrated.name,
+            notes: removed.notes,
+            syncIcu: shouldRestoreIcu,
+          });
+          setLocallyScheduledDates((prev) => (prev.includes(syncDate) ? prev : [...prev, syncDate]));
+          analytics.track('calendar_delete_undo', {
+            date: syncDate,
+            surface: 'workout_modal',
+            icuSynced: Boolean(restored.icuSynced),
+          });
+          onScheduled?.();
+          setToast({
+            message: restored.icuError
+              ? pick(
+                  `已恢复排课（${syncDate}），ICU 同步失败：${restored.icuError}`,
+                  `Restored (${syncDate}), ICU sync failed: ${restored.icuError}`
+                )
+              : restored.icuSynced
+                ? pick(
+                    `已恢复排课（${syncDate}）并同步至 Intervals.icu`,
+                    `Restored (${syncDate}) and synced to Intervals.icu`
+                  )
+                : pick(`已恢复排课（${syncDate}）`, `Restored on calendar (${syncDate})`),
+            type: restored.icuError ? 'error' : 'success',
+            showCalendarCta: true,
+          });
+        },
+      });
+    } catch (err: any) {
+      setToast({
+        message: pick(
+          `移出失败：${err?.message || '请稍后重试'}`,
+          `Failed to remove: ${err?.message || 'Please try again'}`
+        ),
+        type: 'error',
+      });
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -384,94 +593,142 @@ export function WorkoutModal({
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 space-y-5">
           {hydrated.duration_seconds > 0 && (
-            <div className="rounded-xl bg-[#F7F7F5] px-3.5 py-2.5 space-y-2 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      fueling.needsCarbs ? 'bg-[#D94E1F]' : 'bg-[#71717A]'
-                    }`}
-                  />
-                  <span className="text-[#71717A] shrink-0">{pick('车上补给', 'On-bike')}</span>
-                  {fueling.needsCarbs && mixPreview.inStockCount >= 1 && mixPreview.items.length > 0 ? (
-                    <span className="font-medium text-[#18181B]">
-                      {mixPreview.packSummary}
-                      <span className="text-[#71717A] font-normal">
-                        {' '}
-                        · {mixPreview.totalCarbG}g · {mixPreview.bottles} {pick('壶', 'btl')}
-                      </span>
-                    </span>
-                  ) : (
-                    <span className="font-medium text-[#18181B]">{fueling.modalSummary}</span>
-                  )}
-                </div>
-
-                {fueling.needsCarbs && mixPreview.inStockCount === 0 && (
-                  <div
-                    className="segmented-track inline-flex items-center rounded-lg p-0.5 gap-0.5 shrink-0"
-                    role="group"
-                    aria-label={pick('补给规格', 'Fueling spec')}
-                  >
-                    {(
-                      [
-                        { key: '25g', labelZh: '25g胶', labelEn: '25g', titleZh: '每根能量胶约 25g 碳水', titleEn: '25g carbs per gel' },
-                        { key: '30g', labelZh: '30g胶', labelEn: '30g', titleZh: '每根能量胶约 30g 碳水', titleEn: '30g carbs per gel' },
-                        { key: 'drink_mix', labelZh: '碳水粉', labelEn: 'Mix', titleZh: '每份运动饮粉约 40g 碳水', titleEn: '40g carbs per drink-mix scoop' },
-                      ] as const
-                    ).map((opt) => {
-                      const active = gelSpec === opt.key;
-                      return (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          aria-pressed={active}
-                          title={isEn ? opt.titleEn : opt.titleZh}
-                          onClick={() => handleFuelingSpecChange(opt.key)}
-                          className={`px-2 py-1 rounded-md text-[11px] transition-colors num-tabular ${
-                            active
-                              ? 'segmented-btn-active'
-                              : 'text-[#71717A] hover:text-[#18181B]'
-                          }`}
-                        >
-                          {isEn ? opt.labelEn : opt.labelZh}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {!fueling.needsCarbs && onCustomizeGelMix && (
+            <div className="rounded-xl bg-[#F7F7F5] overflow-hidden text-xs">
+              {fueling.needsCarbs ? (
+                <>
                   <button
                     type="button"
-                    onClick={() => {
-                      analytics.track('workout_to_nutrition_gel_click', {
-                        workoutId: hydrated.id,
-                        durationSec: hydrated.duration_seconds,
-                        totalCarbG: 0,
-                      });
-                      onClose();
-                      onCustomizeGelMix(hydrated);
-                    }}
-                    className="text-[11px] font-medium text-[#71717A] hover:text-[#D94E1F] transition-colors shrink-0"
+                    aria-expanded={fuelingExpanded}
+                    onClick={handleToggleFuelingTimeline}
+                    className="w-full px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-[#F1F1ED] transition-colors"
                   >
-                    {pick('补给柜 →', 'Gel Pantry →')}
-                  </button>
-                )}
-              </div>
-
-              {fueling.needsCarbs && (
-                <div className="pt-2 border-t border-[#ECECE7] flex flex-wrap items-center justify-between gap-2">
-                  {mixPreview.timeline.length > 0 ? (
-                    <span className="text-[11px] text-[#71717A] num-tabular truncate min-w-0">
-                      {mixPreview.timeline
-                        .slice(0, 4)
-                        .map((s) => `${s.timingLabel} ${s.product.name}`)
-                        .join(' · ')}
-                      {mixPreview.timeline.length > 4 ? ' …' : ''}
+                    <div className="flex items-start gap-2 min-w-0 flex-1 num-tabular">
+                      <span className="w-1.5 h-1.5 rounded-full shrink-0 mt-[5px] bg-[#D94E1F]" />
+                      <div className="min-w-0 leading-snug">
+                        <span className="text-[#71717A]">{pick('车上补给 · ', 'On-bike · ')}</span>
+                        <span className="font-semibold text-[#18181B]">
+                          {fuelingPlan.packSummary}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-medium text-[#71717A] shrink-0 whitespace-nowrap">
+                      {fuelingExpanded ? pick('收起 ▴', 'Hide ▴') : pick('分时吃法 ▾', 'Timing ▾')}
                     </span>
-                  ) : (
-                    <span />
+                  </button>
+
+                  {fuelingExpanded && (
+                    <div className="px-3.5 sm:px-4 pb-3 pt-2 border-t border-[#ECECE7] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[#71717A]">
+                          {fuelingPlan.sourceLabel}
+                        </span>
+                        {(fuelingPlan.caffeineMg > 0 ||
+                          Boolean(fuelingPlan.appliedConstraints?.length)) && (
+                          <div className="flex flex-wrap items-center gap-1 shrink-0">
+                            {fuelingPlan.appliedConstraints?.map((label) => (
+                              <span
+                                key={label}
+                                className="px-1.5 py-0.5 rounded bg-[#EEF6F0] text-[#15803D] text-[10.5px] font-medium"
+                              >
+                                {label}
+                              </span>
+                            ))}
+                            {fuelingPlan.caffeineMg > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#FEF2F0] text-[#D94E1F] text-[11px] font-medium num-tabular">
+                                {fuelingPlan.caffeineMg}mg {pick('咖啡因', 'caf')}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {fuelingPlan.timeline.length > 0 && (
+                        <div className="divide-y divide-[#ECECE7] border-t border-[#ECECE7]">
+                          {fuelingPlan.timeline.map((step, idx) => {
+                            const isCaf = Boolean(step.isCaffeine);
+                            return (
+                              <div
+                                key={`${step.minuteLabel}_${idx}`}
+                                className="py-1.5 flex items-start sm:items-baseline justify-between gap-2.5 text-[11.5px] sm:text-xs num-tabular"
+                              >
+                                <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2.5 min-w-0 flex-1">
+                                  <span
+                                    className={`sm:w-[4.75rem] shrink-0 font-semibold ${
+                                      isCaf ? 'text-[#D94E1F]' : 'text-[#52525B]'
+                                    }`}
+                                  >
+                                    {step.minuteLabel}
+                                  </span>
+                                  <span className="text-[#71717A] min-w-0 leading-snug">
+                                    {step.phaseAnchor}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`font-medium text-right shrink-0 ${
+                                    isCaf ? 'text-[#D94E1F]' : 'text-[#18181B]'
+                                  }`}
+                                >
+                                  {step.itemText}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {fuelingPlan.rationale && (
+                        <p className="text-[11px] text-[#52525B] leading-relaxed num-tabular">
+                          {fuelingPlan.rationale}
+                          {fuelingPlan.caffeineSafetyNote &&
+                          !/19:00|晚间|无咖啡因|caffeine-free/i.test(fuelingPlan.rationale)
+                            ? ` · ${fuelingPlan.caffeineSafetyNote}`
+                            : ''}
+                        </p>
+                      )}
+
+                      <div className="pt-2 border-t border-[#ECECE7] flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#71717A] num-tabular">
+                          {pick('钠', 'Na')} {fuelingPlan.sodiumMg}mg · {fuelingPlan.fluidMl}ml
+                        </span>
+                        {onCustomizeGelMix && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              analytics.track('workout_to_nutrition_gel_click', {
+                                workoutId: hydrated.id,
+                                durationSec: hydrated.duration_seconds,
+                                totalCarbG: fuelingPlan.totalCarbG,
+                                hasCustomCabinet: !usingDefaultPantry,
+                                usingDefaultPantry,
+                                hasCaffeine: fuelingPlan.caffeineMg > 0,
+                              });
+                              onClose();
+                              onCustomizeGelMix(hydrated);
+                            }}
+                            className={`text-[11px] transition-opacity hover:opacity-80 shrink-0 ${
+                              usingDefaultPantry
+                                ? 'font-semibold text-[#D94E1F]'
+                                : 'font-medium text-[#18181B] hover:text-[#D94E1F]'
+                            }`}
+                          >
+                            {usingDefaultPantry
+                              ? pick('去补剂柜换成我的能量胶 →', 'Swap in My Gels in Cabinet →')
+                              : pick('调整我的补剂柜 / 记入饮食 →', 'Edit Cabinet / Log Fuel →')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   )}
+                </>
+              ) : (
+                <div className="px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0 flex-1 num-tabular">
+                    <span className="w-1.5 h-1.5 rounded-full shrink-0 mt-[5px] bg-[#71717A]" />
+                    <div className="min-w-0 leading-snug">
+                      <span className="text-[#71717A]">{pick('车上补给 · ', 'On-bike · ')}</span>
+                      <span className="font-semibold text-[#18181B]">{fueling.modalSummary}</span>
+                    </div>
+                  </div>
                   {onCustomizeGelMix && (
                     <button
                       type="button"
@@ -479,14 +736,17 @@ export function WorkoutModal({
                         analytics.track('workout_to_nutrition_gel_click', {
                           workoutId: hydrated.id,
                           durationSec: hydrated.duration_seconds,
-                          totalCarbG: mixPreview.totalCarbG,
+                          totalCarbG: 0,
+                          hasCustomCabinet: !usingDefaultPantry,
+                          usingDefaultPantry,
+                          hasCaffeine: false,
                         });
                         onClose();
                         onCustomizeGelMix(hydrated);
                       }}
-                      className="text-[11px] font-medium text-[#D94E1F] hover:opacity-80 transition-opacity shrink-0"
+                      className="text-[11px] font-medium text-[#71717A] hover:text-[#D94E1F] transition-colors shrink-0 whitespace-nowrap"
                     >
-                      {pick('定制多胶混搭 →', 'Customize Mix →')}
+                      {pick('补剂柜 →', 'Cabinet →')}
                     </button>
                   )}
                 </div>
@@ -515,20 +775,46 @@ export function WorkoutModal({
                   : 'bg-[#FEF2F0] text-[#B42318]'
               }`}
             >
-              <span>{toast.message}</span>
-              {toast.showCalendarCta && onGoCalendar && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    analytics.track('workout_modal_go_calendar', { workoutId: hydrated.id });
-                    onClose();
-                    onGoCalendar();
-                  }}
-                  className="text-xs font-medium text-[#D94E1F] hover:underline shrink-0"
-                >
-                  {pick('看日历 →', 'View Calendar →')}
-                </button>
-              )}
+              <span className="min-w-0 leading-relaxed">{toast.message}</span>
+              <div className="flex items-center gap-2.5 shrink-0">
+                {toast.onUndo && (
+                  <button
+                    type="button"
+                    disabled={undoingToast}
+                    onClick={async () => {
+                      if (!toast.onUndo || undoingToast) return;
+                      const fn = toast.onUndo;
+                      setUndoingToast(true);
+                      try {
+                        await fn();
+                      } catch (err: any) {
+                        setToast({
+                          message: err?.message || pick('撤销失败，请重试', 'Failed to undo. Please retry.'),
+                          type: 'error',
+                        });
+                      } finally {
+                        setUndoingToast(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#EAEAE4] text-[#18181B] font-semibold transition-colors disabled:opacity-50"
+                  >
+                    {undoingToast ? pick('撤销中…', 'Undoing…') : pick('撤销', 'Undo')}
+                  </button>
+                )}
+                {toast.showCalendarCta && onGoCalendar && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      analytics.track('workout_modal_go_calendar', { workoutId: hydrated.id });
+                      onClose();
+                      onGoCalendar();
+                    }}
+                    className="text-xs font-medium text-[#D94E1F] hover:underline shrink-0"
+                  >
+                    {pick('看日历 →', 'View Calendar →')}
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -611,7 +897,7 @@ export function WorkoutModal({
             />
             <button
               type="button"
-              disabled={loadingDetail || scheduling}
+              disabled={loadingDetail || scheduling || removing}
               onClick={handleScheduleToCalendar}
               className={`flex-1 sm:flex-none h-8.5 px-4 text-xs font-medium rounded-[9px] disabled:opacity-50 transition-colors ${
                 isAlreadyScheduled
@@ -625,6 +911,16 @@ export function WorkoutModal({
                   ? pick('✓ 当日已排入', '✓ Scheduled')
                   : pick('排入日历', 'Schedule')}
             </button>
+            {existingScheduledOnDate && (
+              <button
+                type="button"
+                disabled={loadingDetail || scheduling || removing}
+                onClick={handleRemoveFromCalendar}
+                className="h-8.5 px-3 text-xs font-medium rounded-[9px] bg-[#FEF2F0] text-[#B42318] hover:bg-[#FCE6E2] disabled:opacity-50 transition-colors shrink-0"
+              >
+                {removing ? pick('移出中…', 'Removing…') : pick('移出', 'Remove')}
+              </button>
+            )}
           </div>
         </div>
       </div>

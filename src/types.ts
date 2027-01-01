@@ -343,6 +343,7 @@ export interface ActivityRecord {
   aiReview?: string;
   aiReviewAt?: string;
   aiReviewVersion?: number;
+  aiReviewModel?: string;
   stimulusClass: 'recovery' | 'endurance' | 'tempo_threshold' | 'vo2_climb' | 'race_stochastic' | 'mixed_quality';
   countsAsQuality: boolean;
   writebackStatus?: 'idle' | 'written' | 'skipped' | 'failed';
@@ -388,6 +389,15 @@ export interface HexagonReport {
     transparencyNote: string;
   };
   lockedForFree: boolean;
+}
+
+export interface RiderPersonaPreview {
+  riderType: string;
+  riderTypeEn: string;
+  overallPercentile: number;
+  overallScore: number;
+  strengthKey: HexagonDimensionKey;
+  limiterKey: HexagonDimensionKey;
 }
 
 export type DayType = 'rest' | 'easy' | 'quality' | 'long';
@@ -890,6 +900,58 @@ export interface CustomFuelProduct {
   inStock: boolean;
 }
 
+export interface WorkoutFuelingPackItem {
+  name: string;
+  kind: CustomFuelProductKind;
+  count: number;
+  carbG: number;
+  sodiumMg: number;
+  caffeineMg: number;
+}
+
+export interface WorkoutFuelingTimelineStep {
+  minuteLabel: string;
+  phaseAnchor: string;
+  itemText: string;
+  carbG: number;
+  isCaffeine?: boolean;
+  caffeineMg?: number;
+}
+
+export interface WorkoutFuelingDietaryConstraints {
+  avoidCaffeine: boolean;
+  giSensitive: boolean;
+  fructoseSensitive: boolean;
+  lactoseFree: boolean;
+  eveningRider: boolean;
+  fatLossGoal: boolean;
+  notesZh: string[];
+  notesEn: string[];
+  /** Compact canonical cache-key segment; `'none'` when no personal constraint applies. */
+  signature: string;
+}
+
+export interface WorkoutFuelingPlan {
+  needsCarbs: boolean;
+  usingDefaultPantry: boolean;
+  sourceLabel: string;
+  packItems: WorkoutFuelingPackItem[];
+  packSummary: string;
+  totalCarbG: number;
+  bottles: number;
+  fluidMl: number;
+  sodiumMg: number;
+  caffeineMg: number;
+  timeline: WorkoutFuelingTimelineStep[];
+  rationale: string;
+  caffeineSafetyNote: string | null;
+  /** Compact factual labels reflecting personalized CoachBrain constraints applied to this plan. */
+  appliedConstraints?: string[];
+  cached: boolean;
+  live: boolean;
+  cacheKey?: string;
+}
+
 export interface MealLogEntry {
   id: string;
   date: string; // YYYY-MM-DD
@@ -951,13 +1013,23 @@ export interface DailyNutritionBudget {
   prevDayStepsUsed?: number | null;
 }
 
-export type MicronutrientKey =
+export type BuiltinMicronutrientKey =
   | 'sodium'
   | 'iron'
   | 'magnesium'
   | 'vitamin_d'
   | 'creatine'
   | 'caffeine';
+
+export type MicronutrientKey = BuiltinMicronutrientKey | (string & {});
+
+export interface CustomDailySupplement {
+  id: string;
+  name: string;
+  dose: string;
+  active: boolean;
+  dailyReminder?: boolean;
+}
 
 export interface MicronutrientLogEntry {
   id: string;
@@ -1033,6 +1105,7 @@ export interface DailyNutritionDashboard {
     isQuality?: boolean;
   };
   micronutrients?: MicronutrientLogEntry[];
+  customDailySupplements?: CustomDailySupplement[];
   inferredIronFromMeals?: boolean;
   yesterdayMicronutrientKeys?: MicronutrientKey[];
   /** Distinct days each micronutrient was logged in the past 7 days (excluding current date) */
@@ -1058,7 +1131,7 @@ export interface StravaWritebackSettings {
   onlyCycling: boolean;
   includeSignature: boolean;
   includeShareLink: boolean;
-  /** Include concise 1-line AI Coach verdict/insight in the Strava writeback block (default true) */
+  /** Include deterministic load & execution summary in the Strava writeback block (default true) */
   includeCoachNote?: boolean;
   customTemplate?: string;
 }
@@ -1256,6 +1329,10 @@ export interface CoachChatMessage {
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
+  /** Feishu-style single emoji reaction stuck by the coach onto the rider's message bubble */
+  coachReaction?: string | null;
+  /** Whether the rider tapped the coach's Feishu reaction pill to echo +1 */
+  userReactionEchoed?: boolean;
   intent?: 'meal_log' | 'ride_review' | 'workout_recommend' | 'plan_adjust' | 'general_coach';
   loggedMeal?: CoachChatLoggedMeal | null;
   loggedStrength?: CoachChatLoggedStrength | null;
@@ -1342,6 +1419,9 @@ export interface CoachEpisodicEntry {
   tag: 'ride' | 'nutrition' | 'strength' | 'sleep_wellness' | 'symptom' | 'plan_change';
   summary: string;
   sourcePlugin: string;
+  /** Stable idempotent key for in-place updates (e.g. `feel:<activityId>`). */
+  episodeKey?: string;
+  activityId?: string;
 }
 
 export interface CoachActiveState {
@@ -1373,6 +1453,38 @@ export interface CoachPendingFollowUp {
   sourcePlugin: string;
 }
 
+export interface CoachPendingLoopCalendarOp {
+  action: 'schedule' | 'clear';
+  date: string;
+  focus?: 'recovery' | 'endurance' | 'tempo' | 'sweetspot' | 'threshold' | 'vo2max' | 'anaerobic' | 'sprint';
+  durationMin?: number;
+  title?: string;
+  note?: string;
+}
+
+export interface CoachPendingLoop {
+  id: string;
+  createdAtDate: string;
+  targetDate: string; // YYYY-MM-DD
+  expiresAtDate: string; // YYYY-MM-DD
+  kind: 'agreed_workout' | 'ab_proposal' | 'recovery_checkpoint';
+  workoutTitle?: string;
+  summaryZh: string;
+  summaryEn: string;
+  optionA?: {
+    labelZh: string;
+    labelEn: string;
+    ops: CoachPendingLoopCalendarOp[];
+  };
+  optionB?: {
+    labelZh: string;
+    labelEn: string;
+    ops: CoachPendingLoopCalendarOp[];
+  };
+  followedUpRideId?: string | null;
+  resolvedAt?: string | null;
+}
+
 export interface CoachBrainState {
   version: 1;
   updatedAt: string;
@@ -1381,6 +1493,7 @@ export interface CoachBrainState {
   episodicTimeline: CoachEpisodicEntry[];
   activeStates: Record<string, CoachActiveState>;
   pendingFollowUp?: CoachPendingFollowUp | null;
+  pendingLoops?: CoachPendingLoop[];
   initialIcebreakerSeen?: boolean;
   /** True once the rider completed or dismissed the 30-second first-sync Coach Takeover card */
   onboardingTakeoverDone?: boolean;
@@ -1421,6 +1534,8 @@ export type CoachMemoryOp =
       tag: CoachEpisodicEntry['tag'];
       summary: string;
       sourcePlugin: string;
+      episodeKey?: string;
+      activityId?: string;
     }
   | {
       op: 'set_active_state';
@@ -1440,6 +1555,15 @@ export type CoachMemoryOp =
   | {
       op: 'set_followup_hook';
       followUp: CoachPendingFollowUp;
+    }
+  | {
+      op: 'upsert_pending_loop';
+      loop: CoachPendingLoop;
+    }
+  | {
+      op: 'resolve_pending_loop';
+      id: string;
+      followedUpRideId?: string;
     };
 
 export interface ProgressCpComparisonRow {
@@ -1629,11 +1753,79 @@ export interface CalendarRangePayload {
   raceDate?: string;
   hasDraftPlan?: boolean;
   draftPlanName?: string;
+  /** Count of independent scheduled workouts with status === 'planned' from today onward (across all future dates). */
+  futurePlannedCount?: number;
+  /** Subset of futurePlannedCount that already have an Intervals.icu synced event ID. */
+  futurePlannedIcuCount?: number;
 }
 
-// ── Periodic Reviews (Daily / Weekly / Monthly) & Weekly Email Push ──
+// ── Periodic Reviews (Daily / Weekly / Monthly / Yearly) & Weekly Email Push ──
 
-export type PeriodicReviewPeriod = 'daily' | 'weekly' | 'monthly';
+export type PeriodicReviewPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
+
+export interface PeriodicReviewBarPoint {
+  label: string;
+  value: number;
+  unit?: string;
+  peak?: boolean;
+}
+
+export interface PeriodicReviewRecordItem {
+  labelZh: string;
+  labelEn: string;
+  subZh: string;
+  subEn: string;
+  valueText: string;
+  activityId?: string;
+}
+
+export interface PeriodicEarnedPrItem {
+  windowSec: 5 | 60 | 300 | 1200 | 3600;
+  windowLabel: '5s' | '1m' | '5m' | '20m' | '60m';
+  watts: number;
+  wKg: number;
+  kind: 'all_time_pr' | '90d_best';
+  deltaWatts: number | null;
+}
+
+export interface PeriodicReviewEditorialMeta {
+  riderTypeZh: string;
+  riderTypeEn: string;
+  overallPercentile: number;
+  wKg: number;
+  ftp: number;
+  radarDimensions: Array<{
+    key: HexagonDimensionKey;
+    shortLabel: string;
+    percentile: number;
+  }>;
+  rankBadgeZh: string;
+  rankBadgeEn: string;
+  contextLineZh: string;
+  contextLineEn: string;
+  headlineZh: string;
+  headlineEn: string;
+  coachCopyZh: string;
+  coachCopyEn: string;
+  posterHeadlineZh: string;
+  posterHeadlineEn: string;
+  chartTitleZh: string;
+  chartTitleEn: string;
+  chartPeakZh: string;
+  chartPeakEn: string;
+  bars: PeriodicReviewBarPoint[];
+  records: PeriodicReviewRecordItem[];
+  peakSummaryText: string;
+  earnedPrs?: PeriodicEarnedPrItem[];
+  peakWatts?: {
+    w5s: number | null;
+    w60s: number | null;
+    w300s: number | null;
+    w1200s: number | null;
+  };
+  sourceNoteZh?: string | null;
+  sourceNoteEn?: string | null;
+}
 
 export interface WeeklyReportBannerInfo {
   weekKey: string; // ISO week e.g. "2026-W52"
@@ -1652,8 +1844,40 @@ export interface WeeklyReportBannerInfo {
   shouldShow: boolean;
 }
 
+export interface DailyReportBannerInfo {
+  date: string; // YYYY-MM-DD (UTC+8 today)
+  dailySig: string; // `${date}:${sortedRideIds.join(',')}`
+  ridesCount: number;
+  durationSec: number;
+  totalTss: number;
+  maxNpWatts: number | null;
+  topWinBadgeZh: string | null;
+  topWinBadgeEn: string | null;
+  headlineZh: string;
+  headlineEn: string;
+  dismissed: boolean;
+  shouldShow: boolean;
+}
+
+export interface RideReviewWinBadge {
+  id: string;
+  tone: 'gold' | 'emerald';
+  badgeZh: string;
+  badgeEn: string;
+  praiseZh: string;
+  praiseEn: string;
+}
+
+export interface ParsedRideReviewSections {
+  verdict: string | null;
+  observation: string | null;
+  next: string | null;
+  extra?: string | null;
+}
+
 export interface WeeklyEmailPrefsPayload {
   emailEnabled: boolean;
+  dailyEnabled?: boolean;
   hasEmail: boolean;
   emailMasked: string | null;
   isPlaceholderEmail: boolean;
@@ -1677,13 +1901,24 @@ export interface PeriodicReviewRideItem {
   rpe?: number | null;
   feel?: ActivityRecord['subjectiveFeel'] | null;
   countsAsQuality: boolean;
+  decouplingPct?: number | null;
+  workBlocksSummary?: string | null;
   aiReviewSummary?: string | null;
+  aiReviewText?: string | null;
+  aiReviewSections?: ParsedRideReviewSections | null;
+  aiReviewModel?: string | null;
+  aiReviewIsDeterministic?: boolean;
+  wins?: RideReviewWinBadge[];
+  topSpotlightZh?: string | null;
+  topSpotlightEn?: string | null;
 }
 
 export interface DailyReviewPayload {
   date: string;
   today: string;
   canGoNext: boolean;
+  dailySig?: string;
+  isMultiRide?: boolean;
   rides: PeriodicReviewRideItem[];
   plannedEntries: Array<{
     id: string;
@@ -1710,6 +1945,11 @@ export interface DailyReviewPayload {
   };
   headlineZh: string;
   headlineEn: string;
+  dailySynthesisZh?: string;
+  dailySynthesisEn?: string;
+  topSpotlightZh?: string | null;
+  topSpotlightEn?: string | null;
+  editorial?: PeriodicReviewEditorialMeta;
 }
 
 export interface WeeklyReviewPayload {
@@ -1773,6 +2013,7 @@ export interface WeeklyReviewPayload {
   ctl: number | null;
   atl: number | null;
   tsb: number | null;
+  editorial?: PeriodicReviewEditorialMeta;
 }
 
 export interface MonthlyReviewPayload {
@@ -1794,6 +2035,8 @@ export interface MonthlyReviewPayload {
   totalKj: number;
   completedPlannedCount: number;
   totalPlannedCount: number;
+  /** Canonical Z1–Z7 monthly time in seconds (rendered with `ZONE_COLORS`) */
+  zoneSeconds?: Record<Zone, number>;
   comparison: {
     baselineLabelZh: string;
     baselineLabelEn: string;
@@ -1811,4 +2054,52 @@ export interface MonthlyReviewPayload {
   };
   summaryZh: string;
   summaryEn: string;
+  editorial?: PeriodicReviewEditorialMeta;
+}
+
+export interface YearlyReviewPayload {
+  year: number;
+  yearStart: string;
+  yearEnd: string;
+  labelZh: string;
+  labelEn: string;
+  prevYear: number;
+  nextYear: number;
+  canGoNext: boolean;
+  availableYears: number[];
+  activeDays: number;
+  daysInPeriod: number;
+  attendancePct: number;
+  ridesCount: number;
+  strengthCount: number;
+  durationSec: number;
+  distanceKm: number;
+  elevationM: number;
+  everests: number;
+  totalTss: number;
+  totalKj: number;
+  fatEquivKg: number;
+  prevYearDistanceKm: number | null;
+  yoyDistDeltaKm: number | null;
+  yoyDistDeltaPct: number | null;
+  stravaLinkedCount: number;
+  icuOnlyCount: number;
+  stravaLinkedDistKm: number;
+  icuOnlyDistKm: number;
+  monthlySeries: Array<{
+    month: number;
+    label: string;
+    distKm: number;
+    hours: number;
+    elevationM: number;
+    tss: number;
+    ridesCount: number;
+  }>;
+  peakWatts: {
+    w5s: number | null;
+    w60s: number | null;
+    w300s: number | null;
+    w1200s: number | null;
+  };
+  editorial: PeriodicReviewEditorialMeta;
 }
