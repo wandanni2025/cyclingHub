@@ -155,6 +155,23 @@ export interface CalendarToolInvocation {
   args: Record<string, unknown>;
 }
 
+export interface CalendarToolPickCandidate {
+  id: string;
+  name: string;
+  category: string | null;
+  durationMin: number;
+  ifPct: number;
+  pureAerobic: boolean;
+}
+
+export interface CalendarToolPickRecord {
+  date: string;
+  focus: string;
+  targetDurationMin: number;
+  candidateIds: string[];
+  candidates: CalendarToolPickCandidate[];
+}
+
 export interface CalendarToolRuntime {
   tools: StepFunToolDef[];
   execute: (name: string, args: Record<string, unknown>) => Record<string, unknown>;
@@ -162,6 +179,8 @@ export interface CalendarToolRuntime {
   getInvocations: () => CalendarToolInvocation[];
   /** Dates the model asked about (so the route can resolve its recommendation date). */
   getQueriedDates: () => string[];
+  /** All `pick_workout_for_date` calls made during this turn, in call order. */
+  getPicks: () => CalendarToolPickRecord[];
   /** Latest `pick_workout_for_date` result — the model's own shortlist for a date. */
   getLastPick: () => { date: string; candidateIds: string[] } | null;
 }
@@ -204,11 +223,31 @@ export function createCalendarToolRuntime(params: {
   const invocations: CalendarToolInvocation[] = [];
   const proposedOps: LlmCalendarOp[] = [];
   const queriedDates: string[] = [];
+  const picks: CalendarToolPickRecord[] = [];
   let lastPick: { date: string; candidateIds: string[] } | null = null;
 
   const weekdayLabel = (date: string): string => {
     const wd = getIsoWeekday(date);
     return (isEn ? ISO_WD_EN : ISO_WD_ZH)[wd] || '';
+  };
+
+  /** Reflect in-turn queued `schedule_workout` / `clear_calendar_day` calls into 48h checks. */
+  const buildSimulatedOverrides = (): Map<string, { min: number; tss: number; isQuality: boolean }> => {
+    const sim = new Map<string, { min: number; tss: number; isQuality: boolean }>();
+    for (const op of proposedOps) {
+      if (op.action === 'clear') {
+        sim.set(op.date, { min: 0, tss: 0, isQuality: false });
+      } else {
+        const min = op.durationMin || 60;
+        const isQuality = Boolean(op.focus && HIGH_INTENSITY_FOCUSES.has(op.focus));
+        sim.set(op.date, {
+          min,
+          tss: Math.round(min * (isQuality ? 1.12 : 0.68)),
+          isQuality,
+        });
+      }
+    }
+    return sim;
   };
 
   const eligibilityFor = (date: string) =>
@@ -219,6 +258,7 @@ export function createCalendarToolRuntime(params: {
       scheduledWorkouts,
       activePlan,
       blueprint,
+      simulatedOverrides: proposedOps.length > 0 ? buildSimulatedOverrides() : undefined,
     });
 
   const habitMinFor = (date: string): number => {
@@ -227,16 +267,24 @@ export function createCalendarToolRuntime(params: {
   };
 
   const describeDay = (date: string) => {
+    const pendingOp = [...proposedOps].reverse().find((o) => o.date === date) || null;
     const cal = resolveCalendarDay({ date, scheduledWorkouts, activePlan });
     const elig = eligibilityFor(date);
     const w = cal.workout;
-    return {
-      date,
-      weekday: weekdayLabel(date),
-      daysFromToday: diffDays(date, todayYmd),
-      onCalendar: cal.hasPlannedWorkout,
-      isRestDay: cal.isRestDay,
-      planned: cal.hasPlannedWorkout
+    const onCalendar = pendingOp ? pendingOp.action === 'schedule' : cal.hasPlannedWorkout;
+    const isRestDay = pendingOp ? pendingOp.action === 'clear' : cal.isRestDay;
+    const planned = pendingOp
+      ? pendingOp.action === 'schedule'
+        ? {
+            title: pendingOp.title || pendingOp.focus || 'endurance',
+            focus: pendingOp.focus || null,
+            durationMin: pendingOp.durationMin || null,
+            ifPct: null,
+            notes: pendingOp.note || null,
+            queuedThisTurn: true,
+          }
+        : null
+      : cal.hasPlannedWorkout
         ? {
             title: cal.title,
             focus: cal.dayType || null,
@@ -244,7 +292,14 @@ export function createCalendarToolRuntime(params: {
             ifPct: w ? Math.round((w.normalized_power_pct || 0) * 100) : null,
             notes: cal.notes || null,
           }
-        : null,
+        : null;
+    return {
+      date,
+      weekday: weekdayLabel(date),
+      daysFromToday: diffDays(date, todayYmd),
+      onCalendar,
+      isRestDay,
+      planned,
       allowHighIntensity: elig.allowHighIntensity,
       recoveryReason: elig.reason,
       recommendRest: elig.recommendRest,
@@ -296,14 +351,30 @@ export function createCalendarToolRuntime(params: {
       if (!date) return { ok: false, error: 'date must be YYYY-MM-DD' };
       if (!queriedDates.includes(date)) queriedDates.push(date);
       const elig = eligibilityFor(date);
+      const focus = String(args.focus || '').trim().toLowerCase();
+      const wantsRecovery = /^(?:recovery|z1|easy|flush|排酸|恢复)$/.test(focus);
+      const wantsEndurance = /^(?:endurance|z2|aerobic|steady|有氧|耐力)$/.test(focus);
       const rawMin = Number(args.durationMin);
       const targetMin = Number.isFinite(rawMin) && rawMin >= 20
         ? Math.round(rawMin)
-        : habitMinFor(date);
-      const focus = String(args.focus || '').trim().toLowerCase();
+        : wantsRecovery
+          ? 40
+          : habitMinFor(date);
 
       let pool = catalog.filter((w) => w && w.id && (w.duration_seconds || 0) >= 900);
-      if (!elig.allowHighIntensity) pool = pool.filter((w) => isPureAerobicWorkout(w));
+      if (!elig.allowHighIntensity || wantsRecovery || wantsEndurance) {
+        const aeroPool = pool.filter((w) => isPureAerobicWorkout(w));
+        if (aeroPool.length > 0) pool = aeroPool;
+      }
+      if (wantsRecovery) {
+        const recOnly = pool.filter(
+          (w) =>
+            String(w.category || '').toLowerCase() === 'recovery' ||
+            (w.normalized_power_pct || 0) <= 0.62 ||
+            /recovery|恢复|排酸|z1|easy/i.test(w.name || '')
+        );
+        if (recOnly.length > 0) pool = recOnly;
+      }
       if (!pool.length) pool = catalog.filter((w) => w && w.id);
 
       const scored = pool
@@ -316,7 +387,23 @@ export function createCalendarToolRuntime(params: {
         .sort((a, b) => a.score - b.score)
         .slice(0, 5);
 
-      lastPick = { date, candidateIds: scored.map(({ w }) => w.id) };
+      const candidates: CalendarToolPickCandidate[] = scored.map(({ w, min }) => ({
+        id: w.id,
+        name: w.name,
+        category: w.category || null,
+        durationMin: min,
+        ifPct: Math.round((w.normalized_power_pct || 0) * 100),
+        pureAerobic: isPureAerobicWorkout(w),
+      }));
+
+      picks.push({
+        date,
+        focus,
+        targetDurationMin: targetMin,
+        candidateIds: candidates.map((c) => c.id),
+        candidates,
+      });
+      lastPick = { date, candidateIds: candidates.map((c) => c.id) };
 
       return {
         ok: true,
@@ -329,14 +416,7 @@ export function createCalendarToolRuntime(params: {
         cardHint: isEn
           ? `If your reply names one of these sessions, you MUST set recommendedWorkoutId to its id and recommendedTargetDate to "${date}". Leaving recommendedWorkoutId null while naming a session is a failure.`
           : `如果你在回复里点名了下面某一节课，就必须把它的 id 填进 recommendedWorkoutId、把日期填成 "${date}"；点了课名却把 recommendedWorkoutId 留成 null ＝ 失败。`,
-        candidates: scored.map(({ w, min }) => ({
-          id: w.id,
-          name: w.name,
-          category: w.category || null,
-          durationMin: min,
-          ifPct: Math.round((w.normalized_power_pct || 0) * 100),
-          pureAerobic: isPureAerobicWorkout(w),
-        })),
+        candidates,
       };
     }
 
@@ -424,6 +504,12 @@ export function createCalendarToolRuntime(params: {
     getProposedOps: () => proposedOps.slice(),
     getInvocations: () => invocations.slice(),
     getQueriedDates: () => queriedDates.slice(),
+    getPicks: () =>
+      picks.map((p) => ({
+        ...p,
+        candidateIds: p.candidateIds.slice(),
+        candidates: p.candidates.map((c) => ({ ...c })),
+      })),
     getLastPick: () => (lastPick ? { ...lastPick, candidateIds: lastPick.candidateIds.slice() } : null),
   };
 }

@@ -277,8 +277,11 @@ export function didHaveQualityOnDate(params: {
   if (sched) {
     return isHighIntensityWorkout(sched.workout, sched.title);
   }
+  const overriddenPlan = scheduledWorkouts.some(
+    (s) => s && s.date === dateYmd && s.source === 'plan_override'
+  );
   const planDay =
-    activePlan?.appliedToCalendar === true
+    !overriddenPlan && activePlan?.appliedToCalendar === true
       ? activePlan.days?.find((d) => d && d.date === dateYmd && d.dayType !== 'rest')
       : null;
   if (planDay) {
@@ -792,8 +795,14 @@ export function getDayEffectiveRideLoad(params: {
     const sched = scheduledWorkouts.find(
       (s) => s && s.date === dateYmd && s.status !== 'skipped'
     );
+    const overriddenPlan = scheduledWorkouts.some(
+      (s) => s && s.date === dateYmd && s.source === 'plan_override'
+    );
     const planDay =
-      !sched && Array.isArray(activePlan?.days)
+      !sched &&
+      !overriddenPlan &&
+      activePlan?.appliedToCalendar === true &&
+      Array.isArray(activePlan?.days)
         ? activePlan!.days.find((d) => d && d.date === dateYmd && d.dayType !== 'rest')
         : null;
     const w = sched?.workout || planDay?.workout || null;

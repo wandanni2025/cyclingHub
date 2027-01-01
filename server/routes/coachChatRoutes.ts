@@ -486,29 +486,60 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       const effectiveMemoryForHabit = isPro
         ? { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) }
         : st.coachMemory || null;
-      const personalBlueprint = buildPersonalWeekHabitBlueprint({
-        todayYmd: dateYmd,
-        activities: st.activities || [],
-        strengthActivities: st.strengthActivities || [],
-        coachBrain: st.coachBrain || null,
-        coachMemory: effectiveMemoryForHabit,
-      });
-      // Fallback candidate pool (used only when the catalog is missing) + habit/recovery context
-      // numbers. The target date is decided by the MODEL via the calendar tools, so this pool is
-      // built for today and never regex-guesses "明天/后天".
-      const safeCandidatePack = buildHabitAndRecoverySafeCandidates({
+
+      // Lazily build the rule-based fallback candidate pack ONLY when needed (offline fallback or
+      // empty catalog), saving per-turn chunk loading & scoring on live LLM turns.
+      let safeCandidatePackCache: ReturnType<typeof buildHabitAndRecoverySafeCandidates> | null = null;
+      const getSafeCandidatePack = () => {
+        if (!safeCandidatePackCache) {
+          const personalBlueprint = buildPersonalWeekHabitBlueprint({
+            todayYmd: dateYmd,
+            activities: st.activities || [],
+            strengthActivities: st.strengthActivities || [],
+            coachBrain: st.coachBrain || null,
+            coachMemory: effectiveMemoryForHabit,
+          });
+          safeCandidatePackCache = buildHabitAndRecoverySafeCandidates({
+            userMessage,
+            todayYmd: dateYmd,
+            tomorrowYmd,
+            catalog,
+            hydrateWorkout: hydrateWorkoutServerSide,
+            blueprint: personalBlueprint,
+            activities: st.activities || [],
+            scheduledWorkouts: st.scheduledWorkouts || [],
+            activePlan: st.activePlan || null,
+            locale,
+          });
+        }
+        return safeCandidatePackCache;
+      };
+      const candidateWorkouts = catalog.length > 0 ? [] : getSafeCandidatePack().candidates;
+
+      // Evaluate calendar freeze & rollback BEFORE running the tool loop so `allowCalendarWrite`
+      // is enforced directly inside `schedule_workout` / `clear_calendar_day` (no silent write-drops).
+      const preBrain = ensureCoachBrain(st.coachBrain, st.coachMemory, dateYmd);
+      const wantsCalendarFreezeOrRollback =
+        !/(?:帮我|给我).{0,6}(?:排|改|调)|排一下下(?:一)?周|schedule\s+next\s+week/i.test(userMessage) &&
+        /(?:不希望|不要|别|不用).{0,10}(?:改|动|碰|排|调整|修改).{0,12}(?:训练)?(?:课|计划|日历)|(?:课表|课程|训练日历).{0,8}(?:别动|不动|不改|别改|按原计划|保留)|(?:把|将)?.{0,10}(?:刚才|之前).{0,10}(?:改|排).{0,10}(?:撤回|撤销|恢复|还原)|don'?t\s+(?:change|touch|modify|edit)\s+my\s+(?:workouts?|calendar|plan|courses?)/i.test(
+          userMessage
+        );
+      const activeAbChoice = resolvePendingAbChoice({
+        brain: preBrain,
         userMessage,
         todayYmd: dateYmd,
-        tomorrowYmd,
-        catalog,
-        hydrateWorkout: hydrateWorkoutServerSide,
-        blueprint: personalBlueprint,
-        activities: st.activities || [],
-        scheduledWorkouts: st.scheduledWorkouts || [],
-        activePlan: st.activePlan || null,
-        locale,
       });
-      const candidateWorkouts = safeCandidatePack.candidates;
+      const calendarFrozenThisWeek = Boolean(
+        preBrain.activeStates?.calendar_freeze &&
+          preBrain.activeStates.calendar_freeze.expiresAtDate >= dateYmd
+      );
+      const explicitOverrideDuringFreeze =
+        Boolean(activeAbChoice) ||
+        /(?:帮我|给我).{0,8}(?:排|安排|加|改|换|取消)|下(?:一)?周.{0,12}(?:怎么排|帮我排|安排|排课)|(?:安排|排一下|规划).{0,12}下(?:一)?周|(?:plan|schedule|arrange)\s+(?:next\s+week|tomorrow|this\s+week)/i.test(
+          userMessage
+        );
+      const allowCalendarWriteThisTurn =
+        !wantsCalendarFreezeOrRollback && (!calendarFrozenThisWeek || explicitOverrideDuringFreeze);
 
       const startedAt = Date.now();
       const athleteName = formatCoachCallName(
@@ -545,6 +576,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         history,
         candidateWorkouts,
         catalogWorkouts: catalog,
+        allowCalendarWrite: allowCalendarWriteThisTurn,
         locale,
       });
 
@@ -834,12 +866,13 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       }
 
       if (!replyText) {
+        const fallbackPack = getSafeCandidatePack();
         const wantsLightSpin = /排酸|短骑|30分|45分|short recovery|easy spin/.test(
           userMessage.toLowerCase()
         );
         const detCandidate = wantsLightSpin
-          ? candidateWorkouts[candidateWorkouts.length - 1] || safeCandidatePack.primaryCandidate
-          : safeCandidatePack.primaryCandidate;
+          ? fallbackPack.candidates[fallbackPack.candidates.length - 1] || fallbackPack.primaryCandidate
+          : fallbackPack.primaryCandidate;
         const det = buildDeterministicCoachChatReply({
           message: userMessage,
           activities: st.activities || [],
@@ -853,8 +886,8 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           tomorrowWorkoutTitle,
           tomorrowWorkoutObj,
           tomorrowWorkoutSummary,
-          hadQualityPrevDayForTarget: safeCandidatePack.hadQualityPrevDay,
-          targetHabitDurationMin: safeCandidatePack.targetHabitMin,
+          hadQualityPrevDayForTarget: fallbackPack.hadQualityPrevDay,
+          targetHabitDurationMin: fallbackPack.targetHabitMin,
           candidateWorkout: detCandidate,
           locale,
         });
@@ -870,13 +903,13 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           resolvedIntent === 'meal_log' ||
           Boolean(llmOut.saveCustomFood);
         if (!isLightUtilityTurn) {
-          const pool = catalog.length > 0 ? catalog : candidateWorkouts;
+          const pool = catalog.length > 0 ? catalog : getSafeCandidatePack().candidates;
           const picked =
             pool.find((w) => w.id === llmOut.recommendedWorkoutId) ||
             candidateWorkouts.find((w) => w.id === llmOut.recommendedWorkoutId) ||
             null;
-          recommendedWorkout = picked;
-          recommendedTargetDate = picked
+          recommendedWorkout = picked ? hydrateWorkoutServerSide(picked) : null;
+          recommendedTargetDate = recommendedWorkout
             ? llmOut.recommendedTargetDate ||
               (llmOut.recommendedTargetDay === 'tomorrow' ? tomorrowYmd : dateYmd)
             : null;
@@ -888,12 +921,6 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       let loggedMicronutrientsPayload: CoachChatLoggedMicronutrients | null = null;
       const pendingOps: CoachMemoryOp[] = [...(llmOut.memoryOps || [])];
 
-      // Natural-language rollback & this-week freeze when rider pushes back ("我不希望你改我的课程" / "这周课表别动")
-      const wantsCalendarFreezeOrRollback =
-        !/(?:帮我|给我).{0,6}(?:排|改|调)|排一下下(?:一)?周|schedule\s+next\s+week/i.test(userMessage) &&
-        /(?:不希望|不要|别|不用).{0,10}(?:改|动|碰|排|调整|修改).{0,12}(?:训练)?(?:课|计划|日历)|(?:课表|课程|训练日历).{0,8}(?:别动|不动|不改|别改|按原计划|保留)|(?:把|将)?.{0,10}(?:刚才|之前).{0,10}(?:改|排).{0,10}(?:撤回|撤销|恢复|还原)|don'?t\s+(?:change|touch|modify|edit)\s+my\s+(?:workouts?|calendar|plan|courses?)/i.test(
-          userMessage
-        );
       let autoRevertedCalendar = false;
       if (wantsCalendarFreezeOrRollback) {
         const freezeOp = buildMemoryOpFromCoachNote({
@@ -908,9 +935,12 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         for (let i = history.length - 1; i >= 0; i--) {
           const rec = history[i]?.scheduledCalendar;
           if (rec && !rec.undone) {
-            const addedIds = new Set(rec.addedItems.map((x) => x.itemId));
-            const removedAdded = (st.scheduledWorkouts || []).filter((item) => item && addedIds.has(item.id));
-            const kept = (st.scheduledWorkouts || []).filter((item) => item && !addedIds.has(item.id));
+            const removeIds = new Set([
+              ...rec.addedItems.map((x) => x.itemId),
+              ...(rec.clearedOverrideIds || []),
+            ]);
+            const removedAdded = (st.scheduledWorkouts || []).filter((item) => item && removeIds.has(item.id));
+            const kept = (st.scheduledWorkouts || []).filter((item) => item && !removeIds.has(item.id));
             const restoredPrev = (rec.previousItems || []).map((p) => ({ ...p }));
             if (st.connections?.icu?.connected) {
               const icuDeletes = removedAdded
@@ -945,8 +975,6 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           }
         }
       }
-
-      const preBrain = ensureCoachBrain(st.coachBrain, st.coachMemory, dateYmd);
 
       // Capture implicit verbal pushback / correction into the online negative-feedback flywheel
       const pushbackSig = detectVerbalPushbackSignal(userMessage);
@@ -984,11 +1012,6 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         });
       }
 
-      const activeAbChoice = resolvePendingAbChoice({
-        brain: preBrain,
-        userMessage,
-        todayYmd: dateYmd,
-      });
       if (activeAbChoice) {
         pendingOps.push({
           op: 'resolve_pending_loop',
@@ -1054,21 +1077,10 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         }
       }
 
-      const calendarFrozenThisWeek = Boolean(
-        preBrain.activeStates?.calendar_freeze &&
-          preBrain.activeStates.calendar_freeze.expiresAtDate >= dateYmd
-      );
-      const explicitOverrideDuringFreeze =
-        Boolean(activeAbChoice) ||
-        /(?:帮我|给我).{0,8}(?:排|安排|加|改|换|取消)|下(?:一)?周.{0,12}(?:怎么排|帮我排|安排|排课)|(?:安排|排一下|规划).{0,12}下(?:一)?周|(?:plan|schedule|arrange)\s+(?:next\s+week|tomorrow|this\s+week)/i.test(
-          userMessage
-        );
-
       // Plugin: Bidirectional Training Calendar Scheduler (single-day & full-week scheduling / clearing)
       let scheduledCalendarPayload: import('../../src/types.ts').CoachChatScheduledCalendar | null = null;
       if (
-        !wantsCalendarFreezeOrRollback &&
-        (!calendarFrozenThisWeek || explicitOverrideDuringFreeze) &&
+        allowCalendarWriteThisTurn &&
         !isReminderOnlyTurn &&
         resolvedIntent !== 'meal_log' &&
         !loggedMealPayload
@@ -1099,6 +1111,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
                 userMessage,
                 recentUserMessages: recentUserMsgs,
                 existingOps: llmOut.calendarOps || [],
+                opsFromTools: Boolean(llmOut.calendarOpsFromTools),
                 todayYmd: dateYmd,
                 activities: st.activities || [],
                 scheduledWorkouts: st.scheduledWorkouts || [],
@@ -1828,9 +1841,12 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       }
       if (targetReceipt && !(targetReceipt as any).undone) {
         const rec = targetReceipt as import('../../src/types.ts').CoachChatScheduledCalendar;
-        const addedIds = new Set(rec.addedItems.map((x) => x.itemId));
-        const removedAdded = (st.scheduledWorkouts || []).filter((item) => item && addedIds.has(item.id));
-        const kept = (st.scheduledWorkouts || []).filter((item) => item && !addedIds.has(item.id));
+        const removeIds = new Set([
+          ...rec.addedItems.map((x) => x.itemId),
+          ...(rec.clearedOverrideIds || []),
+        ]);
+        const removedAdded = (st.scheduledWorkouts || []).filter((item) => item && removeIds.has(item.id));
+        const kept = (st.scheduledWorkouts || []).filter((item) => item && !removeIds.has(item.id));
         const restoredPrev = (rec.previousItems || []).map((p) => ({ ...p }));
         if (st.connections?.icu?.connected) {
           const icuDeletes = removedAdded

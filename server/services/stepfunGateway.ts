@@ -162,7 +162,14 @@ export async function callStepFunChat(params: {
         // beats handing the caller an empty reply that silently falls back to rules.
         if (toolsActive) {
           toolsActive = false;
-          const retry = await fetchOnce(basePayload);
+          const { tools: _t, tool_choice: _tc, ...toolFreeBase } = basePayload;
+          const toolFreePayload = supportsReasoningEffort
+            ? { ...toolFreeBase, reasoning_effort: params.reasoningEffort ?? 'low' }
+            : toolFreeBase;
+          let retry = await fetchOnce(toolFreePayload);
+          if (retry.status === 400 && supportsReasoningEffort) {
+            retry = await fetchOnce(toolFreeBase);
+          }
           if (retry.ok) {
             const retryJson = (await retry.json()) as ChatCompletionResponse;
             const retryContent = String(retryJson.choices?.[0]?.message?.content || '').trim();

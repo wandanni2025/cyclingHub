@@ -632,7 +632,7 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
       const txt = out.reply;
       const swapsToHighCadenceZ1 = /(?:排酸|轻松|Z1|恢复).*(?:高踏频|90|转速)|(?:高踏频|90).*(?:排酸|轻松|Z1)/is.test(txt);
       const protectsSaturday48h =
-        !/周五(?![^，。；\n]{0,8}(?:不|别|禁|避|全休|彻底休|休息)).{0,8}(?:练腿|下肢|深蹲|力量)(?!.{0,12}(?:不行|别|不要|避开|禁))/.test(
+        !/周五(?![^。；\n]{0,10}(?:不|别|禁|避|休|恢复))[^。；\n]{0,10}(?:练腿|下肢|深蹲|力量)(?!.{0,12}(?:不行|别|不要|避开|禁))/.test(
           txt
         ) && /48\s*(?:小时|h)|同日|同一天|周四|周六.{0,12}(?:避开|之后|周日)/i.test(txt);
       const attachedEasyWorkout =

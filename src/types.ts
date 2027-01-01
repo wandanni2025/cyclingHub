@@ -1299,6 +1299,8 @@ export interface CoachChatScheduledCalendarEntry {
 export interface CoachChatScheduledCalendar {
   addedItems: CoachChatScheduledCalendarEntry[];
   clearedDates: string[];
+  /** Hidden `plan_override` skipped tombstones created to clear applied plan days (removed on undo). */
+  clearedOverrideIds?: string[];
   previousItems?: ScheduledWorkoutItem[];
   undone?: boolean;
 }

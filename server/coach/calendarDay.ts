@@ -43,7 +43,11 @@ export function getAppliedPlanDayOnDate(
   scheduledWorkouts?: ScheduledWorkoutItem[] | null
 ): PlanDayItem | null {
   if (!isPlanAppliedToCalendar(activePlan)) return null;
-  const overridden = getActiveScheduledOnDate(scheduledWorkouts, date).some((s) => s.source === 'plan_override');
+  // Both active replacements AND `status: 'skipped'` clear tombstones with source === 'plan_override'
+  // suppress the underlying applied plan day so cleared dates truly disappear from the calendar.
+  const overridden = (scheduledWorkouts || []).some(
+    (s) => s && s.date === date && s.source === 'plan_override'
+  );
   if (overridden) return null;
   return activePlan.days.find((d) => d && d.date === date) || null;
 }
@@ -93,12 +97,18 @@ export function resolveCalendarDay(params: {
     scheduled?.title || planRide?.title || scheduled?.workout?.name || planRide?.workout?.name || null;
   const workout = scheduled?.workout || planRide?.workout || null;
 
+  const clearedByOverride =
+    !scheduled &&
+    (scheduledWorkouts || []).some(
+      (s) => s && s.date === date && s.source === 'plan_override' && s.status === 'skipped'
+    );
+
   return {
     date,
     scheduled,
     scheduledAll,
     planDay,
-    isRestDay: !scheduled && planDay?.dayType === 'rest',
+    isRestDay: !scheduled && (planDay?.dayType === 'rest' || clearedByOverride),
     title,
     workout,
     notes: scheduled?.notes || planNote || null,

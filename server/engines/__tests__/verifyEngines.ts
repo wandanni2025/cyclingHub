@@ -221,6 +221,7 @@ import {
   sanitizeLlmCalendarOps,
 } from '../../coach/calendarOps.ts';
 import { createCalendarToolRuntime } from '../../coach/tools/calendarTools.ts';
+import { resolveCalendarDay } from '../../coach/calendarDay.ts';
 import {
   buildMemoryOpsFromLlmActions,
   buildMicronutrientEntriesFromLlmLogs,
@@ -12162,6 +12163,104 @@ await (async () => {
   const picked: any = freeRt.execute('pick_workout_for_date', { date: dayAfterYmd, durationMin: 150 });
   assert.equal(picked.ok, true);
   assert.equal(picked.candidates[0].id, 'w_z2_150');
+
+  // 8) Multi-call in-turn 48h check: queuing threshold on day 1 immediately blocks vo2max on day 2.
+  const chainRt = createCalendarToolRuntime({
+    todayYmd,
+    scheduledWorkouts: [],
+    activePlan: null,
+    recentActivities: [],
+    catalog,
+  });
+  const firstHard: any = chainRt.execute('schedule_workout', {
+    date: '2026-03-11',
+    focus: 'threshold',
+    durationMin: 60,
+  });
+  assert.equal(firstHard.ok, true);
+  const secondHard: any = chainRt.execute('schedule_workout', {
+    date: dayAfterYmd,
+    focus: 'vo2max',
+    durationMin: 60,
+  });
+  assert.equal(secondHard.ok, false, 'Consecutive in-turn hard schedule_workout MUST be blocked by 48h guard');
+  assert.equal(chainRt.getProposedOps().length, 1);
+  const inspectedDay1: any = chainRt.execute('get_calendar_day', { date: '2026-03-11' });
+  assert.equal(inspectedDay1.onCalendar, true);
+
+  // 9) focus="recovery" filters to pure recovery ~40m even on a fresh day with 90m habit, and getPicks() retains all calls.
+  const recCatalog: any[] = [
+    ...catalog,
+    { id: 'w_rec_35', name: '高踏频主动排酸 Z1 35m', category: 'recovery', duration_seconds: 2100, normalized_power_pct: 0.54 },
+    { id: 'w_rec_45', name: '轻松排酸恢复骑 45m', category: 'recovery', duration_seconds: 2700, normalized_power_pct: 0.56 },
+  ];
+  const recRt = createCalendarToolRuntime({
+    todayYmd,
+    scheduledWorkouts: [],
+    activePlan: null,
+    recentActivities: [],
+    catalog: recCatalog,
+  });
+  const recPick: any = recRt.execute('pick_workout_for_date', { date: todayYmd, focus: 'recovery' });
+  assert.equal(recPick.ok, true);
+  assert.ok(recPick.candidates.every((c: any) => c.id === 'w_rec_35' || c.id === 'w_rec_45'));
+  recRt.execute('pick_workout_for_date', { date: satYmd, durationMin: 150 });
+  assert.equal(recRt.getPicks().length, 2, 'getPicks() must preserve earlier picks instead of overwriting');
+  assert.equal(recRt.getPicks()[0].date, todayYmd);
+
+  // 10) allowWrite: false refuses schedule_workout / clear_calendar_day upfront (prevents hallucinated writes).
+  const readOnlyRt = createCalendarToolRuntime({
+    todayYmd,
+    scheduledWorkouts: [],
+    activePlan: null,
+    recentActivities: [],
+    catalog,
+    allowWrite: false,
+  });
+  assert.equal(
+    (readOnlyRt.execute('schedule_workout', { date: dayAfterYmd, focus: 'endurance', durationMin: 60 }) as any).ok,
+    false
+  );
+  assert.equal(readOnlyRt.getProposedOps().length, 0);
+
+  // 11) Clearing an applied activePlan day inserts a plan_override skipped tombstone that hides it everywhere, and undo restores it.
+  const clearExec = executeCoachCalendarOps({
+    ops: [{ action: 'clear', date: dayAfterYmd }],
+    todayYmd,
+    scheduledWorkouts: [],
+    recentActivities: [],
+    activePlan: appliedPlan,
+    catalog,
+    hydrateWorkout: (w) => w,
+  });
+  assert.ok(clearExec.receipt?.clearedDates.includes(dayAfterYmd));
+  assert.equal(clearExec.receipt?.clearedOverrideIds?.length, 1);
+  const afterClear = resolveCalendarDay({
+    date: dayAfterYmd,
+    scheduledWorkouts: clearExec.nextScheduledWorkouts,
+    activePlan: appliedPlan,
+  });
+  assert.equal(afterClear.hasPlannedWorkout, false, 'Cleared applied plan day must disappear from resolveCalendarDay');
+  assert.equal(afterClear.isRestDay, true);
+  // Undo removes the tombstone and restores the applied plan day
+  const undoIds = new Set(clearExec.receipt?.clearedOverrideIds || []);
+  const afterUndo = resolveCalendarDay({
+    date: dayAfterYmd,
+    scheduledWorkouts: clearExec.nextScheduledWorkouts.filter((x) => !undoIds.has(x.id)),
+    activePlan: appliedPlan,
+  });
+  assert.equal(afterUndo.hasPlannedWorkout, true, 'Undoing clear must restore the underlying applied plan day');
+
+  // 12) opsFromTools: true bypasses the legacy phrasing regex gate in buildFallbackCalendarOpsIfNeeded.
+  const toolOpsKept = buildFallbackCalendarOpsIfNeeded({
+    userMessage: '那周六就来个两小时吧',
+    existingOps: [{ action: 'schedule', date: satYmd, focus: 'endurance', durationMin: 120 }],
+    opsFromTools: true,
+    todayYmd,
+    activities: [],
+  });
+  assert.equal(toolOpsKept.length, 1);
+  assert.equal(toolOpsKept[0].date, satYmd);
 }
 
 resetMultiUserDbCache();

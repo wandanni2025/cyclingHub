@@ -682,12 +682,23 @@ export function InlineWorkoutCard({
           onClick={handleScheduleInline}
           className="btn-surface flex-1 py-1.5 px-3 rounded-[9px] text-xs font-medium disabled:opacity-50"
         >
-          {scheduling
-            ? pick('排入中…', 'Scheduling…')
-            : scheduledNotice ||
-              (targetDate && targetDate > todayYmd
-                ? pick('排入明日日历', 'Add to Tomorrow')
-                : pick('排入今日日历', 'Add to Today'))}
+          {(() => {
+            if (scheduling) return pick('排入中…', 'Scheduling…');
+            if (scheduledNotice) return scheduledNotice;
+            if (!targetDate || targetDate <= todayYmd) {
+              return pick('排入今日日历', 'Add to Today');
+            }
+            const [y, m, d] = todayYmd.slice(0, 10).split('-').map(Number);
+            const tomorrowYmd = new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + 1))
+              .toISOString()
+              .slice(0, 10);
+            if (targetDate === tomorrowYmd) {
+              return pick('排入明日日历', 'Add to Tomorrow');
+            }
+            return isEn
+              ? `Add to ${formatScheduleDateLabel(targetDate, true)}`
+              : `排入 ${formatScheduleDateLabel(targetDate, false)} 日历`;
+          })()}
         </button>
         {scheduledNotice && onGoCalendar ? (
           <button
