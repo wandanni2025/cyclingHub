@@ -276,6 +276,7 @@ function App() {
   );
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [copiedWorkout, setCopiedWorkout] = useState<Workout | null>(null);
+  const [copiedFooterWechat, setCopiedFooterWechat] = useState(false);
   const [showProDialog, setShowProDialog] = useState(false);
   const [proDialogMounted, setProDialogMounted] = useState(false);
   const [proTrigger, setProTrigger] = useState<string>('unknown');
@@ -2054,7 +2055,7 @@ function App() {
       </main>
 
       <footer className="max-w-7xl mx-auto px-5 py-5 mt-4 border-t border-[#E5E4DF] flex flex-row items-center justify-between gap-2 text-[11px] text-[#8C9099] flex-wrap">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 flex-wrap">
           <span className="font-display font-semibold text-[#5E626B]">CyclingHub</span>
           <span>·</span>
           <button
@@ -2063,6 +2064,20 @@ function App() {
             className="hover:text-[#111214] underline underline-offset-2"
           >
             {pick('隐私与合规', 'Privacy, Terms & Refunds')}
+          </button>
+          <span>·</span>
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText('dozetozu').catch(() => {});
+              setCopiedFooterWechat(true);
+              window.setTimeout(() => setCopiedFooterWechat(false), 2500);
+            }}
+            className="hover:text-[#111214] transition-colors"
+          >
+            {copiedFooterWechat
+              ? pick('已复制 dozetozu', 'Copied dozetozu')
+              : pick('微信：dozetozu', 'WeChat: dozetozu')}
           </button>
         </div>
         <div className="flex items-center gap-2.5">

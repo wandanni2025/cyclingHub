@@ -233,6 +233,7 @@ export function ProUpgradeDialog({
   const [busy, setBusy] = useState(false);
   const [skuPulse, setSkuPulse] = useState(false);
   const [copiedWechat, setCopiedWechat] = useState(false);
+  const [copiedSupportWechat, setCopiedSupportWechat] = useState(false);
   const [copiedNote, setCopiedNote] = useState(false);
   const [awaitingRedeemHint, setAwaitingRedeemHint] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -459,13 +460,26 @@ export function ProUpgradeDialog({
     });
     markPendingCheckout();
     try {
-      await navigator.clipboard.writeText('18573242037');
+      await navigator.clipboard.writeText('dozetozu');
       setCopiedWechat(true);
       window.setTimeout(() => setCopiedWechat(false), 3500);
     } catch {
       setMsg({
         type: 'ok',
-        text: pick('微信号：18573242037（请长按手动复制）', 'WeChat ID: 18573242037 (long-press to copy)'),
+        text: pick('微信号：dozetozu', 'WeChat ID: dozetozu'),
+      });
+    }
+  };
+
+  const handleCopySupportWechat = async () => {
+    try {
+      await navigator.clipboard.writeText('dozetozu');
+      setCopiedSupportWechat(true);
+      window.setTimeout(() => setCopiedSupportWechat(false), 2500);
+    } catch {
+      setMsg({
+        type: 'ok',
+        text: pick('微信号：dozetozu', 'WeChat ID: dozetozu'),
       });
     }
   };
@@ -956,7 +970,7 @@ export function ProUpgradeDialog({
                       <div className="text-[11px] text-[#71717A] num-tabular">
                         {pick('微信号：', 'WeChat ID: ')}
                         <span className="font-display font-semibold text-[#18181B] select-all">
-                          18573242037
+                          dozetozu
                         </span>
                       </div>
                       <div className="flex items-center gap-2 pt-0.5 flex-wrap">
@@ -1094,6 +1108,22 @@ export function ProUpgradeDialog({
                 </div>
               )}
             </form>
+
+            {wechatPayEnabled && (
+              <div className="flex items-center justify-between px-1 pt-0.5 text-[11px] text-[#71717A]">
+                <span>
+                  {pick('微信：', 'WeChat: ')}
+                  <span className="font-display font-semibold text-[#18181B] select-all">dozetozu</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopySupportWechat}
+                  className="font-medium text-[#52525B] hover:text-[#18181B] hover:underline"
+                >
+                  {copiedSupportWechat ? pick('已复制 ✓', 'Copied ✓') : pick('复制微信号', 'Copy')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

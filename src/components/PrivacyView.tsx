@@ -220,7 +220,7 @@ export function PrivacyView({ onBack }: { onBack: () => void }) {
           <a href="mailto:support@cycline.top" className="text-[#D94E1F] hover:underline">
             support@cycline.top
           </a>{' '}
-          · Website: https://hub.cycline.top
+          · WeChat: <span className="select-all">dozetozu</span> · Website: https://hub.cycline.top
         </section>
       </div>
     );
@@ -296,7 +296,7 @@ export function PrivacyView({ onBack }: { onBack: () => void }) {
           您随时可以在「连接中心」断开任意第三方平台连接，或通过邮件联系我们申请彻底注销账号及清除全部服务器存储数据。若对 Pro 会员订单有疑问，首次购买 7 个自然日内可发邮件申请全额退款。
         </p>
         <p className="text-[#111214] font-medium">
-          联系与隐私事务支持：support@cycline.top · 网站：https://hub.cycline.top
+          联系与隐私事务支持：support@cycline.top · 微信：<span className="select-all">dozetozu</span> · 网站：https://hub.cycline.top
         </p>
       </section>
     </div>
