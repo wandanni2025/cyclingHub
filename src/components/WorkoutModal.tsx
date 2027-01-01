@@ -596,13 +596,13 @@ export function WorkoutModal({
             <div className="rounded-xl bg-[#F7F7F5] overflow-hidden text-xs">
               {fueling.needsCarbs ? (
                 <>
-                  <button
-                    type="button"
-                    aria-expanded={fuelingExpanded}
-                    onClick={handleToggleFuelingTimeline}
-                    className="w-full px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-[#F1F1ED] transition-colors"
-                  >
-                    <div className="flex items-start gap-2 min-w-0 flex-1 num-tabular">
+                  <div className="px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[#F1F1ED] transition-colors">
+                    <button
+                      type="button"
+                      aria-expanded={fuelingExpanded}
+                      onClick={handleToggleFuelingTimeline}
+                      className="flex items-start gap-2 min-w-0 flex-1 text-left num-tabular"
+                    >
                       <span className="w-1.5 h-1.5 rounded-full shrink-0 mt-[5px] bg-[#D94E1F]" />
                       <div className="min-w-0 leading-snug">
                         <span className="text-[#71717A]">{pick('车上补给 · ', 'On-bike · ')}</span>
@@ -610,11 +610,45 @@ export function WorkoutModal({
                           {fuelingPlan.packSummary}
                         </span>
                       </div>
+                    </button>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      {!fuelingExpanded && onCustomizeGelMix && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            analytics.track('workout_to_nutrition_gel_click', {
+                              workoutId: hydrated.id,
+                              durationSec: hydrated.duration_seconds,
+                              totalCarbG: fuelingPlan.totalCarbG,
+                              hasCustomCabinet: !usingDefaultPantry,
+                              usingDefaultPantry,
+                              hasCaffeine: fuelingPlan.caffeineMg > 0,
+                              surface: 'collapsed_bar',
+                            });
+                            onClose();
+                            onCustomizeGelMix(hydrated);
+                          }}
+                          className={`text-[11px] whitespace-nowrap transition-opacity hover:opacity-80 ${
+                            usingDefaultPantry
+                              ? 'font-semibold text-[#D94E1F]'
+                              : 'font-medium text-[#71717A] hover:text-[#18181B]'
+                          }`}
+                        >
+                          {usingDefaultPantry
+                            ? pick('换我的胶 →', 'My Gels →')
+                            : pick('补剂柜 →', 'Cabinet →')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-expanded={fuelingExpanded}
+                        onClick={handleToggleFuelingTimeline}
+                        className="text-[11px] font-medium text-[#71717A] hover:text-[#18181B] whitespace-nowrap"
+                      >
+                        {fuelingExpanded ? pick('收起 ▴', 'Hide ▴') : pick('分时吃法 ▾', 'Timing ▾')}
+                      </button>
                     </div>
-                    <span className="text-[11px] font-medium text-[#71717A] shrink-0 whitespace-nowrap">
-                      {fuelingExpanded ? pick('收起 ▴', 'Hide ▴') : pick('分时吃法 ▾', 'Timing ▾')}
-                    </span>
-                  </button>
+                  </div>
 
                   {fuelingExpanded && (
                     <div className="px-3.5 sm:px-4 pb-3 pt-2 border-t border-[#ECECE7] space-y-2.5">
@@ -701,6 +735,7 @@ export function WorkoutModal({
                                 hasCustomCabinet: !usingDefaultPantry,
                                 usingDefaultPantry,
                                 hasCaffeine: fuelingPlan.caffeineMg > 0,
+                                surface: 'expanded_footer',
                               });
                               onClose();
                               onCustomizeGelMix(hydrated);

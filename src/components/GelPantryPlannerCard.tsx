@@ -207,9 +207,19 @@ export function GelPantryPlannerCard({
   const inStockCount = useMemo(() => pantry.filter((p) => p.inStock).length, [pantry]);
 
   const existingIds = useMemo(() => new Set(pantry.map((p) => p.id)), [pantry]);
+  const existingNames = useMemo(
+    () => new Set(pantry.map((p) => p.name.trim().toLowerCase())),
+    [pantry]
+  );
   const availableTemplates = useMemo(
-    () => FUEL_QUICK_ADD_TEMPLATES.filter((t) => !existingIds.has(t.id)),
-    [existingIds]
+    () =>
+      FUEL_QUICK_ADD_TEMPLATES.filter(
+        (t) =>
+          (!t.localeOnly || t.localeOnly === locale) &&
+          !existingIds.has(t.id) &&
+          !existingNames.has(t.product.name.trim().toLowerCase())
+      ),
+    [existingIds, existingNames, locale]
   );
 
   const activeCalendarEntry = useMemo<CalendarFuelTarget | null>(() => {
@@ -419,6 +429,7 @@ export function GelPantryPlannerCard({
       carbG: prod.carbG,
       hasCaffeine: prod.caffeineMg > 0,
       quickAdd: true,
+      templateId: tpl.id,
     });
     setLogStatus(null);
   };
@@ -615,7 +626,7 @@ export function GelPantryPlannerCard({
               required
               value={draftName}
               onChange={(e) => setDraftName(e.target.value)}
-              placeholder={pick('品牌/名称（如 迈胜等渗胶）', 'Brand / Name (e.g. SiS Beta)')}
+              placeholder={pick('品牌/名称（如 WIN 双效黑胶）', 'Brand / Name (e.g. SiS Beta)')}
               className="col-span-2 h-9 px-3 rounded-[9px] bg-white text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-1 focus:ring-[#18181B]/25"
             />
             <select

@@ -14,10 +14,39 @@ export interface FuelQuickAddTemplate {
   id: string;
   chipLabelZh: string;
   chipLabelEn: string;
+  localeOnly?: 'zh' | 'en';
   product: Omit<CustomFuelProduct, 'inStock'>;
 }
 
 export const FUEL_QUICK_ADD_TEMPLATES: ReadonlyArray<FuelQuickAddTemplate> = [
+  {
+    id: 'preset_win_dual_45',
+    chipLabelZh: 'WIN 双效黑胶 (45g)',
+    chipLabelEn: 'WIN Dual-Source Gel (45g)',
+    localeOnly: 'zh',
+    product: { id: 'preset_win_dual_45', name: 'WIN 双效黑胶', kind: 'high_carb_gel', carbG: 45, kcal: 180, sodiumMg: 40, caffeineMg: 0 },
+  },
+  {
+    id: 'preset_win_caf_28',
+    chipLabelZh: 'WIN 咖啡因胶 (28g/100mg)',
+    chipLabelEn: 'WIN Caffeine Gel (28g/100mg)',
+    localeOnly: 'zh',
+    product: { id: 'preset_win_caf_28', name: 'WIN 咖啡因胶', kind: 'caffeine_gel', carbG: 28, kcal: 112, sodiumMg: 40, caffeineMg: 100 },
+  },
+  {
+    id: 'preset_gelplan_40',
+    chipLabelZh: '胶计划 (40g)',
+    chipLabelEn: 'Plan Gio Gel (40g)',
+    localeOnly: 'zh',
+    product: { id: 'preset_gelplan_40', name: '胶计划能量胶', kind: 'high_carb_gel', carbG: 40, kcal: 160, sodiumMg: 61, caffeineMg: 0 },
+  },
+  {
+    id: 'preset_carb_chew_42',
+    chipLabelZh: '碳水软糖 (42g)',
+    chipLabelEn: 'Carb Chews (42g)',
+    localeOnly: 'zh',
+    product: { id: 'preset_carb_chew_42', name: '碳水软糖', kind: 'solid_bar', carbG: 42, kcal: 168, sodiumMg: 50, caffeineMg: 0 },
+  },
   {
     id: 'preset_iso_25',
     chipLabelZh: '25g 等渗胶',
@@ -28,18 +57,21 @@ export const FUEL_QUICK_ADD_TEMPLATES: ReadonlyArray<FuelQuickAddTemplate> = [
     id: 'preset_gel_30',
     chipLabelZh: '30g 能量胶',
     chipLabelEn: '30g Energy Gel',
+    localeOnly: 'en',
     product: { id: 'preset_gel_30', name: '能量胶', kind: 'isotonic_gel', carbG: 30, kcal: 120, sodiumMg: 100, caffeineMg: 0 },
   },
   {
     id: 'preset_hc_40',
     chipLabelZh: '40g 双源高碳胶',
     chipLabelEn: '40g High-Carb Gel',
+    localeOnly: 'en',
     product: { id: 'preset_hc_40', name: '双源高碳胶', kind: 'high_carb_gel', carbG: 40, kcal: 160, sodiumMg: 50, caffeineMg: 0 },
   },
   {
     id: 'preset_caf_30_75',
     chipLabelZh: '咖啡因胶 (30g/75mg)',
     chipLabelEn: 'Caffeine Gel (30g/75mg)',
+    localeOnly: 'en',
     product: { id: 'preset_caf_30_75', name: '咖啡因胶', kind: 'caffeine_gel', carbG: 30, kcal: 120, sodiumMg: 100, caffeineMg: 75 },
   },
   {

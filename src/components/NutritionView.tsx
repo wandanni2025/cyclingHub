@@ -1039,7 +1039,7 @@ export function NutritionView({
             }`}
           >
             <span>{pick('补剂柜', 'Cabinet')}</span>
-            {activeCabinetCount > 0 && (
+            {activeCabinetCount > 0 ? (
               <span
                 className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold ${
                   subtab === 'cabinet'
@@ -1049,7 +1049,9 @@ export function NutritionView({
               >
                 {activeCabinetCount}
               </span>
-            )}
+            ) : subtab !== 'cabinet' ? (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" aria-hidden="true" />
+            ) : null}
           </button>
         </div>
 
