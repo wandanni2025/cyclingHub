@@ -50,7 +50,7 @@ export const TOOL_GET_CALENDAR_DAY: StepFunToolDef = {
   function: {
     name: 'get_calendar_day',
     description:
-      'Read what is actually on the rider’s training calendar for ONE date (any date, past or future, YYYY-MM-DD): scheduled session title/workout/duration, rest-day flag, whether high-intensity is physiologically allowed that day (48h recovery guard + reason), and the rider’s habitual ride duration for that weekday. Call this before answering anything about what is planned on a day, or before scheduling.',
+      'Read what is actually on the rider’s training calendar for ONE date (any date, past or future, YYYY-MM-DD): scheduled session title/workout/duration, rest-day flag, whether high-intensity is physiologically allowed that day (48h recovery guard + reason), and (when sufficient history exists) the rider’s observed habitual ride duration for that weekday. Call this before answering anything about what is planned on a day, or before scheduling.',
     parameters: {
       type: 'object',
       properties: {
@@ -266,10 +266,31 @@ export function createCalendarToolRuntime(params: {
     return resolveHabitTargetDurationMin(blueprint, date);
   };
 
+  const habitObservationFor = (date: string) => {
+    const sampleRideCount = blueprint?.sampleRideCount ?? 0;
+    const wdSlot = blueprint?.days?.[getIsoWeekday(date)];
+    const weekdayObservedRides = wdSlot?.observedRideCount90d ?? 0;
+    const observed = Boolean(
+      blueprint && blueprint.hasEnoughHistory && sampleRideCount >= 8 && weekdayObservedRides > 0
+    );
+    return {
+      observed,
+      sampleRideCount,
+      weekdayObservedRides,
+      habitDurationMin: observed ? habitMinFor(date) : null,
+      habitNote: observed
+        ? undefined
+        : isEn
+          ? `Only ${sampleRideCount} eligible ride(s) synced recently (${weekdayObservedRides} on ${weekdayLabel(date)}); insufficient sample to claim a personal habitual duration for this weekday.`
+          : `近期有效历史骑行仅 ${sampleRideCount} 场（${weekdayLabel(date)}实测 ${weekdayObservedRides} 场），样本不足，切勿把默认时长说成车手平时习惯。`,
+    };
+  };
+
   const describeDay = (date: string) => {
     const pendingOp = [...proposedOps].reverse().find((o) => o.date === date) || null;
     const cal = resolveCalendarDay({ date, scheduledWorkouts, activePlan });
     const elig = eligibilityFor(date);
+    const habitObs = habitObservationFor(date);
     const w = cal.workout;
     const onCalendar = pendingOp ? pendingOp.action === 'schedule' : cal.hasPlannedWorkout;
     const isRestDay = pendingOp ? pendingOp.action === 'clear' : cal.isRestDay;
@@ -303,7 +324,10 @@ export function createCalendarToolRuntime(params: {
       allowHighIntensity: elig.allowHighIntensity,
       recoveryReason: elig.reason,
       recommendRest: elig.recommendRest,
-      habitDurationMin: habitMinFor(date),
+      habitDurationMin: habitObs.habitDurationMin,
+      habitDurationObserved: habitObs.observed,
+      habitSampleRideCount: habitObs.sampleRideCount,
+      ...(habitObs.habitNote ? { habitNote: habitObs.habitNote } : {}),
     };
   };
 
@@ -405,12 +429,15 @@ export function createCalendarToolRuntime(params: {
       });
       lastPick = { date, candidateIds: candidates.map((c) => c.id) };
 
+      const habitObs = habitObservationFor(date);
       return {
         ok: true,
         date,
         weekday: weekdayLabel(date),
         targetDurationMin: targetMin,
-        habitDurationMin: habitMinFor(date),
+        habitDurationMin: habitObs.habitDurationMin,
+        habitDurationObserved: habitObs.observed,
+        ...(habitObs.habitNote ? { habitNote: habitObs.habitNote } : {}),
         allowHighIntensity: elig.allowHighIntensity,
         recoveryReason: elig.reason,
         cardHint: isEn
@@ -457,6 +484,7 @@ export function createCalendarToolRuntime(params: {
         : 'endurance';
       const elig = eligibilityFor(date);
       if (HIGH_INTENSITY_FOCUSES.has(focus) && !elig.allowHighIntensity) {
+        const habitObs = habitObservationFor(date);
         return {
           ok: false,
           error: isEn
@@ -466,7 +494,8 @@ export function createCalendarToolRuntime(params: {
           allowHighIntensity: false,
           recoveryReason: elig.reason,
           suggestedFocus: 'endurance',
-          habitDurationMin: habitMinFor(date),
+          habitDurationMin: habitObs.habitDurationMin,
+          habitDurationObserved: habitObs.observed,
         };
       }
       const rawMin = Number(args.durationMin);

@@ -26,6 +26,8 @@ export interface WeekdayHabitSlot {
   isoWeekday: number; // 1 = Mon .. 7 = Sun
   labelZh: string;
   labelEn: string;
+  observedRideCount90d: number;
+  observedRideCount28d: number;
   blendedRideFreq: number; // 0..1
   typicalMin: number; // 0 on rest days
   qualityShare: number; // 0..1 among rides on this weekday
@@ -40,6 +42,8 @@ export interface WeekdayHabitSlot {
 
 export interface PersonalWeekHabitBlueprint {
   hasEnoughHistory: boolean;
+  sampleRideCount: number;
+  sampleRideDays: number;
   typicalWeeklyHours: number;
   qualityPct90d: number;
   habitualActiveDays: number[];
@@ -389,8 +393,10 @@ export function buildPersonalWeekHabitBlueprint(params: {
   const qual28ByWd: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
   const weekSecTotals = new Map<string, number>();
 
+  let sampleRideDays = 0;
   for (const [ymd, info] of dayMap90.entries()) {
     if (info.sec < 1200) continue;
+    sampleRideDays++;
     const wd = getIsoWeekday(ymd);
     const wkKey = getMondayOfWeek(ymd);
     const age = diffDaysUtc(todayYmd, ymd);
@@ -459,6 +465,8 @@ export function buildPersonalWeekHabitBlueprint(params: {
       isoWeekday: wd,
       labelZh: ISO_WD_ZH[wd],
       labelEn: ISO_WD_EN[wd],
+      observedRideCount90d: arr90.length,
+      observedRideCount28d: arr28.length,
       blendedRideFreq,
       typicalMin,
       qualityShare,
@@ -572,6 +580,8 @@ export function buildPersonalWeekHabitBlueprint(params: {
 
   return {
     hasEnoughHistory,
+    sampleRideCount: rides90.length,
+    sampleRideDays,
     typicalWeeklyHours,
     qualityPct90d,
     habitualActiveDays,

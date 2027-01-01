@@ -55,6 +55,7 @@ export {
   buildDeterministicFtpPromptBlock,
   generateDailyCoachChatReply,
   guardCoachFtpMathInReply,
+  normalizeEscapedNewlines,
   parseDailyCoachChatLlmOutput,
   type DailyCoachChatLlmOutput,
   type ParsedDailyCoachChatResult,

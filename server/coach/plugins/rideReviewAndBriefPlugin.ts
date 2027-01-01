@@ -15,6 +15,7 @@ import {
   EN_ONLY_GUARD,
   HUMAN_COACH_VOICE_CHARTER_EN,
   HUMAN_COACH_VOICE_CHARTER_ZH,
+  normalizeEscapedNewlines,
   formatCoachMemoryForPrompt,
   formatEnAuditSummary,
   formatEnCoachMemory,
@@ -328,12 +329,7 @@ export async function generateRiduckOneLiner(
 export const CURRENT_AI_REVIEW_VERSION = 3;
 
 export function sanitizeRideReviewText(raw: string): string {
-  return String(raw || '')
-    // Normalize double-escaped literal newline/tab sequences occasionally emitted inside LLM JSON strings
-    .replace(/\\r\\n/g, '\n')
-    .replace(/\\n/g, '\n')
-    .replace(/\\t/g, ' ')
-    .replace(/\r\n/g, '\n')
+  return normalizeEscapedNewlines(raw)
     .replace(/\*\*([^*\n]+)\*\*/g, '$1')
     .replace(/__([^_\n]+)__/g, '$1')
     .replace(/^\s*#{1,4}\s*/gm, '')

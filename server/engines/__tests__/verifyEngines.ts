@@ -109,6 +109,7 @@ import {
   generateTodayCoachDecision,
   guardCoachFtpMathInReply,
   hasOnlyStravaActivities,
+  normalizeEscapedNewlines,
   parseDailyCoachChatLlmOutput,
   sanitizeDashboardForLlm,
 } from '../../services/stepfunClient.ts';
@@ -12808,6 +12809,167 @@ await (async () => {
   resetBotRateLimiters();
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// 93. Zero-Regex Coach Quality Polish: Sparse-History Habit Honesty, Open
+//     Fueling Tools (No Regex Gate), Veteran Coach Prompt & Multi-Layer \n\n
+// ───────────────────────────────────────────────────────────────────────────
+{
+  // 93a. Sparse history (kaoya scenario: 1 ride 40 days ago) -> honest sample disclosure, ZERO fake "周五常骑 ~60分钟"!
+  const kaoyaOneRide: ActivityRecord = {
+    ...sampleActivity,
+    id: 'kaoya_old_ride_1',
+    date: '2026-11-22',
+    name: '历史单场骑行',
+    movingSec: 3900,
+    workKj: 780,
+    tss: 72,
+    countsAsQuality: false,
+    intensityFactor: 0.74,
+  };
+  const sparseBp = buildPersonalWeekHabitBlueprint({
+    todayYmd: '2027-01-01',
+    activities: [kaoyaOneRide],
+    coachMemory: {
+      strengthDays: [3],
+      customNotes: '周一固定休息，周中 19:00-20:30 可骑',
+    },
+  });
+  assert.equal(sparseBp.sampleRideCount, 1);
+  assert.equal(sparseBp.days[5].observedRideCount90d, 0);
+
+  const sparseZh = formatPersonalHabitBlueprintForPrompt({
+    blueprint: sparseBp,
+    todayYmd: '2027-01-01',
+    includeNextWeekTemplate: false,
+    locale: 'zh',
+  });
+  assert.ok(sparseZh.includes('仅 1 场'), `Sparse prompt must disclose exact ride count: ${sparseZh}`);
+  assert.ok(sparseZh.includes('不足'), 'Sparse prompt must clearly state insufficient sample');
+  assert.equal(sparseZh.includes('周五: 常骑'), false, 'MUST NOT fabricate Friday habitual duration');
+  assert.equal(sparseZh.includes('常骑 ~60分钟'), false, 'MUST NOT present 60m fallback as personal habit');
+  assert.equal(sparseZh.includes('每日真实习惯'), false, 'MUST NOT emit fake 7-day habit line on sparse history');
+  assert.ok(sparseZh.includes('周一'), 'Confirmed explicit rest day from coachMemory should still be preserved');
+  assert.ok(sparseZh.includes('周三'), 'Confirmed strength day should still be preserved');
+  assert.ok(sparseZh.includes('90 分钟'), 'Confirmed weekday window cap should still be preserved');
+
+  const sparseEn = formatPersonalHabitBlueprintForPrompt({
+    blueprint: sparseBp,
+    todayYmd: '2027-01-01',
+    includeNextWeekTemplate: true,
+    locale: 'en',
+  });
+  assert.ok(sparseEn.includes('Only 1 qualifying ride'), `EN sparse prompt must disclose count: ${sparseEn}`);
+  assert.equal(sparseEn.includes('Habit-Matched Next-Week Reference Template'), false, 'MUST NOT emit fake next-week habit template when history is sparse');
+
+  // Calendar tool `get_calendar_day` must ALSO report habitDurationMin: null & habitDurationObserved: false on sparse history!
+  const sparseCalTool = createCalendarToolRuntime({
+    todayYmd: '2027-01-01',
+    recentActivities: [kaoyaOneRide],
+    blueprint: sparseBp,
+    locale: 'zh',
+    allowWrite: false,
+  });
+  const friDayRes = sparseCalTool.execute('get_calendar_day', { date: '2027-01-01' });
+  assert.equal(friDayRes.habitDurationMin, null, 'get_calendar_day must NOT leak fake 60m fallback as habitDurationMin');
+  assert.equal(friDayRes.habitDurationObserved, false);
+  assert.equal(friDayRes.habitSampleRideCount, 1);
+
+  // 93b. Sufficient history (>= 12 multi-week rides) -> full 7-day personal habit fingerprint intact!
+  const richHistory93: ActivityRecord[] = [];
+  for (const mon of ['2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28']) {
+    for (const [offset, sec, isQ, ifVal] of [
+      [1, 7200, false, 0.66], // Tue 120m
+      [2, 5400, true, 0.88],  // Wed 90m quality
+      [3, 9000, false, 0.67], // Thu 150m
+      [5, 10800, true, 0.84], // Sat 180m quality
+      [6, 14400, false, 0.69],// Sun 240m long
+    ] as Array<[number, number, boolean, number]>) {
+      const date = new Date(Date.parse(`${mon}T00:00:00Z`) + offset * 86_400_000).toISOString().slice(0, 10);
+      if (date > '2026-12-31') continue;
+      richHistory93.push({
+        ...sampleActivity,
+        id: `rich93_${date}`,
+        date,
+        name: `训练 ${date}`,
+        movingSec: sec,
+        workKj: Math.round(sec * 0.15),
+        tss: Math.round((sec / 3600) * ifVal * ifVal * 100),
+        countsAsQuality: isQ,
+        intensityFactor: ifVal,
+      });
+    }
+  }
+  assert.ok(richHistory93.length >= 12);
+  const richBp = buildPersonalWeekHabitBlueprint({
+    todayYmd: '2027-01-01',
+    activities: richHistory93,
+  });
+  assert.equal(richBp.sampleRideCount, richHistory93.length);
+  assert.ok(richBp.days[2].observedRideCount90d >= 3);
+  const richZh = formatPersonalHabitBlueprintForPrompt({
+    blueprint: richBp,
+    todayYmd: '2027-01-01',
+    includeNextWeekTemplate: true,
+    locale: 'zh',
+  });
+  assert.ok(richZh.includes('每日真实习惯'), 'Sufficient history must render full 7-day habit line');
+  assert.ok(richZh.includes('周二: 常骑 ~2h'), `Must include observed Tue habit: ${richZh}`);
+  assert.ok(richZh.includes('周日: 常骑 ~4h'), `Must include observed Sun habit: ${richZh}`);
+  assert.ok(richZh.includes('周一、周五'), 'Must preserve observed rest days');
+
+  const richCalTool = createCalendarToolRuntime({
+    todayYmd: '2027-01-01',
+    recentActivities: richHistory93,
+    blueprint: richBp,
+    locale: 'zh',
+    allowWrite: false,
+  });
+  const tueRes = richCalTool.execute('get_calendar_day', { date: '2027-01-05' });
+  assert.equal(tueRes.habitDurationObserved, true);
+  assert.equal(tueRes.habitDurationMin, 120);
+
+  // 93c. `dailyCoachChatPlugin.ts` removed `needsPantryTools` regex gate, exposes pantry tools openly,
+  //      and no longer induces literal `\n\n` in system/depth prompts!
+  const dailyPluginSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/coach/plugins/dailyCoachChatPlugin.ts'),
+    'utf-8'
+  );
+  assert.equal(
+    dailyPluginSrc.includes('needsPantryTools'),
+    false,
+    'Fragile needsPantryTools regex gate MUST be removed from dailyCoachChatPlugin.ts'
+  );
+  assert.ok(
+    dailyPluginSrc.includes('tools: [...calendarRuntime.tools, ...chatPantryRuntime.tools]'),
+    'Fuel pantry tools must be unconditionally open alongside calendar tools'
+  );
+  assert.equal(
+    dailyPluginSrc.includes('\\\\n\\\\n'),
+    false,
+    'Prompt instructions MUST NOT contain literal \\n\\n that induces models to emit escaped newlines'
+  );
+  assert.ok(
+    dailyPluginSrc.includes('plan_on_bike_fueling'),
+    'System prompt must guide the model to call plan_on_bike_fueling naturally'
+  );
+  assert.ok(
+    dailyPluginSrc.includes('Bailout Rule'),
+    'System prompt must include veteran-savvy Bailout Rule coaching guidance'
+  );
+
+  // 93d. Multi-layer escaped newline normalization (pure string, zero stray backslashes)
+  assert.equal(normalizeEscapedNewlines('段落一\\n\\n段落二'), '段落一\n\n段落二');
+  assert.equal(normalizeEscapedNewlines('段落一\\\\n\\\\n段落二'), '段落一\n\n段落二');
+  assert.equal(normalizeEscapedNewlines('段落一\\\\\\n\\\\\\n段落二'), '段落一\n\n段落二');
+  assert.equal(normalizeEscapedNewlines('段落一\\\n\\\n段落二'), '段落一\n\n段落二');
+  assert.equal(normalizeEscapedNewlines('段落一\n\n\\n\\n段落二\\r\\n\\r\\n段落三'), '段落一\n\n段落二\n\n段落三');
+  assert.equal(normalizeEscapedNewlines('段落一\\\\t指标 209W'), '段落一 指标 209W');
+  assert.equal(
+    sanitizeRideReviewText('第一段\\\\n\\\\n第二段\\\n\\\n第三段'),
+    '第一段\n\n第二段\n\n第三段'
+  );
+}
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 92 TRAINING SCIENCE, COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 93 TRAINING SCIENCE, ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

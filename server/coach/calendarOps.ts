@@ -375,9 +375,13 @@ export function buildHabitAlignedWeekScheduleOps(params: {
   return ops.sort((a, b) => a.date.localeCompare(b.date));
 }
 
+const MIN_PROMPT_HABIT_SAMPLE_RIDES = 8;
+
 /**
  * Formats BOTH the rider's 7-Day Personal Habit Blueprint AND Next-Week Habit-Aligned Reference
  * Schedule into the LLM prompt so `reply` text and `calendarOps` both match the rider's real routine 100%.
+ * When qualifying historical ride samples are sparse (< 8 rides), honestly discloses insufficient
+ * sample size instead of presenting default placeholder durations as the rider's personal habit.
  */
 export function formatPersonalHabitBlueprintForPrompt(params: {
   blueprint: PersonalWeekHabitBlueprint;
@@ -394,16 +398,91 @@ export function formatPersonalHabitBlueprintForPrompt(params: {
   const isEn = locale === 'en';
   const thisMon = getMondayOfWeek(todayYmd);
   const nextMon = shiftYmdUtc(thisMon, 7);
+  const sampleRideCount =
+    typeof blueprint.sampleRideCount === 'number' ? blueprint.sampleRideCount : 0;
+  const hasReliableHabitSamples =
+    blueprint.hasEnoughHistory && sampleRideCount >= MIN_PROMPT_HABIT_SAMPLE_RIDES;
+
+  if (!hasReliableHabitSamples) {
+    const explicitRestWds: number[] = [];
+    const explicitQualityWds: number[] = [];
+    const explicitLongWds: number[] = [];
+    const strengthWds: number[] = [];
+    for (let wd = 1; wd <= 7; wd++) {
+      const s = blueprint.days[wd];
+      if (!s) continue;
+      if (s.isExplicitRest) explicitRestWds.push(wd);
+      if (s.isExplicitQuality) explicitQualityWds.push(wd);
+      if (s.isExplicitLong) explicitLongWds.push(wd);
+      if (s.hasHabitualStrength) strengthWds.push(wd);
+    }
+
+    const confirmedZh: string[] = [];
+    const confirmedEn: string[] = [];
+    if (explicitRestWds.length > 0) {
+      confirmedZh.push(`明确休息日：${explicitRestWds.map((d) => ISO_WD_ZH[d]).join('、')}`);
+      confirmedEn.push(`Confirmed rest days: ${explicitRestWds.map((d) => ISO_WD_EN[d]).join(', ')}`);
+    }
+    if (explicitQualityWds.length > 0) {
+      confirmedZh.push(`偏好强度日：${explicitQualityWds.map((d) => ISO_WD_ZH[d]).join('、')}`);
+      confirmedEn.push(`Preferred quality days: ${explicitQualityWds.map((d) => ISO_WD_EN[d]).join(', ')}`);
+    }
+    if (explicitLongWds.length > 0) {
+      confirmedZh.push(`偏好长骑日：${explicitLongWds.map((d) => ISO_WD_ZH[d]).join('、')}`);
+      confirmedEn.push(`Preferred long-ride days: ${explicitLongWds.map((d) => ISO_WD_EN[d]).join(', ')}`);
+    }
+    if (strengthWds.length > 0) {
+      confirmedZh.push(`已记录/确认力量日：${strengthWds.map((d) => ISO_WD_ZH[d]).join('、')}`);
+      confirmedEn.push(`Confirmed strength days: ${strengthWds.map((d) => ISO_WD_EN[d]).join(', ')}`);
+    }
+    if (blueprint.weekdayDurationCapMin) {
+      confirmedZh.push(`工作日可用时长上限：约 ${blueprint.weekdayDurationCapMin} 分钟`);
+      confirmedEn.push(`Weekday duration cap: ~${blueprint.weekdayDurationCapMin}m`);
+    }
+
+    if (isEn) {
+      return [
+        `Rider Weekly Habit Data Coverage (Insufficient Sample — DO NOT invent weekday habits from defaults!):`,
+        `- Only ${sampleRideCount} qualifying ride(s) synced in the past 90 days (below the ${MIN_PROMPT_HABIT_SAMPLE_RIDES}-ride threshold), so there is NOT enough history to infer per-weekday habitual ride durations or rest days.`,
+        `- NEVER claim a default fallback (e.g. "~60m on Fridays") as the rider's real habit; base your coaching strictly on real CTL/TSB, current workout structure, and what the rider tells you.`,
+        ...(confirmedEn.length > 0 ? [`- Rider-confirmed preferences only: ${confirmedEn.join('; ')}.`] : []),
+      ].join('\n');
+    }
+
+    return [
+      `【用户周骑行习惯样本说明（历史样本不足，严禁把系统默认占位时长说成车手真实习惯！）】：`,
+      `- 近期（近 90 天）已同步的有效历史骑行仅 ${sampleRideCount} 场（不足 ${MIN_PROMPT_HABIT_SAMPLE_RIDES} 场门槛），尚不足以可靠推断车手每周各天的真实骑行习惯时长或固定休息日。`,
+      `- 严禁拿系统默认占位时长编造“你平时周X习惯骑 ~60 分钟”或拿它对比当前课表；请直接聚焦当下真实的 CTL/TSB、课表结构与车手本人描述。`,
+      ...(confirmedZh.length > 0 ? [`- 仅以下车手已明确确认的作息/力量偏好可直接参考：${confirmedZh.join('；')}。`] : []),
+    ].join('\n');
+  }
 
   const daySummaries: string[] = [];
   for (let wd = 1; wd <= 7; wd++) {
     const s = blueprint.days[wd];
     const strTag = s.hasHabitualStrength ? (isEn ? ' + Strength' : '+常练力量') : '';
+    const obsCount = typeof s.observedRideCount90d === 'number' ? s.observedRideCount90d : 0;
     if (s.isHabitualRest) {
       daySummaries.push(
         isEn
           ? `${s.labelEn}: Habitual REST (${Math.round(s.blendedRideFreq * 100)}% ride rate${strTag})`
           : `${s.labelZh}: 习惯休息（近况出勤 ${Math.round(s.blendedRideFreq * 100)}%${strTag}）`
+      );
+    } else if (obsCount === 0) {
+      const explicitTagZh = s.isExplicitQuality
+        ? '用户注明排强度'
+        : s.isExplicitLong
+          ? '用户注明长骑'
+          : '近期暂无该日实测记录';
+      const explicitTagEn = s.isExplicitQuality
+        ? 'explicit quality day'
+        : s.isExplicitLong
+          ? 'explicit long day'
+          : 'no observed rides on this weekday yet';
+      daySummaries.push(
+        isEn
+          ? `${s.labelEn}: unobserved duration (${explicitTagEn}${strTag}; do not assume habitual minutes)`
+          : `${s.labelZh}: 暂无该日实测骑行样本（${explicitTagZh}${strTag}，切勿臆测习惯时长）`
       );
     } else {
       const roleTagZh =
@@ -420,8 +499,8 @@ export function formatPersonalHabitBlueprintForPrompt(params: {
             : 'steady aerobic';
       daySummaries.push(
         isEn
-          ? `${s.labelEn}: ~${formatDurHuman(s.typicalMin, true)} (${roleTagEn}, ${Math.round(s.blendedRideFreq * 100)}% freq${strTag})`
-          : `${s.labelZh}: 常骑 ~${formatDurHuman(s.typicalMin, false)}（${roleTagZh}，出勤 ${Math.round(s.blendedRideFreq * 100)}%${strTag}）`
+          ? `${s.labelEn}: ~${formatDurHuman(s.typicalMin, true)} (${roleTagEn}, ${obsCount} rides in 90d, ${Math.round(s.blendedRideFreq * 100)}% freq${strTag})`
+          : `${s.labelZh}: 常骑 ~${formatDurHuman(s.typicalMin, false)}（${roleTagZh}，近90天实测 ${obsCount} 场，出勤 ${Math.round(s.blendedRideFreq * 100)}%${strTag}）`
       );
     }
   }
@@ -434,12 +513,12 @@ export function formatPersonalHabitBlueprintForPrompt(params: {
   if (!includeNextWeekTemplate) {
     return isEn
       ? [
-          `Rider's 7-Day Personal Habit Blueprint (match recommended workout duration to that weekday's habitual duration!):`,
+          `Rider's 7-Day Personal Habit Blueprint (based on ${sampleRideCount} synced rides in 90d — match recommended workout duration to observed weekday habits!):`,
           `- Typical weekly volume: ~${blueprint.typicalWeeklyHours}h/week across ${blueprint.habitualActiveDays.length} ride days (${activeDaysEn}); Habitual REST days: ${restDaysEn}.`,
           `- Per-weekday habits: ${daySummaries.join(' | ')}`,
         ].join('\n')
       : [
-          `【用户 7 天个人骑行习惯指纹（推荐单日课或评估时长时，必须贴合该星期几的真实习惯时长，严禁把平时骑 2–4h 的日子缩成 45–60m 短课！）】：`,
+          `【用户 7 天个人骑行习惯指纹（基于近 90 天 ${sampleRideCount} 场有效骑行统计；推荐单日课或评估时长时，贴合已观测到的该星期几真实习惯时长）】：`,
           `- 常态周总容量：约 ${blueprint.typicalWeeklyHours} 小时/周（习惯骑行日：${activeDaysZh}；习惯休息日：${restDaysZh}）。`,
           `- 每日真实习惯：${daySummaries.join(' ｜ ')}`,
         ].join('\n');
@@ -461,14 +540,14 @@ export function formatPersonalHabitBlueprintForPrompt(params: {
 
   return isEn
     ? [
-        `Rider's 7-Day Personal Habit Blueprint (STRICTLY HONOR WHEN SCHEDULING!):`,
+        `Rider's 7-Day Personal Habit Blueprint (based on ${sampleRideCount} synced rides in 90d — STRICTLY HONOR WHEN SCHEDULING!):`,
         `- Typical weekly volume: ~${blueprint.typicalWeeklyHours}h/week across ${blueprint.habitualActiveDays.length} habitual ride days (${activeDaysEn}); Habitual REST days: ${restDaysEn}.`,
         `- Per-weekday habits: ${daySummaries.join(' | ')}`,
         `- Habit-Matched Next-Week Reference Template (unless the rider explicitly requested different days or lower volume, align BOTH your reply and calendarOps to these exact habitual days & durations — NEVER put rides on habitual rest days [${restDaysEn}] and NEVER slash habitual 2h–4h days down to 45–60m!):`,
         refLines,
       ].join('\n')
     : [
-        `【用户 7 天个人骑行习惯指纹（排课/调周计划时必须 100% 严格贴合，严禁套用脱节的通用模板！）】：`,
+        `【用户 7 天个人骑行习惯指纹（基于近 90 天 ${sampleRideCount} 场有效骑行统计；排课/调周计划时必须 100% 严格贴合，严禁套用脱节的通用模板！）】：`,
         `- 常态周总容量：约 ${blueprint.typicalWeeklyHours} 小时/周（每周习惯 ${blueprint.habitualActiveDays.length} 练：${activeDaysZh}；习惯固定休息日：${restDaysZh}）。`,
         `- 每日真实习惯：${daySummaries.join(' ｜ ')}`,
         `- 贴合个人习惯的下周参考排课骨架（除非用户本轮明确要求改期或减量，否则你的文字回复与 calendarOps 都必须顺应以下习惯骑行日与各天习惯时长——严禁往习惯休息日【${restDaysZh}】塞课、严禁漏掉常骑日、严禁把平时骑 2–4 小时的日子缩水成 45–60 分钟！）：`,
