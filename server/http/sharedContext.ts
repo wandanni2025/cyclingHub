@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { API_SECURITY_HEADERS } from './botProtection.ts';
 import { getServerConfig } from '../config/env.ts';
 import {
   buildClearSessionCookie,
@@ -348,6 +349,7 @@ export function sendJson(
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name, X-Timezone-Offset-East, X-Locale',
+    ...API_SECURITY_HEADERS,
     ...(extraHeaders || {}),
   });
   res.end(JSON.stringify(payload));

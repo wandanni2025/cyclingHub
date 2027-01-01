@@ -272,6 +272,10 @@ import type {
 
 
 import {
+  checkIpRateLimit,
+  isLikelyBotUserAgent,
+} from '../http/botProtection.ts';
+import {
   buildMicroEntriesFromLinked,
   buildNutritionDashboardForUser,
   buildUserActivitySignature,
@@ -343,6 +347,27 @@ export async function handlePublicNutritionRoutes(ctx: ApiRequestContext): Promi
   }
 
   const authUser = getAuthUser(req);
+  if (!authUser) {
+    if (isLikelyBotUserAgent(req.headers['user-agent'])) {
+      sendJson(res, 403, { error: 'Forbidden' }, allowOrigin);
+      return true;
+    }
+    const pubLimit = checkIpRateLimit('pub_fueling_plan', getClientIp(req), 20, 10 * 60_000);
+    if (!pubLimit.allowed) {
+      sendJson(
+        res,
+        429,
+        {
+          code: 'rate_limited',
+          error: locale === 'en' ? 'Too many requests, please try again later' : '请求过于频繁，请稍后再试',
+          retryAfterSec: pubLimit.retryAfterSec,
+        },
+        allowOrigin,
+        { 'Retry-After': String(pubLimit.retryAfterSec) }
+      );
+      return true;
+    }
+  }
   const userState = authUser ? getUserState(authUser.id) : null;
 
   let workoutObj: Workout = {

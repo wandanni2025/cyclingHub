@@ -46,6 +46,15 @@ let activeRoute: string | null = null;
 let activePath = '/';
 let activeRouteEnteredAt = 0;
 
+const HEADLESS_OR_BOT_UA_RE =
+  /HeadlessChrome|PhantomJS|Playwright|Puppeteer|Selenium|Googlebot|Bingbot|Bytespider|GPTBot|ClaudeBot|CCBot|AhrefsBot|SemrushBot|Scrapy|Lighthouse/i;
+
+function isAutomatedBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  if ((navigator as any).webdriver === true) return true;
+  return HEADLESS_OR_BOT_UA_RE.test(navigator.userAgent || '');
+}
+
 function randomId(prefix: string): string {
   const uuid = safeRandomUUID().replace(/-/g, '').slice(0, 16);
   return `${prefix}_${uuid}`;
@@ -241,7 +250,7 @@ export function initAnalytics(): void {
 }
 
 export function track(event: string, props?: AnalyticsProps, durationMs?: number): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isAutomatedBrowser()) return;
   initAnalytics();
   queue.push(buildRecord(event, props, durationMs));
   if (queue.length >= MAX_QUEUE_SIZE) {
@@ -252,7 +261,7 @@ export function track(event: string, props?: AnalyticsProps, durationMs?: number
 }
 
 export function trackImmediate(event: string, props?: AnalyticsProps, durationMs?: number): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isAutomatedBrowser()) return;
   initAnalytics();
   const rec = buildRecord(event, props, durationMs);
   sendBatch([rec], true);

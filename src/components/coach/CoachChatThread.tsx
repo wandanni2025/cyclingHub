@@ -175,7 +175,9 @@ export function CoachChatThread({
           <div key={msg.id} className="flex justify-start">
             <div className="max-w-[95%] sm:max-w-[88%] rounded-2xl rounded-tl-md bg-[#F7F7F5] text-[#18181B] px-4 py-3 space-y-2.5">
               <p className="text-[13px] leading-relaxed text-[#27272A] whitespace-pre-line">
-                {msg.content}
+                {String(msg.content || '')
+                  .replace(/\\r\\n|\\n/g, '\n')
+                  .replace(/\n{3,}/g, '\n\n')}
               </p>
 
               {msg.loggedMeal && (

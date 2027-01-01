@@ -190,15 +190,23 @@ const DAILY_CHAT_JSON_KEYS = [
   'memoryNoteToAppend',
 ] as const;
 
-function unescapeLooseJsonString(raw: string): string {
-  return raw
+function normalizeEscapedNewlines(raw: string): string {
+  return String(raw || '')
     .replace(/\\r\\n/g, '\n')
     .replace(/\\n/g, '\n')
     .replace(/\\r/g, '\n')
-    .replace(/\\t/g, '\t')
-    .replace(/\\"/g, '"')
-    .replace(/\\\\/g, '\\')
+    .replace(/\\t/g, ' ')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function unescapeLooseJsonString(raw: string): string {
+  return normalizeEscapedNewlines(
+    raw
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\')
+  );
 }
 
 export interface ParsedDailyCoachChatResult {
@@ -228,9 +236,12 @@ export function parseDailyCoachChatLlmOutput(rawText: string): ParsedDailyCoachC
     try {
       const parsed = JSON.parse(candidate);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const replyStr = typeof (parsed as any).reply === 'string' ? (parsed as any).reply.trim() : '';
+        const replyStr =
+          typeof (parsed as any).reply === 'string'
+            ? normalizeEscapedNewlines((parsed as any).reply)
+            : '';
         if (replyStr) {
-          return { parsed: parsed as Record<string, any>, mode: 'strict_json' };
+          return { parsed: { ...(parsed as Record<string, any>), reply: replyStr }, mode: 'strict_json' };
         }
       }
     } catch {
@@ -283,7 +294,7 @@ export function parseDailyCoachChatLlmOutput(rawText: string): ParsedDailyCoachC
     return {
       parsed: {
         intent: 'general_coach',
-        reply: cleaned.slice(0, 1200),
+        reply: normalizeEscapedNewlines(cleaned).slice(0, 1200),
       },
       mode: 'natural_text',
     };

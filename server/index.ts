@@ -18,11 +18,13 @@ import {
   buildNutritionDashboardForUser,
   cfg,
   getAuthUser,
+  getClientIp,
   sendJson,
   startWeeklyReportEmailScheduler,
   type ApiRequestContext,
   type AuthedApiRequestContext,
 } from './http/sharedContext.ts';
+import { checkIpRateLimit } from './http/botProtection.ts';
 import { handlePublicAndAuthRoutes } from './routes/publicAndAuthRoutes.ts';
 import { handleProfileAndBillingRoutes } from './routes/profileAndBillingRoutes.ts';
 import { handlePublicNutritionRoutes, handleNutritionRoutes } from './routes/nutritionRoutes.ts';
@@ -68,6 +70,28 @@ const server = http.createServer(async (req, res) => {
   const baseCtx: ApiRequestContext = { req, res, parsedUrl, pathname, allowOrigin };
 
   try {
+    // Global per-IP API rate ceiling (webhooks & health have dedicated handling below)
+    if (
+      pathname.startsWith('/api/') &&
+      pathname !== '/api/health' &&
+      !pathname.startsWith('/api/webhooks/')
+    ) {
+      const preAuth = getAuthUser(req);
+      const clientIp = getClientIp(req);
+      const globalLimit = preAuth
+        ? checkIpRateLimit('api_authed', clientIp, 240, 60_000)
+        : checkIpRateLimit('api_anon', clientIp, 90, 60_000);
+      if (!globalLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: '请求过于频繁，请稍后再试', code: 'rate_limited', retryAfterSec: globalLimit.retryAfterSec },
+          allowOrigin,
+          { 'Retry-After': String(globalLimit.retryAfterSec) }
+        );
+      }
+    }
+
     if (await handlePublicAndAuthRoutes(baseCtx)) return;
     if (await handlePublicNutritionRoutes(baseCtx)) return;
 

@@ -270,6 +270,11 @@ import {
   verifyWechatPaySignature,
 } from '../services/wechatPay.ts';
 import {
+  checkIpRateLimit,
+  isLikelyBotUserAgent,
+  isProbeOrNonAppPath,
+} from '../http/botProtection.ts';
+import {
   buildMicroEntriesFromLinked,
   buildNutritionDashboardForUser,
   buildUserActivitySignature,
@@ -310,6 +315,16 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
     // ── Public: Product Analytics Ingestion (supports sendBeacon) ─
     if (req.method === 'POST' && (pathname === '/api/analytics/event' || pathname === '/api/analytics/batch')) {
       const user = getAuthUser(req);
+      // Drop unauthenticated crawler/headless/CLI noise silently so bots never pollute events.jsonl
+      if (!user) {
+        if (isLikelyBotUserAgent(req.headers['user-agent'])) {
+          return sendJson(res, 202, { ok: true, accepted: 0 }, allowOrigin);
+        }
+        const analyticsLimit = checkIpRateLimit('analytics_anon', getClientIp(req), 60, 60_000);
+        if (!analyticsLimit.allowed) {
+          return sendJson(res, 202, { ok: true, accepted: 0 }, allowOrigin);
+        }
+      }
       let rawBuf: Buffer;
       try {
         rawBuf = await readBodyBuffer(req, 64 * 1024);
@@ -322,13 +337,16 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
           const parsed = JSON.parse(rawBuf.toString('utf-8')) as
             | RawClientAnalyticsEvent
             | { events?: RawClientAnalyticsEvent[] };
-          const list: RawClientAnalyticsEvent[] = pathname.endsWith('/batch')
+          const rawList: RawClientAnalyticsEvent[] = pathname.endsWith('/batch')
             ? Array.isArray((parsed as any)?.events)
               ? (parsed as any).events
               : []
             : Array.isArray(parsed)
               ? parsed
               : [parsed as RawClientAnalyticsEvent];
+          const list = user
+            ? rawList
+            : rawList.filter((ev) => !isProbeOrNonAppPath(typeof ev?.path === 'string' ? ev.path : undefined));
           accepted = ingestClientEvents(list, {
             userId: user?.id || null,
             uaHeader: req.headers['user-agent'],
@@ -397,6 +415,16 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
       };
 
     if (req.method === 'POST' && pathname === '/api/auth/register') {
+      const regLimit = checkIpRateLimit('auth_register', getClientIp(req), 15, 10 * 60_000);
+      if (!regLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { code: 'rate_limited', error: '操作过于频繁，请稍后再试', retryAfterSec: regLimit.retryAfterSec },
+          allowOrigin,
+          { 'Retry-After': String(regLimit.retryAfterSec) }
+        );
+      }
       const startedAt = Date.now();
       const body = await readJsonBody<{
         account?: string;
@@ -547,6 +575,16 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const loginLimit = checkIpRateLimit('auth_login', getClientIp(req), 15, 10 * 60_000);
+      if (!loginLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { code: 'rate_limited', error: '登录尝试过于频繁，请稍后再试', retryAfterSec: loginLimit.retryAfterSec },
+          allowOrigin,
+          { 'Retry-After': String(loginLimit.retryAfterSec) }
+        );
+      }
       const startedAt = Date.now();
       const body = await readJsonBody<{ account?: string; password?: string; locale?: 'zh' | 'en' }>(req);
       const locale = resolveRequestLocale(req, parsedUrl, body);
@@ -651,6 +689,16 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/sms/send') {
+      const smsLimit = checkIpRateLimit('auth_sms_send', getClientIp(req), 5, 10 * 60_000);
+      if (!smsLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { code: 'rate_limited', error: '验证码发送过于频繁，请稍后再试', retryAfterSec: smsLimit.retryAfterSec },
+          allowOrigin,
+          { 'Retry-After': String(smsLimit.retryAfterSec) }
+        );
+      }
       const body = await readJsonBody<{ phone?: string }>(req);
       const phone = normalizePhone(String(body.phone || ''));
       if (!phone) {
@@ -675,6 +723,16 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/sms/login') {
+      const smsLoginLimit = checkIpRateLimit('auth_sms_login', getClientIp(req), 10, 10 * 60_000);
+      if (!smsLoginLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { code: 'rate_limited', error: '验证码尝试过于频繁，请稍后再试', retryAfterSec: smsLoginLimit.retryAfterSec },
+          allowOrigin,
+          { 'Retry-After': String(smsLoginLimit.retryAfterSec) }
+        );
+      }
       const body = await readJsonBody<{ phone?: string; code?: string; nickname?: string }>(req);
       const phone = normalizePhone(String(body.phone || ''));
       if (!phone) {
@@ -819,6 +877,16 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/icu-key') {
+      const icuKeyLimit = checkIpRateLimit('auth_icu_key', getClientIp(req), 15, 10 * 60_000);
+      if (!icuKeyLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { code: 'rate_limited', error: '请求过于频繁，请稍后再试', retryAfterSec: icuKeyLimit.retryAfterSec },
+          allowOrigin,
+          { 'Retry-After': String(icuKeyLimit.retryAfterSec) }
+        );
+      }
       const startedAt = Date.now();
       const { apiKey, athleteId } = await readJsonBody<{ apiKey?: string; athleteId?: string }>(req);
       let info;
@@ -856,6 +924,9 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/local-dev') {
+      if (process.env.NODE_ENV === 'production') {
+        return sendJson(res, 403, { error: 'Forbidden' }, allowOrigin);
+      }
       const info = await loginWithLocalDevCredentials();
       const sessionToken = createSessionForUser(info.user.id);
       return sendJson(
@@ -886,6 +957,12 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
     }
 
     if (req.method === 'POST' && pathname === '/api/webhooks/strava') {
+      const whLimit = checkIpRateLimit('webhook_strava', getClientIp(req), 60, 60_000);
+      if (!whLimit.allowed) {
+        return sendJson(res, 429, { error: 'rate_limited' }, allowOrigin, {
+          'Retry-After': String(whLimit.retryAfterSec),
+        });
+      }
       const event = await readJsonBody<any>(req);
       // Strava Deauthorization compliance: immediately disconnect & purge Strava data when athlete revokes access
       if (
@@ -912,6 +989,12 @@ export async function handlePublicAndAuthRoutes(ctx: ApiRequestContext): Promise
 
     // ── WeChat Pay APIv3 Async Payment Notification Webhook (Public; RSA-SHA256 verified) ─
     if (req.method === 'POST' && pathname === '/api/webhooks/wechat-pay') {
+      const whLimit = checkIpRateLimit('webhook_wechat', getClientIp(req), 60, 60_000);
+      if (!whLimit.allowed) {
+        return sendJson(res, 429, { code: 'FAIL', message: 'rate_limited' }, allowOrigin, {
+          'Retry-After': String(whLimit.retryAfterSec),
+        });
+      }
       if (!cfg.wechatPay.configured) {
         return sendJson(res, 503, { code: 'FAIL', message: 'WeChat Pay not configured' }, allowOrigin);
       }

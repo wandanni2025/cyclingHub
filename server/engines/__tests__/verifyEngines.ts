@@ -35,6 +35,12 @@ import {
 } from '../../coach/plugins/workoutFuelingPlugin.ts';
 import { buildNutritionDashboardForUser } from '../../http/sharedContext.ts';
 import {
+  checkIpRateLimit,
+  isLikelyBotUserAgent,
+  isProbeOrNonAppPath,
+  resetBotRateLimiters,
+} from '../../http/botProtection.ts';
+import {
   buildWechatPayAuthorizationHeader,
   decryptWechatPayResource,
   findReusablePendingWechatOrder,
@@ -12726,6 +12732,82 @@ await (async () => {
   }
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// 92. Coach Reply Literal \n\n Unescaping + Bot Protection & IP Rate Limiting
+// ───────────────────────────────────────────────────────────────────────────
+{
+  // Reproduces kaoya@16:59 prod bug: valid JSON whose "reply" contains double-escaped \\n\\n
+  const doubleEscapedJson = JSON.stringify({
+    intent: 'general_coach',
+    reply: '别因为腿轻就全程顶住。\n\n\\n\\n功率按课表走：前两段 209W。\n\n\\n\\n两小时骑行每小时补 60–80g 碳水。',
+  });
+  const parsedStrict = parseDailyCoachChatLlmOutput(doubleEscapedJson);
+  assert.ok(parsedStrict && parsedStrict.mode === 'strict_json');
+  assert.equal(parsedStrict!.parsed.reply.includes('\\n'), false, 'strict_json reply must unescape literal \\n');
+  assert.equal(
+    parsedStrict!.parsed.reply,
+    '别因为腿轻就全程顶住。\n\n功率按课表走：前两段 209W。\n\n两小时骑行每小时补 60–80g 碳水。'
+  );
+
+  // sanitizeRideReviewText also strips double-escaped newlines & collapses 3+ blanks
+  const sanitized = sanitizeRideReviewText('第一段。\\n\\n\\n第二段\\t数据准确。');
+  assert.equal(sanitized.includes('\\n'), false);
+  assert.equal(sanitized.includes('\\t'), false);
+  assert.equal(sanitized, '第一段。\n\n第二段 数据准确。');
+
+  // Natural-text path unescapes literal \n too
+  const naturalEscaped = parseDailyCoachChatLlmOutput('今天状态不错\\n\\n明天轻松骑 45 分钟。');
+  assert.ok(naturalEscaped && naturalEscaped.mode === 'natural_text');
+  assert.equal(naturalEscaped!.parsed.reply, '今天状态不错\n\n明天轻松骑 45 分钟。');
+
+  // Bot UA detection: blocks known scrapers/headless/CLI, allows real browsers & WeChat
+  assert.equal(isLikelyBotUserAgent(''), true, 'Empty UA flagged as bot');
+  assert.equal(isLikelyBotUserAgent('Mozilla/5.0 (compatible; GPTBot/1.0; +https://openai.com/gptbot)'), true);
+  assert.equal(isLikelyBotUserAgent('Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com)'), true);
+  assert.equal(isLikelyBotUserAgent('Mozilla/5.0 HeadlessChrome/128.0.0.0 Safari/537.36'), true);
+  assert.equal(isLikelyBotUserAgent('curl/8.4.0'), true);
+  assert.equal(isLikelyBotUserAgent('python-requests/2.31.0'), true);
+  assert.equal(
+    isLikelyBotUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'),
+    false,
+    'Real iOS Safari must NOT be flagged'
+  );
+  assert.equal(
+    isLikelyBotUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50 NetType/WIFI Language/zh_CN'),
+    false,
+    'Real WeChat WebView must NOT be flagged'
+  );
+  assert.equal(
+    isLikelyBotUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'),
+    false,
+    'Real macOS Chrome must NOT be flagged'
+  );
+
+  // Probe & non-app path filtering
+  assert.equal(isProbeOrNonAppPath('/robots.txt'), true);
+  assert.equal(isProbeOrNonAppPath('/manifest.webmanifest'), true);
+  assert.equal(isProbeOrNonAppPath('/.env'), true);
+  assert.equal(isProbeOrNonAppPath('/wp-login.php'), true);
+  assert.equal(isProbeOrNonAppPath('/'), false);
+  assert.equal(isProbeOrNonAppPath('/library'), false);
+  assert.equal(isProbeOrNonAppPath('/privacy'), false);
+
+  // Sliding-window IP rate limiter
+  resetBotRateLimiters();
+  const t0 = 1_798_800_000_000;
+  assert.equal(checkIpRateLimit('test_auth', '203.0.113.9', 3, 60_000, t0).allowed, true);
+  assert.equal(checkIpRateLimit('test_auth', '203.0.113.9', 3, 60_000, t0 + 1000).allowed, true);
+  assert.equal(checkIpRateLimit('test_auth', '203.0.113.9', 3, 60_000, t0 + 2000).allowed, true);
+  const blocked = checkIpRateLimit('test_auth', '203.0.113.9', 3, 60_000, t0 + 3000);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSec >= 55 && blocked.retryAfterSec <= 60);
+  // Different IP is unaffected
+  assert.equal(checkIpRateLimit('test_auth', '203.0.113.10', 3, 60_000, t0 + 3000).allowed, true);
+  // Window expiry restores access
+  assert.equal(checkIpRateLimit('test_auth', '203.0.113.9', 3, 60_000, t0 + 61_000).allowed, true);
+  resetBotRateLimiters();
+}
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 91 TRAINING SCIENCE, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 92 TRAINING SCIENCE, COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
