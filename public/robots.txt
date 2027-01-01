@@ -53,3 +53,5 @@ Disallow: /data/
 Disallow: /oauth/
 Allow: /
 Allow: /privacy
+
+Sitemap: https://hub.cycline.top/sitemap.xml

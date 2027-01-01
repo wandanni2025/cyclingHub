@@ -27,6 +27,7 @@ import {
   readCachedCatalogIndexOnly,
 } from './services/workoutCatalog';
 import { analytics } from './services/analytics';
+import { applyRouteSeoMeta } from './utils/seoMeta';
 import { offlineCache, sanitizeClientAppState } from './services/offlineCache';
 import { apiClient, type AuthUserInfo, type ClientAppState, type ServerHealth } from './services/apiClient';
 import { applyServerRegionHint, useI18n } from './i18n';
@@ -569,6 +570,11 @@ function App() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  useEffect(() => {
+    if (isOAuthCallback) return;
+    applyRouteSeoMeta(route, locale);
+  }, [route, locale, isOAuthCallback]);
 
   useEffect(() => {
     if (isOAuthCallback) return;
