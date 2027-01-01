@@ -143,6 +143,7 @@ async function main() {
     '5_today_adjust',
     '6_plan_intake',
     '7_plan_revise_and_global_memory',
+    '8_workout_generation',
   ];
 
   const surfaceSummaries = surfaceOrder

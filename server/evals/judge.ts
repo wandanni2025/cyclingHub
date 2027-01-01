@@ -150,7 +150,7 @@ export function formatEvalMarkdownReport(
       ? `- **总教练盲评总分 (5维 LLM Rubric)**: **${report.overallJudgeScore} / 100**${deltaStr(report.overallJudgeScore, baseline?.overallJudgeScore)}`
       : `- **总教练盲评**: 跳过 (--fast 模式)`,
     '',
-    '## 一、7 大私教端入口分项得分表',
+    `## 一、${report.surfaceSummaries.length} 大私教端入口分项得分表`,
     '',
     '| 端入口 | 用例数 | 硬指标分 | 教练盲评分 | 综合得分 | vs 基线变化 |',
     '|---|:---:|:---:|:---:|:---:|:---:|',

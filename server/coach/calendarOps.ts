@@ -503,8 +503,9 @@ export function formatUpcoming14dCalendarForPrompt(params: {
   const schedByDate = new Map<string, ScheduledWorkoutItem[]>();
   const overriddenDates = new Set<string>();
   for (const item of scheduledWorkouts) {
-    if (!item || item.status === 'skipped' || item.date < todayYmd || item.date > nextSun) continue;
+    if (!item || item.date < todayYmd || item.date > nextSun) continue;
     if (item.source === 'plan_override') overriddenDates.add(item.date);
+    if (item.status === 'skipped') continue;
     const arr = schedByDate.get(item.date) || [];
     arr.push(item);
     schedByDate.set(item.date, arr);
@@ -579,7 +580,11 @@ export function formatUpcoming14dCalendarForPrompt(params: {
     : `未来训练日历（输出 calendarOps 排课/调课时必须严格使用下列准确 YYYY-MM-DD 日期）：\n${lines.join('\n')}`;
 }
 
-export function sanitizeLlmCalendarOps(raw: unknown, todayYmd: string): LlmCalendarOp[] {
+export function sanitizeLlmCalendarOps(
+  raw: unknown,
+  todayYmd: string,
+  userMessage?: string | null
+): LlmCalendarOp[] {
   if (!Array.isArray(raw)) return [];
   const maxYmd = shiftYmdUtc(todayYmd, 45);
   const byDate = new Map<string, LlmCalendarOp>();
@@ -611,12 +616,18 @@ export function sanitizeLlmCalendarOps(raw: unknown, todayYmd: string): LlmCalen
     const title = String(obj.title || '').trim().slice(0, 44) || undefined;
     const note = String(obj.note || '').trim().slice(0, 90) || undefined;
 
+    // A title that paraphrases the rider's named sets ("VO2＋后程节奏") destroys the custom workout:
+    // the compiler needs the N×M formulas. Repair deterministically before anything is compiled.
+    const repaired = reconcileCustomWorkoutTitle({ title, userMessage });
+    const repTitle = repaired.title.slice(0, 80);
+    const effectiveFocus = repaired.focusHint || focus;
+
     byDate.set(date, {
       action: 'schedule',
       date,
-      focus,
+      focus: effectiveFocus,
       durationMin,
-      ...(title ? { title } : {}),
+      ...(repTitle ? { title: repTitle } : {}),
       ...(note ? { note } : {}),
     });
   }
@@ -912,6 +923,8 @@ export function buildFallbackCalendarOpsIfNeeded(params: {
   userMessage: string;
   recentUserMessages?: string[];
   existingOps: LlmCalendarOp[];
+  /** True when `existingOps` came from explicit `schedule_workout` / `clear_calendar_day` tool calls. */
+  opsFromTools?: boolean;
   todayYmd: string;
   activities: ActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
@@ -950,7 +963,14 @@ export function buildFallbackCalendarOpsIfNeeded(params: {
     return [];
   }
 
-  if (!hasExplicitCalendarMutationIntent(msg, params.recentUserMessages)) return [];
+  // When the model explicitly called `schedule_workout` / `clear_calendar_day` under `allowWrite: true`,
+  // never let the legacy phrasing regex silently drop those tool ops. Only gate JSON/fallback synthesis.
+  if (
+    !(params.opsFromTools && params.existingOps.length > 0) &&
+    !hasExplicitCalendarMutationIntent(msg, params.recentUserMessages)
+  ) {
+    return [];
+  }
   const explicitTodayMinOverride = extractExplicitTodayPlannedMin(msg);
 
   const blueprint = buildPersonalWeekHabitBlueprint({
@@ -1254,7 +1274,7 @@ function sanitizeCoachOpNoteForDescription(rawNote: string | undefined, targetDa
   return clean;
 }
 
-function resolveCatalogOrSynthesizedWorkout(params: {
+export function resolveCatalogOrSynthesizedWorkout(params: {
   op: LlmCalendarOp;
   todayYmd: string;
   catalog: Workout[];
@@ -1490,11 +1510,44 @@ export function executeCoachCalendarOps(params: {
   const usedIds = new Set<string>();
   const addedItems: CoachChatScheduledCalendarEntry[] = [];
   const clearedDates: string[] = [];
+  const clearedOverrideIds: string[] = [];
   const createdRecords: ScheduledWorkoutItem[] = [];
+  const clearTombstones: ScheduledWorkoutItem[] = [];
 
   safeOps.forEach((op, idx) => {
     if (op.action === 'clear') {
       clearedDates.push(op.date);
+      // If this cleared date came from an applied training plan (`appliedToCalendar === true`),
+      // insert a hidden `plan_override` skipped tombstone so `resolveCalendarDay`, `calendarEngine`,
+      // and 48h eligibility actually suppress that plan day (and undo cleanly removes the tombstone).
+      if (appliedPlanDates.has(op.date)) {
+        const tombstoneId = `sched_clear_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+        clearedOverrideIds.push(tombstoneId);
+        clearTombstones.push({
+          id: tombstoneId,
+          date: op.date,
+          source: 'plan_override',
+          workoutId: `rest_clear_${op.date}`,
+          workout: {
+            id: `rest_clear_${op.date}`,
+            name: '休息日',
+            category: 'recovery',
+            duration_seconds: 0,
+            normalized_power_pct: 0,
+            intensity_factor: 0,
+            tss: 0,
+            description: '由私教取消当日排课改为休息',
+            tags: ['rest'],
+            blocks: [],
+            raw_zwo_file: '',
+          },
+          title: '休息日（已取消排课）',
+          notes: '由私教取消当日排课改为休息',
+          status: 'skipped',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
       return;
     }
     const workout = resolveCatalogOrSynthesizedWorkout({
@@ -1550,7 +1603,7 @@ export function executeCoachCalendarOps(params: {
     return { nextScheduledWorkouts: scheduledWorkouts, receipt: null };
   }
 
-  const nextScheduledWorkouts = [...untouchedItems, ...dedupedCreated].sort((a, b) =>
+  const nextScheduledWorkouts = [...untouchedItems, ...dedupedCreated, ...clearTombstones].sort((a, b) =>
     a.date.localeCompare(b.date)
   );
 
@@ -1559,6 +1612,7 @@ export function executeCoachCalendarOps(params: {
     receipt: {
       addedItems: dedupedAddedItems,
       clearedDates: allClearedDates,
+      ...(clearedOverrideIds.length > 0 ? { clearedOverrideIds } : {}),
       previousItems,
     },
   };
@@ -2025,7 +2079,7 @@ export function formatMultiDayBlockLoadGuardForPrompt(params: {
     .join('\n');
 }
 
-export interface ParsedTitleStructureSpec {
+export interface ParsedTitleSegment {
   kind: 'over_under' | 'micro_intervals' | 'steady_intervals';
   reps: number;
   eachSec: number;
@@ -2034,8 +2088,190 @@ export interface ParsedTitleStructureSpec {
   workPowerPct: number;
   underPowerPct?: number;
   overPowerPct?: number;
+  /** The rider/model placed this set later in the ride ("后程" / "末段" / "last"). */
   latePlacement: boolean;
   category: Workout['category'];
+  /** Verbatim formula this set came from, e.g. "6×3分钟". */
+  rawFormula?: string;
+}
+
+export interface ParsedTitleStructureSpec extends ParsedTitleSegment {
+  /**
+   * Every main set the title names, in title order. A title like
+   * "4小时长距离 + VO2 6×3分钟 + 后程 2×15分钟节奏" carries BOTH sets here so the compiled
+   * blocks honour all of them instead of silently dropping everything after the first formula.
+   */
+  segments?: ParsedTitleSegment[];
+}
+
+const TITLE_NXM_SRC = '(\\d+)\\s*[×xX*]\\s*(\\d+(?:\\.\\d+)?)\\s*(m|min|分钟|分|s|秒)?';
+const TITLE_LATE_MARKER_RE = /后程|末段|结尾|最后|收尾|after the|late/i;
+
+/** Derives kind / power / category for ONE main set from the text that describes it. */
+function deriveTitleSegmentShape(params: {
+  ctx: string;
+  reps: number;
+  rawVal: number;
+  unitRaw: string;
+  fallbackFocus: CalendarOpFocus;
+  latePlacement: boolean;
+}): ParsedTitleSegment {
+  const { ctx, fallbackFocus, latePlacement } = params;
+  const microM = ctx.match(/\b(40\s*\/\s*20|30\s*\/\s*15|30\s*\/\s*30|20\s*\/\s*40)\b/);
+  const isOverUnder = /过欠|高低交替|高低拉扯|阈值拉扯|over[- ]?under/i.test(ctx);
+
+  if (microM) {
+    const [onStr, offStr] = microM[1].split('/').map((x) => Number(x.trim()));
+    const setMin = Math.max(4, Math.min(12, Math.round(params.rawVal)));
+    return {
+      kind: 'micro_intervals',
+      reps: Math.max(2, Math.min(6, Math.round(params.reps))),
+      eachSec: setMin * 60,
+      microOnSec: onStr || 40,
+      microOffSec: offStr || 20,
+      workPowerPct: 1.18,
+      latePlacement,
+      category: 'vo2max',
+    };
+  }
+
+  if (isOverUnder) {
+    const setMin = Math.max(6, Math.min(16, Math.round(params.rawVal)));
+    return {
+      kind: 'over_under',
+      reps: Math.max(2, Math.min(6, Math.round(params.reps))),
+      eachSec: setMin * 60,
+      workPowerPct: 0.97,
+      underPowerPct: 0.93,
+      overPowerPct: 1.04,
+      latePlacement,
+      category: 'threshold',
+    };
+  }
+
+  let reps = Math.max(1, Math.min(12, Math.round(params.reps)));
+  const isSecondsUnit =
+    params.unitRaw === 's' ||
+    params.unitRaw === '秒' ||
+    (!params.unitRaw && params.rawVal >= 20 && /冲刺|爆发|无氧|sprint|anaerobic/i.test(ctx));
+  let eachSec = isSecondsUnit
+    ? Math.max(15, Math.min(180, Math.round(params.rawVal)))
+    : Math.max(60, Math.min(2400, Math.round(params.rawVal * 60)));
+
+  const kwSprint = /冲刺|爆发|sprint/i.test(ctx);
+  const kwVo2 = /vo2|摄氧|无氧|anaerobic/i.test(ctx);
+  const kwSweetThreshold = /甜区阈值|sweet\s*spot\s*&?\s*threshold/i.test(ctx);
+  const kwSweet = /甜区|sweet\s*spot|\bsst\b/i.test(ctx);
+  const kwTempo = /节奏|tempo/i.test(ctx);
+  // Only fall back to the op's focus when the segment's own text names no energy system —
+  // otherwise a "4h 长距离(VO2 focus) + 后程 2×15 节奏" title would turn the tempo set into VO2.
+  const useFocus = !kwSprint && !kwVo2 && !kwSweetThreshold && !kwSweet && !kwTempo;
+
+  let category: Workout['category'] = 'threshold';
+  let workPowerPct = 0.97;
+
+  if (kwSprint || (useFocus && fallbackFocus === 'sprint')) {
+    category = 'anaerobic';
+    workPowerPct = 1.45;
+  } else if (kwVo2 || (useFocus && (fallbackFocus === 'vo2max' || fallbackFocus === 'anaerobic'))) {
+    category = 'vo2max';
+    workPowerPct = 1.08;
+    // Physiological cap for VO2max intervals: max 6m per rep, max 24m total VO2 work
+    if (eachSec > 360) eachSec = 300;
+    if (reps * eachSec > 1440) reps = Math.max(3, Math.floor(1440 / eachSec));
+  } else if (kwSweetThreshold) {
+    category = 'sweetspot';
+    workPowerPct = 0.93;
+  } else if (kwSweet || (useFocus && fallbackFocus === 'sweetspot')) {
+    category = 'sweetspot';
+    workPowerPct = 0.9;
+  } else if (kwTempo || (useFocus && fallbackFocus === 'tempo')) {
+    category = 'tempo';
+    workPowerPct = 0.81;
+  } else {
+    category = 'threshold';
+    workPowerPct = eachSec >= 1080 ? 0.95 : 0.97;
+  }
+
+  const explicitPctM = ctx.match(/@\s*(\d{2,3})\s*%/);
+  if (explicitPctM) {
+    const pct = Number(explicitPctM[1]) / 100;
+    if (pct >= 0.65 && pct <= 1.8) workPowerPct = Math.round(pct * 100) / 100;
+  }
+
+  return {
+    kind: 'steady_intervals',
+    reps,
+    eachSec,
+    workPowerPct,
+    latePlacement,
+    category,
+  };
+}
+
+/**
+ * Splits a custom-workout title into ALL of its main sets (`N×M`). Each set keeps its own
+ * energy system / power target, so "VO2 6×3分钟 + 后程 2×15分钟节奏" yields two sets.
+ */
+export function parseWorkoutTitleSegments(
+  rawTitle: string | undefined | null,
+  fallbackFocus: CalendarOpFocus = 'threshold'
+): ParsedTitleSegment[] {
+  const title = String(rawTitle || '').trim();
+  if (!title) return [];
+  const re = new RegExp(TITLE_NXM_SRC, 'gi');
+  const matches = Array.from(title.matchAll(re));
+  if (matches.length === 0) return [];
+
+  const segments: ParsedTitleSegment[] = [];
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const formulaStart = m.index ?? 0;
+    const formulaEnd = formulaStart + m[0].length;
+    const prevEnd = i === 0 ? 0 : (matches[i - 1].index ?? 0) + matches[i - 1][0].length;
+    const nextStart = i + 1 < matches.length ? (matches[i + 1].index ?? title.length) : title.length;
+    // Label = the clause leading up to this formula + the short suffix right after it, stopping at
+    // the next formula or at a clause separator so neighbouring sets never borrow each other's label.
+    const before = title.slice(prevEnd, formulaStart);
+    const tail = title
+      .slice(formulaEnd, nextStart)
+      .split(/[，,、；;。+＋]/)[0]
+      .slice(0, 12);
+    const seg = deriveTitleSegmentShape({
+      ctx: `${before} ${tail}`,
+      reps: Number(m[1]),
+      rawVal: Number(m[2]),
+      unitRaw: String(m[3] || '').toLowerCase(),
+      fallbackFocus,
+      latePlacement: TITLE_LATE_MARKER_RE.test(before),
+    });
+    seg.rawFormula = m[0].trim();
+    segments.push(seg);
+  }
+  return segments;
+}
+
+/** Human label for one set, reused in block texts and the workout description. */
+export function describeTitleSegment(sg: ParsedTitleSegment, compact = false): string {
+  const eachDisp = sg.eachSec % 60 === 0 ? `${sg.eachSec / 60} 分钟` : `${sg.eachSec} 秒`;
+  const pct = Math.round(sg.workPowerPct * 100);
+  if (sg.kind === 'over_under')
+    return `${sg.reps}×${eachDisp} 阈值过欠交替（上沿 ${Math.round((sg.overPowerPct || 1.04) * 100)}% / 下沿 ${Math.round(
+      (sg.underPowerPct || 0.93) * 100
+    )}% FTP）`;
+  if (sg.kind === 'micro_intervals')
+    return `${sg.reps}×${eachDisp} ${sg.microOnSec}/${sg.microOffSec} 微间歇（${pct}% FTP）`;
+  const label =
+    sg.category === 'vo2max'
+      ? 'VO2'
+      : sg.category === 'sweetspot'
+        ? '甜区'
+        : sg.category === 'tempo'
+          ? '节奏'
+          : sg.category === 'anaerobic'
+            ? '冲刺'
+            : '阈值';
+  return compact ? `${sg.reps}×${eachDisp} ${label}` : `${sg.reps}×${eachDisp} ${label}（${pct}% FTP）`;
 }
 
 /**
@@ -2048,6 +2284,17 @@ export function parseWorkoutTitleStructureSpec(
 ): ParsedTitleStructureSpec | null {
   const title = String(rawTitle || '').trim();
   if (!title) return null;
+
+  // Multi-set titles ("4h 长距离 + VO2 6×3分钟 + 后程 2×15分钟节奏"): keep EVERY set. The single-set
+  // parser below can only describe one, which used to silently drop the second main set.
+  const multiSegments = parseWorkoutTitleSegments(title, fallbackFocus);
+  if (multiSegments.length > 1) {
+    const primary = multiSegments[0];
+    const latePlacement =
+      /后程|长骑\s*\+|耐力长骑\s*\+|long ride\s*\+/i.test(title) ||
+      multiSegments.some((s) => s.latePlacement);
+    return { ...primary, latePlacement, segments: multiSegments };
+  }
 
   const isOverUnder = /过欠|高低交替|高低拉扯|阈值拉扯|over[- ]?under/i.test(title);
   const microM = title.match(/\b(40\s*\/\s*20|30\s*\/\s*15|30\s*\/\s*30|20\s*\/\s*40)\b/);
@@ -2163,6 +2410,39 @@ function rewriteTitleIntervalFormula(
 }
 
 /**
+ * Rewrites EVERY `N×M` formula in the title to the set that was actually compiled, so a truncated
+ * or re-shaped multi-set workout can never advertise a structure its blocks don't contain.
+ */
+function rewriteAllTitleIntervalFormulas(
+  rawTitle: string,
+  segments: ParsedTitleSegment[]
+): string {
+  const fmt = (reps: number, eachSec: number, unit: string | undefined): string => {
+    const isSec = eachSec < 60 || eachSec % 60 !== 0;
+    if (isSec) return `${reps}×${eachSec}秒`;
+    return `${reps}×${Math.round(eachSec / 60)}${unit || '分'}`;
+  };
+  let idx = 0;
+  let touched = false;
+  const out = rawTitle.replace(
+    new RegExp(TITLE_NXM_SRC, 'gi'),
+    (full: string, _r: string, _e: string, unit: string | undefined) => {
+      const seg = segments[idx++];
+      if (!seg) return full;
+      touched = true;
+      return fmt(seg.reps, seg.eachSec, unit);
+    }
+  );
+  if (touched) return out;
+  const first = segments[0];
+  if (!first) return rawTitle;
+  const isSec = first.eachSec < 60 || first.eachSec % 60 !== 0;
+  return `${rawTitle} ${first.reps}×${
+    isSec ? `${first.eachSec}秒` : `${Math.round(first.eachSec / 60)}分`
+  }`.trim();
+}
+
+/**
  * Verifies whether an existing `Workout`'s compiled `blocks` truly match what `title` claims
  * (checks Over-Under stepped waves vs flat steady blocks, rep count `N`, and interval duration `M`).
  */
@@ -2184,40 +2464,243 @@ export function doesWorkoutMatchTitleSpec(
     }
   }
 
-  if (spec.kind === 'over_under') {
+  const segs: ParsedTitleSegment[] =
+    spec.segments && spec.segments.length > 0 ? spec.segments : [spec];
+  const allSteady = segs.every((sg) => sg.kind === 'steady_intervals');
+
+  if (segs.length === 1 && segs[0].kind === 'over_under') {
+    const sg = segs[0];
     // True Over-Under MUST contain alternating under (~0.88–0.96) and over (>=1.01) blocks, NOT flat 20m steady bars!
     const overBlocks = expanded.filter((b) => b.power >= 1.01 && b.duration >= 45 && b.duration <= 300);
     const underBlocks = expanded.filter((b) => b.power >= 0.87 && b.power <= 0.97 && b.duration >= 60 && b.duration <= 360);
-    if (overBlocks.length < spec.reps || underBlocks.length < spec.reps) {
+    if (overBlocks.length < sg.reps || underBlocks.length < sg.reps) {
       return false;
     }
     const totalOuWorkSec = [...overBlocks, ...underBlocks].reduce((s, b) => s + b.duration, 0);
-    const claimedOuWorkSec = spec.reps * spec.eachSec;
+    const claimedOuWorkSec = sg.reps * sg.eachSec;
     return Math.abs(totalOuWorkSec - claimedOuWorkSec) <= Math.max(180, claimedOuWorkSec * 0.2);
   }
 
-  if (spec.kind === 'micro_intervals') {
+  if (segs.length === 1 && segs[0].kind === 'micro_intervals') {
+    const sg = segs[0];
     const bursts = expanded.filter((b) => b.power >= 1.08 && b.duration >= 15 && b.duration <= 60);
-    return bursts.length >= spec.reps * 4;
+    return bursts.length >= sg.reps * 4;
   }
 
-  // Steady N × M intervals: group contiguous >=0.78 FTP blocks into work efforts
-  const efforts: number[] = [];
+  // Non-steady sets inside a multi-set chain are verified by their own pattern rules.
+  const ouSegs = segs.filter((sg) => sg.kind === 'over_under');
+  const microSegs = segs.filter((sg) => sg.kind === 'micro_intervals');
+  if (ouSegs.length > 0) {
+    const needReps = ouSegs.reduce((s, sg) => s + sg.reps, 0);
+    const overBlocks = expanded.filter((b) => b.power >= 1.01 && b.duration >= 45 && b.duration <= 300);
+    const underBlocks = expanded.filter((b) => b.power >= 0.87 && b.power <= 0.97 && b.duration >= 60 && b.duration <= 360);
+    if (overBlocks.length < needReps || underBlocks.length < needReps) return false;
+  }
+  if (microSegs.length > 0) {
+    const needBursts = microSegs.reduce((s, sg) => s + sg.reps * 4, 0);
+    const bursts = expanded.filter((b) => b.power >= 1.08 && b.duration >= 15 && b.duration <= 60);
+    if (bursts.length < needBursts) return false;
+  }
+
+  // Steady work efforts: contiguous stretches >= 0.78 FTP (rests / Z2 / warmup split them apart).
+  const efforts: Array<{ sec: number; power: number }> = [];
   let accSec = 0;
+  let accP4 = 0;
+  const flushEffort = () => {
+    if (accSec > 0) efforts.push({ sec: accSec, power: Math.pow(accP4 / accSec, 0.25) });
+    accSec = 0;
+    accP4 = 0;
+  };
   for (const b of expanded) {
     if (b.type !== 'Warmup' && b.type !== 'Cooldown' && b.power >= 0.78) {
       accSec += b.duration;
-    } else if (accSec > 0) {
-      efforts.push(accSec);
-      accSec = 0;
+      accP4 += b.duration * Math.pow(b.power, 4);
+    } else {
+      flushEffort();
     }
   }
-  if (accSec > 0) efforts.push(accSec);
+  flushEffort();
 
-  const matchingEfforts = efforts.filter(
-    (sec) => Math.abs(sec - spec.eachSec) <= Math.max(60, spec.eachSec * 0.22)
+  // Every steady set the title names must be present in order, with the right length AND power.
+  const steadySegs = segs.filter((sg) => sg.kind === 'steady_intervals');
+  let cursor = 0;
+  for (const sg of steadySegs) {
+    for (let r = 0; r < sg.reps; r++) {
+      const eff = efforts[cursor];
+      if (!eff) return false;
+      const durOk = Math.abs(eff.sec - sg.eachSec) <= Math.max(60, sg.eachSec * 0.22);
+      const powerOk = Math.abs(eff.power - sg.workPowerPct) <= 0.09;
+      if (!durOk || !powerOk) return false;
+      cursor++;
+    }
+  }
+  return allSteady ? cursor === efforts.length : true;
+}
+
+/** Verbatim `N×M` interval formulas found in a text, in order. */
+export function extractIntervalFormulas(text: string | undefined | null): string[] {
+  return Array.from(String(text || '').matchAll(new RegExp(TITLE_NXM_SRC, 'gi'))).map((m) => m[0].trim());
+}
+
+const FOCUS_INTENSITY_ORDER: CalendarOpFocus[] = [
+  'recovery',
+  'endurance',
+  'tempo',
+  'sweetspot',
+  'threshold',
+  'vo2max',
+  'anaerobic',
+  'sprint',
+];
+
+/**
+ * The rider's own words are the spec. When the model's op title paraphrases away the interval
+ * formulas the rider named (e.g. "4小时户外长距离：VO2＋后程节奏" instead of "...VO2 6×3分钟＋后程
+ * 2×15分钟节奏"), the compiler has nothing to build and the prose promises sessions that no longer
+ * exist. This restores every missing set from the rider's message, in request order.
+ */
+export function reconcileCustomWorkoutTitle(params: {
+  title?: string | null;
+  userMessage?: string | null;
+  focus?: CalendarOpFocus;
+}): { title: string; repaired: boolean; focusHint: CalendarOpFocus | null } {
+  const title = String(params.title || '').trim();
+  const userMessage = String(params.userMessage || '').trim();
+  if (!userMessage) return { title, repaired: false, focusHint: null };
+
+  const wantSegments = parseWorkoutTitleSegments(userMessage, params.focus || 'threshold');
+  if (wantSegments.length === 0) return { title, repaired: false, focusHint: null };
+  const haveFormulas = extractIntervalFormulas(title);
+  const haveCount = haveFormulas.length;
+
+  // Same number of formulas, but the model changed the numbers (2×20 → 2×5)? The rider's numbers win.
+  if (haveCount === wantSegments.length && haveCount > 0) {
+    const haveParsed = parseWorkoutTitleSegments(title, params.focus || 'threshold');
+    const sameShape =
+      haveParsed.length === wantSegments.length &&
+      haveParsed.every(
+        (sg, i) => sg.reps === wantSegments[i].reps && sg.eachSec === wantSegments[i].eachSec
+      );
+    if (sameShape) {
+      return {
+        title,
+        repaired: false,
+        focusHint: pickStrongestFocusFromSegments(wantSegments, title),
+      };
+    }
+    let idx = 0;
+    const rewritten = title.replace(new RegExp(TITLE_NXM_SRC, 'gi'), (full: string) => {
+      const sg = wantSegments[idx++];
+      if (!sg) return full;
+      const disp =
+        sg.eachSec % 60 === 0 ? `${Math.round(sg.eachSec / 60)}分钟` : `${sg.eachSec}秒`;
+      return `${sg.reps}×${disp}`;
+    });
+    return {
+      title: rewritten,
+      repaired: rewritten !== title,
+      focusHint: pickStrongestFocusFromSegments(wantSegments, rewritten),
+    };
+  }
+
+  if (haveCount >= wantSegments.length) {
+    const focusHint = pickStrongestFocusFromSegments(wantSegments, userMessage);
+    return { title, repaired: false, focusHint };
+  }
+
+  const missing = wantSegments.slice(haveCount, haveCount + 1);
+  // Only restore the FIRST missing set per pass: the remaining ones are added by re-running on the
+  // repaired title, which keeps every `latePlacement` marker attached to the clause that owns it.
+  const hasLateWord = /后程|末段|结尾|收尾/.test(title);
+  const parts = missing.map(
+    (sg) => `${sg.latePlacement && !hasLateWord ? '后程 ' : ''}${describeTitleSegment(sg, true)}`
   );
-  return matchingEfforts.length === spec.reps && efforts.length === spec.reps;
+  const base = title || (params.focus === 'endurance' ? '长距离有氧' : '定制课');
+  const sep = base ? (/[+＋]$/.test(base) ? ' ' : ' + ') : '';
+  const next = `${base}${sep}${parts.join(' + ')}`.trim();
+  if (next === title) return { title, repaired: false, focusHint: null };
+  // Recurse until every named set has a formula in the title.
+  const again = reconcileCustomWorkoutTitle({ title: next, userMessage, focus: params.focus });
+  return {
+    title: again.title,
+    repaired: true,
+    focusHint: again.focusHint || pickStrongestFocusFromSegments(wantSegments, again.title),
+  };
+}
+
+function pickStrongestFocusFromSegments(
+  segments: ParsedTitleSegment[],
+  evidenceText: string
+): CalendarOpFocus | null {
+  const parsed = parseWorkoutTitleSegments(evidenceText, 'threshold');
+  const all = parsed.length > 0 ? parsed : segments;
+  if (all.length === 0) return null;
+  let best: CalendarOpFocus | null = null;
+  for (const sg of all) {
+    const f = sg.category as CalendarOpFocus;
+    if (!FOCUS_INTENSITY_ORDER.includes(f)) continue;
+    if (!best || FOCUS_INTENSITY_ORDER.indexOf(f) > FOCUS_INTENSITY_ORDER.indexOf(best)) best = f;
+  }
+  return best;
+}
+
+/**
+ * Audits every interval formula the COACH's prose promises (`6×3分钟`, `2×15分钟`...) against the
+ * blocks that were actually compiled. A reply that describes a set the workout does not contain is
+ * the single most damaging failure of custom-workout generation, so this is checked deterministically.
+ */
+export function auditReplyWorkoutClaims(
+  replyText: string,
+  workout: Workout | undefined | null
+): { claims: string[]; missing: string[] } {
+  const text = String(replyText || '');
+  const claims = Array.from(text.matchAll(new RegExp(TITLE_NXM_SRC, 'gi'))).map((m) => m[0].trim());
+  if (claims.length === 0) return { claims: [], missing: [] };
+  if (!workout || !Array.isArray(workout.blocks) || workout.blocks.length === 0) {
+    return { claims, missing: claims };
+  }
+
+  // Work efforts = contiguous stretches at >= 0.78 FTP (warmup / Z2 / rests split them apart).
+  const efforts: number[] = [];
+  let acc = 0;
+  for (const b of workout.blocks) {
+    const rep = Math.max(1, b.repeat || 1);
+    const p = b.power ?? ((b.powerLow ?? 0.6) + (b.powerHigh ?? 0.6)) / 2;
+    const isWork = b.type !== 'Warmup' && b.type !== 'Cooldown' && p >= 0.78;
+    for (let i = 0; i < rep; i++) {
+      if (isWork) acc += b.duration || 0;
+      else {
+        if (acc > 0) efforts.push(acc);
+        acc = 0;
+      }
+    }
+  }
+  if (acc > 0) efforts.push(acc);
+  const bursts = workout.blocks.reduce((s, b) => {
+    const p = b.power ?? 0.5;
+    const rep = Math.max(1, b.repeat || 1);
+    return p >= 1.08 && (b.duration || 0) >= 15 && (b.duration || 0) <= 60 ? s + rep : s;
+  }, 0);
+
+  const missing: string[] = [];
+  for (const claim of claims) {
+    const m = claim.match(new RegExp(TITLE_NXM_SRC, 'i'));
+    if (!m) continue;
+    const reps = Number(m[1]);
+    const rawVal = Number(m[2]);
+    const unit = String(m[3] || '').toLowerCase();
+    const eachSec =
+      unit === 's' || unit === '秒' || (!unit && rawVal < 20)
+        ? Math.round(rawVal)
+        : Math.round(rawVal * 60);
+    const tol = Math.max(60, eachSec * 0.25);
+    const matched = efforts.filter((sec) => Math.abs(sec - eachSec) <= tol).length;
+    // Micro-burst claims ("40/20 3×8分") never form one contiguous effort; accept the burst count.
+    const okByEfforts = matched >= reps;
+    const okByBursts = reps >= 2 && bursts >= reps * 4;
+    if (!okByEfforts && !okByBursts) missing.push(claim);
+  }
+  return { claims, missing };
 }
 
 /**
@@ -2243,32 +2726,61 @@ export function buildStructuredWorkoutFromTitleSpec(params: {
       category: 'threshold',
     };
 
-  let reps = spec.reps;
-  const eachSec = spec.eachSec;
-  const restEachSec =
-    spec.kind === 'micro_intervals'
-      ? 300
-      : eachSec >= 900
-        ? 300
-        : eachSec >= 480
-          ? 240
-          : Math.max(120, Math.round(eachSec * 0.6));
+  // Every main set the title names becomes its own segment, so a multi-set custom workout
+  // ("VO2 6×3分钟 + 后程 2×15分钟节奏") compiles BOTH sets instead of silently dropping the rest.
+  const segments: ParsedTitleSegment[] =
+    spec.segments && spec.segments.length > 0
+      ? spec.segments.map((s) => ({ ...s }))
+      : [{ ...spec, rawFormula: undefined }];
+  const restFor = (sg: ParsedTitleSegment): number => {
+    // VO2/micro intervals need a ~1:1 work:rest ratio (3m on → 3m off); anything shorter turns the
+    // session into threshold work. Over-under and steady threshold keep their shorter recoveries.
+    if (sg.kind === 'micro_intervals') return 300;
+    if (sg.category === 'vo2max' || sg.category === 'anaerobic') {
+      return Math.max(180, Math.min(420, Math.round(sg.eachSec / 30) * 30));
+    }
+    return sg.eachSec >= 900 ? 300 : sg.eachSec >= 480 ? 240 : Math.max(120, Math.round(sg.eachSec * 0.6));
+  };
+  const interSegmentRestSec = 240;
+  const minRepsPerSegment = segments.length > 1 ? 1 : 2;
 
   const minWarmSec = 600;
   const minCoolSec = 420;
   let requestedSec = Math.max(30, Math.round(params.durationMin || 60)) * 60;
 
-  // Check if requested duration can hold `reps × eachSec` + rests + warmup + cooldown
-  let mainSpanSec = reps * eachSec + Math.max(0, reps - 1) * restEachSec;
+  const spanOf = (sg: ParsedTitleSegment): number =>
+    sg.reps * sg.eachSec + Math.max(0, sg.reps - 1) * restFor(sg);
+  const totalMainSpan = (): number =>
+    segments.reduce((s, sg) => s + spanOf(sg), 0) +
+    Math.max(0, segments.length - 1) * interSegmentRestSec;
+
+  // Check if requested duration can hold every set + rests + warmup + cooldown
+  let mainSpanSec = totalMainSpan();
   if (mainSpanSec + minWarmSec + minCoolSec > requestedSec) {
-    // If off by <= 15m, expand total workout duration slightly to honor exact N×M; otherwise reduce reps & update title!
+    // If off by <= 15m, expand total workout duration slightly to honor exact N×M; otherwise trim
+    // reps from the heaviest set (the title is rewritten to match what was actually built).
     if (mainSpanSec + minWarmSec + minCoolSec <= requestedSec + 900) {
       requestedSec = Math.ceil((mainSpanSec + minWarmSec + minCoolSec) / 300) * 300;
     } else {
-      while (reps > 2 && reps * eachSec + (reps - 1) * restEachSec + minWarmSec + minCoolSec > requestedSec) {
-        reps--;
+      let guard = 0;
+      while (
+        guard++ < 24 &&
+        mainSpanSec + minWarmSec + minCoolSec > requestedSec &&
+        segments.some((sg) => sg.reps > minRepsPerSegment)
+      ) {
+        let worstIdx = -1;
+        let worstSpan = -1;
+        segments.forEach((sg, i) => {
+          const sp = spanOf(sg);
+          if (sg.reps > minRepsPerSegment && sp > worstSpan) {
+            worstSpan = sp;
+            worstIdx = i;
+          }
+        });
+        if (worstIdx < 0) break;
+        segments[worstIdx].reps -= 1;
+        mainSpanSec = totalMainSpan();
       }
-      mainSpanSec = reps * eachSec + Math.max(0, reps - 1) * restEachSec;
       if (mainSpanSec + minWarmSec + minCoolSec > requestedSec) {
         requestedSec = Math.ceil((mainSpanSec + minWarmSec + minCoolSec) / 300) * 300;
       }
@@ -2304,85 +2816,101 @@ export function buildStructuredWorkoutFromTitleSpec(params: {
     });
   }
 
-  for (let r = 0; r < reps; r++) {
-    if (spec.kind === 'over_under') {
-      const underP = spec.underPowerPct || 0.93;
-      const overP = spec.overPowerPct || 1.04;
-      // Build crisp serrated Under/Over waves summing to exact `eachSec`!
-      // For 10m (600s) / 15m (900s): waves of 3m @ 93% + 2m @ 104% (300s/wave); for 12m (720s) / 8m (480s): waves of 150s @ 93% + 90s @ 104% (240s/wave)
-      const use300Wave = eachSec % 300 === 0;
-      const use240Wave = !use300Wave && eachSec % 240 === 0;
-      const underWaveSec = use300Wave ? 180 : use240Wave ? 150 : 120;
-      const overWaveSec = use300Wave ? 120 : use240Wave ? 90 : 60;
-      let rem = eachSec;
-      let waveIdx = 0;
-      while (rem > 0) {
-        const uDur = Math.min(rem, underWaveSec);
-        blocks.push({
-          type: 'SteadyState',
-          duration: uDur,
-          power: underP,
-          cadence: 90,
-          text: waveIdx === 0 ? `第 ${r + 1}/${reps} 组过欠：阈值下沿 ${Math.round(underP * 100)}% 稳住清酸` : undefined,
-        });
-        rem -= uDur;
-        if (rem <= 0) break;
-        const oDur = Math.min(rem, overWaveSec);
-        blocks.push({
-          type: 'SteadyState',
-          duration: oDur,
-          power: overP,
-          cadence: 93,
-          text: waveIdx === 0 ? `越过阈值 ${Math.round(overP * 100)}% 保持顺畅踏频` : undefined,
-        });
-        rem -= oDur;
-        waveIdx++;
-      }
-    } else if (spec.kind === 'micro_intervals') {
-      const onS = spec.microOnSec || 40;
-      const offS = spec.microOffSec || 20;
-      const cycle = onS + offS;
-      const cycles = Math.max(2, Math.floor(eachSec / cycle));
-      const gid = `micro_${r + 1}_${Math.random().toString(36).slice(2, 5)}`;
+  for (let si = 0; si < segments.length; si++) {
+    const sg = segments[si];
+    const segReps = sg.reps;
+    const segEachSec = sg.eachSec;
+    const segRestSec = restFor(sg);
+    const segTag = segments.length > 1 ? `${describeTitleSegment(sg)} ` : '';
+    if (si > 0) {
       blocks.push({
         type: 'SteadyState',
-        duration: onS,
-        power: spec.workPowerPct,
-        cadence: 96,
-        repeat: cycles,
-        groupId: gid,
-        text: `第 ${r + 1}/${reps} 组 ${onS}/${offS} 微间歇冲刺段`,
-      });
-      blocks.push({
-        type: 'SteadyState',
-        duration: offS,
-        power: 0.5,
+        duration: interSegmentRestSec,
+        power: 0.55,
         cadence: 88,
-        repeat: cycles,
-        groupId: gid,
-      });
-      const leftover = eachSec - cycles * cycle;
-      if (leftover >= 15) {
-        blocks.push({ type: 'SteadyState', duration: leftover, power: 0.55, cadence: 88 });
-      }
-    } else {
-      blocks.push({
-        type: 'SteadyState',
-        duration: eachSec,
-        power: spec.workPowerPct,
-        cadence: spec.category === 'vo2max' ? 95 : 90,
-        text: `第 ${r + 1}/${reps} 组主课 · 稳在 ${Math.round(spec.workPowerPct * 100)}% FTP`,
+        text: `切换下一段主课（${describeTitleSegment(sg)}）前的恢复巡航`,
       });
     }
+    for (let r = 0; r < segReps; r++) {
+      if (sg.kind === 'over_under') {
+        const underP = sg.underPowerPct || 0.93;
+        const overP = sg.overPowerPct || 1.04;
+        // Build crisp serrated Under/Over waves summing to exact `segEachSec`!
+        // For 10m (600s) / 15m (900s): waves of 3m @ 93% + 2m @ 104% (300s/wave); for 12m (720s) / 8m (480s): waves of 150s @ 93% + 90s @ 104% (240s/wave)
+        const use300Wave = segEachSec % 300 === 0;
+        const use240Wave = !use300Wave && segEachSec % 240 === 0;
+        const underWaveSec = use300Wave ? 180 : use240Wave ? 150 : 120;
+        const overWaveSec = use300Wave ? 120 : use240Wave ? 90 : 60;
+        let rem = segEachSec;
+        let waveIdx = 0;
+        while (rem > 0) {
+          const uDur = Math.min(rem, underWaveSec);
+          blocks.push({
+            type: 'SteadyState',
+            duration: uDur,
+            power: underP,
+            cadence: 90,
+            text: waveIdx === 0 ? `第 ${r + 1}/${segReps} 组过欠：阈值下沿 ${Math.round(underP * 100)}% 稳住清酸` : undefined,
+          });
+          rem -= uDur;
+          if (rem <= 0) break;
+          const oDur = Math.min(rem, overWaveSec);
+          blocks.push({
+            type: 'SteadyState',
+            duration: oDur,
+            power: overP,
+            cadence: 93,
+            text: waveIdx === 0 ? `越过阈值 ${Math.round(overP * 100)}% 保持顺畅踏频` : undefined,
+          });
+          rem -= oDur;
+          waveIdx++;
+        }
+      } else if (sg.kind === 'micro_intervals') {
+        const onS = sg.microOnSec || 40;
+        const offS = sg.microOffSec || 20;
+        const cycle = onS + offS;
+        const cycles = Math.max(2, Math.floor(segEachSec / cycle));
+        const gid = `micro_${r + 1}_${Math.random().toString(36).slice(2, 5)}`;
+        blocks.push({
+          type: 'SteadyState',
+          duration: onS,
+          power: sg.workPowerPct,
+          cadence: 96,
+          repeat: cycles,
+          groupId: gid,
+          text: `第 ${r + 1}/${segReps} 组 ${onS}/${offS} 微间歇冲刺段`,
+        });
+        blocks.push({
+          type: 'SteadyState',
+          duration: offS,
+          power: 0.5,
+          cadence: 88,
+          repeat: cycles,
+          groupId: gid,
+        });
+        const leftover = segEachSec - cycles * cycle;
+        if (leftover >= 15) {
+          blocks.push({ type: 'SteadyState', duration: leftover, power: 0.55, cadence: 88 });
+        }
+      } else {
+        blocks.push({
+          type: 'SteadyState',
+          duration: segEachSec,
+          power: sg.workPowerPct,
+          cadence: sg.category === 'vo2max' ? 95 : 90,
+          text: `${segTag}第 ${r + 1}/${segReps} 组主课 · 稳在 ${Math.round(sg.workPowerPct * 100)}% FTP`,
+        });
+      }
 
-    if (r < reps - 1) {
-      blocks.push({
-        type: 'SteadyState',
-        duration: restEachSec,
-        power: 0.52,
-        cadence: 88,
-        text: '组间轻松顺腿回血，及时喝水补碳',
-      });
+      if (r < segReps - 1) {
+        blocks.push({
+          type: 'SteadyState',
+          duration: segRestSec,
+          power: 0.52,
+          cadence: 88,
+          text: '组间轻松顺腿回血，及时喝水补碳',
+        });
+      }
     }
   }
 
@@ -2424,20 +2952,26 @@ export function buildStructuredWorkoutFromTitleSpec(params: {
   }
   const npPct = Math.round(Math.pow(weightedP4 / Math.max(1, totalSec), 0.25) * 100) / 100;
 
-  const finalTitle = rewriteTitleIntervalFormula(params.rawTitle.trim(), reps, eachSec);
-  const eachMinDisp =
-    eachSec % 60 === 0 ? `${eachSec / 60} 分钟` : `${eachSec} 秒`;
-  const structDesc =
-    spec.kind === 'over_under'
-      ? `${reps} 组 × ${eachMinDisp}阈值过欠交替（${Math.round((spec.underPowerPct || 0.93) * 100)}% FTP 阈值下沿稳住清酸 ↔ ${Math.round((spec.overPowerPct || 1.04) * 100)}% FTP 阈值上沿突破，组间 ${Math.round(restEachSec / 60)} 分钟轻松恢复）。`
-      : spec.kind === 'micro_intervals'
-        ? `${reps} 组 × ${eachMinDisp} ${spec.microOnSec}/${spec.microOffSec} 高摄氧微间歇（${Math.round(spec.workPowerPct * 100)}% FTP 高功率刺激，组间 ${Math.round(restEachSec / 60)} 分钟轻松恢复）。`
-        : `${reps} 组 × ${eachMinDisp} @ ${Math.round(spec.workPowerPct * 100)}% FTP 结构化主课（组间 ${Math.round(restEachSec / 60)} 分钟轻松恢复）${extraZ2Sec >= 1800 ? '，配合稳态 Z2 有氧耐力建量' : ''}。`;
+  const finalTitle = rewriteAllTitleIntervalFormulas(params.rawTitle.trim(), segments);
+  const structDescParts = segments.map((sg) => {
+    const eachMinDisp = sg.eachSec % 60 === 0 ? `${sg.eachSec / 60} 分钟` : `${sg.eachSec} 秒`;
+    const restMin = Math.round(restFor(sg) / 60);
+    if (sg.kind === 'over_under') {
+      return `${sg.reps} 组 × ${eachMinDisp}阈值过欠交替（${Math.round((sg.underPowerPct || 0.93) * 100)}% FTP 阈值下沿稳住清酸 ↔ ${Math.round((sg.overPowerPct || 1.04) * 100)}% FTP 阈值上沿突破，组间 ${restMin} 分钟轻松恢复）`;
+    }
+    if (sg.kind === 'micro_intervals') {
+      return `${sg.reps} 组 × ${eachMinDisp} ${sg.microOnSec}/${sg.microOffSec} 高摄氧微间歇（${Math.round(sg.workPowerPct * 100)}% FTP 高功率刺激，组间 ${restMin} 分钟轻松恢复）`;
+    }
+    return `${sg.reps} 组 × ${eachMinDisp} @ ${Math.round(sg.workPowerPct * 100)}% FTP 结构化主课（组间 ${restMin} 分钟轻松恢复）`;
+  });
+  const structDesc = `${structDescParts.join('；')}${
+    segments.length > 1 ? '；各段之间留 4 分钟轻松巡航切换' : ''
+  }${extraZ2Sec >= 1800 ? '，配合稳态 Z2 有氧耐力建量' : ''}。`;
 
   const description = params.note ? `${structDesc}${params.note}` : structDesc;
 
   return {
-    id: `coach_struct_${spec.kind}_${reps}x${eachSec}_${Math.round(totalSec / 60)}m`,
+    id: `coach_struct_${spec.kind}_${segments.map((sg) => `${sg.reps}x${sg.eachSec}`).join('-')}_${Math.round(totalSec / 60)}m`,
     name: finalTitle,
     description,
     category: spec.category,

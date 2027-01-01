@@ -81,7 +81,10 @@ import {
   resolveEffectiveFuelPantry,
   type FuelPantryToolInvocation,
 } from '../tools/fuelPantryTools.ts';
-import { createCalendarToolRuntime } from '../tools/calendarTools.ts';
+import {
+  createCalendarToolRuntime,
+  type CalendarToolPickRecord,
+} from '../tools/calendarTools.ts';
 import {
   buildPersonalWeekHabitBlueprint,
   detectRestPeriodMode,
@@ -133,6 +136,8 @@ export interface DailyCoachChatLlmOutput {
   dietaryAvoidances: string[];
   strengthLog: LlmStrengthLog | null;
   calendarOps: LlmCalendarOp[];
+  /** True when calendarOps came from explicit `schedule_workout` / `clear_calendar_day` tool calls. */
+  calendarOpsFromTools?: boolean;
   recommendedWorkoutId: string | null;
   recommendedTargetDay: 'today' | 'tomorrow' | null;
   /** Concrete YYYY-MM-DD chosen by the model (any date — tomorrow, day after tomorrow, next Sat...). */
@@ -317,6 +322,8 @@ export async function generateDailyCoachChatReply(params: {
   candidateWorkouts: Workout[];
   /** Full catalog (unfiltered) used by the calendar tools to pick a session for ANY date. */
   catalogWorkouts?: Workout[];
+  /** Whether calendar write tools (`schedule_workout` / `clear_calendar_day`) are allowed this turn. */
+  allowCalendarWrite?: boolean;
   locale?: 'zh' | 'en';
 }): Promise<DailyCoachChatLlmOutput> {
   const {
@@ -349,6 +356,7 @@ export async function generateDailyCoachChatReply(params: {
     history,
     candidateWorkouts,
     catalogWorkouts,
+    allowCalendarWrite = true,
     locale = 'zh',
   } = params;
   const isEn = locale === 'en';
@@ -568,6 +576,17 @@ export async function generateDailyCoachChatReply(params: {
       return `- ${d} ${wd} (${tag})`;
     }),
   ].join('\n');
+  const activeAbSelection = resolvePendingAbChoice({
+    brain: brainCtx.brain,
+    userMessage: message,
+    todayYmd,
+  });
+  const isConsultativeAbTurn =
+    !activeAbSelection &&
+    isConsultativeSingleDayAdjustQuery({
+      userMessage: message,
+      hasTodayPlannedWorkout: Boolean(todayPlannedTitle),
+    });
   const calendarRuntime = createCalendarToolRuntime({
     todayYmd,
     scheduledWorkouts,
@@ -576,6 +595,7 @@ export async function generateDailyCoachChatReply(params: {
     blueprint: personalHabitBlueprint,
     catalog: catalogWorkouts && catalogWorkouts.length > 0 ? catalogWorkouts : candidateWorkouts,
     locale,
+    allowWrite: allowCalendarWrite && !isConsultativeAbTurn,
   });
   const multiDayBlockGuardPrompt = formatMultiDayBlockLoadGuardForPrompt({
     todayYmd,
@@ -696,17 +716,6 @@ export async function generateDailyCoachChatReply(params: {
       : formatCoachMemoryForPrompt(coachMemory)
     : '';
 
-  const activeAbSelection = resolvePendingAbChoice({
-    brain: brainCtx.brain,
-    userMessage: message,
-    todayYmd,
-  });
-  const isConsultativeAbTurn =
-    !activeAbSelection &&
-    isConsultativeSingleDayAdjustQuery({
-      userMessage: message,
-      hasTodayPlannedWorkout: Boolean(todayPlannedTitle),
-    });
   const depthGear = resolveCoachReplyDepthGear({
     userMessage: message,
     isMealLogOnly: mealHint && message.trim().length <= 36,
@@ -721,8 +730,8 @@ export async function generateDailyCoachChatReply(params: {
   const depthGearPromptLine =
     depthGear === 'deep_head_coach'
       ? isEn
-        ? 'Reply Depth Gear THIS TURN: `deep_head_coach` (85–165 words, 2–3 crisp paragraphs separated by \\n\\n, zero ** or #) — cite concrete dates/watts/4-week TSS ledger & personal response fingerprint, retract immediately if rider supplied missing HR/context, and include Plan A/B options or 1 workout Bailout Rule where relevant.'
-        : '【本轮回复深度档位：主教练深度拆解档（130–270 字，用 \\n\\n 拆成 2–3 个清爽短自然段，零 ** 零 # 零编号清单）】——本轮属于严肃训练诊断/调课商量/方法提问，不要压缩成敷衍短句！请拿下方真实日期、瓦数、HRV/静息心率连续轨迹或近 4 周对账单把因果讲透，必要时给方案 A/B 选择题或硬课体面降档退路。'
+        ? 'Reply Depth Gear THIS TURN: `deep_head_coach` (85–145 words, 2–3 crisp paragraphs separated by \\n\\n, zero ** or #) — cite concrete dates/watts/4-week TSS ledger & personal response fingerprint, retract immediately if rider supplied missing HR/context, and include Plan A/B options or 1 workout Bailout Rule where relevant.'
+        : '【本轮回复深度档位：主教练深度拆解档（115–205 字，严格精炼勿超 215 字；用 \\n\\n 拆成 2–3 个清爽短自然段，零 ** 零 # 零编号清单）】——本轮属于严肃训练诊断/调课商量/方法提问，请拿下方真实日期、瓦数、HRV/静息心率连续轨迹或近 4 周对账单把因果讲透，句句有信息量不重复铺垫，必要时给方案 A/B 选择题或硬课体面降档退路。'
       : isEn
         ? 'Reply Depth Gear THIS TURN: `light_breezy` (15–55 words, 1–2 breezy short sentences) — warm, natural, effortless.'
         : '【本轮回复深度档位：轻快日常档（18–75 字，1–2 个轻快短句）】——像熟络教练朋友随口接话，温和清爽不啰嗦。';
@@ -756,7 +765,7 @@ export async function generateDailyCoachChatReply(params: {
           : '6. Always set `memoryNoteToAppend` to null.',
         HUMAN_COACH_VOICE_CHARTER_EN,
         'Output ONLY strictly valid JSON (no markdown fences):',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"15-35 words for logging/reminders; 45-90 words for coaching/reviews","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=10 words"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1 cap","day":"today|yesterday"}],"saveCustomFood":null|{"name":"Morning Stack","unit":"set","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"reminderOps":[{"action":"set|cancel","key":"creatine","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["cilantro"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"Lower-Body Strength","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[{"action":"schedule|clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max","durationMin":60,"title":"Threshold 3x12m","note":"<=12 words"}],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"short habit note"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"Follow Reply Depth Gear THIS TURN (light_breezy 15-55w, deep_head_coach 85-145w)","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=10 words"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1 cap","day":"today|yesterday"}],"saveCustomFood":null|{"name":"Morning Stack","unit":"set","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"reminderOps":[{"action":"set|cancel","key":"creatine","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["cilantro"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"Lower-Body Strength","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"short habit note"}',
         EN_ONLY_GUARD,
       ].join('\n')
     : [
@@ -788,7 +797,7 @@ export async function generateDailyCoachChatReply(params: {
         '   - **顺着车手的真实嘴馋与当日剩余热量给情绪价值**：车手问外食、聚餐或嘴馋想吃某道菜（比如想吃川菜、火爆腰花、火锅、甜品）时，先看下方 `Nutrition today` 的真实剩余热量与碳蛋脂缺口！只要额度宽裕或刚骑完车、白天缺蛋白，就大方顺着他的心意支持他去吃开心（例如指出腰花本身高蛋白低脂又补铁、今晚剩一千多卡完全吃得下，只随口提醒一句夹菜时把底下的红油稍微沥一沥、配碗热米饭和时蔬就很舒服）；**必须符合真实中餐馆子常识**（川菜馆就聊豆花牛肉、火爆腰花沥红油、水煮鱼去浮油、清炒豌豆尖等真川菜，绝不在川菜馆让人点粤菜“白切鸡”，也别编造没人爱吃的“清炒腰花”）！',
         '   - **彻底封杀油腻口头禅与机械收尾**：**绝对禁止**出现 **“这顿就稳了”“XX就稳了”“就稳了”“直接拉满”“拉满”“妥妥的”“拿捏”“闭眼冲”“闭眼入”“安排得明明白白”** 这类生硬油腻的网感废话！结尾像正常人聊天一样自然收住（如“配碗热米饭放心吃吧”“吃完早点休息”），绝不硬凑口号。',
         '5. **【双档弹性深度 + 坦诚认账 + 硬课留退路 + 挂念回访】**：',
-        '   - **严格按下方 `本轮回复深度档位` 弹性展开**：① **轻快日常档**（问好、一句话记餐/补剂/力量、外食嘴馋、回复 A/B 确认）：控制在 **18–75 字** 的轻快短句，不刷屏、不复读绿条数字；② **主教练深度拆解档**（问“凭感觉骑会有问题吗”、今天为什么骑不动、调课商量、质疑周负荷高低、力量冲突、补充未同步心率）：放开到 **130–270 字**（用 `\\n\\n` 分 2–3 个清爽短段，零 `**` 零 `#` 零 1-2-3-4 清单），把**具体日期与瓦数/EF/近 4 周对账单 → 核心判断 → 方案 A/B 或硬课体面降档退路（如掉出目标瓦数 5% 或漂移偏高就少做 1 组转 62% 骑满）**清清楚楚讲透！',
+        '   - **严格按下方 `本轮回复深度档位` 弹性展开**：① **轻快日常档**（问好、一句话记餐/补剂/力量、外食嘴馋、回复 A/B 确认）：控制在 **18–75 字** 的轻快短句，不刷屏、不复读绿条数字；② **主教练深度拆解档**（问“凭感觉骑会有问题吗”、今天为什么骑不动、调课商量、质疑周负荷高低、力量冲突、补充未同步心率）：控制在 **115–205 字**（用 `\\n\\n` 分 2–3 个清爽短段，零 `**` 零 `#` 零 1-2-3-4 清单），把**具体日期与瓦数/EF/近 4 周对账单 → 核心判断 → 方案 A/B 或硬课体面降档退路（如掉出目标瓦数 5% 或漂移偏高就少做 1 组转 62% 骑满）**干净讲透，不赘述废话！',
         '   - **不装全知 & 秒认账改判**：心率断连或数据未传时坦诚说明盲区；只要车手补充了新事实（如“心率没传，今天才 130”）或指出排课负荷偏少/偏多，立刻对照下方近 4 周周中/周末 TSS 对账单与有氧效率 EF，**干脆收回旧担心或认账调回常规容积，绝不嘴硬找借口**！',
         '   - **克制称呼与自然语气**：仅在下方提供了 `Athlete name` 时顺嘴带一次名字；自然点缀 1–2 个贴切 Emoji（☀️/👋/🚴/🍲/💪/😊/🤝）；前两轮刚说过的建议绝不复读；当已通过 `calendarOps` 写入日历时末尾自然点一句“已直接帮你排进训练日历”且 `recommendedWorkoutId` 填 `null`。',
         isPro
@@ -796,7 +805,7 @@ export async function generateDailyCoachChatReply(params: {
           : '6. `memoryNoteToAppend` 固定填 null。',
         HUMAN_COACH_VOICE_CHARTER_ZH,
         '只输出严格合法 JSON（不要 markdown 代码块）：',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"记餐打卡18-45字，饮食外食/状态聊天45-95字，训练复盘/排课60-115字；自然温和真人话，严禁“这顿就稳了/拉满/拿捏”等油腻词，零**、零清单","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[{"action":"schedule|clear","date":"YYYY-MM-DD","focus":"recovery|endurance|tempo|sweetspot|threshold|vo2max","durationMin":60,"title":"持续阈值 3×12分钟","note":"补近90天阈值短板"}],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"偏好短句"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"严格按本轮回复深度档位控制字数（轻快日常档18-75字，主教练深度档115-205字）；自然温和真人话，严禁油腻口头禅，零**、零#、零编号清单","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"偏好短句"}',
       ].join('\n');
 
   // Calendar tools charter: the model resolves relative days and queries/writes the calendar itself.
@@ -808,7 +817,7 @@ export async function generateDailyCoachChatReply(params: {
         '- `pick_workout_for_date(date, durationMin?, focus?)`: safe, habit-appropriate candidate workouts for that date — use the returned `id` in `recommendedWorkoutId` and put the date in `recommendedTargetDate` (YYYY-MM-DD, any date).',
         '- `schedule_workout(date, focus, durationMin, title?, note?)`: ONLY when the rider explicitly asks you to arrange/move/plan that session. It writes onto the calendar.',
         '- `clear_calendar_day(date)`: ONLY when the rider explicitly asks to cancel/skip that day.',
-        'Rules: (1) Convert every relative day using the date table below — "day after tomorrow", "Saturday", "next week" are all concrete dates; you are NOT limited to today/tomorrow. (2) If the rider says they cannot train on a day ("no time tomorrow", "rest tomorrow"), move the session to the next feasible date and say which date you picked. (3) Before answering "how should I ride that day / anything to watch", call `get_calendar_day` first; if the calendar really is empty, say so plainly — never invent a session, and never present a draft plan as if it were already on the calendar. (4) If a tool returns `ok:false`, adapt using its stated reason instead of ignoring it. (5) **CARD LAW**: whenever your reply names ONE specific session for a specific date (a swap, a shorter spin, a postponed session), you MUST fill `recommendedWorkoutId` with an id returned by `pick_workout_for_date` and `recommendedTargetDate` with that date, and set `intent` to `workout_recommend`/`plan_adjust`. The card is only an OFFER the rider taps — it does NOT write to the calendar, so asking "want me to put it on your calendar?" instead of filling the card is a FAILURE. `recommendedWorkoutId: null` is correct ONLY when you are coaching an already-scheduled safe session as-is and proposing nothing new. (6) **You decide consult vs execute**: if the rider only asks open-endedly ("does today’s session need adjusting?") without an explicit command (change / cancel / postpone / schedule), do NOT call `schedule_workout` or `clear_calendar_day`, leave `calendarOps` empty, and set `consultativeOnly: true` (offer A/B and wait); once they give an explicit command, set `consultativeOnly: false` and execute. (7) If the rider states how many minutes they have today ("only 35 minutes left"), put that number in `todayMinOverride` and pass it as `durationMin` to `pick_workout_for_date` — it is a hard cap, never push a longer session. (8) If the rider says they are in a rest / deload / reduced-volume period, set `restPeriodDeclared: true` and keep any scheduling short and sparse.',
+        'Rules: (1) Convert every relative day using the date table below — "day after tomorrow", "Saturday", "next week" are all concrete dates; you are NOT limited to today/tomorrow. (2) If the rider says they cannot train on a day ("no time tomorrow", "rest tomorrow"), move the session to the next feasible date and say which date you picked. (3) Before answering "how should I ride that day / anything to watch", call `get_calendar_day` first; if the calendar really is empty, say so plainly — never invent a session, and never present a draft plan as if it were already on the calendar. (4) If a tool returns `ok:false`, adapt using its stated reason instead of ignoring it. (5) **CARD LAW**: whenever your reply names ONE specific session for a specific date (a swap, a shorter spin, a postponed session), you MUST fill `recommendedWorkoutId` with an id returned by `pick_workout_for_date` and `recommendedTargetDate` with that date, and set `intent` to `workout_recommend`/`plan_adjust`. The card is only an OFFER the rider taps — it does NOT write to the calendar, so asking "want me to put it on your calendar?" instead of filling the card is a FAILURE. `recommendedWorkoutId: null` is correct ONLY when you are coaching an already-scheduled safe session as-is and proposing nothing new. (6) **You decide consult vs execute**: if the rider only asks open-endedly ("does today’s session need adjusting?") without an explicit command (change / cancel / postpone / schedule), do NOT call `schedule_workout` or `clear_calendar_day`, leave `calendarOps` empty, and set `consultativeOnly: true` (offer A/B and wait); once they give an explicit command, set `consultativeOnly: false` and execute. (7) If the rider states how many minutes they have today ("only 35 minutes left"), put that number in `todayMinOverride` and pass it as `durationMin` to `pick_workout_for_date` — it is a hard cap, never push a longer session. (8) If the rider says they are in a rest / deload / reduced-volume period, set `restPeriodDeclared: true` and keep any scheduling short and sparse. (9) **Keep the interval formulas verbatim in `title`**: if the rider says "VO2 6×3 min + late 2×15 min tempo", the title must literally contain `6×3分钟` and `后程 2×15分钟节奏` — never abbreviate it to "VO2 + late tempo". The compiler builds blocks ONLY from the `N×M` formulas in the title, so every number you drop is a set the rider does not get. (10) "帮我排一节…" / "给我排…" IS an explicit scheduling command: call `schedule_workout` and put it on the calendar instead of just asking "want me to schedule it?".',
       ].join('\n')
     : [
         '【日历工具（必须使用 —— 关于某天的安排一律以工具查询结果为准，不要从上面的今日/明日摘要想当然）】：',
@@ -817,7 +826,7 @@ export async function generateDailyCoachChatReply(params: {
         '- `pick_workout_for_date(date, durationMin?, focus?)`：拿到该日期安全且贴合习惯时长的候选课 —— 把返回的 `id` 填进 `recommendedWorkoutId`，把日期填进 `recommendedTargetDate`（YYYY-MM-DD，任意日期都行）。',
         '- `schedule_workout(date, focus, durationMin, title?, note?)`：只有当车手本轮明确要求排课/改课/顺延时才调用，它会把课写进日历。',
         '- `clear_calendar_day(date)`：只有当车手明确要求取消/跳过某天时才调用。',
-        '铁律：① 相对日期一律用下方【日期对照表】换算 —— “后天”“周六”“下周”都是具体日期，你完全不限于今天和明天；② 车手说某天没空/要休息（如“明天没空训练”），就把训练顺延到下一个能练的日期，并在回复里说清你排到了哪一天；③ 回答“那天怎么练 / 要注意什么”之前必须先 `get_calendar_day` 查那天，日历里没有就照实说没有，绝不编造，也绝不把还没应用到日历的计划草稿当成已排课；④ 工具返回 `ok:false`（如恢复窗口未打开）时，按它给的原因调整方案，绝不忽略；⑤ **课卡铁律**：只要你的回复给出了某天某一节具体课程（换课、缩短课、顺延课），就**必须**把 `pick_workout_for_date` 返回的课 id 填进 `recommendedWorkoutId`、把该日期填进 `recommendedTargetDate`，并把 `intent` 设为 `workout_recommend`/`plan_adjust`。这张卡片只是给车手点一下的**可选提议，不会写日历**，所以“先问要不要排进日历”而不填卡片＝失败。`recommendedWorkoutId: null` 只在你原样教练一节已经排好的安全课程、不提议任何新课时才是对的；⑥ **咨询 vs 执行由你判定**：车手只是开放式地问"今天的课要不要调整"、没说"帮我改/取消/顺延/排"，那就不要调 `schedule_workout` / `clear_calendar_day`，`calendarOps` 留空，并设 `consultativeOnly: true`（先给 A/B 方案等他挑）；一旦他给了明确指令，设 `consultativeOnly: false` 并直接执行；⑦ 车手说了自己今天能骑多少分钟（如"只剩 35 分钟"），把这个数字填进 `todayMinOverride`，并把它作为 `pick_workout_for_date` 的 `durationMin` —— 这是硬上限，不要推更长的课；⑧ 车手说自己处于休息期 / 减量期 / 不想骑太多，设 `restPeriodDeclared: true`，排课只能短且少。',
+        '铁律：① 相对日期一律用下方【日期对照表】换算 —— “后天”“周六”“下周”都是具体日期，你完全不限于今天和明天；② 车手说某天没空/要休息（如“明天没空训练”），就把训练顺延到下一个能练的日期，并在回复里说清你排到了哪一天；③ 回答“那天怎么练 / 要注意什么”之前必须先 `get_calendar_day` 查那天，日历里没有就照实说没有，绝不编造，也绝不把还没应用到日历的计划草稿当成已排课；④ 工具返回 `ok:false`（如恢复窗口未打开）时，按它给的原因调整方案，绝不忽略；⑤ **课卡铁律**：只要你的回复给出了某天某一节具体课程（换课、缩短课、顺延课），就**必须**把 `pick_workout_for_date` 返回的课 id 填进 `recommendedWorkoutId`、把该日期填进 `recommendedTargetDate`，并把 `intent` 设为 `workout_recommend`/`plan_adjust`。这张卡片只是给车手点一下的**可选提议，不会写日历**，所以“先问要不要排进日历”而不填卡片＝失败。`recommendedWorkoutId: null` 只在你原样教练一节已经排好的安全课程、不提议任何新课时才是对的；⑥ **咨询 vs 执行由你判定**：车手只是开放式地问"今天的课要不要调整"、没说"帮我改/取消/顺延/排"，那就不要调 `schedule_workout` / `clear_calendar_day`，`calendarOps` 留空，并设 `consultativeOnly: true`（先给 A/B 方案等他挑）；一旦他给了明确指令，设 `consultativeOnly: false` 并直接执行；⑦ 车手说了自己今天能骑多少分钟（如"只剩 35 分钟"），把这个数字填进 `todayMinOverride`，并把它作为 `pick_workout_for_date` 的 `durationMin` —— 这是硬上限，不要推更长的课；⑧ 车手说自己处于休息期 / 减量期 / 不想骑太多，设 `restPeriodDeclared: true`，排课只能短且少；⑨ **标题必须逐字保留间歇公式**：车手说"VO2 6×3 分钟 + 后程 2×15 分钟节奏"，`title` 就必须原样含 `6×3分钟` 和 `后程 2×15分钟节奏`，绝不能缩写成"VO2＋后程节奏"——编译器只会照标题里的 `N×M` 公式生成结构，你省掉的数字＝车手拿不到那一段；⑩ 车手说"帮我排一节…""给我排…"就是明确排课指令：直接调 `schedule_workout` 落进日历，不要只回一句"要不要我帮你排？"。',
       ].join('\n');
   const systemPromptWithTools = `${systemPrompt}\n${calendarToolCharter}`;
 
@@ -943,14 +952,23 @@ export async function generateDailyCoachChatReply(params: {
           Number.isFinite(rawTodayMin) && rawTodayMin >= 20 && rawTodayMin <= 360
             ? Math.round(rawTodayMin)
             : null;
-        // The model's own `schedule_workout` / `clear_calendar_day` tool calls are applied here so both
-        // paths (tool calls and structured `calendarOps`) land in the same sanitize + execute pipeline.
+        // Prefer explicit tool calls (`schedule_workout` / `clear_calendar_day`) whenever the model
+        // invoked any calendar write tool so rejected tool calls cannot be smuggled back via JSON `calendarOps`.
+        const toolInvocations = calendarRuntime.getInvocations();
+        const usedWriteTool = toolInvocations.some(
+          (inv) => inv.name === 'schedule_workout' || inv.name === 'clear_calendar_day'
+        );
         const toolProposedOps = calendarRuntime.getProposedOps();
         const calendarOpsOut = consultativeOnlyTurn
           ? []
           : activeAbSelection
-            ? sanitizeLlmCalendarOps(activeAbSelection.chosen.ops, todayYmd)
-            : sanitizeLlmCalendarOps([...(parsed.calendarOps || []), ...toolProposedOps], todayYmd);
+            ? sanitizeLlmCalendarOps(activeAbSelection.chosen.ops, todayYmd, message)
+            : usedWriteTool
+              ? sanitizeLlmCalendarOps(toolProposedOps, todayYmd, message)
+              : sanitizeLlmCalendarOps(parsed.calendarOps || [], todayYmd, message);
+        const calendarOpsFromTools = Boolean(
+          !consultativeOnlyTurn && !activeAbSelection && usedWriteTool && calendarOpsOut.length > 0
+        );
 
         const intent: CoachChatMessage['intent'] = validIntents.includes(parsed.intent)
           ? parsed.intent
@@ -970,43 +988,103 @@ export async function generateDailyCoachChatReply(params: {
             typeof parsed.recommendedWorkoutId === 'string' && validIds.has(parsed.recommendedWorkoutId)
               ? parsed.recommendedWorkoutId
               : null;
-          // The model shortlisted a replacement session with `pick_workout_for_date`, then left the
-          // card field empty while its prose names that session. Fill the card with the model's OWN
-          // top candidate (never a regex-guessed one) so the rider still gets the one-tap offer.
           let recommendedWorkoutSource: 'model' | 'model_tool_pick' | null = recommendedWorkoutId
             ? 'model'
             : null;
-          const toolPick = calendarRuntime.getLastPick();
+          let matchedPickDate: string | null = null;
+          const allPicks = calendarRuntime.getPicks();
           const pickPool = catalogWorkouts && catalogWorkouts.length > 0 ? catalogWorkouts : candidateWorkouts;
-          // First EASY aerobic candidate from the model's own shortlist — never surfacing an
-          // intensity session the model may have just told the rider to skip.
-          const toolPickEasy = toolPick
-            ? (toolPick.candidateIds
-                .map((id) => pickPool.find((w) => w.id === id) || null)
-                .find((w) => w && isPureAerobicWorkout(w)) as Workout | null | undefined) || null
-            : null;
           const intentForPick = validIntents.includes(parsed.intent) ? parsed.intent : 'general_coach';
+
+          // Smart prose-aligned matching across ALL `pick_workout_for_date` calls this turn:
+          // - Never overwrites an earlier tonight pick with a later exploratory date's pick.
+          // - Never forces a card when prose advises pure rest or keeping an existing safe ride.
+          const replyProposesConcreteSwap =
+            /(?:换成|改为|改成|替成|换上|建议骑|改骑|排酸|轻松骑|有氧骑|短骑|恢复骑|swap|switch\s+to|replace\s+with|easy\s+spin|recovery\s+ride|z1|z2)/i.test(
+              reply
+            ) &&
+            !/(?:原样|按原计划|照常骑|保持原课|完全休息|彻底休息不骑|全休一天|keep\s+as[- ]?is|full\s+rest\s+day)/i.test(
+              reply.slice(0, 120)
+            );
+          const replyMentionsTodaySwap =
+            /(?:今晚|今天|今儿|tonight|today).{0,24}(?:换成|改为|改成|换上|轻阻|排酸|恢复|短骑|z1|easy|spin|recovery)/i.test(
+              reply
+            );
+          const replyMentionsRecovery = /(?:排酸|z1|高踏频|轻阻|恢复骑|recovery|easy\s*spin|flush)/i.test(reply);
+          const durationNumsInReply = Array.from(reply.matchAll(/(\d{2,3})\s*(?:分钟|min|m\b)/gi))
+            .map((m) => Number(m[1]))
+            .filter((n) => Number.isFinite(n) && n >= 20 && n <= 240);
+
+          const scorePickCandidate = (
+            pick: CalendarToolPickRecord,
+            cand: CalendarToolPickRecord['candidates'][number],
+            candIndex: number
+          ): number => {
+            let sc = 0;
+            const normName = String(cand.name || '').trim();
+            if (normName.length >= 3 && reply.toLowerCase().includes(normName.toLowerCase())) {
+              sc += 100;
+            }
+            if (replyMentionsTodaySwap && pick.date === todayYmd) sc += 30;
+            if (replyMentionsRecovery) {
+              const isRec =
+                String(cand.category || '').toLowerCase() === 'recovery' ||
+                cand.ifPct <= 62 ||
+                /recovery|恢复|排酸|z1|easy/i.test(normName);
+              sc += isRec ? 35 : -15;
+            }
+            if (durationNumsInReply.length > 0) {
+              const minDiff = Math.min(...durationNumsInReply.map((d) => Math.abs(d - cand.durationMin)));
+              if (minDiff <= 5) sc += 25;
+              else if (minDiff <= 10) sc += 12;
+              else if (minDiff >= 20) sc -= 18;
+            }
+            sc -= candIndex * 2;
+            return sc;
+          };
+
           if (
             !recommendedWorkoutId &&
-            toolPick &&
-            toolPickEasy &&
+            allPicks.length > 0 &&
+            (intentForPick === 'workout_recommend' ||
+              intentForPick === 'plan_adjust' ||
+              replyProposesConcreteSwap) &&
             intentForPick !== 'meal_log' &&
             intentForPick !== 'ride_review'
           ) {
-            recommendedWorkoutId = toolPickEasy.id;
-            recommendedWorkoutSource = 'model_tool_pick';
+            let best: { id: string; date: string; score: number } | null = null;
+            for (const pick of allPicks) {
+              pick.candidates.forEach((cand, idx) => {
+                if (!validIds.has(cand.id)) return;
+                const wObj = pickPool.find((w) => w.id === cand.id) || null;
+                if (!wObj || !isPureAerobicWorkout(wObj)) return;
+                const sc = scorePickCandidate(pick, cand, idx);
+                if (!best || sc > best.score) {
+                  best = { id: cand.id, date: pick.date, score: sc };
+                }
+              });
+            }
+            if (best && (best as { score: number }).score >= 10) {
+              recommendedWorkoutId = (best as { id: string }).id;
+              matchedPickDate = (best as { date: string }).date;
+              recommendedWorkoutSource = 'model_tool_pick';
+            }
           }
+
           const queriedDates = calendarRuntime.getQueriedDates();
           const parsedTargetDate = String(parsed.recommendedTargetDate || '').trim().slice(0, 10);
           let recommendedTargetDate: string | null = null;
           if (recommendedWorkoutId) {
+            const pickOwningId = allPicks.find((p) => p.candidateIds.includes(recommendedWorkoutId!));
             recommendedTargetDate = /^\d{4}-\d{2}-\d{2}$/.test(parsedTargetDate)
               ? parsedTargetDate
-              : recommendedWorkoutSource === 'model_tool_pick' && toolPick
-                ? toolPick.date
-                : queriedDates.length > 0
-                  ? queriedDates[queriedDates.length - 1]
-                  : todayYmd;
+              : matchedPickDate ||
+                pickOwningId?.date ||
+                (replyMentionsTodaySwap
+                  ? todayYmd
+                  : queriedDates.length > 0
+                    ? queriedDates[queriedDates.length - 1]
+                    : todayYmd);
           }
           const recommendedTargetDay: 'today' | 'tomorrow' | null =
             recommendedTargetDate === todayYmd
@@ -1061,6 +1139,7 @@ export async function generateDailyCoachChatReply(params: {
             dietaryAvoidances: dietaryAvoidancesOut,
             strengthLog: strengthLogOut,
             calendarOps: calendarOpsOut,
+            ...(calendarOpsFromTools ? { calendarOpsFromTools: true } : {}),
             consultativeOnly: consultativeOnlyTurn,
             ...(restPeriodDeclared ? { restPeriodDeclared } : {}),
             ...(todayMinOverride !== null ? { todayMinOverride } : {}),

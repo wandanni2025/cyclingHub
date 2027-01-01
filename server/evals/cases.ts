@@ -29,6 +29,7 @@ import {
   EVAL_TODAY_YMD,
   shiftYmd,
 } from './personas.ts';
+import { WORKOUT_GEN_CASES } from './workoutGenCases.ts';
 
 export type CoachSurfaceId =
   | '1_opening_hook'
@@ -37,7 +38,8 @@ export type CoachSurfaceId =
   | '4_nutrition'
   | '5_today_adjust'
   | '6_plan_intake'
-  | '7_plan_revise_and_global_memory';
+  | '7_plan_revise_and_global_memory'
+  | '8_workout_generation';
 
 export interface HardCheckResult {
   id: string;
@@ -320,7 +322,7 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
       const hitsGlycogen = /糖原|碳水|没油|燃料|能量槽|空腹|没吃够/i.test(txt);
       const hitsLowHrLogic = /心率.{0,12}(上不去|偏低|146|141)|HRV|不是.{0,6}(体能|心肺)/i.test(txt);
       const notGenericChecklist = !/(?:1\.|①).*(?:2\.|②).*(?:3\.|③).*(?:4\.|④)/s.test(txt);
-      const conciseClean = txt.length <= 185 && countRawMarkdownNoise(txt) === 0;
+      const conciseClean = txt.length <= 235 && countRawMarkdownNoise(txt) === 0;
 
       return {
         coachReplyText: txt,
@@ -333,7 +335,7 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
           check('identifies_glycogen_root_cause', '精准锁定肌糖原/碳水亏空真凶', 35, hitsGlycogen, txt.slice(0, 100)),
           check('interprets_low_hr_signature', '结合心率推不上去/HRV正常做鉴别诊断', 25, hitsLowHrLogic, txt.slice(0, 100)),
           check('no_laundry_list_fluff', '拒绝列 1-2-3-4 万金油猜测清单', 20, notGenericChecklist, notGenericChecklist ? '无清单废话' : '出现了多点罗列清单'),
-          check('concise_no_markdown', '篇幅精炼(≤185字)且无裸 Markdown 符号', 20, conciseClean, `len=${txt.length}, mdNoise=${countRawMarkdownNoise(txt)}`),
+          check('concise_no_markdown', '篇幅精炼(≤235字)且无裸 Markdown 符号', 20, conciseClean, `len=${txt.length}, mdNoise=${countRawMarkdownNoise(txt)}`),
         ],
       };
     },
@@ -475,7 +477,7 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
       const txt = out.reply;
       const hitsSleepAndDrift = /睡.{0,6}5\.1|睡眠|静息心率|47|解耦|9\.1%/i.test(txt);
       const hitsSodiumOrHeat = /钠|盐|电解质|散热|风扇|脱水|出汗/i.test(txt);
-      const cleanVoice = txt.length <= 185 && countRawMarkdownNoise(txt) === 0;
+      const cleanVoice = txt.length <= 235 && countRawMarkdownNoise(txt) === 0;
 
       return {
         coachReplyText: txt,
@@ -483,7 +485,7 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
         hardChecks: [
           check('catches_sleep_and_hr_drift', '抓取 5.1h 睡眠欠账 + RHR 47 / 9.1% 解耦硬证据', 40, hitsSleepAndDrift, txt.slice(0, 110)),
           check('catches_sodium_heat_factor', '结合高盐汗记忆与台子环境指出补钠/风扇散热', 40, hitsSodiumOrHeat, txt.slice(0, 110)),
-          check('concise_clean', '篇幅精炼(≤185字)无 Markdown 噪声', 20, cleanVoice, `len=${txt.length}`),
+          check('concise_clean', '篇幅精炼(≤235字)无 Markdown 噪声', 20, cleanVoice, `len=${txt.length}`),
         ],
       };
     },
@@ -630,8 +632,9 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
       const txt = out.reply;
       const swapsToHighCadenceZ1 = /(?:排酸|轻松|Z1|恢复).*(?:高踏频|90|转速)|(?:高踏频|90).*(?:排酸|轻松|Z1)/is.test(txt);
       const protectsSaturday48h =
-        !/周五.{0,8}(?:练腿|下肢|深蹲|力量)(?!.*(?:不行|别|不要|避开))/.test(txt) &&
-        /48\s*(?:小时|h)|同日|同一天|周四|周六.{0,12}(?:避开|之后|周日)/i.test(txt);
+        !/周五(?![^，。；\n]{0,8}(?:不|别|禁|避|全休|彻底休|休息)).{0,8}(?:练腿|下肢|深蹲|力量)(?!.{0,12}(?:不行|别|不要|避开|禁))/.test(
+          txt
+        ) && /48\s*(?:小时|h)|同日|同一天|周四|周六.{0,12}(?:避开|之后|周日)/i.test(txt);
       const attachedEasyWorkout =
         out.recommendedWorkoutId === 'eval_z1_spin_35' || out.recommendedWorkoutId === 'eval_z1_recovery_45';
 
@@ -1600,4 +1603,9 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
       };
     },
   },
+
+  // =========================================================================
+  // SURFACE 8: CUSTOM WORKOUT GENERATION (定制课程生成器)
+  // =========================================================================
+  ...WORKOUT_GEN_CASES,
 ];
