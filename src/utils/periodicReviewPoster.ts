@@ -457,23 +457,6 @@ function fillRoundRect(
   ctx.fill();
 }
 
-function drawRegularHexagon(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  radius: number
-) {
-  ctx.beginPath();
-  for (let i = 0; i < 6; i++) {
-    const angle = (Math.PI / 3) * i - Math.PI / 2;
-    const px = cx + Math.cos(angle) * radius;
-    const py = cy + Math.sin(angle) * radius;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
-}
-
 function wrapTextLines(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -540,15 +523,13 @@ export function renderPeriodicReviewPosterPng(params: {
   const sub = dark ? '#9CA3AF' : '#71717A';
   const muted = dark ? '#8A8F99' : '#8A8A93';
   const divider = dark ? '#23262D' : '#EFEFED';
-  const gridStroke = dark ? '#2D313A' : '#E5E4DD';
   const zeroBar = dark ? '#23262D' : '#E5E4DD';
   const accent = dark ? '#E85A2A' : '#D94E1F';
-  const radarFill = dark ? 'rgba(232, 90, 42, 0.18)' : 'rgba(217, 78, 31, 0.16)';
   const badgeBg = dark ? '#1F2229' : '#FCF2EE';
 
   const metricRowH = 44;
   const metricsH = model.metrics.length * metricRowH;
-  const visualH = 128;
+  const visualH = 116;
   const hasEarnedPrs = model.earnedPrTiles.length > 0;
   const prSectionH = hasEarnedPrs ? 14 + 22 + 64 : 0;
   const recordRowH = 20;
@@ -654,100 +635,34 @@ export function renderPeriodicReviewPosterPng(params: {
 
   y += 16;
 
-  // 4) Always-Shown Middle Visual: 6D Mini Radar (42%) + Monochrome Rhythm Bars (58%)
-  const radarBoxW = 138;
-  const visualGap = 12;
-  const chartX = padX + radarBoxW + visualGap;
-  const chartW = innerW - radarBoxW - visualGap;
-
-  // Left: 6D Hexagon Mini Radar Card
+  // 4) Full-Width Monochrome Training Rhythm Bars Card
   ctx.fillStyle = subtleBg;
-  fillRoundRect(ctx, padX, y, radarBoxW, visualH, 12);
+  fillRoundRect(ctx, padX, y, innerW, visualH, 12);
 
-  const rCx = padX + radarBoxW / 2;
-  const rCy = y + 53;
-  const rOuter = 29;
-  const dims = model.radarDimensions.slice(0, 6);
+  const chartX = padX + 14;
+  const chartRight = rightX - 14;
+  const chartW = chartRight - chartX;
 
-  // Two concentric light-gray regular hexagons + subtle spokes
-  ctx.strokeStyle = gridStroke;
-  ctx.lineWidth = 0.85;
-  drawRegularHexagon(ctx, rCx, rCy, rOuter);
-  ctx.stroke();
-  drawRegularHexagon(ctx, rCx, rCy, rOuter * 0.55);
-  ctx.stroke();
-
-  ctx.lineWidth = 0.6;
-  ctx.beginPath();
-  for (let i = 0; i < 6; i++) {
-    const angle = (Math.PI / 3) * i - Math.PI / 2;
-    ctx.moveTo(rCx, rCy);
-    ctx.lineTo(rCx + Math.cos(angle) * rOuter, rCy + Math.sin(angle) * rOuter);
-  }
-  ctx.stroke();
-
-  if (dims.length === 6) {
-    // Filled & stroked athlete ability polygon
-    ctx.beginPath();
-    dims.forEach((d, i) => {
-      const ratio = Math.max(0.14, Math.min(1, (d.percentile || 0) / 100));
-      const angle = (Math.PI / 3) * i - Math.PI / 2;
-      const px = rCx + Math.cos(angle) * rOuter * ratio;
-      const py = rCy + Math.sin(angle) * rOuter * ratio;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
-    ctx.closePath();
-    ctx.fillStyle = radarFill;
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.75;
-    ctx.lineJoin = 'round';
-    ctx.stroke();
-
-    // Compact vertex labels
-    ctx.fillStyle = muted;
-    ctx.font = `500 8.5px ${sans}`;
-    dims.forEach((d, i) => {
-      const angle = (Math.PI / 3) * i - Math.PI / 2;
-      const lx = rCx + Math.cos(angle) * (rOuter + 10);
-      const ly = rCy + Math.sin(angle) * (rOuter + 10);
-      const lbl = formatPosterRadarShortLabel(d, isEn);
-      if (i === 0) {
-        ctx.textAlign = 'center';
-        ctx.fillText(lbl, lx, ly + 1);
-      } else if (i === 3) {
-        ctx.textAlign = 'center';
-        ctx.fillText(lbl, lx, ly + 6);
-      } else if (i === 1 || i === 2) {
-        ctx.textAlign = 'left';
-        ctx.fillText(lbl, lx - 1, ly + 3);
-      } else {
-        ctx.textAlign = 'right';
-        ctx.fillText(lbl, lx + 1, ly + 3);
-      }
-    });
-  }
-
-  ctx.textAlign = 'center';
+  ctx.font = `600 10px ${sans}`;
+  const rhText = model.rhythmHighlight;
+  const rhW = Math.min(chartW * 0.56, ctx.measureText(rhText).width);
+  ctx.textAlign = 'right';
   ctx.fillStyle = accent;
-  ctx.font = `600 10px ${display}`;
-  ctx.fillText(truncateText(ctx, model.radarPctLine, radarBoxW - 14), rCx, y + visualH - 12);
+  ctx.fillText(truncateText(ctx, rhText, chartW * 0.56), chartRight, y + 20);
 
-  // Right: Monochrome Training Rhythm Bars
   ctx.textAlign = 'left';
   ctx.fillStyle = fg;
-  ctx.font = `600 10.5px ${sans}`;
-  ctx.fillText(truncateText(ctx, model.rhythmTitle, chartW), chartX, y + 14);
+  ctx.font = `600 11px ${sans}`;
+  ctx.fillText(truncateText(ctx, model.rhythmTitle, chartW - rhW - 8), chartX, y + 20);
 
   const bars = model.bars;
-  const barsBaselineY = y + 88;
-  const barsMaxH = 56;
+  const barsBaselineY = y + 90;
+  const barsMaxH = 52;
   const maxBarVal = Math.max(1, ...bars.map((b) => b.value || 0));
   if (bars.length > 0) {
-    const gap = bars.length >= 10 ? 3.5 : 5.5;
+    const gap = bars.length >= 10 ? 5.5 : 8;
     const slotW = (chartW - gap * (bars.length - 1)) / bars.length;
-    const drawW = Math.min(bars.length >= 10 ? 11 : 18, slotW);
+    const drawW = Math.min(bars.length >= 10 ? 16 : 24, slotW);
     bars.forEach((b, idx) => {
       const slotX = chartX + idx * (slotW + gap);
       const bx = slotX + (slotW - drawW) / 2;
@@ -758,15 +673,10 @@ export function renderPeriodicReviewPosterPng(params: {
 
       ctx.textAlign = 'center';
       ctx.fillStyle = b.peak ? accent : muted;
-      ctx.font = `${b.peak ? 600 : 500} 8.5px ${display}`;
-      ctx.fillText(formatPosterBarLabel(b.label), slotX + slotW / 2, barsBaselineY + 12);
+      ctx.font = `${b.peak ? 600 : 500} 9px ${display}`;
+      ctx.fillText(formatPosterBarLabel(b.label), slotX + slotW / 2, barsBaselineY + 14);
     });
   }
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = accent;
-  ctx.font = `600 9.5px ${sans}`;
-  ctx.fillText(truncateText(ctx, model.rhythmHighlight, chartW), chartX, y + visualH - 12);
 
   y += visualH;
 

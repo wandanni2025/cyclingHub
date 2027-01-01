@@ -25,6 +25,12 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://hub.cycline.top/plan</loc>
+    <lastmod>2027-01-01</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://hub.cycline.top/nutrition</loc>
     <lastmod>2027-01-01</lastmod>
     <changefreq>weekly</changefreq>

@@ -8,7 +8,6 @@ import {
   buildPeriodicPosterModel,
   buildPeriodicReviewCopyText,
   formatPosterBarLabel,
-  formatPosterRadarShortLabel,
   renderPeriodicReviewPosterPng,
 } from '../utils/periodicReviewPoster';
 import {
@@ -1571,170 +1570,73 @@ export function PeriodicReviewPanel({
                   ))}
                 </div>
 
-                {/* Middle Visual: 6D Mini Radar (42%) + Monochrome Rhythm Bars (58%) */}
-                <div className="grid grid-cols-[42%_1fr] gap-3 pt-1">
-                  {/* Left: 6D Hexagon Mini Radar */}
-                  <div
-                    className={`rounded-[12px] p-2.5 h-[128px] flex flex-col items-center justify-between ${
-                      darkPoster ? 'bg-[#1B1D22]' : 'bg-[#FAF9F6]'
-                    }`}
-                  >
-                    <svg
-                      viewBox="0 0 138 96"
-                      className="w-full h-[92px] block overflow-visible"
-                      role="img"
-                      aria-label={posterModel.radarPctLine}
-                    >
-                      {(() => {
-                        const cx = 69;
-                        const cy = 48;
-                        const rOuter = 29;
-                        const hexPts = (scale: number) =>
-                          Array.from({ length: 6 }, (_, i) => {
-                            const angle = (Math.PI / 3) * i - Math.PI / 2;
-                            return `${(cx + Math.cos(angle) * rOuter * scale).toFixed(1)},${(cy + Math.sin(angle) * rOuter * scale).toFixed(1)}`;
-                          }).join(' ');
-                        const dims = posterModel.radarDimensions.slice(0, 6);
-                        const dataPts =
-                          dims.length === 6
-                            ? dims
-                                .map((d, i) => {
-                                  const ratio = Math.max(0.14, Math.min(1, (d.percentile || 0) / 100));
-                                  const angle = (Math.PI / 3) * i - Math.PI / 2;
-                                  return `${(cx + Math.cos(angle) * rOuter * ratio).toFixed(1)},${(cy + Math.sin(angle) * rOuter * ratio).toFixed(1)}`;
-                                })
-                                .join(' ')
-                            : '';
-                        const gridColor = darkPoster ? '#2D313A' : '#E5E4DD';
-                        const strokeColor = darkPoster ? '#E85A2A' : '#D94E1F';
-                        const fillColor = darkPoster
-                          ? 'rgba(232, 90, 42, 0.18)'
-                          : 'rgba(217, 78, 31, 0.16)';
-                        const labelColor = darkPoster ? '#8A8F99' : '#8A8A93';
-                        return (
-                          <>
-                            <polygon points={hexPts(1)} fill="none" stroke={gridColor} strokeWidth="0.9" />
-                            <polygon points={hexPts(0.55)} fill="none" stroke={gridColor} strokeWidth="0.85" />
-                            {Array.from({ length: 6 }, (_, i) => {
-                              const angle = (Math.PI / 3) * i - Math.PI / 2;
-                              return (
-                                <line
-                                  key={i}
-                                  x1={cx}
-                                  y1={cy}
-                                  x2={cx + Math.cos(angle) * rOuter}
-                                  y2={cy + Math.sin(angle) * rOuter}
-                                  stroke={gridColor}
-                                  strokeWidth="0.6"
-                                />
-                              );
-                            })}
-                            {dataPts && (
-                              <polygon
-                                points={dataPts}
-                                fill={fillColor}
-                                stroke={strokeColor}
-                                strokeWidth="1.75"
-                                strokeLinejoin="round"
-                              />
-                            )}
-                            {dims.map((d, i) => {
-                              const angle = (Math.PI / 3) * i - Math.PI / 2;
-                              const lx = cx + Math.cos(angle) * (rOuter + 10);
-                              const ly = cy + Math.sin(angle) * (rOuter + 10);
-                              const anchor =
-                                i === 0 || i === 3 ? 'middle' : i === 1 || i === 2 ? 'start' : 'end';
-                              const dy = i === 0 ? 1 : i === 3 ? 6 : 3;
-                              const dx = i === 1 || i === 2 ? -1 : i === 4 || i === 5 ? 1 : 0;
-                              return (
-                                <text
-                                  key={d.key}
-                                  x={lx + dx}
-                                  y={ly + dy}
-                                  textAnchor={anchor}
-                                  fill={labelColor}
-                                  fontSize="9"
-                                  fontWeight="500"
-                                >
-                                  {formatPosterRadarShortLabel(d, isEn)}
-                                </text>
-                              );
-                            })}
-                          </>
-                        );
-                      })()}
-                    </svg>
-                    <div
-                      className={`text-[10px] font-semibold num-tabular leading-none truncate max-w-full ${
-                        darkPoster ? 'text-[#E85A2A]' : 'text-[#D94E1F]'
-                      }`}
-                    >
-                      {posterModel.radarPctLine}
-                    </div>
-                  </div>
-
-                  {/* Right: Monochrome Training Rhythm Bars */}
-                  <div className="h-[128px] flex flex-col justify-between min-w-0 py-0.5">
+                {/* Full-Width Monochrome Training Rhythm Bars */}
+                <div
+                  className={`rounded-[12px] px-3.5 py-3 h-[116px] flex flex-col justify-between min-w-0 ${
+                    darkPoster ? 'bg-[#1B1D22]' : 'bg-[#FAF9F6]'
+                  }`}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
                     <div className="text-[11px] font-semibold truncate">
                       {posterModel.rhythmTitle}
                     </div>
-                    {(() => {
-                      const pBars = posterModel.bars;
-                      const pMax = Math.max(1, ...pBars.map((b) => b.value || 0));
-                      const gapCls = pBars.length >= 10 ? 'gap-1' : 'gap-1.5';
-                      const maxWCls = pBars.length >= 10 ? 'max-w-[11px]' : 'max-w-[18px]';
-                      return (
-                        <div className={`flex items-end ${gapCls} flex-1 pt-2 pb-1`}>
-                          {pBars.map((b, idx) => {
-                            const isZero = !b.value || b.value <= 0;
-                            const h = isZero ? 3 : Math.max(6, Math.round((b.value / pMax) * 56));
-                            const barColor = isZero
-                              ? darkPoster
-                                ? '#23262D'
-                                : '#E5E4DD'
-                              : b.peak
-                                ? darkPoster
-                                  ? '#E85A2A'
-                                  : '#D94E1F'
-                                : darkPoster
-                                  ? '#F4F4F0'
-                                  : '#18181B';
-                            return (
-                              <div
-                                key={`${b.label}-${idx}`}
-                                className="flex-1 flex flex-col items-center gap-1 min-w-0"
-                              >
-                                <div
-                                  className={`w-full ${maxWCls} mx-auto ${isZero ? 'rounded-[1.5px]' : 'rounded-[3px]'}`}
-                                  style={{ height: `${h}px`, backgroundColor: barColor }}
-                                />
-                                <span
-                                  className={`text-[8.5px] leading-none num-tabular truncate max-w-full ${
-                                    b.peak
-                                      ? darkPoster
-                                        ? 'text-[#E85A2A] font-semibold'
-                                        : 'text-[#D94E1F] font-semibold'
-                                      : darkPoster
-                                        ? 'text-[#8A8F99]'
-                                        : 'text-[#8A8A93]'
-                                  }`}
-                                >
-                                  {formatPosterBarLabel(b.label)}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })()}
                     <div
-                      className={`text-[10px] font-semibold num-tabular truncate leading-none ${
+                      className={`text-[10.5px] font-semibold num-tabular truncate shrink-0 max-w-[58%] ${
                         darkPoster ? 'text-[#E85A2A]' : 'text-[#D94E1F]'
                       }`}
                     >
                       {posterModel.rhythmHighlight}
                     </div>
                   </div>
+                  {(() => {
+                    const pBars = posterModel.bars;
+                    const pMax = Math.max(1, ...pBars.map((b) => b.value || 0));
+                    const gapCls = pBars.length >= 10 ? 'gap-1.5' : 'gap-2';
+                    const maxWCls = pBars.length >= 10 ? 'max-w-[16px]' : 'max-w-[26px]';
+                    return (
+                      <div className={`flex items-end ${gapCls} flex-1 pt-2.5 pb-0.5`}>
+                        {pBars.map((b, idx) => {
+                          const isZero = !b.value || b.value <= 0;
+                          const h = isZero ? 3 : Math.max(6, Math.round((b.value / pMax) * 54));
+                          const barColor = isZero
+                            ? darkPoster
+                              ? '#23262D'
+                              : '#E5E4DD'
+                            : b.peak
+                              ? darkPoster
+                                ? '#E85A2A'
+                                : '#D94E1F'
+                              : darkPoster
+                                ? '#F4F4F0'
+                                : '#18181B';
+                          return (
+                            <div
+                              key={`${b.label}-${idx}`}
+                              className="flex-1 flex flex-col items-center gap-1.5 min-w-0"
+                            >
+                              <div
+                                className={`w-full ${maxWCls} mx-auto ${isZero ? 'rounded-[1.5px]' : 'rounded-[3px]'}`}
+                                style={{ height: `${h}px`, backgroundColor: barColor }}
+                              />
+                              <span
+                                className={`text-[9px] leading-none num-tabular truncate max-w-full ${
+                                  b.peak
+                                    ? darkPoster
+                                      ? 'text-[#E85A2A] font-semibold'
+                                      : 'text-[#D94E1F] font-semibold'
+                                    : darkPoster
+                                      ? 'text-[#8A8F99]'
+                                      : 'text-[#8A8A93]'
+                                }`}
+                              >
+                                {formatPosterBarLabel(b.label)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Conditional Earned PR Strip (ONLY rendered when genuine PRs / 90d bests exist) */}
@@ -1872,7 +1774,8 @@ export function PeriodicReviewPanel({
                   <img
                     src={wechatPreviewUrl}
                     alt={posterModel.periodTitle}
-                    className="w-full h-auto rounded-[12px] block"
+                    style={{ WebkitTouchCallout: 'default' }}
+                    className="w-full h-auto rounded-[12px] block select-auto"
                   />
                 </div>
               )}

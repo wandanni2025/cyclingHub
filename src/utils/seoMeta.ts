@@ -148,6 +148,7 @@ export function applyRouteSeoMeta(route: AppRoute, locale: SeoLocale): void {
   document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
   document.title = copy.title;
   upsertMeta('name', 'description', copy.description);
+  upsertMeta('property', 'og:locale', locale === 'en' ? 'en_US' : 'zh_CN');
   upsertMeta('property', 'og:title', copy.title);
   upsertMeta('property', 'og:description', copy.description);
   upsertMeta('property', 'og:url', canonicalUrl);
