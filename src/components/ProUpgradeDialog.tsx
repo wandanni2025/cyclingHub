@@ -1,7 +1,14 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiClient, type MembershipRuntimeConfig } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { useI18n } from '../i18n';
+import { encodeQrMatrix, qrMatrixToSvgPath, renderQrPngDataUrl } from '../utils/qrCode';
+import {
+  isDialogOpenCompat,
+  safeCloseDialog,
+  safeShowModal,
+  useDialogCompatOutsideDismiss,
+} from '../utils/dialogCompat';
 import type { AthleteProfile } from '../types';
 
 interface ProUpgradeDialogProps {
@@ -230,14 +237,32 @@ export function ProUpgradeDialog({
   const [awaitingRedeemHint, setAwaitingRedeemHint] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Live WeChat Pay APIv3 Native QR checkout state (activates automatically once server is configured)
+  const wechatPayEnabled = Boolean(membershipConfig?.wechatPayEnabled);
+  const usePromoPrice = wechatPayEnabled ? Boolean(membershipConfig?.wechatPayPromoActive) : true;
+  const [wxOrder, setWxOrder] = useState<{
+    orderNo: string;
+    sku: PlanSku;
+    label: string;
+    amountYuan: number;
+    codeUrl: string;
+    expiresAt: string;
+    status: 'pending' | 'paid' | 'closed' | 'expired';
+  } | null>(null);
+  const [wxBusy, setWxBusy] = useState(false);
+  const [wxChecking, setWxChecking] = useState(false);
+  const [wxErr, setWxErr] = useState<string | null>(null);
+
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    else if (!open && dialog.open) dialog.close();
+    if (open) safeShowModal(dialog);
+    else safeCloseDialog(dialog);
   }, [open]);
+
+  useDialogCompatOutsideDismiss(ref, open, onClose);
 
   // Safari progressive enhancement for <dialog closedby="any"> light dismiss (Modern Web Guidance: dialog)
   useEffect(() => {
@@ -251,11 +276,12 @@ export function ProUpgradeDialog({
       return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
     };
     const onDown = (e: PointerEvent) => {
-      pressedOutside = dialog.open && isOutside(e);
+      pressedOutside = isDialogOpenCompat(dialog) && isOutside(e);
     };
     const onUp = (e: PointerEvent) => {
-      if (pressedOutside && dialog.open && isOutside(e)) {
-        dialog.close();
+      if (pressedOutside && isDialogOpenCompat(dialog) && isOutside(e)) {
+        safeCloseDialog(dialog);
+        if (typeof dialog.close !== 'function') onClose();
       }
       pressedOutside = false;
     };
@@ -265,7 +291,7 @@ export function ProUpgradeDialog({
       dialog.removeEventListener('pointerdown', onDown);
       dialog.removeEventListener('pointerup', onUp);
     };
-  }, []);
+  }, [onClose]);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
@@ -274,6 +300,8 @@ export function ProUpgradeDialog({
       setSelectedSku(initialSku);
       setAwaitingRedeemHint(Boolean(pending) || trigger === 'pending_redeem_banner');
       setMsg(null);
+      setWxErr(null);
+      setWxOrder(null);
       if (trigger === 'pending_redeem_banner') {
         window.setTimeout(() => {
           redeemInputRef.current?.focus({ preventScroll: false });
@@ -296,12 +324,116 @@ export function ProUpgradeDialog({
   }, [open, awaitingRedeemHint]);
 
   const activePlan = PLANS.find((p) => p.sku === selectedSku) || PLANS[0];
+  const activePrice = usePromoPrice ? activePlan.promoPrice : activePlan.price;
+
+  const wxQrRendered = useMemo(() => {
+    if (!wxOrder?.codeUrl) return null;
+    try {
+      const matrix = encodeQrMatrix(wxOrder.codeUrl);
+      return {
+        pngUrl: renderQrPngDataUrl(matrix, { scale: 7, quietZone: 3 }),
+        svg: qrMatrixToSvgPath(matrix, 2),
+      };
+    } catch {
+      return null;
+    }
+  }, [wxOrder?.codeUrl]);
+
+  const handleCreateWechatNativeOrder = async (forceNew = false) => {
+    if (wxBusy) return;
+    setWxBusy(true);
+    setWxErr(null);
+    setMsg(null);
+    analytics.track('pro_wechat_native_start', { sku: selectedSku, price: activePrice });
+    try {
+      const res = await apiClient.createWechatNativeOrder(selectedSku, forceNew);
+      setWxOrder({
+        orderNo: res.orderNo,
+        sku: res.sku,
+        label: res.label,
+        amountYuan: res.amountYuan,
+        codeUrl: res.codeUrl,
+        expiresAt: res.expiresAt,
+        status: 'pending',
+      });
+    } catch (err: any) {
+      analytics.track('pro_wechat_native_fail', { reason: analytics.classifyError(err) });
+      setWxErr(err?.message || pick('创建微信支付二维码失败，请重试', 'Failed to create WeChat Pay QR code'));
+    } finally {
+      setWxBusy(false);
+    }
+  };
+
+  const handlePollWechatOrder = async (orderNo: string, force = false) => {
+    if (force) setWxChecking(true);
+    try {
+      const res = await apiClient.getWechatPayOrderStatus(orderNo, force);
+      if (res.status === 'paid' && res.profile) {
+        clearPendingProCheckout();
+        setWxOrder((prev) => (prev && prev.orderNo === orderNo ? { ...prev, status: 'paid' } : prev));
+        onProfileUpdated(res.profile);
+        analytics.track('pro_wechat_pay_success', {
+          sku: res.order.sku,
+          amountYuan: res.order.amountYuan,
+          extended: Boolean(res.extended),
+        });
+        const expText = res.proExpiresAt?.slice(0, 10) || res.profile.proExpiresAt?.slice(0, 10);
+        const displayLabel = isEn ? translatePlanLabelEn(res.order.label) : res.order.label;
+        setMsg({
+          type: 'ok',
+          text: res.extended
+            ? isEn
+              ? `Payment received: extended "${displayLabel}"${expText ? ` through ${expText}` : ''}`
+              : `支付成功：已续费「${res.order.label}」${expText ? `，有效期顺延至 ${expText}` : ''}`
+            : isEn
+              ? `Payment received: "${displayLabel}" active${expText ? ` through ${expText}` : ''}`
+              : `支付成功：已自动开通「${res.order.label}」${expText ? `，有效期至 ${expText}` : ''}`,
+        });
+      } else if (res.status === 'closed' || res.status === 'expired') {
+        setWxOrder((prev) =>
+          prev && prev.orderNo === orderNo ? { ...prev, status: res.status } : prev
+        );
+      } else if (force) {
+        setWxErr(pick('暂未收到微信付款回执，请稍等几秒再试', 'Payment not confirmed yet. Please retry in a few seconds.'));
+      }
+    } catch (err: any) {
+      if (force) {
+        setWxErr(err?.message || pick('查询支付状态失败', 'Failed to check payment status'));
+      }
+    } finally {
+      if (force) setWxChecking(false);
+    }
+  };
+
+  // Poll pending WeChat Native order every 2.5s while dialog is visible
+  useEffect(() => {
+    if (!open || !wechatPayEnabled || !wxOrder || wxOrder.status !== 'pending') return;
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      void handlePollWechatOrder(wxOrder.orderNo, false);
+    };
+    const timer = window.setInterval(tick, 2500);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [open, wechatPayEnabled, wxOrder?.orderNo, wxOrder?.status]);
 
   const handleSelectSku = (sku: PlanSku) => {
     analytics.track('pro_sku_select', { sku });
     setSelectedSku(sku);
     setCopiedWechat(false);
     setCopiedNote(false);
+    setWxErr(null);
+    if (wxOrder && wxOrder.sku !== sku) {
+      setWxOrder(null);
+    }
     if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
     setSkuPulse(true);
     pulseTimerRef.current = window.setTimeout(() => setSkuPulse(false), 450);
@@ -538,27 +670,27 @@ export function ProUpgradeDialog({
         </div>
 
         {/* 2-Column Desktop / Compact Stack Mobile — 100% Screen-1 Checkout */}
-        <div className="px-3.5 py-2 rounded-xl bg-[#FFF4F0] flex items-center justify-between gap-2 flex-wrap text-xs">
-          <div className="flex items-center gap-2 text-[#18181B]">
-            <span className="px-1.5 py-0.5 rounded bg-[#D94E1F] text-white text-[10px] font-semibold shrink-0">
-              {pick('限时 9 折', '10% Off')}
-            </span>
-            <span className="font-medium">
-              {isEn ? (
-                <>
-                  Launch promo: add us on WeChat for <strong className="text-[#D94E1F]">10% off all passes</strong>
-                </>
-              ) : (
-                <>
-                  这半个月内加微信购卡享 <strong className="text-[#D94E1F]">全场 9 折</strong>
-                </>
-              )}
+        {usePromoPrice && (
+          <div className="px-3.5 py-2 rounded-xl bg-[#FFF4F0] flex items-center justify-between gap-2 flex-wrap text-xs">
+            <div className="flex items-center gap-2 text-[#18181B]">
+              <span className="px-1.5 py-0.5 rounded bg-[#D94E1F] text-white text-[10px] font-semibold shrink-0">
+                {pick('限时 9 折', '10% Off')}
+              </span>
+              <span className="font-medium">
+                {wechatPayEnabled
+                  ? isEn
+                    ? <>Launch promo: <strong className="text-[#D94E1F]">10% off all passes</strong></>
+                    : <>限时 <strong className="text-[#D94E1F]">全场 9 折</strong></>
+                  : isEn
+                    ? <>Launch promo: add us on WeChat for <strong className="text-[#D94E1F]">10% off all passes</strong></>
+                    : <>这半个月内加微信购卡享 <strong className="text-[#D94E1F]">全场 9 折</strong></>}
+              </span>
+            </div>
+            <span className="text-[11px] text-[#71717A]">
+              {pick('原价直减 · 单次买断不自动续费', 'Paid in CNY via WeChat · One-time, no auto-renew')}
             </span>
           </div>
-          <span className="text-[11px] text-[#71717A]">
-            {pick('原价直减 · 单次买断不自动续费', 'Paid in CNY via WeChat · One-time, no auto-renew')}
-          </span>
-        </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 sm:gap-4 items-start">
           {/* Left Column: 2x2 Plan Selector + Desktop Benefits Summary */}
@@ -566,6 +698,7 @@ export function ProUpgradeDialog({
             <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
               {PLANS.map((p) => {
                 const active = selectedSku === p.sku;
+                const displayPrice = usePromoPrice ? p.promoPrice : p.price;
                 return (
                   <button
                     key={p.sku}
@@ -592,9 +725,11 @@ export function ProUpgradeDialog({
                     </div>
                     <div className="mt-1 sm:mt-1.5 flex items-baseline gap-1 num-tabular flex-wrap">
                       <span className="text-lg sm:text-xl font-bold text-[#D94E1F]">
-                        ¥{p.promoPrice}
+                        ¥{displayPrice}
                       </span>
-                      <span className="text-[11px] text-[#A1A1AA] line-through">¥{p.price}</span>
+                      {usePromoPrice && (
+                        <span className="text-[11px] text-[#A1A1AA] line-through">¥{p.price}</span>
+                      )}
                       <span className="text-[11px] text-[#A1A1AA]">
                         {isEn ? p.unitEn : p.unit}
                       </span>
@@ -656,7 +791,7 @@ export function ProUpgradeDialog({
 
           {/* Right Column: Instant WeChat Checkout + Redeem Code Activation */}
           <div className="md:col-span-5 space-y-2.5 sm:space-y-3">
-            {/* Step 1: Payment Card */}
+            {/* Step 1: Payment Card (Live WeChat Pay Native QR when configured, else WeChat Manual QR) */}
             <div
               ref={paySectionRef}
               className={`p-3.5 sm:p-4 rounded-2xl bg-white space-y-2.5 transition-all ${
@@ -669,102 +804,201 @@ export function ProUpgradeDialog({
                     1
                   </span>
                   <span className="text-xs font-semibold text-[#18181B] truncate">
-                    {isEn
-                      ? `Get Pass via WeChat · ${activePlan.shortNameEn}`
-                      : `加微信购卡 · ${activePlan.shortName}`}
+                    {wechatPayEnabled
+                      ? isEn
+                        ? `WeChat Pay · ${activePlan.shortNameEn}`
+                        : `微信扫码开通 · ${activePlan.shortName}`
+                      : isEn
+                        ? `Get Pass via WeChat · ${activePlan.shortNameEn}`
+                        : `加微信购卡 · ${activePlan.shortName}`}
                   </span>
                 </div>
                 <div className="flex items-baseline gap-1 num-tabular shrink-0">
-                  <span className="text-sm font-bold text-[#D94E1F]">¥{activePlan.promoPrice}</span>
-                  <span className="text-[11px] text-[#A1A1AA] line-through">¥{activePlan.price}</span>
+                  <span className="text-sm font-bold text-[#D94E1F]">¥{activePrice}</span>
+                  {usePromoPrice && (
+                    <span className="text-[11px] text-[#A1A1AA] line-through">¥{activePlan.price}</span>
+                  )}
                 </div>
               </div>
 
-              <div className="rounded-xl bg-[#F7F7F5] p-3 space-y-2.5">
-                <div className="flex items-center gap-3">
-                  <div className="w-[104px] sm:w-[116px] shrink-0 rounded-xl bg-white p-1.5 shadow-2xs">
-                    <img
-                      src="/wechat-qr.jpg"
-                      alt={pick('加微信购买 CyclingHub Pro 二维码', 'WeChat QR code to purchase CyclingHub Pro')}
-                      onContextMenu={() => {
-                        analytics.track('pro_earlybird_contact_copy', {
-                          channel: 'wechat_qr_longpress',
-                          sku: selectedSku,
-                          price: activePlan.promoPrice,
-                        });
-                        markPendingCheckout();
-                      }}
-                      className="w-full h-auto rounded-lg object-contain select-auto"
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="text-xs font-semibold text-[#18181B]">
-                      {pick('微信扫码 / 长按识别添加', 'Scan or save QR in WeChat')}
+              {wechatPayEnabled ? (
+                <div className="rounded-xl bg-[#F7F7F5] p-3 space-y-2.5">
+                  {wxOrder && wxOrder.sku === selectedSku && wxOrder.status === 'pending' && wxQrRendered ? (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center gap-3">
+                        <div className="w-[128px] h-[128px] shrink-0 rounded-xl bg-white p-1.5 shadow-2xs flex items-center justify-center">
+                          {wxQrRendered.pngUrl ? (
+                            <img
+                              src={wxQrRendered.pngUrl}
+                              alt={pick('微信支付收款二维码', 'WeChat Pay QR code')}
+                              className="w-full h-full object-contain select-auto"
+                            />
+                          ) : (
+                            <svg
+                              viewBox={`0 0 ${wxQrRendered.svg.viewBoxSize} ${wxQrRendered.svg.viewBoxSize}`}
+                              className="w-full h-full"
+                              shapeRendering="crispEdges"
+                            >
+                              <rect width="100%" height="100%" fill="#FFFFFF" />
+                              <path d={wxQrRendered.svg.pathD} fill="#18181B" />
+                            </svg>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="text-xs font-semibold text-[#18181B]">
+                            {pick('微信扫一扫支付', 'Scan with WeChat Pay')}
+                          </div>
+                          <div className="text-sm font-bold text-[#07C160] num-tabular">
+                            ¥{wxOrder.amountYuan.toFixed(2)}
+                          </div>
+                          <div className="text-[11px] text-[#71717A] num-tabular truncate">
+                            {wxOrder.orderNo}
+                          </div>
+                          <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+                            <button
+                              type="button"
+                              disabled={wxChecking}
+                              onClick={() => handlePollWechatOrder(wxOrder.orderNo, true)}
+                              className="text-[11px] font-semibold text-[#07C160] hover:underline disabled:opacity-50"
+                            >
+                              {wxChecking
+                                ? pick('查询中…', 'Checking…')
+                                : pick('我已完成支付', 'I have paid')}
+                            </button>
+                            <span className="text-[#D4D4D8]">·</span>
+                            <button
+                              type="button"
+                              disabled={wxBusy}
+                              onClick={() => handleCreateWechatNativeOrder(true)}
+                              className="text-[11px] font-medium text-[#52525B] hover:text-[#18181B] hover:underline"
+                            >
+                              {pick('刷新二维码', 'Refresh QR')}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[#52525B] leading-snug">
-                      {isEn ? (
-                        <>
-                          <strong className="text-[#D94E1F]">10% off</strong> launch promo · receive your{' '}
-                          <span className="font-display font-semibold text-[#18181B]">
-                            {activePlan.codePrefix}-...
-                          </span>{' '}
-                          code instantly
-                        </>
-                      ) : (
-                        <>
-                          半个月内享 <strong className="text-[#D94E1F]">9 折</strong>，付后秒发{' '}
-                          <span className="font-display font-semibold text-[#18181B]">
-                            {activePlan.codePrefix}-...
-                          </span>{' '}
-                          兑换码
-                        </>
+                  ) : wxOrder && wxOrder.sku === selectedSku && wxOrder.status === 'paid' ? (
+                    <div className="p-2.5 rounded-lg bg-[#F0FDF4] text-[#15803D] text-xs font-medium">
+                      {pick('✓ 已完成微信支付，Pro 权益已自动生效', '✓ Payment confirmed — Pro access is now active')}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(wxOrder?.status === 'expired' || wxOrder?.status === 'closed') && (
+                        <div className="text-[11px] text-[#B42318]">
+                          {pick('上一笔收款码已过期，请重新生成', 'Previous QR expired. Generate a new one.')}
+                        </div>
                       )}
-                    </div>
-                    <div className="text-[11px] text-[#71717A] num-tabular">
-                      {pick('微信号：', 'WeChat ID: ')}
-                      <span className="font-display font-semibold text-[#18181B] select-all">
-                        18573242037
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 pt-0.5 flex-wrap">
                       <button
                         type="button"
-                        onClick={handleSaveWechatQr}
-                        className="text-[11px] font-medium text-[#D94E1F] hover:underline"
+                        disabled={wxBusy}
+                        onClick={() => handleCreateWechatNativeOrder(false)}
+                        className="w-full h-10 px-4 rounded-xl bg-[#07C160] hover:bg-[#06AD56] text-white text-xs sm:text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
                       >
-                        {pick('保存二维码', 'Save QR')}
+                        <span>
+                          {wxBusy
+                            ? pick('正在生成微信收款码…', 'Creating WeChat Pay QR…')
+                            : isEn
+                              ? `Pay with WeChat · ${activePlan.shortNameEn} ¥${activePrice}`
+                              : `微信扫码支付 · ${activePlan.shortName} ¥${activePrice}`}
+                        </span>
                       </button>
-                      <span className="text-[#D4D4D8]">·</span>
-                      <button
-                        type="button"
-                        onClick={handleCopyApplyNote}
-                        className="text-[11px] font-medium text-[#52525B] hover:text-[#18181B] hover:underline"
-                      >
-                        {copiedNote
-                          ? pick('备注已复制 ✓', 'Note copied ✓')
-                          : pick('复制购卡备注', 'Copy order note')}
-                      </button>
+                    </div>
+                  )}
+
+                  {wxErr && (
+                    <div role="alert" className="p-2 rounded-lg bg-[#FEF2F0] text-[#B42318] text-[11px]">
+                      {wxErr}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl bg-[#F7F7F5] p-3 space-y-2.5">
+                  <div className="flex items-center gap-3">
+                    <div className="w-[104px] sm:w-[116px] shrink-0 rounded-xl bg-white p-1.5 shadow-2xs">
+                      <img
+                        src="/wechat-qr.jpg"
+                        alt={pick('加微信购买 CyclingHub Pro 二维码', 'WeChat QR code to purchase CyclingHub Pro')}
+                        onContextMenu={() => {
+                          analytics.track('pro_earlybird_contact_copy', {
+                            channel: 'wechat_qr_longpress',
+                            sku: selectedSku,
+                            price: activePlan.promoPrice,
+                          });
+                          markPendingCheckout();
+                        }}
+                        className="w-full h-auto rounded-lg object-contain select-auto"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="text-xs font-semibold text-[#18181B]">
+                        {pick('微信扫码 / 长按识别添加', 'Scan or save QR in WeChat')}
+                      </div>
+                      <div className="text-[11px] text-[#52525B] leading-snug">
+                        {isEn ? (
+                          <>
+                            <strong className="text-[#D94E1F]">10% off</strong> launch promo · receive your{' '}
+                            <span className="font-display font-semibold text-[#18181B]">
+                              {activePlan.codePrefix}-...
+                            </span>{' '}
+                            code instantly
+                          </>
+                        ) : (
+                          <>
+                            半个月内享 <strong className="text-[#D94E1F]">9 折</strong>，付后秒发{' '}
+                            <span className="font-display font-semibold text-[#18181B]">
+                              {activePlan.codePrefix}-...
+                            </span>{' '}
+                            兑换码
+                          </>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#71717A] num-tabular">
+                        {pick('微信号：', 'WeChat ID: ')}
+                        <span className="font-display font-semibold text-[#18181B] select-all">
+                          18573242037
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={handleSaveWechatQr}
+                          className="text-[11px] font-medium text-[#D94E1F] hover:underline"
+                        >
+                          {pick('保存二维码', 'Save QR')}
+                        </button>
+                        <span className="text-[#D4D4D8]">·</span>
+                        <button
+                          type="button"
+                          onClick={handleCopyApplyNote}
+                          className="text-[11px] font-medium text-[#52525B] hover:text-[#18181B] hover:underline"
+                        >
+                          {copiedNote
+                            ? pick('备注已复制 ✓', 'Note copied ✓')
+                            : pick('复制购卡备注', 'Copy order note')}
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <button
-                  type="button"
-                  onClick={handleCopyWechat}
-                  className="btn-primary w-full h-9.5 px-4 rounded-xl text-xs sm:text-[13px] font-semibold flex items-center justify-center gap-1.5"
-                >
-                  <span>
-                    {copiedWechat
-                      ? pick(
-                          '✓ 微信号已复制，打开微信添加好友',
-                          '✓ WeChat ID copied — add us in WeChat'
-                        )
-                      : isEn
-                        ? `Copy WeChat ID · ${activePlan.shortNameEn} ¥${activePlan.promoPrice}`
-                        : `复制微信号 · 9 折买「${activePlan.shortName} ¥${activePlan.promoPrice}」`}
-                  </span>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyWechat}
+                    className="btn-primary w-full h-9.5 px-4 rounded-xl text-xs sm:text-[13px] font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <span>
+                      {copiedWechat
+                        ? pick(
+                            '✓ 微信号已复制，打开微信添加好友',
+                            '✓ WeChat ID copied — add us in WeChat'
+                          )
+                        : isEn
+                          ? `Copy WeChat ID · ${activePlan.shortNameEn} ¥${activePlan.promoPrice}`
+                          : `复制微信号 · 9 折买「${activePlan.shortName} ¥${activePlan.promoPrice}」`}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Step 2: Redeem Code Activation */}
@@ -780,14 +1014,20 @@ export function ProUpgradeDialog({
                   htmlFor={redeemInputId}
                   className="flex items-center gap-1.5 text-xs font-semibold text-[#18181B]"
                 >
-                  <span
-                    className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[11px] font-semibold num-tabular shrink-0 ${
-                      awaitingRedeemHint ? 'bg-[#D94E1F] text-white' : 'bg-[#EFEFED] text-[#18181B]'
-                    }`}
-                  >
-                    2
+                  {!wechatPayEnabled && (
+                    <span
+                      className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[11px] font-semibold num-tabular shrink-0 ${
+                        awaitingRedeemHint ? 'bg-[#D94E1F] text-white' : 'bg-[#EFEFED] text-[#18181B]'
+                      }`}
+                    >
+                      2
+                    </span>
+                  )}
+                  <span>
+                    {wechatPayEnabled
+                      ? pick('兑换码激活', 'Redeem Code')
+                      : pick('粘贴兑换码，秒开 Pro', 'Redeem code to activate Pro')}
                   </span>
-                  <span>{pick('粘贴兑换码，秒开 Pro', 'Redeem code to activate Pro')}</span>
                 </label>
                 <button
                   type="button"
