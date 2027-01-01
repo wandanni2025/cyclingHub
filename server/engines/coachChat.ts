@@ -20,12 +20,13 @@ import {
 
 export const FREE_DAILY_COACH_TURNS = 2;
 export const PRO_DAILY_COACH_TURNS = 30;
-export const MAX_COACH_CHAT_MESSAGES = 24;
+export const MAX_COACH_CHAT_MESSAGES = 64;
 
 export interface StoredCoachChatState {
   date: string; // YYYY-MM-DD
   turnsUsedToday: number;
   messages: CoachChatMessage[];
+  historyByDate?: Record<string, CoachChatMessage[]>;
 }
 
 export function resolveCoachChatQuota(
@@ -51,10 +52,15 @@ export function getActiveDayCoachMessages(
   chatState: StoredCoachChatState | null | undefined,
   todayYmd: string
 ): CoachChatMessage[] {
-  if (!chatState || chatState.date !== todayYmd || !Array.isArray(chatState.messages)) {
-    return [];
+  if (!chatState) return [];
+  if (chatState.date === todayYmd && Array.isArray(chatState.messages)) {
+    return chatState.messages;
   }
-  return chatState.messages;
+  const archived = chatState.historyByDate?.[todayYmd];
+  if (Array.isArray(archived)) {
+    return archived;
+  }
+  return [];
 }
 
 /**
@@ -196,14 +202,352 @@ export function resolveMealReferenceFromLogs(params: {
 }
 
 /**
+ * Detects when the rider explicitly states an ADDITIONAL / SECOND portion
+ * (e.g. "我又吃了一个红薯", "再加一个鸡蛋", "another sweet potato") — must NEVER be blocked as duplicate.
+ */
+export function isExplicitAdditiveIntake(userMessage: string): boolean {
+  const s = String(userMessage || '').trim();
+  if (!s) return false;
+  return /(?:又|再|多|另外?|外加|追加|补)\s*(?:吃|喝|来|加|补|记)|第\s*[二三四234]\s*(?:个|份|碗|杯|根|顿|块|片)|加餐|another\b|one\s+more\b|a\s+second\b|second\s+helping\b|extra\b|additional\b|had\s+more\b|ate\s+more\b/i.test(
+    s
+  );
+}
+
+/**
+ * Detects when the coach reply explicitly states an item was ALREADY logged and does not need
+ * to be logged again ("不用重复记", "不要重复记", "刚才已经记过了", "already logged").
+ * Enforces strict speech-action consistency: if the reply refuses duplicate logging, the server
+ * MUST NOT insert a duplicate entry or attach a green "Logged" receipt badge!
+ */
+export function detectDuplicateActionRefusal(replyText: string): boolean {
+  const s = String(replyText || '').trim();
+  if (!s) return false;
+  return /(?:不用|无需|不必|不要|别|不)\s*(?:再|重复)\s*(?:记|记录|入账|算|添加|打卡)|(?:刚才|之前|前面|早些时候)\s*(?:已经|已)\s*(?:帮你?|为你?)?(?:记|记录|入账|算过|记上|记好|记到)|(?:已经|已)\s*(?:记过|记录过|入账过)|already\s+(?:logged|recorded|counted|in\s+your\s+(?:breakfast|lunch|dinner|snack|meal|today['’]?s)?\s*log)|no\s+need\s+to\s+(?:log|record)\s+(?:it\s+)?(?:again|twice)|don['’]?t\s+need\s+to\s+(?:log|record)\s+(?:it\s+)?(?:again|twice)|won['’]?t\s+(?:log|record|count)\s+(?:it\s+)?twice|skipping\s+duplicate/i.test(
+    s
+  );
+}
+
+function normalizeFoodDedupToken(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[\s,，。！!？?、；;：:·()（）【】[\]"'“”‘’~～]+/g, '')
+    .replace(/^(?:今天|刚刚?|刚才)?(?:早上|早餐|早饭|上午|中午|午餐|午饭|下午|晚上|晚餐|晚饭|夜宵|练后|骑完|加餐)/, '')
+    .replace(/^(?:我)?(?:吃了|喝了|炫了|干了|摄入了|补充了|来了一?[个份碗杯根块片盘勺]?|吃|喝)/, '')
+    .replace(/^(?:一|1|一个|一份|一碗|一杯|一根|一块|一片|1个|1份|1碗|1杯|1根)/, '')
+    .replace(/^(?:水煮|清蒸|蒸|煮|烤|煎|炒)/, '')
+    .trim();
+}
+
+/**
+ * Determines whether a candidate meal auto-log should be suppressed because it is a duplicate retry
+ * or because the coach reply explicitly refused duplicate logging ("已经记好了，不用重复记").
+ */
+export function shouldSkipDuplicateMealLog(params: {
+  userMessage: string;
+  replyText: string;
+  mealSlot: MealSlot;
+  rawFoodText: string;
+  candidateItems: FoodItemEstimate[];
+  existingDayMeals: MealLogEntry[];
+  recentChatMessages?: CoachChatMessage[];
+  nowMs?: number;
+}): boolean {
+  const {
+    userMessage,
+    replyText,
+    mealSlot,
+    rawFoodText,
+    candidateItems,
+    existingDayMeals,
+    recentChatMessages = [],
+    nowMs = Date.now(),
+  } = params;
+
+  // Never block when rider explicitly says they ate ANOTHER / MORE
+  if (isExplicitAdditiveIntake(userMessage)) {
+    return false;
+  }
+
+  // Rule 1 (Speech-Action Consistency): If coach reply explicitly says "不用重复记 / 不要重复记 / 已经记过了",
+  // NEVER write a meal entry even if the LLM accidentally populated `mealLog`!
+  if (detectDuplicateActionRefusal(replyText)) {
+    return true;
+  }
+
+  const curRawKey = normalizeFoodDedupToken(rawFoodText || userMessage);
+  const curItemsKey = candidateItems
+    .map((it) => normalizeFoodDedupToken(it.name))
+    .filter(Boolean)
+    .sort()
+    .join('+');
+
+  // Rule 2: Same-slot recent retry within 10 minutes (catches mobile retry where LLM parsed "红薯" vs "蒸红薯")
+  for (const prevMeal of existingDayMeals || []) {
+    if (!prevMeal || prevMeal.slot !== mealSlot) continue;
+    const prevCreatedMs = Date.parse(prevMeal.createdAt || '') || 0;
+    const ageMs = nowMs - prevCreatedMs;
+    const prevRawKey = normalizeFoodDedupToken(prevMeal.rawText || '');
+    const prevItemsKey = (prevMeal.items || [])
+      .map((it) => normalizeFoodDedupToken(it.name))
+      .filter(Boolean)
+      .sort()
+      .join('+');
+
+    const sameFoodToken =
+      (Boolean(curRawKey) && Boolean(prevRawKey) && curRawKey === prevRawKey) ||
+      (Boolean(curItemsKey) && Boolean(prevItemsKey) && curItemsKey === prevItemsKey);
+
+    if (sameFoodToken && ageMs >= 0 && ageMs <= 10 * 60_000) {
+      return true;
+    }
+  }
+
+  // Rule 3: Exact same user message already logged an un-undone meal in the same slot earlier today
+  const normUserMsg = String(userMessage || '').replace(/\s+/g, '').toLowerCase();
+  if (normUserMsg.length >= 3 && existingDayMeals.some((m) => m && m.slot === mealSlot)) {
+    for (let i = 0; i < recentChatMessages.length - 1; i++) {
+      const uMsg = recentChatMessages[i];
+      const aMsg = recentChatMessages[i + 1];
+      if (
+        uMsg?.role === 'user' &&
+        String(uMsg.content || '').replace(/\s+/g, '').toLowerCase() === normUserMsg &&
+        aMsg?.role === 'assistant' &&
+        aMsg.loggedMeal &&
+        !aMsg.loggedMeal.undone &&
+        aMsg.loggedMeal.slot === mealSlot &&
+        existingDayMeals.some((m) => m.id === aMsg.loggedMeal?.mealId)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
  * Detects when an LLM reply falsely claims a meal has been logged while returning empty/null `mealLog`.
  */
 export function detectFalseMealLogClaim(replyText: string): boolean {
   const s = String(replyText || '').trim();
   if (!s) return false;
-  return /(?:已(?:帮你?|为你?|经)?(?:按.{0,10})?(?:记录|记入|记上|记好|补记)|(?:logged|recorded)\s+(?:your\s+)?(?:breakfast|lunch|dinner|meal|snack|it))/i.test(
+  if (detectDuplicateActionRefusal(s)) {
+    return false;
+  }
+  return /(?:已(?:帮你?|为你?|经)?(?:按.{0,10})?(?:记录|记入|记上|记好|记到|补记)|(?:logged|recorded)\s+(?:your\s+)?(?:breakfast|lunch|dinner|meal|snack|it))/i.test(
     s
   );
+}
+
+/**
+ * Extracts at most ONE clean emoji grapheme for Feishu-style coach message reactions,
+ * rejecting any plain letters, digits, CJK characters, or multi-emoji strings.
+ */
+export function sanitizeCoachReactionEmoji(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 16) return null;
+
+  const SegmenterCtor = (Intl as unknown as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
+  const graphemes: string[] = SegmenterCtor
+    ? Array.from(new SegmenterCtor('zh', { granularity: 'grapheme' }).segment(trimmed), (s) => s.segment)
+    : Array.from(trimmed);
+
+  for (const g of graphemes) {
+    const clean = g.trim();
+    if (!clean) continue;
+    // Must contain an Extended_Pictographic codepoint and zero ASCII/CJK letters or digits
+    if (
+      /\p{Extended_Pictographic}/u.test(clean) &&
+      !/[A-Za-z0-9\u4e00-\u9fa5]/.test(clean) &&
+      clean.length <= 12
+    ) {
+      return clean;
+    }
+  }
+  return null;
+}
+
+/**
+ * Tasteful deterministic fallback for Feishu-style coach emoji reactions when LLM is offline
+ * or omitted `userReaction` on an unmistakable emotional / logging turn.
+ */
+const COMMON_CN_SURNAMES = new Set(
+  Array.from(
+    '王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤'
+  )
+);
+const CN_HANDLE_SUFFIXES = new Set(
+  Array.from('者侠客王神仙哥姐弟妹叔爷仔迷控狂狗猫兔熊猪鱼鸟龙虎狼派党团队人生师匠号君酱总')
+);
+
+/**
+ * Derives a warm, natural short call-name (nickname / given name) instead of stiff full names:
+ * - Strips generic placeholders ("骑行者") and parenthetical tags ("（减肥版）")
+ * - "实心 兜兜（减肥版）" / "实心兜兜" -> "兜兜"
+ * - "陈方波" -> "方波" (3-char Chinese full name -> 2-char given name)
+ * - "春阳 刘" -> "春阳", "david qin" -> "David", "阿才才66" -> "阿才才", "lemon97722" -> "Lemon"
+ */
+export function formatCoachCallName(
+  rawNickname?: string | null,
+  fallbackName?: string | null
+): string | null {
+  const isGeneric = (s: string) =>
+    !s || /^(?:骑行者|Intervals\s*骑友|Strava\s*骑友|Rider|Athlete|骑友\d*)$/i.test(s);
+  const pick = (candidate?: string | null): string => {
+    let clean = String(candidate || '').trim();
+    if (isGeneric(clean)) return '';
+    clean = clean
+      .replace(/[（(][^）)]*[）)]/g, '')
+      .replace(/[【\[][^】\]]*[】\]]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (isGeneric(clean) || clean.includes('@') || /^\d+$/.test(clean)) return '';
+
+    // Strip trailing 2+ digits on handles ("阿才才66" -> "阿才才", "lemon97722" -> "lemon")
+    const strippedDigits = clean.replace(/^([A-Za-z\u4e00-\u9fa5]{2,})\d{2,}$/, '$1');
+    if (strippedDigits) clean = strippedDigits;
+
+    // Multi-word Latin ("david qin" -> "David")
+    if (/^[A-Za-z][A-Za-z0-9_-]*\s+[A-Za-z]/.test(clean)) {
+      const first = clean.split(' ')[0];
+      return first === first.toLowerCase() ? first[0].toUpperCase() + first.slice(1) : first;
+    }
+
+    // Space-separated CJK tokens
+    const parts = clean.split(' ');
+    if (parts.length >= 2) {
+      const first = parts[0];
+      const last = parts[parts.length - 1];
+      // "春阳 刘" (given name + 1-char surname) -> "春阳"
+      if (parts.length === 2 && first.length >= 2 && last.length === 1 && /[\u4e00-\u9fa5]/.test(first)) {
+        return first;
+      }
+      // "实心 兜兜" / "破风 小王" -> affectionate core nickname ("兜兜" / "小王")
+      if (/^[\u4e00-\u9fa5]{2,3}$/.test(last)) {
+        return last;
+      }
+    }
+
+    // Single-token pure Chinese name / handle
+    if (/^[\u4e00-\u9fa5]+$/.test(clean)) {
+      const len = clean.length;
+      // Reduplicated affectionate ending ("实心兜兜" -> "兜兜")
+      if (len >= 3 && clean[len - 2] === clean[len - 1] && !/^[阿小老大]/.test(clean)) {
+        return clean.slice(-2);
+      }
+      // 4-char compound Chinese surname + 2-char given name ("欧阳明轩" -> "明轩")
+      if (
+        len === 4 &&
+        /^(?:欧阳|上官|司马|东方|诸葛|皇甫|公孙|慕容|长孙|宇文|司徒|司空|令狐|轩辕|夏侯|尉迟)/.test(clean)
+      ) {
+        return clean.slice(2);
+      }
+      // 3-char standard Chinese full name ("陈方波" -> "方波"), preserving "阿才才"/"小石头"/"破风者"
+      if (
+        len === 3 &&
+        !/^[阿小老大]/.test(clean[0]) &&
+        COMMON_CN_SURNAMES.has(clean[0]) &&
+        !CN_HANDLE_SUFFIXES.has(clean[2])
+      ) {
+        return clean.slice(1);
+      }
+      return clean.slice(0, 10);
+    }
+
+    // All-lowercase single Latin word ("lemon" -> "Lemon", "qingsong" -> "Qingsong")
+    if (/^[a-z]{2,16}$/.test(clean)) {
+      return clean[0].toUpperCase() + clean.slice(1);
+    }
+
+    return clean.slice(0, 14);
+  };
+  return pick(rawNickname) || pick(fallbackName) || null;
+}
+
+export function inferDeterministicCoachReaction(params: {
+  userMessage: string;
+  hasLoggedMeal?: boolean;
+  hasLoggedStrength?: boolean;
+  hasLoggedMicro?: boolean;
+  hasScheduledCalendar?: boolean;
+  isDuplicateRetry?: boolean;
+}): string | null {
+  const {
+    userMessage,
+    hasLoggedMeal = false,
+    hasLoggedStrength = false,
+    hasLoggedMicro = false,
+    hasScheduledCalendar = false,
+    isDuplicateRetry = false,
+  } = params;
+  if (isDuplicateRetry) return null;
+  const s = String(userMessage || '').trim();
+  if (!s) return null;
+
+  // 0. Warm greetings & gratitude (human touch, never corporate salute)
+  if (/^(?:早|早安|早上好|morning|good\s*morning)[呀啊哈啦呢~～。！!\s]*(?:教练|私教|coach)?[呀啊哈啦~～。！!\s]*$/i.test(s)) {
+    return '☀️';
+  }
+  if (/^(?:你好|您好|嗨|哈喽|在吗|下午好|晚上好|hi|hello|hey|good\s*(?:afternoon|evening))[呀啊哈啦~～。！!\s]*(?:教练|私教|coach)?[呀啊哈啦~～。！!\s]*$/i.test(s)) {
+    return '👋';
+  }
+  if (/^(?:晚安|睡了|先睡了|good\s*night)[呀啊哈啦~～。！!\s]*(?:教练|私教|coach)?[呀啊哈啦~～。！!\s]*$/i.test(s)) {
+    return '🌙';
+  }
+  if (/^(?:谢谢|多谢|感谢|辛苦了?|thanks?|thank\s*you)[呀啊哈啦~～。！!\s]*(?:教练|私教|coach)?[呀啊哈啦~～。！!\s]*$/i.test(s)) {
+    return '😊';
+  }
+
+  // 1. Empathy / fatigue / soreness / poor sleep / overtime / injury
+  if (
+    /太累|好累|累死|骑不动|骑崩|(?<!没|没有|零|不|未)掉瓦|没睡好|失眠|加班|没时间|腿酸|酸痛|膝盖|不舒服|生理期|感冒|发烧|不想骑|偷懒|exhaust|tired|sore|cramp|hurt|overtime|poor sleep|bonk/i.test(
+      s
+    )
+  ) {
+    return '🫂';
+  }
+
+  // 2. Food cravings & dining out ("想吃腰花", "想吃川菜/火锅/烤肉/奶茶/蛋糕")
+  if (
+    /(?:想吃|想喝|好馋|嘴馋|去吃|今晚吃|聚餐|火锅|川菜|腰花|烧烤|烤肉|奶茶|甜品|蛋糕|冰淇淋|炸鸡|汉堡|craving|wanna eat|want to eat|hotpot|bbq)/i.test(
+      s
+    ) &&
+    !hasLoggedMeal
+  ) {
+    return /川菜|火锅|辣|腰花|水煮|毛血旺|spicy|chili|hotpot/i.test(s) ? '😋' : '😋';
+  }
+
+  // 3. Specific food-emoji delight on logged meals
+  if (hasLoggedMeal) {
+    if (/红薯|地瓜|sweet\s*potato/i.test(s)) return '🍠';
+    if (/咖啡|美式|拿铁|coffee|latte|americano|espresso/i.test(s)) return '☕';
+    if (/香蕉|banana/i.test(s)) return '🍌';
+    if (/面|粉|noodle|ramen|pasta/i.test(s)) return '🍜';
+    if (/鸡蛋|卤蛋|水煮蛋|\beggs?\b/i.test(s)) return '🥚';
+    if (/牛奶|酸奶|奶昔|milk|yogurt|shake/i.test(s)) return '🥛';
+    return '👌';
+  }
+
+  // 4. Strength or supplement logs
+  if (hasLoggedStrength) return '💪';
+  if (hasLoggedMicro) return '👌';
+
+  // 5. Riding breakthroughs / completed hard workouts
+  if (
+    /(?:顶完|骑完|刷了|破了|新高|PB|PR|没掉|稳住|拿下|干完|finished|crushed|nailed|new pr|new pb)/i.test(
+      s
+    )
+  ) {
+    return '🔥';
+  }
+
+  // 6. Calendar arrangement or plan commitment / acknowledgement
+  if (hasScheduledCalendar || /^(?:好的|好嘞|行|收到|明白|没问题|按这个来|冲|ok|okay|sounds good|got it)[！!~～。.]*$/i.test(s)) {
+    return '🫡';
+  }
+
+  return null;
 }
 
 export function sanitizeMealItems(
@@ -269,12 +613,12 @@ export function buildDeterministicMealCoachReply(params: {
     return `Logged${rideTag} — ~${remKcal} kcal left today (C ${Math.max(0, remCarb)}g · P ${Math.max(0, remProtein)}g).${tom}`;
   }
 
-  const rideTag = rideKj > 0 ? `（含骑行 ${rideKj} kcal）` : '';
+  const rideTag = rideKj > 0 ? `（含今天骑车消耗的 ${rideKj} kcal）` : '';
   if (remKcal < 0) {
-    return `记下了${rideTag}，今日略超约 ${Math.abs(remKcal)} kcal，后面清淡补水即可。`;
+    return `帮你记上啦${rideTag}，今天稍微多吃了约 ${Math.abs(remKcal)} kcal，不用有负担，晚点多喝水、吃清淡点就行。`;
   }
-  const tom = tomorrowWorkoutTitle ? `明有「${tomorrowWorkoutTitle}」，晚餐主食别省。` : '';
-  return `记下了${rideTag}，今日还余约 ${remKcal} kcal（碳水 ${Math.max(0, remCarb)}g · 蛋白 ${Math.max(0, remProtein)}g）。${tom}`;
+  const tom = tomorrowWorkoutTitle ? `明天还有「${tomorrowWorkoutTitle}」，晚饭主食记得吃踏实点。` : '';
+  return `帮你记上啦${rideTag}，今天还剩约 ${remKcal} kcal 额度（碳水 ${Math.max(0, remCarb)}g · 蛋白 ${Math.max(0, remProtein)}g）。${tom}`;
 }
 
 /**
@@ -462,14 +806,16 @@ export function formatLatestRideDetailForPrompt(
   const avgW = Math.round(a.avgWatts || 0);
   const npW = Math.round(a.npWatts || avgW);
   const vi = avgW > 0 && npW > 0 ? (npW / avgW).toFixed(2) : null;
-  const avgHr = typeof a.avgHr === 'number' && a.avgHr > 0 ? Math.round(a.avgHr) : null;
+  const rawHr = typeof a.avgHr === 'number' && a.avgHr > 0 ? Math.round(a.avgHr) : null;
+  const hrSensorDropout = rawHr !== null && rawHr < 75;
+  const avgHr = rawHr !== null && rawHr >= 75 && rawHr <= 225 ? rawHr : null;
   const ef = avgHr && npW > 0 ? (npW / avgHr).toFixed(2) : null;
   const dec =
-    typeof a.decouplingPct === 'number' && Number.isFinite(a.decouplingPct)
+    !hrSensorDropout && typeof a.decouplingPct === 'number' && Number.isFinite(a.decouplingPct)
       ? Math.round(a.decouplingPct * 10) / 10
       : null;
   const blocks = Array.isArray(a.workBlocks) ? a.workBlocks.slice(0, 10) : [];
-  const hasAnyBlockHr = blocks.some((b) => typeof b.avgHr === 'number' && b.avgHr > 0);
+  const hasAnyBlockHr = blocks.some((b) => typeof b.avgHr === 'number' && b.avgHr >= 75);
   const hasAnyHr = Boolean(avgHr || hasAnyBlockHr);
 
   const zoneLine =
@@ -511,7 +857,15 @@ export function formatLatestRideDetailForPrompt(
 
   const lines = [
     isEn ? `[Latest Ride Full Breakdown]` : `【最近一场骑行完整拆解】`,
-    `- ${a.date} "${a.name}" (${durMin}m, ${a.distanceKm}km, +${a.elevationM}m, Avg ${avgW}W / NP ${npW}W${vi ? ` VI ${vi}` : ''}, IF ${a.intensityFactor.toFixed(2)}, ${Math.round(a.tss || 0)} TSS, ${Math.round(a.workKj || 0)} kJ${avgHr ? `, Avg HR ${avgHr}bpm` : ''}${ef ? `, EF ${ef}` : ''})`,
+    `- ${a.date} "${a.name}" (${durMin}m, ${a.distanceKm}km, +${a.elevationM}m, Avg ${avgW}W / NP ${npW}W${vi ? ` VI ${vi}` : ''}, IF ${a.intensityFactor.toFixed(2)}, ${Math.round(a.tss || 0)} TSS, ${Math.round(a.workKj || 0)} kJ${
+      avgHr
+        ? `, Avg HR ${avgHr}bpm`
+        : hrSensorDropout
+          ? isEn
+            ? `, HR sensor dropout (${rawHr}bpm — ignore HR)`
+            : `，心率传感器断连异常(${rawHr}bpm，不做心率判断)`
+          : ''
+    }${ef ? `, EF ${ef}` : ''})`,
     dec !== null
       ? isEn
         ? `- Steady-state Pw:Hr decoupling: ${dec}%`
@@ -755,19 +1109,19 @@ export function buildDeterministicCoachChatReply(params: {
 
     const reply = hadQualityPrevDayForTarget
       ? isEn
-        ? `${emptyCalPrefixEn}coming off your threshold session and matching your habitual ~${recMin}m ride duration, ${
+        ? `${emptyCalPrefixEn}since you just did a hard threshold session, let’s give your legs a full 48h breather from high intensity. Matching your usual ~${recMin}m ride window, "${recName}" fits ${
             targetTomorrow ? 'tomorrow' : 'today'
-          } fits "${recName}". Cap power strictly in low Z2 (${z2LoW}–${z2HiW}W, 88–92 rpm) so you preserve aerobic volume while giving ≥48h recovery before your next hard session.`
-        : `${emptyCalPrefixZh}你刚完成高强度阈值课，按 48 小时强度恢复原则不宜连排甜区或阈值；贴合你平时约 ${recMin} 分钟的骑行习惯，${
+          } well — keep it relaxed in low Z2 (${z2LoW}–${z2HiW}W, 88–92 rpm), and sip ~60–80g carbs/hr if you’re out over 90 min.`
+        : `${emptyCalPrefixZh}刚顶完高强度课，先给双腿留够 48 小时缓口气，别连着上甜区或阈值了；顺着你平时骑 ${recMin} 分钟左右的习惯，${
             targetTomorrow ? '明天' : '今天'
-          }推荐这节「${recName}」。全程稳在 ${z2LoW}–${z2HiW}W 低强度有氧区（踏频 88–92rpm）顺畅巡航，超过 90 分钟记得按每小时 60–80g 碳水补给。`
+          }骑这节「${recName}」最舒服。全程收在 ${z2LoW}–${z2HiW}W 低强度有氧区（踏频 88–92rpm）放松巡航，超过 90 分钟记得每小时补 60–80g 碳水。`
       : isEn
-        ? `${emptyCalPrefixEn}based on your load baseline (${load.hasEnoughLoadHistory ? `CTL ${load.ctl} / TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : `7d ${load.tss7d} TSS`}) and habitual ~${recMin}m duration, ${
+        ? `${emptyCalPrefixEn}looking at your recent load (${load.hasEnoughLoadHistory ? `CTL ${load.ctl} / TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : `7d ${load.tss7d} TSS`}) and usual ~${recMin}m rhythm, "${recName}" is a great fit for ${
             targetTomorrow ? 'tomorrow' : 'today'
-          } fits "${recName}". Keep cadence smooth (85–95 rpm), hold target power cleanly without overreaching, and space hard sessions ≥48h apart.`
-        : `${emptyCalPrefixZh}结合你个人底盘负荷（${load.hasEnoughLoadHistory ? `CTL ${load.ctl} · TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : `近7天 ${load.tss7d} TSS`}）与平时约 ${recMin} 分钟的骑行习惯，${
+          }. Keep cadence smooth (85–95 rpm) without surging early, and leave ~48h between hard sessions.`
+        : `${emptyCalPrefixZh}看你最近的状态（${load.hasEnoughLoadHistory ? `CTL ${load.ctl} · TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : `近7天 ${load.tss7d} TSS`}）和平时骑 ${recMin} 分钟左右的习惯，${
             targetTomorrow ? '明天' : '今天'
-          }推荐这节「${recName}」。注意保持顺畅踏频（85–95rpm）、稳住目标区间别越界，高强度课之间留足 48 小时恢复窗口。`;
+          }骑这节「${recName}」挺合适。上车把踏频顺在 85–95rpm、前段别起脚太猛，两堂强度课之间留够 48 小时缓一缓就行。`;
     return {
       intent: 'workout_recommend',
       reply,
@@ -788,20 +1142,21 @@ export function buildDeterministicCoachChatReply(params: {
     };
   }
 
-  const kcalLine = dashboard
+  const hasLoggedMealsToday = Boolean(dashboard && Array.isArray(dashboard.meals) && dashboard.meals.length > 0);
+  const kcalLine = hasLoggedMealsToday && dashboard
     ? isEn
-      ? ` Today’s nutrition sits at ${dashboard.consumed.kcal} / ${dashboard.budget.targetKcal} kcal.`
-      : ` 今日饮食目前 ${dashboard.consumed.kcal} / ${dashboard.budget.targetKcal} kcal。`
+      ? ` Logged meals today: ${dashboard.consumed.kcal} kcal.`
+      : ` 今天已记餐食合计 ${dashboard.consumed.kcal} kcal。`
     : '';
   return {
     intent: 'general_coach',
     reply: isEn
-      ? `Got it! At FTP ${safeFtp}W (${(safeFtp / Math.max(40, weightKg)).toFixed(2)} W/kg)${
-          load.hasEnoughLoadHistory ? `, CTL ${load.ctl} and TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : ''
-        }.${kcalLine} Tell me what you ate in one sentence to log it automatically, or ask me to review your last ride or check tomorrow’s scheduled workout.`
-      : `收到！结合你当前 FTP ${safeFtp}W（${(safeFtp / Math.max(40, weightKg)).toFixed(2)} W/kg）${
-          load.hasEnoughLoadHistory ? `、CTL ${load.ctl} / TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : ''
-        }。${kcalLine ? `${kcalLine.trim()}` : ''}你可以直接说一句吃了啥自动记餐，也可以让我复盘最近骑行或看看明天日历课程的执行要点。`,
+      ? `I’m right here with your latest numbers (FTP ${safeFtp}W, ${(safeFtp / Math.max(40, weightKg)).toFixed(2)} W/kg${
+          load.hasEnoughLoadHistory ? `, CTL ${load.ctl}, TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : ''
+        }).${kcalLine} Tell me casually what you ate to log it, or ask me how to adjust today’s or tomorrow’s ride.`
+      : `我在呢，你目前的底子是 FTP ${safeFtp}W（${(safeFtp / Math.max(40, weightKg)).toFixed(2)} W/kg${
+          load.hasEnoughLoadHistory ? `，CTL ${load.ctl} · TSB ${load.tsb >= 0 ? `+${load.tsb}` : load.tsb}` : ''
+        }）。${kcalLine ? kcalLine.trim() : ''}不管是随口记顿刚吃的饭、想商量今晚吃什么，还是想调整接下来两天的课表，直接跟我聊就行。`,
     recommendedWorkout: null,
     recommendedTargetDate: null,
   };

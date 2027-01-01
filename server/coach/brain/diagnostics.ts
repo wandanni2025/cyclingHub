@@ -36,6 +36,10 @@ export interface MicronutrientAndFuelSignals {
   eveningNoCaffeineRuleZh: string | null;
   creatineWaterNoteZh?: string | null;
   micronutrientSummary14dZh?: string | null;
+  /** Meal-logging completeness telemetry: NEVER infer deficit from unlogged / partial days */
+  loggedDays14d: number;
+  todayLoggedMealsCount: number;
+  todayIsFullDayLog: boolean;
 }
 
 export interface DeadLegsDiagnosis {
@@ -63,6 +67,16 @@ export interface RideBiomechanicsAlert {
 
 const RED_MEAT_RE = /牛肉|牛排|瘦牛|牛腩|牛腱|肥牛|猪肝|羊肝|鸭血|猪血|红肉|羊肉|猪肉|里脊|排骨|beef|steak|liver|lamb|pork/i;
 const COFFEE_TEA_RE = /美式|咖啡|拿铁|浓茶|红茶|绿茶|乌龙|coffee|latte|espresso|tea/i;
+const MAIN_MEAL_SLOTS = new Set(['breakfast', 'lunch', 'dinner']);
+
+function countMainMealSlots(meals: MealLogEntry[] | undefined | null): number {
+  if (!Array.isArray(meals) || meals.length === 0) return 0;
+  const seen = new Set<string>();
+  for (const m of meals) {
+    if (m && MAIN_MEAL_SLOTS.has(m.slot)) seen.add(m.slot);
+  }
+  return seen.size;
+}
 
 export function scanNutritionAndMicronutrientSignals(params: {
   todayYmd: string;
@@ -88,7 +102,8 @@ export function scanNutritionAndMicronutrientSignals(params: {
   const activities = Array.isArray(params.activities) ? params.activities : [];
   const safeW = Math.max(40, weightKg || 65);
 
-  // 1. 72h Glycogen Ledger (big ride >= 1800 kJ in last 48h + low carb yesterday/today)
+  // 1. 72h Glycogen Ledger (STRICT LOGGED-ONLY RULE: "没记 ≠ 没吃")
+  // Never diagnose carb starvation just because the rider didn't log meals or only logged 1 partial meal!
   const bigRide48h = activities.find((a) => {
     const d = daysBetween(a.date, todayYmd);
     return d >= 1 && d <= 2 && a.workKj >= 1700;
@@ -96,27 +111,36 @@ export function scanNutritionAndMicronutrientSignals(params: {
   const yesterdayYmd = new Date(Date.parse(`${todayYmd}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
   const yesterdayMeals = nutritionLogs?.[yesterdayYmd] || [];
   const yesterdayCarbG = yesterdayMeals.reduce((s, m) => s + (m.carbG || 0), 0);
-  const todayMealsText = (todayDashboard?.meals || []).map((m) => m.rawText).join('；');
-  const textMentionsLowCarbYesterday = /昨日.{0,12}(?:1[0-7]\d|9\d)\s*g\s*碳水|低碳|刷脂.{0,8}没吃够/i.test(
+  const yesterdayKcal = yesterdayMeals.reduce((s, m) => s + (m.totalKcal || 0), 0);
+  const yesterdayMainSlots = countMainMealSlots(yesterdayMeals);
+  const yesterdayHasCompleteLog = yesterdayMainSlots >= 2 && yesterdayKcal >= 600;
+
+  const todayMeals = todayDashboard?.meals || [];
+  const todayLoggedMealsCount = todayMeals.length;
+  const todayMainSlots = countMainMealSlots(todayMeals);
+  const todayIsFullDayLog = todayMainSlots >= 3;
+  const todayMealsText = todayMeals.map((m) => m.rawText).join('；');
+  const textMentionsLowCarbYesterday = /昨日.{0,12}(?:1[0-7]\d|9\d)\s*g\s*碳水|低碳|断碳|刷脂.{0,8}没吃够|没吃主食|没怎么吃碳水/i.test(
     `${todayMealsText} ${userMessage}`
   );
   const todayConsumedCarbG = todayDashboard?.consumed?.carbG ?? 0;
-  const todayCarbsSufficient = todayConsumedCarbG >= safeW * 3.0; // e.g., >= 225g for 75kg rider
+  const todayCarbsSufficient = todayLoggedMealsCount > 0 && todayConsumedCarbG >= safeW * 3.0;
+
+  const confirmedYesterdayLowCarb = yesterdayHasCompleteLog && yesterdayCarbG < safeW * 2.8;
+  const confirmedTodayFullDayLowCarb = todayIsFullDayLog && todayConsumedCarbG < safeW * 2.2;
 
   const lowCarbAfterBigRide =
     Boolean(bigRide48h) &&
-    ((yesterdayMeals.length > 0 && yesterdayCarbG < safeW * 2.8) ||
-      textMentionsLowCarbYesterday ||
-      (todayDashboard !== null && todayDashboard !== undefined && todayConsumedCarbG < safeW * 1.2));
+    (confirmedYesterdayLowCarb || textMentionsLowCarbYesterday || confirmedTodayFullDayLowCarb);
 
   const glycogenDepletionLikely = lowCarbAfterBigRide && !todayCarbsSufficient;
   const glycogenEvidenceZh = glycogenDepletionLikely && bigRide48h
-    ? `跨天糖原账本警报：${daysBetween(bigRide48h.date, todayYmd)}天前「${bigRide48h.name}」刚消耗 ${bigRide48h.workKj} kJ，而昨日/今日碳水回填严重不足（${
-        yesterdayMeals.length > 0
-          ? `昨日仅 ${yesterdayCarbG}g`
+    ? `跨天糖原账本警报：${daysBetween(bigRide48h.date, todayYmd)}天前「${bigRide48h.name}」刚消耗 ${bigRide48h.workKj} kJ，而已记录饮食显示碳水回填不足（${
+        confirmedYesterdayLowCarb
+          ? `昨日已记三餐仅 ${yesterdayCarbG}g 碳水`
           : textMentionsLowCarbYesterday
             ? '昨日减脂碳水严重偏低'
-            : `今日仅摄入 ${todayConsumedCarbG}g`
+            : `今日已记全天餐食仅 ${todayConsumedCarbG}g 碳水`
       }），肌糖原槽处于亏空状态！`
     : null;
 
@@ -156,18 +180,13 @@ export function scanNutritionAndMicronutrientSignals(params: {
     }
   }
   const ironSuppDays14d = microCounts14d.iron || 0;
-  // Also inspect todayDashboard.meals when full multi-day nutritionLogs wasn't passed explicitly
-  const todayHasNoRedMeatPattern =
-    (todayDashboard?.meals?.length || 0) >= 2 &&
-    !(todayDashboard?.meals || []).some((m) => RED_MEAT_RE.test(m.rawText || '')) &&
-    (todayDashboard?.meals || []).some((m) => /鸡胸|蛋白粉|燕麦|鸡蛋/i.test(m.rawText || '')) &&
-    (todayDashboard?.meals || []).some((m) => COFFEE_TEA_RE.test(m.rawText || ''));
-
+  const userExplicitlyMentionsNoRedMeat = /不吃红肉|没吃红肉|吃素|全吃鸡胸|只吃鸡胸/i.test(userMessage);
   const chronicHrUp = (dossier.baselines.chronicHrShiftBpm ?? 0) >= 4;
+  // Require genuine multi-day logged evidence (>=5 logged days & >=10 meals) or explicit user statement — never judge 14d iron from 1 single day's partial log!
   const zeroRedMeatPattern =
     ironSuppDays14d < 3 &&
     ((loggedDaysCount >= 5 && totalLoggedMeals >= 10 && redMeatMeals === 0) ||
-      (todayHasNoRedMeatPattern && chronicHrUp));
+      (userExplicitlyMentionsNoRedMeat && chronicHrUp));
   const ironDeficiencyWatch =
     zeroRedMeatPattern && (gender === 'F' || todayDashboard?.budget.goal === 'fat_loss' || chronicHrUp);
 
@@ -234,6 +253,9 @@ export function scanNutritionAndMicronutrientSignals(params: {
     eveningNoCaffeineRuleZh,
     creatineWaterNoteZh,
     micronutrientSummary14dZh,
+    loggedDays14d: loggedDaysCount,
+    todayLoggedMealsCount,
+    todayIsFullDayLog,
   };
 }
 
@@ -283,21 +305,56 @@ export function diagnoseDeadLegs(params: {
     };
   }
 
-  // Branch 3: Glycogen Depletion (Low HR won't rise + normal HRV/sleep + 48h big ride & low carb!)
-  if (lowHrBlocked || nutrSignals.glycogenDepletionLikely) {
-    return {
-      triggered: true,
-      primaryCause: 'glycogen_depletion',
-      verdictDirectiveZh: `【六维排障锁定头号真凶：外周肌糖原枯竭（腿里没油）】核心铁证：今早 HRV ${dossier.baselines.hrvLatest ?? '正常'}/RHR ${dossier.baselines.rhrLatest ?? '正常'}/睡眠 ${dossier.chrono.lastNightSleepHours ?? '正常'}h 全正常，但踩瓦时心率死活推不上去（心肺想干活、肌肉糖原已空）！${
-        nutrSignals.glycogenEvidenceZh || '近期大消耗后碳水未回填到位。'
-      }严禁罗列 1-2-3-4 万金油清单！立刻叫停别勉强撑完，要求晚餐立即补 100–130g 易消化快碳（约 1.5 碗米饭）+ 30g 蛋白，把阈值课顺延 1–2 天满油再打。`,
-    };
-  }
-
-  // Branch 4: Lower-body Strength DOMS
+  // Branch 3: Lower-body Strength DOMS (check objective logged strength BEFORE unlogged nutrition assumptions!)
   const recentLegStrength = (strengthActivities || []).find(
     (s) => s.focus !== 'upper_core' && daysBetween(s.date, todayYmd) >= 0 && daysBetween(s.date, todayYmd) <= 2
   );
+  if (
+    !lowHrBlocked &&
+    !nutrSignals.glycogenDepletionLikely &&
+    (recentLegStrength || brain?.activeStates?.lower_body_doms || /深蹲|分腿蹲|练腿|撸铁/.test(userMessage))
+  ) {
+    return {
+      triggered: true,
+      primaryCause: 'strength_doms',
+      verdictDirectiveZh:
+        '【六维排障锁定：下肢力量离心 DOMS（外周肌纤维酸痛 ≠ 心肺过劳）】撤下高强度间歇顺延，今天改为 35–45 分钟高踏频（≥90rpm）Z1 轻阻促血排酸骑。',
+    };
+  }
+
+  // Branch 4: Glycogen Depletion (ONLY when low-HR power ceiling is reported OR actually logged low-carb meals confirm it!)
+  if (lowHrBlocked || nutrSignals.glycogenDepletionLikely) {
+    const recentBigRide = activities.find((a) => {
+      const d = daysBetween(a.date, todayYmd);
+      return d >= 1 && d <= 2 && a.workKj >= 1500;
+    });
+    const evidenceClause =
+      nutrSignals.glycogenEvidenceZh ||
+      (recentBigRide
+        ? `前两天「${recentBigRide.name}」刚消耗 ${Math.round(recentBigRide.workKj)} kJ，结合心率推不上去的特征，高度指向腿部肌糖原尚未回填满（注意：用户未完整记餐，切勿编造“你今天只吃了 0g 碳水”，而是询问/提醒主食碳水回填）。`
+        : '结合心率推不上去而晨起体征正常的特征，优先排查腿部肌糖原储备不足（用户未记餐时切勿编造具体已吃克数）。');
+    return {
+      triggered: true,
+      primaryCause: 'glycogen_depletion',
+      verdictDirectiveZh: `【六维排障锁定头号真凶：外周肌糖原枯竭（腿里没油）】核心铁证：今早 HRV ${dossier.baselines.hrvLatest ?? '正常'}/RHR ${dossier.baselines.rhrLatest ?? '正常'}/睡眠 ${dossier.chrono.lastNightSleepHours ?? '正常'}h 全正常，但踩瓦时心率死活推不上去（心肺想干活、肌肉糖原不足）！${evidenceClause}严禁罗列 1-2-3-4 万金油清单！立刻叫停别勉强撑完，建议晚餐补足 100–130g 易消化快碳（约 1.5 碗米饭）+ 30g 蛋白，把阈值课顺延 1–2 天满油再打。`,
+    };
+  }
+
+  // Branch 5: Objective Wellness / Consecutive Multi-Day Load Fatigue (for riders who don't log meals!)
+  const hasObjectiveFatigue =
+    dossier.baselines.consecutiveRhrRiseDays >= 2 ||
+    (dossier.baselines.hrvDropPct !== null && dossier.baselines.hrvDropPct >= 10) ||
+    dossier.baselines.recent3dTss >= Math.max(240, Math.round(dossier.baselines.ctl * 3.1));
+  if (hasObjectiveFatigue) {
+    return {
+      triggered: true,
+      primaryCause: 'acute_load',
+      verdictDirectiveZh: `【六维排障锁定：近期连续训练负荷与恢复体征报警】近 3 天累计 ${dossier.baselines.recent3dTss} TSS${
+        dossier.baselines.wellnessTrajectoryZh ? `，${dossier.baselines.wellnessTrajectoryZh}` : ''
+      }——属于实打实的训练累积疲劳而非偷懒！请直接拿他的近 3 天 TSS 与 HRV/静息心率轨迹说话，果断把今天的高强度或长课降为完全休息或 ≤50m 极轻 Z1 排酸，严禁在用户未记饮食时无端归咎于“没吃饭”。`,
+    };
+  }
+
   if (recentLegStrength || brain?.activeStates?.lower_body_doms || /深蹲|分腿蹲|练腿|撸铁/.test(userMessage)) {
     return {
       triggered: true,

@@ -6,6 +6,7 @@ import {
   buildMultiGelMealLogPayload,
   buildPresetTargetWorkout,
   detectMainIntervalOffsetMin,
+  FUEL_PANTRY_STORAGE_KEY,
   getDefaultFuelPantry,
   hasRedundantSpecInName,
   MAX_SAFE_CAFFEINE_MG,
@@ -14,27 +15,98 @@ import {
   sanitizeFuelPantry,
   writeFuelPantry,
 } from '../../../src/utils/multiGelPlanner.ts';
+import {
+  resolveEffectiveDailySupplements,
+  sanitizeDailySupplements,
+} from '../../../src/utils/dailySupplements.ts';
+import {
+  getStandardDefaultMixPool,
+} from '../../../src/utils/fuelPantryStorage.ts';
+import {
+  analyzeWorkoutStructure,
+  buildLocalWorkoutFuelingPlan,
+  isMinuteInsideHardEffort,
+} from '../../../src/utils/workoutFuelingSchedule.ts';
+import {
+  computeFuelingPlanCacheKey,
+  parseAndValidateLlmFuelingJson,
+  resetFuelingPlanMemoryCache,
+  resolveWorkoutFuelingPlan,
+} from '../../coach/plugins/workoutFuelingPlugin.ts';
+import { buildNutritionDashboardForUser } from '../../http/sharedContext.ts';
+import {
+  buildWechatPayAuthorizationHeader,
+  decryptWechatPayResource,
+  findReusablePendingWechatOrder,
+  generateWechatOutTradeNo,
+  getWechatPayOrder,
+  resetWechatOrdersStoreCache,
+  resolveWechatPaySkuAmount,
+  verifyWechatPaySignature,
+} from '../../services/wechatPay.ts';
+import {
+  fulfillWechatPayOrder,
+  recordPendingWechatPayOrder,
+} from '../../services/store.ts';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildPeriodicPosterModel,
+  buildPeriodicReviewCopyText,
+} from '../../../src/utils/periodicReviewPoster.ts';
+import {
   buildDailyReviewPayload,
   buildMonthlyReviewPayload,
   buildWeeklyReviewPayload,
+  buildYearlyReviewPayload,
+  computeDailyReportSig,
+  detectQualifiedPeriodPrs,
   getIsoWeekBounds,
   getIsoWeekKey,
+  parseRideReviewSections,
+  resolveDefaultAnnualReviewYear,
+  resolveDefaultMonthlyReviewKey,
+  resolveDailyReportBanner,
   resolveLatestPushableWeek,
 } from '../periodicReviewEngine.ts';
 import {
+  buildDailyReportEmailHtml,
   buildWeeklyReportEmailHtml,
   isPlaceholderOrInvalidEmail,
   signUnsubscribeToken,
   verifyUnsubscribeToken,
 } from '../../services/weeklyReportMailer.ts';
-import { parseDailyCoachChatLlmOutput } from '../../services/stepfunClient.ts';
-import { buildDeterministicCoachChatReply } from '../coachChat.ts';
+import {
+  getTodayRideIdSet,
+  isDailyEmailEnabled,
+  processTodayNewRideSyncNow,
+} from '../../services/dailyReportService.ts';
+import {
+  buildPublicHealthPayload,
+  composeCustomWorkoutsForPlan,
+  DETERMINISTIC_POWER_MODEL,
+  filterLlmEligibleActivities,
+  generateDailyCoachChatReply,
+  generateHexagonCoachAdvice,
+  generateNutritionAiAdvice,
+  generateRaceCoachBrief,
+  generateRiduckOneLiner,
+  generateSingleRideAiReview,
+  generateTodayCoachDecision,
+  hasOnlyStravaActivities,
+  parseDailyCoachChatLlmOutput,
+  sanitizeDashboardForLlm,
+} from '../../services/stepfunClient.ts';
+import {
+  buildDeterministicCoachChatReply,
+  formatLatestRideDetailForPrompt,
+  getActiveDayCoachMessages,
+  MAX_COACH_CHAT_MESSAGES,
+} from '../coachChat.ts';
 import { bestContinuousWindow, computeCpCurve } from '../cpWindows.ts';
 import { analyzeOutdoorWorkBlocks } from '../outdoorBlocks.ts';
 import {
@@ -49,10 +121,17 @@ import {
   composeComboFoodName,
   detectSaveComboIntent,
   fallbackParseChineseMeal,
+  healLegacyFallbackNutritionLogs,
   matchCustomFoodsFromMealText,
   stripSaveComboCommand,
   suggestGapFillMeals,
 } from '../nutrition.ts';
+import {
+  computeMealParseCacheKey,
+  normalizeMealCacheText,
+  parseMealWithAi,
+  resetMealParseMemoryCache,
+} from '../../coach/plugins/nutritionLlmPlugin.ts';
 import { buildHexagonReport, isPlausibleBenchmarkSample, type BenchmarkSample } from '../hexagonBenchmark.ts';
 import {
   DEFAULT_CUSTOM_WRITEBACK_TEMPLATE,
@@ -105,11 +184,14 @@ import { analyzeGpxRoute } from '../../../src/utils/gpxAnalyzer.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../trainingAudit.ts';
 import { estimateCurrentFtp } from '../ftpEstimator.ts';
 import {
+  COACH_PLUGIN_REGISTRY,
+  NUTRITION_WORKOUT_FUELING_PLUGIN_ID,
   buildFuelPantryPluginMemoryOps,
   buildStrengthSyncPluginMemoryOps,
   buildSubjectiveFeelPluginMemoryOps,
   detectAndParseMicronutrientLog,
   detectAndParseStrengthLog,
+  extractFuelingDietaryConstraints,
 } from '../../coach/plugins/index.ts';
 import {
   createFuelPantryToolRuntime,
@@ -122,12 +204,20 @@ import {
   buildHabitAndRecoverySafeCandidates,
   buildPersonalWeekHabitBlueprint,
   buildPureSteadyZ2Workout,
+  buildRestPeriodWeekScheduleOps,
+  buildStructuredWorkoutFromTitleSpec,
+  detectRestPeriodMode,
   detectCalendarCourseExecutionQuery,
+  doesWorkoutMatchTitleSpec,
+  evaluateDayIntensityEligibility,
   executeCoachCalendarOps,
+  formatMultiDayBlockLoadGuardForPrompt,
   formatPersonalHabitBlueprintForPrompt,
   formatPlannedWorkoutDetailForCoach,
   formatUpcoming14dCalendarForPrompt,
   getIsoWeekday,
+  hasExplicitCalendarMutationIntent,
+  healScheduledWorkoutTitleBlockMismatch,
   isPureAerobicWorkout,
   sanitizeLlmCalendarOps,
 } from '../../coach/calendarOps.ts';
@@ -142,13 +232,17 @@ import {
   sanitizeLlmSaveCustomFood,
   sanitizeLlmStrengthLog,
 } from '../../coach/llmActions.ts';
-import { scanNutritionAndMicronutrientSignals } from '../../coach/brain/diagnostics.ts';
+import { diagnoseDeadLegs, scanNutritionAndMicronutrientSignals } from '../../coach/brain/diagnostics.ts';
 import { buildAthleteDossier } from '../../coach/brain/athleteDossier.ts';
 import {
+  buildMemoryOpFromCoachNote,
   commitGlobalMemoryOps,
+  createEmptyCoachBrain,
+  dedupeCustomNoteClauses,
   ensureCoachBrain,
   extractDeterministicMemoryOps,
   extractDeterministicNutritionMemoryOps,
+  healCoachBrainAndMemory,
 } from '../../coach/brain/memoryBus.ts';
 import { compileCoachContext } from '../../coach/brain/contextCompiler.ts';
 import { parseAndStripNutritionMemoryTrailer } from '../../services/stepfunClient.ts';
@@ -188,6 +282,7 @@ import {
 } from '../../../src/services/workoutExport.ts';
 import { extractFitFilesFromZip } from '../../../src/utils/zipExtract.ts';
 import { resolveDashboardWorkoutSlot } from '../../../src/utils/personalizedWorkoutPicker.ts';
+import { shiftYmdUtc } from '../../../src/utils/coachScheduleArbitrator.ts';
 import {
   buildFirstSyncTakeoverDiagnosis,
   buildWeeklyEffortPayoffSummary,
@@ -201,16 +296,18 @@ import { buildCalendarRangePayload } from '../calendarEngine.ts';
 import { chatForRacePlanIntake, sanitizeRideReviewText } from '../../services/stepfunClient.ts';
 import FitParserModule from 'fit-file-parser';
 import zlib from 'node:zlib';
-import { classifyErrorCategory } from '../../services/analytics.ts';
+import { classifyErrorCategory, rotateEventsLogIfNeeded } from '../../services/analytics.ts';
 import { classifyClientError } from '../../../src/services/analytics.ts';
 import {
   addScheduledWorkout,
   countConnectedStravaAthletes,
   createSessionForUser,
   createUserAccount,
+  dedupeRealActivitiesList,
   deleteScheduledWorkout,
   findOrCreateOAuthUser,
   getSafeClientState,
+  getSqliteDbFilePath,
   getUserState,
   loadMultiUserDb,
   resetMultiUserDbCache,
@@ -220,6 +317,7 @@ import {
   saveConnectionTokens,
   saveUserState,
   updateScheduledWorkout,
+  upsertEmpiricalSample,
   upsertImportedIcuScheduledWorkouts,
   upsertRealActivities,
   upsertScheduledWorkout,
@@ -229,7 +327,12 @@ import {
   findScheduledWorkoutOnDate,
 } from '../../../src/utils/scheduledWorkoutDedup.ts';
 import { sanitizeClientActivities, sanitizeClientAppState } from '../../../src/services/offlineCache.ts';
-import { extractIcuProfileFtp, extractIcuUpstreamSyncFlags } from '../../services/overseasRelay.ts';
+import {
+  extractIcuProfileFtp,
+  extractIcuUpstreamSyncFlags,
+  parseIcuStartEpochSec,
+  parseStravaStartEpochSec,
+} from '../../services/overseasRelay.ts';
 import {
   buildDeterministicCoachChatReply,
   buildDeterministicMealCoachReply,
@@ -240,9 +343,15 @@ import {
   inferMealSlotFromText,
   PRO_DAILY_COACH_TURNS,
   resolveCoachChatQuota,
+  detectDuplicateActionRefusal,
   detectFalseMealLogClaim,
+  formatCoachCallName,
+  inferDeterministicCoachReaction,
+  isExplicitAdditiveIntake,
   resolveMealReferenceFromLogs,
+  sanitizeCoachReactionEmoji,
   sanitizeMealItems,
+  shouldSkipDuplicateMealLog,
   stripMealCommandWrapper,
   summarizeWellnessForPrompt,
 } from '../coachChat.ts';
@@ -252,6 +361,22 @@ import {
   computeTrainingLoadMetrics,
   isEmptyStubActivity,
 } from '../../../src/utils/coachOpeningHook.ts';
+import {
+  buildAgreedWorkoutLoopFromReceipt,
+  buildConsultativeAbProposalLoop,
+  findCompletedAgreedWorkoutLoop,
+  isConsultativeSingleDayAdjustQuery,
+  resolvePendingAbChoice,
+} from '../../../src/utils/coachingLoopMatcher.ts';
+import {
+  resolveCoachReplyDepthGear,
+  selectDynamicGoldExemplars,
+} from '../../coach/goldExemplars.ts';
+import {
+  detectVerbalPushbackSignal,
+  recordCoachImplicitFeedback,
+  summarizeCoachFeedbackFlywheel,
+} from '../../services/coachFeedbackFlywheel.ts';
 import {
   encodeMonoWav16k,
   formatRecordingSeconds,
@@ -1104,20 +1229,75 @@ await (async () => {
   process.env.DATA_DIR = healDir;
   resetMultiUserDbCache();
   try {
-    const u = createUserAccount({ account: 'heal@example.com', accountKind: 'email', nickname: 'Heal' });
-    // Inject legacy corrupted `{}` records directly on disk as happened before 2d95ea4
+    fs.mkdirSync(healDir, { recursive: true });
+    // Simulate legacy pre-SQLite users-db.json containing corrupted `{}` Promise records on disk
+    const legacyUid = 'u_legacy_heal_01';
+    const legacyDb = {
+      version: 2,
+      users: {
+        [legacyUid]: {
+          id: legacyUid,
+          account: 'heal@example.com',
+          accountKind: 'email',
+          email: 'heal@example.com',
+          createdAt: '2026-12-01T00:00:00.000Z',
+          state: {
+            profile: {
+              id: legacyUid,
+              nickname: 'Heal',
+              gender: 'M',
+              ageGroup: '30-39',
+              weightKg: 70,
+              province: '浙江',
+              ftp: 220,
+              membership: 'free',
+              proExpiresAt: null,
+            },
+            connections: {
+              icu: { provider: 'icu', connected: false },
+              strava: { provider: 'strava', connected: false },
+            },
+            stravaWritebackSettings: settings,
+            stravaRateLimit: { shortUsage: 0, shortLimit: 100, dailyUsage: 0, dailyLimit: 1000, updatedAt: '' },
+            writebackLogs: [],
+            activities: [{}, {}, sampleActivity],
+            activePlan: null,
+            scheduledWorkouts: [],
+            nutritionGoal: 'maintain',
+            nutritionLogs: {},
+            orders: [],
+            usedRedeemCodes: [],
+          },
+        },
+      },
+      accountIndex: { 'heal@example.com': legacyUid },
+      sessions: {},
+      smsCodes: {},
+      empiricalPool: [],
+    };
     const dbPath = path.join(healDir, 'users-db.json');
-    const rawDb = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
-    rawDb.users[u.id].state.activities = [{}, {}, sampleActivity];
-    fs.writeFileSync(dbPath, JSON.stringify(rawDb));
+    fs.writeFileSync(dbPath, JSON.stringify(legacyDb));
 
     resetMultiUserDbCache();
     const reloaded = loadMultiUserDb();
-    assert.equal(reloaded.users[u.id].state.activities.length, 1, 'loadMultiUserDb must strip `{}` records on startup');
-    const safeClient = getSafeClientState(u.id);
+    assert.equal(
+      reloaded.users[legacyUid].state.activities.length,
+      1,
+      'loadMultiUserDb must migrate users-db.json -> cycling-hub.sqlite and strip `{}` records on startup'
+    );
+    assert.ok(fs.existsSync(getSqliteDbFilePath()), 'cycling-hub.sqlite must be created in DATA_DIR');
+    assert.ok(
+      fs.existsSync(path.join(healDir, 'users-db.pre-sqlite.bak.json')),
+      'Non-destructive safety backup users-db.pre-sqlite.bak.json must be preserved'
+    );
+    // Reloading again from SQLite WAL after cache reset must preserve healed activity & full cpWindows
+    resetMultiUserDbCache();
+    const fromSqlite = loadMultiUserDb();
+    assert.equal(fromSqlite.users[legacyUid].state.activities.length, 1);
+    const safeClient = getSafeClientState(legacyUid);
     assert.equal(safeClient.activities.length, 1);
     // upsertRealActivities must never throw TypeError on b.date.localeCompare
-    const upRes = upsertRealActivities(u.id, [{} as any, sampleActivity]);
+    const upRes = upsertRealActivities(legacyUid, [{} as any, sampleActivity]);
     assert.equal(upRes.totalReal, 1);
   } finally {
     if (prevDir === undefined) delete process.env.DATA_DIR;
@@ -4006,6 +4186,7 @@ await (async () => {
   assert.equal(hookEmptyZh.chips.length, 3);
   assert.equal(hookEmptyZh.chips[0].action, 'navigate_connections');
   assert.equal(hookEmptyZh.chips[1].action, 'focus_meal');
+  assert.equal(hookEmptyZh.chips[1].label, '记一下刚吃的饭');
 
   const hookEmptyEn = buildCoachOpeningHook({
     activities: [],
@@ -4016,6 +4197,7 @@ await (async () => {
     locale: 'en',
   });
   assert.equal(hookEmptyEn.hookCase, 'not_synced');
+  assert.equal(hookEmptyEn.chips[1].label, 'Log a meal');
   assert.ok(!/[\u4e00-\u9fa5]/.test(hookEmptyEn.message), 'English opening hook must contain zero Chinese chars');
   assert.ok(hookEmptyEn.chips.every((c) => !/[\u4e00-\u9fa5]/.test(c.label)));
 
@@ -4046,7 +4228,14 @@ await (async () => {
   assert.ok(hookRecentZh.message.includes('Morning Tempo Loop'));
   assert.ok(hookRecentZh.message.includes('NP 218W'));
   assert.ok(hookRecentZh.message.includes('2.3%'));
-  assert.equal(hookRecentZh.chips.length, 3);
+  assert.equal(hookRecentZh.chips.length, 4);
+  assert.equal(hookRecentZh.chips[2].id, 'log_post_ride_meal');
+  assert.equal(hookRecentZh.chips[2].label, '记一下刚吃的饭');
+  assert.equal(hookRecentZh.chips[2].action, 'focus_meal');
+  assert.equal(hookRecentZh.chips[3].id, 'log_today_strength');
+  assert.equal(hookRecentZh.chips[3].label, '记一下力量训练');
+  assert.equal(hookRecentZh.chips[3].action, 'focus_strength');
+  assert.ok(Boolean(hookRecentZh.chips[3].strengthHint));
 
   const hookRecentEn = buildCoachOpeningHook({
     activities: [recentRide],
@@ -4125,7 +4314,193 @@ await (async () => {
   assert.equal(hookRestZh.hookCase, 'rest_day');
   assert.equal(hookRestZh.hookSource, 'daily_checkin');
   assert.ok(hookRestZh.message.includes('TSB'));
-  assert.ok(hookRestZh.message.includes('2150'));
+  assert.ok(!hookRestZh.message.includes('2150'), 'Unlogged day must not push calorie target in quiet daily check-in');
+  assert.equal(hookRestZh.chips.length, 4);
+  assert.ok(hookRestZh.chips.some((c) => c.id === 'log_today_meal' && c.label === '记一下刚吃的饭' && c.action === 'focus_meal'));
+  assert.ok(hookRestZh.chips.some((c) => c.id === 'log_today_strength' && c.label === '记一下力量训练' && c.action === 'focus_strength'));
+
+  // Restrained anti-intrusion: hide strength chip once logged today; hide meal chip once >= 4 meals logged today
+  const todayStrength = {
+    id: 'str_today',
+    date: today,
+    durationMin: 40,
+    name: 'Lower Body Strength',
+    focus: 'lower_body' as const,
+    feel: 'normal' as const,
+    source: 'manual' as const,
+  };
+  const fourMeals = [0, 1, 2, 3].map((i) => ({
+    id: `m_${i}`,
+    date: today,
+    slot: 'snack' as const,
+    rawText: `Meal ${i}`,
+    items: [],
+    totalKcal: 400,
+    carbG: 50,
+    proteinG: 20,
+    fatG: 12,
+    createdAt: `${today}T12:00:00Z`,
+  }));
+  const hookRestWithStrength = buildCoachOpeningHook({
+    activities: sixRides,
+    strengthActivities: [todayStrength],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+    lastImpressedRideId: 'act_hist_0',
+  });
+  assert.equal(hookRestWithStrength.chips.length, 3);
+  assert.ok(!hookRestWithStrength.chips.some((c) => c.action === 'focus_strength'));
+  assert.ok(hookRestWithStrength.chips.some((c) => c.id === 'log_today_meal'));
+
+  const hookPostRideWithStrength = buildCoachOpeningHook({
+    activities: [recentRide],
+    strengthActivities: [todayStrength],
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'en',
+  });
+  assert.equal(hookPostRideWithStrength.chips.length, 3);
+  assert.ok(!hookPostRideWithStrength.chips.some((c) => c.action === 'focus_strength'));
+  assert.ok(hookPostRideWithStrength.chips.some((c) => c.id === 'log_post_ride_meal' && c.label === 'Log a meal'));
+
+  const hookRestFourMeals = buildCoachOpeningHook({
+    activities: sixRides,
+    nutritionToday: {
+      date: today,
+      budget: {
+        date: today,
+        goal: 'maintain',
+        goalLabel: '维持平衡',
+        dayType: 'rest',
+        dayTypeLabel: '休息日',
+        nonTrainingMidKcal: 2150,
+        nonTrainingLowKcal: 2100,
+        nonTrainingHighKcal: 2200,
+        trainingKj: 0,
+        movingSec: 0,
+        workSource: '休息日',
+        maintenanceLowKcal: 2100,
+        maintenanceHighKcal: 2200,
+        deltaKcal: 0,
+        deficitExplanation: '',
+        targetKcal: 2150,
+        targetLowKcal: 2100,
+        targetHighKcal: 2200,
+        proteinTargetG: 120,
+        proteinLowG: 110,
+        proteinHighG: 130,
+        fatTargetG: 65,
+        fatLowG: 60,
+        fatHighG: 70,
+        carbTargetG: 260,
+        carbLowG: 240,
+        carbHighG: 280,
+        carbGPerKg: 3.8,
+        rideFuelCarbLowG: 0,
+        rideFuelCarbHighG: 0,
+        rideFuelTip: '',
+        longRideRuleApplied: false,
+      },
+      meals: fourMeals,
+      customFoods: [],
+      consumed: { kcal: 1600, carbG: 200, proteinG: 80, fatG: 48 },
+      remaining: { kcal: 550, carbG: 60, proteinG: 40, fatG: 17 },
+      dayActivities: [],
+    },
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+    lastImpressedRideId: 'act_hist_0',
+  });
+  assert.equal(hookRestFourMeals.chips.length, 3);
+  assert.ok(!hookRestFourMeals.chips.some((c) => c.action === 'focus_meal'));
+  assert.ok(hookRestFourMeals.chips.some((c) => c.id === 'log_today_strength'));
+
+  const hookRestBothDone = buildCoachOpeningHook({
+    activities: sixRides,
+    strengthActivities: [todayStrength],
+    nutritionToday: {
+      date: today,
+      budget: {
+        date: today,
+        goal: 'maintain',
+        goalLabel: '维持平衡',
+        dayType: 'rest',
+        dayTypeLabel: '休息日',
+        nonTrainingMidKcal: 2150,
+        nonTrainingLowKcal: 2100,
+        nonTrainingHighKcal: 2200,
+        trainingKj: 0,
+        movingSec: 0,
+        workSource: '休息日',
+        maintenanceLowKcal: 2100,
+        maintenanceHighKcal: 2200,
+        deltaKcal: 0,
+        deficitExplanation: '',
+        targetKcal: 2150,
+        targetLowKcal: 2100,
+        targetHighKcal: 2200,
+        proteinTargetG: 120,
+        proteinLowG: 110,
+        proteinHighG: 130,
+        fatTargetG: 65,
+        fatLowG: 60,
+        fatHighG: 70,
+        carbTargetG: 260,
+        carbLowG: 240,
+        carbHighG: 280,
+        carbGPerKg: 3.8,
+        rideFuelCarbLowG: 0,
+        rideFuelCarbHighG: 0,
+        rideFuelTip: '',
+        longRideRuleApplied: false,
+      },
+      meals: fourMeals,
+      customFoods: [],
+      consumed: { kcal: 1600, carbG: 200, proteinG: 80, fatG: 48 },
+      remaining: { kcal: 550, carbG: 60, proteinG: 40, fatG: 17 },
+      dayActivities: [],
+    },
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+    lastImpressedRideId: 'act_hist_0',
+  });
+  assert.equal(hookRestBothDone.chips.length, 2);
+  assert.ok(!hookRestBothDone.chips.some((c) => c.action === 'focus_meal' || c.action === 'focus_strength'));
+
+  // Follow-up hook must stay pure (3 follow-up chips, no injected meal/strength chips)
+  const hookFollowUp = buildCoachOpeningHook({
+    activities: sixRides,
+    pendingFollowUp: {
+      createdDate: '2026-12-29',
+      targetDate: today,
+      topic: 'soreness',
+      eyebrowZh: '惦记昨天的状态',
+      eyebrowEn: 'Following up',
+      questionZh: '今天腿恢复得怎么样？',
+      questionEn: 'How are the legs today?',
+      chipsZh: ['松快多了', '还是酸', '今天没空'],
+      chipsEn: ['Fresher', 'Still sore', 'No time'],
+    },
+    profile: coachProfile,
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: today,
+    locale: 'zh',
+  });
+  assert.equal(hookFollowUp.hookSource, 'follow_up');
+  assert.equal(hookFollowUp.chips.length, 3);
+  assert.ok(!hookFollowUp.chips.some((c) => c.action === 'focus_meal' || c.action === 'focus_strength'));
 
   // 47b. Latest-ride post-ride greeting (no 48h cap), empty Strava stub filtering,
   // natural time wording (zh & en), and show-once-per-ride impression lifecycle.
@@ -4297,7 +4672,7 @@ await (async () => {
   assert.ok(!hOldZh.message.includes('刚'));
   assert.ok(!hOldZh.message.includes('昨天'));
   assert.ok(!hOldZh.message.includes('今天'));
-  assert.equal(hOldZh.chips[2].label, '下一课怎么练');
+  assert.equal(hOldZh.chips[1].label, '下一课怎么练');
 
   const hOldEn = buildCoachOpeningHook({
     activities: [oldRide],
@@ -7356,6 +7731,12 @@ await (async () => {
   assert.equal(monthly.strengthCount, 1);
   assert.equal(monthly.activeDays, 6);
   assert.equal(monthly.totalTss, 500);
+  assert.ok(monthly.zoneSeconds && (monthly.zoneSeconds.Z2 + monthly.zoneSeconds.Z3 + monthly.zoneSeconds.Z4) > 0, 'Monthly review must aggregate Z1-Z7 zoneSeconds');
+  assert.equal(monthly.editorial?.bars.length, 5, 'December 2026 must split into 5 real Mon-Sun calendar weeks (never cram 10 days into Week 4)');
+  assert.deepEqual(
+    monthly.editorial?.bars.map((b) => b.label),
+    ['1–6日', '7–13日', '14–20日', '21–27日', '28–31日']
+  );
   assert.ok(monthly.comparison.weakestDimKey !== null);
 
   // ── 71. Weekly Report Push Banner & Instant Dismissal ────────────────
@@ -7907,5 +8288,3763 @@ await (async () => {
   assert.equal(rwRuntime.getPantry().length, 4);
 }
 
+// ── 77. 1:1 Title-to-Blocks Synthesis + Auto-Healer + Multi-Day (Threshold + 3h Z2) Block-Fatigue Guard ──
+{
+  // (a) Exact screenshot mismatch bug: a 90m 3×20m catalog workout was slapped with title "阈值过欠 5×10分钟"!
+  const fake3x20Catalog: Workout = {
+    id: 'cat_3x20_steady',
+    name: '3×20m Steady Threshold',
+    description: '3×20m threshold',
+    category: 'threshold',
+    source: 'Catalog',
+    sportType: 'bike',
+    tags: ['threshold'],
+    author: 'Catalog',
+    duration_seconds: 5400,
+    normalized_power_pct: 0.85,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.72 },
+      { type: 'SteadyState', duration: 1200, power: 0.96 },
+      { type: 'SteadyState', duration: 300, power: 0.4 },
+      { type: 'SteadyState', duration: 1200, power: 0.96 },
+      { type: 'SteadyState', duration: 300, power: 0.4 },
+      { type: 'SteadyState', duration: 1200, power: 0.96 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.6, powerHigh: 0.45 },
+    ],
+    raw_zwo_file: '',
+  };
+
+  assert.equal(
+    doesWorkoutMatchTitleSpec('阈值过欠 5×10分钟', fake3x20Catalog),
+    false,
+    '3×20m flat steady workout MUST fail doesWorkoutMatchTitleSpec for "阈值过欠 5×10分钟"!'
+  );
+
+  // Scheduling "阈值过欠 5×10分钟" (90m) even when `fake3x20Catalog` is in `catalog` MUST build 5×10m serrated Over-Under blocks!
+  const execOu = executeCoachCalendarOps({
+    ops: [
+      {
+        action: 'schedule',
+        date: '2027-01-02',
+        focus: 'threshold',
+        durationMin: 90,
+        title: '阈值过欠 5×10分钟',
+      },
+    ],
+    todayYmd: '2026-12-31',
+    scheduledWorkouts: [],
+    catalog: [fake3x20Catalog],
+    hydrateWorkout: (w) => w,
+  });
+  const scheduledOu = execOu.nextScheduledWorkouts[0];
+  assert.ok(scheduledOu, 'Expected scheduled Over-Under workout');
+  assert.equal(scheduledOu.title, '阈值过欠 5×10分钟');
+  assert.equal(scheduledOu.workout.duration_seconds, 5400);
+  assert.equal(
+    doesWorkoutMatchTitleSpec('阈值过欠 5×10分钟', scheduledOu.workout),
+    true,
+    'Synthesized "阈值过欠 5×10分钟" MUST contain 5 real 10m serrated Under(93%)/Over(104%) sets!'
+  );
+
+  // Auto-healer on server startup (`healScheduledWorkoutTitleBlockMismatch`) fixes existing saved 3×20m records in place!
+  const corruptSavedItem: ScheduledWorkoutItem = {
+    id: 'sched_corrupt_ou',
+    date: '2027-01-01',
+    source: 'today_coach',
+    workoutId: fake3x20Catalog.id,
+    workout: { ...fake3x20Catalog, name: '阈值过欠 5×10分钟' },
+    title: '阈值过欠 5×10分钟',
+    notes: '昨天阈值后恢复48小时',
+    status: 'planned',
+    createdAt: '2026-12-30T12:00:00Z',
+    updatedAt: '2026-12-30T12:00:00Z',
+  };
+  const healedRes = healScheduledWorkoutTitleBlockMismatch(corruptSavedItem);
+  assert.equal(healedRes.healed, true, 'Must auto-heal saved 3×20m workout masquerading as "阈值过欠 5×10分钟"');
+  assert.equal(
+    doesWorkoutMatchTitleSpec('阈值过欠 5×10分钟', healedRes.item.workout),
+    true,
+    'Auto-healed workout blocks must match 5×10m Over-Under 1:1'
+  );
+  assert.ok(
+    !/昨天阈值/.test(healedRes.item.workout.description),
+    `Healed workout description must not leak confusing "昨天" note: ${healedRes.item.workout.description}`
+  );
+
+  // Also verify "长骑 + VO2 6×3分钟" (240m) compiles 6 distinct 3-minute @108% VO2 blocks inside exact 4h duration
+  const vo2Long = buildStructuredWorkoutFromTitleSpec({
+    rawTitle: '长骑 + VO2 6×3分钟',
+    durationMin: 240,
+    focus: 'vo2max',
+  });
+  assert.equal(vo2Long.duration_seconds, 14400);
+  assert.equal(doesWorkoutMatchTitleSpec('长骑 + VO2 6×3分钟', vo2Long), true);
+
+  // (b) Exact multi-day block fatigue scenario from user (`我昨天阈值 今天3小时 明天还推荐我阈值 就很蠢`):
+  // Rider habits: Mon/Fri REST, Tue 2h, Wed Threshold, Thu 2.5-3h Z2, Sat 3h, Sun 4h Long Ride.
+  // Today is Thu 2026-12-31; Wed 12-30 was Threshold (103 TSS); Thu 12-31 has 3h Z2 scheduled!
+  const hist77: ActivityRecord[] = [];
+  for (const mon of ['2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28']) {
+    const mk = (offset: number, sec: number, isQ: boolean, ifVal: number, name: string) => {
+      const date = new Date(Date.parse(`${mon}T00:00:00Z`) + offset * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      if (date > '2026-12-30') return;
+      hist77.push({
+        ...sampleActivity,
+        id: `h77_${date}`,
+        date,
+        name,
+        movingSec: sec,
+        workKj: Math.round(sec * 0.145),
+        tss: Math.round((sec / 3600) * ifVal * ifVal * 100),
+        countsAsQuality: isQ,
+        intensityFactor: ifVal,
+      });
+    };
+    mk(1, 7200, false, 0.66, '有氧耐力 2h'); // Tue
+    mk(2, 4860, true, 0.87, '持续阈值 3×15分'); // Wed (incl 2026-12-30!)
+    mk(3, 9000, false, 0.65, '长有氧耐力 2.5h'); // Thu (prior weeks)
+    mk(5, 10800, true, 0.83, '周六长骑+阈值 3h'); // Sat
+    mk(6, 14400, false, 0.68, '周日长距离耐力 4h'); // Sun
+  }
+
+  const thu3hPlanned: ScheduledWorkoutItem = {
+    id: 'sched_thu_3h',
+    date: '2026-12-31',
+    source: 'icu_import',
+    workoutId: 'icu_thu_3h',
+    workout: buildPureSteadyZ2Workout({ durationMin: 180, customTitle: '有氧耐力 3h' }),
+    title: '有氧耐力 3h',
+    status: 'planned',
+    createdAt: '2026-12-30T10:00:00Z',
+    updatedAt: '2026-12-30T10:00:00Z',
+  };
+
+  const bp77 = buildPersonalWeekHabitBlueprint({
+    todayYmd: '2026-12-31',
+    activities: hist77,
+  });
+
+  // Eligibility for tomorrow Friday 2027-01-01 MUST forbid high intensity (`quality_plus_long_endurance_block`) & recommend rest!
+  const friElig = evaluateDayIntensityEligibility({
+    targetDateYmd: '2027-01-01',
+    todayYmd: '2026-12-31',
+    activities: hist77,
+    scheduledWorkouts: [thu3hPlanned],
+    blueprint: bp77,
+  });
+  assert.equal(friElig.allowHighIntensity, false, 'Tomorrow Fri 01-01 MUST forbid Threshold after Wed Threshold + Thu 3h Z2!');
+  assert.equal(friElig.reason, 'quality_plus_long_endurance_block');
+  assert.equal(friElig.recommendRest, true);
+
+  const guardPrompt = formatMultiDayBlockLoadGuardForPrompt({
+    todayYmd: '2026-12-31',
+    userMessage: '明天怎么练',
+    activities: hist77,
+    scheduledWorkouts: [thu3hPlanned],
+    blueprint: bp77,
+    locale: 'zh',
+  });
+  assert.ok(
+    guardPrompt.includes('2027-01-01') && guardPrompt.includes('彻底全休') && guardPrompt.includes('2027-01-02'),
+    `Multi-day prompt guard must mandate Fri 01-01 Full Rest & shift quality to Sat 01-02: ${guardPrompt}`
+  );
+
+  // Even when a misaligned LLM returns ONLY 2 ops (`周五 01-01 阈值过欠 5×10分钟` + `周日 01-03 长骑 + VO2 6×3分钟`),
+  // `buildFallbackCalendarOpsIfNeeded` MUST reject Friday rest-day & block-fatigue violation -> schedule Sat 01-02 + Sun 01-03 pure Z2!
+  const bad2Ops = sanitizeLlmCalendarOps(
+    [
+      { action: 'schedule', date: '2027-01-01', focus: 'threshold', durationMin: 90, title: '阈值过欠 5×10分钟' },
+      { action: 'schedule', date: '2027-01-03', focus: 'vo2max', durationMin: 240, title: '长骑 + VO2 6×3分钟' },
+    ],
+    '2026-12-31'
+  );
+  const repairedPartialOps = buildFallbackCalendarOpsIfNeeded({
+    userMessage: '调整本周接下来的计划',
+    existingOps: bad2Ops,
+    todayYmd: '2026-12-31',
+    activities: hist77,
+    scheduledWorkouts: [thu3hPlanned],
+    locale: 'zh',
+  });
+  assert.ok(
+    !repairedPartialOps.some((o) => o.action === 'schedule' && o.date === '2027-01-01'),
+    'Must NEVER leave a scheduled workout on Friday 2027-01-01 (habitual rest day + post Threshold & 3h Z2)!'
+  );
+  const satRepaired = repairedPartialOps.find((o) => o.action === 'schedule' && o.date === '2027-01-02');
+  const sunRepaired = repairedPartialOps.find((o) => o.action === 'schedule' && o.date === '2027-01-03');
+  assert.ok(satRepaired, 'Must schedule quality/endurance on habitual Saturday 2027-01-02 after Friday rest');
+  assert.ok(sunRepaired && sunRepaired.focus === 'endurance', 'Sunday 2027-01-03 MUST stay pure Z2 endurance (never back-to-back VO2 after Saturday quality!)');
+
+  // And when Friday 01-01 ALREADY had "阈值过欠 5×10分钟" scheduled and rider pushes back "可是我今天要骑3小时",
+  // `buildFallbackCalendarOpsIfNeeded` deterministically emits `{ action: 'clear', date: '2027-01-01' }` + moves quality to Sat 01-02!
+  const pushbackOps = buildFallbackCalendarOpsIfNeeded({
+    userMessage: '可是我今天要骑3小时',
+    existingOps: [],
+    todayYmd: '2026-12-31',
+    activities: hist77,
+    scheduledWorkouts: [thu3hPlanned, healedRes.item],
+    locale: 'zh',
+  });
+  assert.ok(
+    pushbackOps.some((o) => o.action === 'clear' && o.date === '2027-01-01'),
+    'Rider pushback "可是我今天要骑3小时" MUST clear tomorrow Friday 2027-01-01’s mistaken Threshold workout to Full Rest!'
+  );
+  assert.ok(
+    pushbackOps.some((o) => o.action === 'schedule' && o.date === '2027-01-02'),
+    'Rider pushback MUST shift the weekend quality session to fresh legs on Saturday 2027-01-02!'
+  );
+}
+
+// 78. Homepage First-Screen Zero-Jump Coach Chat Retention (64 Messages + historyByDate) & Payload Compaction
+{
+  assert.ok(
+    MAX_COACH_CHAT_MESSAGES >= 64,
+    `MAX_COACH_CHAT_MESSAGES must cover full 30-turn Pro daily conversations (>=64), got ${MAX_COACH_CHAT_MESSAGES}`
+  );
+  const full60Msgs = Array.from({ length: 60 }, (_, idx) => ({
+    id: `m_${idx}`,
+    role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: `turn ${idx}`,
+    createdAt: '2026-12-31T08:00:00Z',
+  }));
+  const archivedYesterday = [
+    { id: 'y_1', role: 'user' as const, content: '昨天吃了牛肉面', createdAt: '2026-12-30T12:00:00Z' },
+    { id: 'y_2', role: 'assistant' as const, content: '已记入昨日营养', createdAt: '2026-12-30T12:00:02Z' },
+  ];
+  const storedChat = {
+    date: '2026-12-31',
+    turnsUsed: 30,
+    messages: full60Msgs,
+    historyByDate: {
+      '2026-12-30': archivedYesterday,
+    },
+  };
+  const todayMsgs = getActiveDayCoachMessages(storedChat, '2026-12-31');
+  assert.equal(todayMsgs.length, 60, 'All 60 messages (30 Pro turns) of today MUST remain intact without mid-day truncation');
+  const yesterdayMsgs = getActiveDayCoachMessages(storedChat, '2026-12-30');
+  assert.equal(yesterdayMsgs.length, 2, 'Archived yesterday messages must remain retrievable from historyByDate');
+  const tomorrowMsgs = getActiveDayCoachMessages(storedChat, '2027-01-01');
+  assert.equal(tomorrowMsgs.length, 0, 'Unseen future date must start cleanly with 0 messages');
+}
+
+// 79. SQLite WAL Incremental Persistence, Unified Homepage-Coach Arbitrator & Analytics Log Rotation
+{
+  // (a) SQLite WAL round-trip: sessions, meal/chat core_state, in-place activity mutation, cpWindows rehydration, empiricalPool
+  const prevDir = process.env.DATA_DIR;
+  const sqlDir = path.join(tmpDir, 'sqlite-wal-verify');
+  process.env.DATA_DIR = sqlDir;
+  resetMultiUserDbCache();
+  try {
+    const u = createUserAccount({
+      account: 'wal@example.com',
+      accountKind: 'email',
+      nickname: 'WAL Rider',
+      ftp: 230,
+      weightKg: 55,
+      gender: 'F',
+    });
+    const tok = createSessionForUser(u.id);
+    upsertRealActivities(u.id, [
+      {
+        ...sampleActivity,
+        id: 'act_wal_1',
+        name: 'Zwift 阈值 3×15分',
+        date: '2026-12-30',
+        streamPreview: [{ t: 0, w: 200 }, { t: 60, w: 220 }],
+        cpWindows: {
+          '300': {
+            durationSec: 300,
+            watts: 265,
+            startSec: 120,
+            endSec: 420,
+            activityId: 'act_wal_1',
+            activityName: 'Zwift 阈值 3×15分',
+            date: '2026-12-30',
+          },
+        },
+      },
+    ]);
+    // Mutate activity in-place (simulating Strava writeback / leg-feel check-in) + add meal log
+    const st = getUserState(u.id);
+    st.activities[0].subjectiveFeel = 'normal';
+    st.activities[0].aiReview = '间歇功率输出非常稳。';
+    st.activities[0].aiReviewVersion = 2;
+    st.nutritionLogs['2026-12-31'] = [
+      {
+        id: 'meal_wal_1',
+        date: '2026-12-31',
+        slot: 'lunch',
+        rawText: '牛肉面',
+        items: [{ name: '牛肉面', amountText: '1碗', kcal: 580, carbG: 75, proteinG: 28, fatG: 16 }],
+        totalKcal: 580,
+        carbG: 75,
+        proteinG: 28,
+        fatG: 16,
+        createdAt: '2026-12-31T04:00:00Z',
+      },
+    ];
+    saveUserState(u.id, st);
+    upsertEmpiricalSample(u.id, {
+      gender: 'F',
+      ageGroup: '30-39',
+      weightKg: 55,
+      province: '浙江',
+      w5s: 650,
+      w1m: 380,
+      w5m: 265,
+      w20m: 235,
+      w60m: 215,
+      durabilityRatio: 0.94,
+    });
+
+    // Force cold reload from cycling-hub.sqlite
+    resetMultiUserDbCache();
+    const sessUser = resolveSessionUser(tok);
+    assert.ok(sessUser && sessUser.id === u.id, 'Session must survive SQLite WAL reload');
+    const reloadedSt = getUserState(u.id);
+    assert.equal(reloadedSt.nutritionLogs['2026-12-31']?.length, 1, 'Core state meal log must persist in SQLite WAL');
+    const reAct = reloadedSt.activities[0];
+    assert.equal(reAct.subjectiveFeel, 'normal', 'In-place activity mutation must be detected & persisted in SQLite WAL');
+    assert.equal(reAct.aiReview, '间歇功率输出非常稳。', 'Cold detail_json (aiReview/streamPreview) must rehydrate');
+    assert.equal(reAct.streamPreview?.length, 2, 'Cold streamPreview must rehydrate');
+    assert.equal(
+      reAct.cpWindows['300']?.activityName,
+      'Zwift 阈值 3×15分',
+      'Deduplicated cpWindows activityName must rehydrate 1:1'
+    );
+    assert.equal(loadMultiUserDb().empiricalPool.length, 1, 'empirical_pool row must persist in SQLite WAL');
+  } finally {
+    if (prevDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir;
+    resetMultiUserDbCache();
+  }
+
+  // (b) Unified Homepage-Coach Arbitrator: "Yesterday Wed Threshold + Today Thu 3h Z2 -> Tomorrow Fri habitual rest"
+  // Homepage Right-Side Card (`resolveDashboardWorkoutSlot`) MUST NOT recommend Threshold on Fri 2027-01-01;
+  // it must defer prescription to habitual Saturday 2027-01-02 (matching Coach Brain 100%)!
+  const arbitratedHist: ActivityRecord[] = [];
+  for (let w = 1; w <= 6; w++) {
+    const baseMon = shiftYmdUtc('2026-12-28', -7 * w);
+    arbitratedHist.push(
+      { ...sampleActivity, id: `arb_tue_${w}`, date: shiftYmdUtc(baseMon, 1), movingSec: 7200, tss: 82, countsAsQuality: false, intensityFactor: 0.68, stimulusClass: 'endurance' },
+      { ...sampleActivity, id: `arb_wed_${w}`, date: shiftYmdUtc(baseMon, 2), movingSec: 7200, tss: 105, countsAsQuality: true, intensityFactor: 0.85, stimulusClass: 'tempo_threshold' },
+      { ...sampleActivity, id: `arb_thu_${w}`, date: shiftYmdUtc(baseMon, 3), movingSec: 9000, tss: 98, countsAsQuality: false, intensityFactor: 0.67, stimulusClass: 'endurance' },
+      { ...sampleActivity, id: `arb_sat_${w}`, date: shiftYmdUtc(baseMon, 5), movingSec: 10800, tss: 142, countsAsQuality: true, intensityFactor: 0.82, stimulusClass: 'tempo_threshold' },
+      { ...sampleActivity, id: `arb_sun_${w}`, date: shiftYmdUtc(baseMon, 6), movingSec: 14400, tss: 168, countsAsQuality: false, intensityFactor: 0.66, stimulusClass: 'endurance' }
+    );
+  }
+  arbitratedHist.push(
+    { ...sampleActivity, id: 'arb_cur_wed_thresh', date: '2026-12-30', movingSec: 7200, tss: 103, countsAsQuality: true, intensityFactor: 0.85, stimulusClass: 'tempo_threshold' },
+    { ...sampleActivity, id: 'arb_cur_thu_3h', date: '2026-12-31', movingSec: 10800, tss: 122, countsAsQuality: false, intensityFactor: 0.66, stimulusClass: 'endurance' }
+  );
+  const slotAfterWedThreshThu3h = resolveDashboardWorkoutSlot({
+    todayYmd: '2026-12-31',
+    isPro: true,
+    profile: { ...profile, membership: 'pro', ftp: 210, weightKg: 50 },
+    activities: arbitratedHist,
+    scheduledWorkouts: [],
+    catalogWorkouts: [
+      {
+        ...repeatFixtureWorkout,
+        id: 'cat_thresh_90',
+        name: '持续阈值 3×15分',
+        category: 'threshold',
+        tags: ['threshold'],
+        duration_seconds: 5400,
+        normalized_power_pct: 0.86,
+      },
+    ],
+    limiterKey: 'threshold',
+  });
+  assert.equal(slotAfterWedThreshThu3h.kind, 'personalized');
+  assert.equal(
+    slotAfterWedThreshThu3h.date,
+    '2027-01-02',
+    `Homepage card MUST defer habitual rest + post-block Friday 2027-01-01 to Saturday 2027-01-02, got ${slotAfterWedThreshThu3h.date}`
+  );
+  assert.ok(
+    slotAfterWedThreshThu3h.rationale.includes('全休'),
+    `Homepage card rationale must explain keeping Friday as full rest: ${slotAfterWedThreshThu3h.rationale}`
+  );
+
+  // (c) Analytics monthly log rotation (>6MB archives >35d old events while preserving recent 35d hot lines)
+  const rotDir = path.join(tmpDir, 'events-rot');
+  fs.mkdirSync(rotDir, { recursive: true });
+  const rotFile = path.join(rotDir, 'events.jsonl');
+  const oldLine = JSON.stringify({ ts: '2026-10-15T08:00:00Z', date: '2026-10-15', source: 'client', event: 'page_view', userId: null, pad: 'x'.repeat(240) });
+  const newLine = JSON.stringify({ ts: '2026-12-30T08:00:00Z', date: '2026-12-30', source: 'client', event: 'page_view', userId: null, pad: 'y'.repeat(240) });
+  const bigBuf = `${Array(15000).fill(oldLine).join('\n')}\n${Array(12000).fill(newLine).join('\n')}\n`;
+  fs.writeFileSync(rotFile, bigBuf);
+  const rotated = rotateEventsLogIfNeeded(rotFile, Date.UTC(2026, 11, 31, 2, 0, 0));
+  assert.equal(rotated, true, 'rotateEventsLogIfNeeded must archive >35d lines when file exceeds 6MB');
+  assert.ok(fs.existsSync(path.join(rotDir, 'archive', 'events-2026-10.jsonl')), 'Archived month file must exist');
+  const remainingHot = fs.readFileSync(rotFile, 'utf-8').trim().split('\n');
+  assert.equal(remainingHot.length, 12000, 'All recent 35d hot lines must stay in events.jsonl');
+}
+
+// 80. Mobile Post-Send Chat Retention, Older Workout Card Auto-Collapse & Duplicate Meal Retry Guard
+{
+  // (a) Duplicate acknowledgement replies MUST NOT be treated as a missed new meal log claim
+  assert.equal(
+    detectFalseMealLogClaim('早餐的红薯已经记好了，不用重复记。今天先按原计划骑满3小时Z2，明天安心休息。'),
+    false,
+    'Duplicate meal reassurance must NOT trigger fallback double-logging'
+  );
+  assert.equal(
+    detectFalseMealLogClaim('这个红薯刚才已经记过了，今天先按原计划骑满3小时Z2。'),
+    false
+  );
+  assert.equal(
+    detectFalseMealLogClaim('Already logged earlier — no need to log again.'),
+    false
+  );
+  assert.equal(
+    detectFalseMealLogClaim('红薯已记到早餐。个儿大小没说的话，我先按中等大小估算。'),
+    true
+  );
+
+  // (a2) Speech-Action Consistency: even if LLM populates candidateItems while saying "不用重复记 / 不要重复记",
+  // shouldSkipDuplicateMealLog MUST block double-insertion, while still allowing explicit "又吃了一个"
+  assert.equal(detectDuplicateActionRefusal('早餐的红薯已经记好了，不用重复记。'), true);
+  assert.equal(detectDuplicateActionRefusal('不要重复记啦，早上那份已经入账了。'), true);
+  assert.equal(detectDuplicateActionRefusal('别重复记，已经在早餐里了。'), true);
+  assert.equal(isExplicitAdditiveIntake('早上又吃了一个红薯'), true);
+  assert.equal(isExplicitAdditiveIntake('早上吃了一个红薯'), false);
+
+  const existingSweetPotato = [
+    {
+      id: 'meal_sp_1',
+      date: '2026-12-31',
+      slot: 'breakfast' as const,
+      rawText: '早上吃了一个红薯',
+      items: [{ name: '红薯', portion: '1个', kcal: 130, carbG: 30, proteinG: 2, fatG: 0, source: 'ai' as const }],
+      totalKcal: 130,
+      carbG: 30,
+      proteinG: 2,
+      fatG: 0,
+      createdAt: '2026-12-31T03:33:26.000Z',
+    },
+  ];
+  const candidateSteamedSp = [
+    { name: '蒸红薯', portion: '1个（约200克）', kcal: 172, carbG: 40, proteinG: 3, fatG: 0, source: 'ai' as const },
+  ];
+
+  // LLM says "不用重复记" YET returned `mealLog` ("蒸红薯" 172 kcal) -> MUST skip!
+  assert.equal(
+    shouldSkipDuplicateMealLog({
+      userMessage: '早上吃了一个红薯',
+      replyText: '早餐的红薯已经记好了，不用重复记。今天先按原计划骑满3小时Z2，明天安心休息。',
+      mealSlot: 'breakfast',
+      rawFoodText: '一个红薯',
+      candidateItems: candidateSteamedSp,
+      existingDayMeals: existingSweetPotato,
+      nowMs: Date.parse('2026-12-31T05:00:00.000Z'), // even 90 min later!
+    }),
+    true,
+    'Reply refusing duplicate log MUST suppress meal insertion regardless of elapsed time'
+  );
+
+  // Within 10 min retry ("红薯" vs "蒸红薯") even if reply text didn't mention duplicate -> MUST skip!
+  assert.equal(
+    shouldSkipDuplicateMealLog({
+      userMessage: '早上吃了一个红薯',
+      replyText: '红薯优质碳水，适合今天Z2垫底。',
+      mealSlot: 'breakfast',
+      rawFoodText: '一个红薯',
+      candidateItems: candidateSteamedSp,
+      existingDayMeals: existingSweetPotato,
+      nowMs: Date.parse('2026-12-31T03:38:00.000Z'),
+    }),
+    true,
+    'Normalized food token retry within 10m ("红薯" <-> "蒸红薯") MUST suppress duplicate insertion'
+  );
+
+  // Explicit additive ("我又吃了一个红薯") -> MUST allow!
+  assert.equal(
+    shouldSkipDuplicateMealLog({
+      userMessage: '早上我又吃了一个红薯',
+      replyText: '第二个红薯也帮你记上早餐了。',
+      mealSlot: 'breakfast',
+      rawFoodText: '一个红薯',
+      candidateItems: candidateSteamedSp,
+      existingDayMeals: existingSweetPotato,
+      nowMs: Date.parse('2026-12-31T03:35:00.000Z'),
+    }),
+    false,
+    'Explicit additive meal ("又吃了一个") MUST NOT be blocked'
+  );
+
+  // (b) useCoachChatSession must NEVER re-apply stale initialCoachChat when `sending` flips true -> false
+  const sessionSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/coach/useCoachChatSession.ts'),
+    'utf-8'
+  );
+  assert.ok(
+    !/\[profileId,\s*todayYmd,\s*isPro,\s*initialCoachChat,\s*sending\]/.test(sessionSrc),
+    'initialCoachChat hydration effect MUST NOT depend on `sending` (causes post-send message disappearance)'
+  );
+  assert.ok(
+    sessionSrc.includes('lastAppliedInitialSigRef') && sessionSrc.includes('onCoachChatUpdated'),
+    'useCoachChatSession must guard against stale initialCoachChat snapshots and propagate live updates to App state'
+  );
+
+  // (c) CoachChatThread must auto-collapse non-latest InlineWorkoutCards so older course cards never obstruct mobile chat
+  const threadSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/coach/CoachChatThread.tsx'),
+    'utf-8'
+  );
+  assert.ok(
+    threadSrc.includes('defaultCollapsed={!isLatestMessage}'),
+    'Older turns with recommendedWorkout must auto-collapse on mobile/chat history'
+  );
+
+  // (d) Anti-cliché human tone sanitizer: strips greasy LLM endings ("，川菜这顿就稳了。") while keeping natural "稳住了"
+  assert.equal(
+    sanitizeRideReviewText('配碗米饭和青菜，川菜这顿就稳了。'),
+    '配碗米饭和青菜。'
+  );
+  assert.equal(
+    sanitizeRideReviewText('今晚早点睡，恢复就稳了！'),
+    '今晚早点睡！'
+  );
+  assert.equal(
+    sanitizeRideReviewText('后半程心率稳住了，踏频也很顺。'),
+    '后半程心率稳住了，踏频也很顺。'
+  );
+
+  // (e) Global Human Coach Voice Charter wired across all 6 LLM plugins + Feishu-style emoji reactions
+  const pluginFiles = [
+    'server/coach/plugins/dailyCoachChatPlugin.ts',
+    'server/coach/plugins/nutritionLlmPlugin.ts',
+    'server/coach/plugins/rideReviewAndBriefPlugin.ts',
+    'server/coach/plugins/todayDecisionPlugin.ts',
+    'server/coach/plugins/racePlanIntakePlugin.ts',
+    'server/coach/plugins/racePlanRevisePlugin.ts',
+  ];
+  for (const rel of pluginFiles) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf-8');
+    assert.ok(
+      src.includes('HUMAN_COACH_VOICE_CHARTER_ZH'),
+      `Plugin ${rel} must enforce global HUMAN_COACH_VOICE_CHARTER_ZH`
+    );
+  }
+
+  assert.equal(sanitizeCoachReactionEmoji('😋'), '😋');
+  assert.equal(sanitizeCoachReactionEmoji('🌶️'), '🌶️');
+  assert.equal(sanitizeCoachReactionEmoji('🔥💪'), '🔥');
+  assert.equal(sanitizeCoachReactionEmoji('好棒'), null);
+  assert.equal(sanitizeCoachReactionEmoji('ok'), null);
+  assert.equal(sanitizeCoachReactionEmoji(null), null);
+
+  assert.equal(
+    inferDeterministicCoachReaction({ userMessage: '今天加班太累了不想骑' }),
+    '🫂'
+  );
+  assert.equal(
+    inferDeterministicCoachReaction({ userMessage: '但是我想要吃腰花儿' }),
+    '😋'
+  );
+  assert.equal(
+    inferDeterministicCoachReaction({ userMessage: '早上吃了一个红薯', hasLoggedMeal: true }),
+    '🍠'
+  );
+  assert.equal(
+    inferDeterministicCoachReaction({ userMessage: '今天顶完了3x15阈值没掉瓦' }),
+    '🔥'
+  );
+  assert.equal(
+    inferDeterministicCoachReaction({ userMessage: '明天课程我需要注意什么' }),
+    null
+  );
+  assert.equal(
+    inferDeterministicCoachReaction({ userMessage: '早上好' }),
+    '☀️'
+  );
+  assert.equal(
+    inferDeterministicCoachReaction({ userMessage: '你好呀' }),
+    '👋'
+  );
+  assert.equal(
+    inferDeterministicCoachReaction({ userMessage: '晚安' }),
+    '🌙'
+  );
+  assert.equal(
+    inferDeterministicCoachReaction({ userMessage: '谢谢教练' }),
+    '😊'
+  );
+  assert.equal(formatCoachCallName('实心 兜兜（减肥版）', 'Tozuki'), '兜兜');
+  assert.equal(formatCoachCallName('实心兜兜'), '兜兜');
+  assert.equal(formatCoachCallName('陈方波'), '方波');
+  assert.equal(formatCoachCallName('阿才才66'), '阿才才');
+  assert.equal(formatCoachCallName('lemon97722'), 'Lemon');
+  assert.equal(formatCoachCallName('骑行者', 'Haipeng'), 'Haipeng');
+  assert.equal(formatCoachCallName('david qin'), 'David');
+  assert.equal(formatCoachCallName('春阳 刘'), '春阳');
+  assert.equal(formatCoachCallName('骑行者'), null);
+
+  // 80f: Strict calendar mutation opt-in gate — greetings & read-only chats MUST NEVER auto-schedule!
+  assert.equal(hasExplicitCalendarMutationIntent('早上好'), false);
+  assert.equal(hasExplicitCalendarMutationIntent('但是我想要吃腰花儿'), false);
+  assert.equal(hasExplicitCalendarMutationIntent('明天课程我需要注意什么'), false);
+  assert.equal(hasExplicitCalendarMutationIntent('调整本周接下来的计划'), true);
+  assert.equal(hasExplicitCalendarMutationIntent('可是我今天要骑3小时'), true);
+  assert.equal(hasExplicitCalendarMutationIntent('帮我排一下下周训练'), true);
+  assert.equal(hasExplicitCalendarMutationIntent('把明天的课取消'), true);
+  const rogueOpsOnGreeting = sanitizeLlmCalendarOps(
+    [{ action: 'clear', date: '2027-01-01' }],
+    '2026-12-31'
+  );
+  const greetingCalOut = buildFallbackCalendarOpsIfNeeded({
+    userMessage: '早上好',
+    existingOps: rogueOpsOnGreeting,
+    todayYmd: '2026-12-31',
+    activities: [],
+    scheduledWorkouts: [],
+    locale: 'zh',
+  });
+  assert.deepEqual(greetingCalOut, []);
+  const greetingGuardPrompt = formatMultiDayBlockLoadGuardForPrompt({
+    todayYmd: '2026-12-31',
+    userMessage: '早上好',
+    activities: [],
+    scheduledWorkouts: [],
+    blueprint: buildPersonalWeekHabitBlueprint({
+      todayYmd: '2026-12-31',
+      activities: [],
+    }),
+    locale: 'zh',
+  });
+  assert.equal(greetingGuardPrompt, '');
+
+  // 80g: Temporary ("this week don't touch my courses") vs Durable long-term memory + Impression visibility!
+  const freezeOp = buildMemoryOpFromCoachNote({
+    note: '不擅自修改训练课程',
+    userMessage: '我不希望你改我的课程',
+    todayYmd: '2026-12-31',
+  });
+  assert.ok(freezeOp && freezeOp.op === 'set_active_state', 'Calendar freeze pushback MUST be a temporary activeState, NOT permanent!');
+  if (freezeOp && freezeOp.op === 'set_active_state') {
+    assert.equal(freezeOp.stateKey, 'calendar_freeze');
+    assert.equal(freezeOp.expiresAtDate, '2027-01-03'); // End of current ISO week (Sunday)
+  }
+  const committedFreeze = commitGlobalMemoryOps({
+    brain: ensureCoachBrain(null, null, '2026-12-31'),
+    ops: freezeOp ? [freezeOp] : [],
+    todayYmd: '2026-12-31',
+  });
+  assert.ok(committedFreeze.brain.activeStates['calendar_freeze']);
+  assert.ok(
+    committedFreeze.savedSummariesZh.some((s) => s.includes('至 01-03 自动解除')),
+    `Temporary activeState commit must surface explicit expiry summary: ${committedFreeze.savedSummariesZh.join(',')}`
+  );
+  // Next Monday 2027-01-04 -> auto-expired!
+  const nextWeekBrain = ensureCoachBrain(committedFreeze.brain, null, '2027-01-04');
+  assert.equal(nextWeekBrain.activeStates['calendar_freeze'], undefined, 'Temporary this-week calendar freeze MUST auto-expire next Monday!');
+
+  // Legacy customNotes migration -> visible as temporary activeState on 2026-12-31
+  const migratedFromLegacy = ensureCoachBrain(
+    null,
+    {
+      workSchedule: 'standard',
+      outdoorStyle: 'feel_outdoor_structured_indoor',
+      taperPreference: 'keep_sharpness',
+      minHardIntervalHours: 48,
+      strengthDays: [],
+      allowTwoRidesPerDay: false,
+      cycleSensitive: false,
+      customNotes: '不擅自修改训练课程；这几天不要调整或改动训练课程',
+      updatedAt: '2026-12-31T05:58:52.226Z',
+    },
+    '2026-12-31'
+  );
+  assert.ok(migratedFromLegacy.activeStates['calendar_freeze']);
+  assert.equal(migratedFromLegacy.activeStates['calendar_freeze'].expiresAtDate, '2027-01-03');
+  assert.equal(migratedFromLegacy.facts['user.custom_notes'], undefined);
+
+  // Explicit permanent request -> durable fact
+  const permOp = buildMemoryOpFromCoachNote({
+    note: '以后一直都不要自动修改课表',
+    userMessage: '以后一直都不要自动修改我的课表',
+    todayYmd: '2026-12-31',
+  });
+  assert.ok(permOp && permOp.op === 'upsert_fact', 'Explicit permanent phrasing must create a durable fact');
+}
+
+// ── 81. Unified Supplement Cabinet (Empty-by-Default Fuel Funnel + Dynamic Daily Supplements) ──
+{
+  // (a) Unconfigured v2 fuel pantry MUST be empty (inStockCount === 0) and MUST ignore fake legacy v1 defaults
+  assert.equal(FUEL_PANTRY_STORAGE_KEY, 'chub_fuel_pantry_v2');
+  const rawStore = new Map<string, string>();
+  rawStore.set(
+    'chub_fuel_pantry_v1',
+    JSON.stringify([{ id: 'preset_iso_25', name: '等渗胶', kind: 'isotonic_gel', carbG: 25, kcal: 100, sodiumMg: 110, caffeineMg: 0, inStock: true }])
+  );
+  const v2MockStorage = {
+    getItem: (k: string) => rawStore.get(k) ?? null,
+    setItem: (k: string, v: string) => { rawStore.set(k, v); },
+  };
+  const emptyPantry = readFuelPantry('zh', v2MockStorage);
+  assert.equal(emptyPantry.length, 0, 'Unconfigured v2 pantry must start empty without inheriting v1 defaults');
+  const workout90 = buildPresetTargetWorkout(90, 'sweetspot_threshold', 'zh');
+  const placeholderMix = planMultiGelMix({
+    workout: workout90,
+    pantry: emptyPantry,
+    ftp: 240,
+    weightKg: 65,
+    locale: 'zh',
+  });
+  assert.equal(placeholderMix.inStockCount, 0);
+  assert.equal(placeholderMix.emptyPantry, true);
+  assert.equal(placeholderMix.items.length, 0);
+
+  // Server helper resolveEffectiveFuelPantry also stays empty when unconfigured
+  assert.equal(resolveEffectiveFuelPantry(undefined, undefined, 'zh').length, 0);
+
+  // Once user configures their own cabinet products, single-workout planner pulls real brand names!
+  const userCabinetFuel = sanitizeFuelPantry([
+    { id: 'brand_pocari', name: '宝矿力粉', kind: 'drink_mix', carbG: 35, kcal: 140, sodiumMg: 260, caffeineMg: 0, inStock: true },
+    { id: 'brand_maction', name: '迈胜等渗胶', kind: 'isotonic_gel', carbG: 25, kcal: 100, sodiumMg: 110, caffeineMg: 0, inStock: true },
+  ]);
+  writeFuelPantry(userCabinetFuel, v2MockStorage);
+  assert.equal(readFuelPantry('zh', v2MockStorage).length, 2);
+  const personalizedMix = planMultiGelMix({
+    workout: workout90,
+    pantry: userCabinetFuel,
+    ftp: 240,
+    weightKg: 65,
+    locale: 'zh',
+  });
+  assert.equal(personalizedMix.inStockCount, 2);
+  assert.equal(personalizedMix.emptyPantry, false);
+  assert.ok(
+    personalizedMix.packSummary.includes('宝矿力粉') || personalizedMix.packSummary.includes('迈胜等渗胶'),
+    `Personalized mix must use real user brand names, got: ${personalizedMix.packSummary}`
+  );
+
+  // (b) Dynamic Daily Supplements: empty by default, legacy auto-migration, explicit [] honored, arbitrary custom keys!
+  assert.equal(resolveEffectiveDailySupplements(undefined, undefined, 'zh').length, 0);
+  const migratedFromLogs = resolveEffectiveDailySupplements(
+    undefined,
+    {
+      '2026-12-29': [
+        { id: 'm1', date: '2026-12-29', key: 'iron', label: '铁', amountText: '1粒', source: 'tap', createdAt: '' },
+        { id: 'm2', date: '2026-12-29', key: 'magnesium', label: '镁', amountText: '300mg', source: 'tap', createdAt: '' },
+      ],
+    },
+    'zh'
+  );
+  assert.equal(migratedFromLogs.length, 2);
+  assert.ok(migratedFromLogs.some((s) => s.id === 'iron' && s.active));
+  assert.ok(migratedFromLogs.some((s) => s.id === 'magnesium' && s.dose === '300mg'));
+  assert.equal(resolveEffectiveDailySupplements([], { '2026-12-29': [{ id: 'm1', date: '2026-12-29', key: 'iron', label: '铁', amountText: '1粒', source: 'tap', createdAt: '' }] }, 'zh').length, 0);
+
+  const customSupps = sanitizeDailySupplements([
+    { id: 'fish_oil', name: '鱼油 Omega-3', dose: '2粒', active: true, dailyReminder: true },
+    { id: 'coq10', name: '辅酶 Q10', dose: '1粒', active: true },
+    { id: 'fish_oil', name: '重复', dose: '1粒', active: true },
+    { id: 'bad_empty', name: '   ', dose: '1粒', active: true },
+  ]);
+  assert.equal(customSupps.length, 2);
+  assert.equal(customSupps[0].dailyReminder, true);
+
+  // End-to-end SQLite WAL persistence + dashboard projection for custom supplement check-ins (strictly isolated tmpDir!)
+  const prevDir = process.env.DATA_DIR;
+  const cabinetDir = path.join(tmpDir, 'cabinet-store');
+  process.env.DATA_DIR = cabinetDir;
+  resetMultiUserDbCache();
+  try {
+    const cabinetUser = createUserAccount({
+      account: 'cabinet_test@example.com',
+      accountKind: 'email',
+      nickname: 'CabinetTester',
+    });
+    const stCab = getUserState(cabinetUser.id);
+    stCab.customDailySupplements = customSupps;
+    saveUserState(cabinetUser.id, stCab);
+
+    const toggledFishOil = toggleMicronutrientEntry(cabinetUser.id, '2026-12-31', {
+      id: 'micro_fish_oil_1',
+      date: '2026-12-31',
+      key: 'fish_oil',
+      label: '鱼油 Omega-3',
+      amountText: '2粒',
+      source: 'tap',
+      createdAt: new Date().toISOString(),
+    });
+    assert.equal(toggledFishOil.added, true);
+    const toggledCoq10 = toggleMicronutrientEntry(cabinetUser.id, '2026-12-31', {
+      id: 'micro_coq10_1',
+      date: '2026-12-31',
+      key: 'coq10',
+      label: '辅酶 Q10',
+      amountText: '1粒',
+      source: 'tap',
+      createdAt: new Date().toISOString(),
+    });
+    assert.equal(toggledCoq10.added, true);
+
+    const dashCab = buildNutritionDashboardForUser(cabinetUser.id, '2026-12-31', 0, 0, true);
+    assert.equal(dashCab.customDailySupplements?.length, 2);
+    assert.ok(dashCab.micronutrients?.some((m) => m.key === 'fish_oil' && m.label === '鱼油 Omega-3'));
+    assert.ok(dashCab.micronutrients?.some((m) => m.key === 'coq10' && m.amountText === '1粒'));
+    assert.ok(dashCab.activeReminderKeys?.includes('fish_oil'));
+  } finally {
+    resetMultiUserDbCache();
+    if (prevDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir;
+  }
+}
+
+// ── 82. LLM Workout Multi-Gel Combination, Recovery-Valley Timing & SQLite Persistent Cache ──
+{
+  const defaultPoolZh = getStandardDefaultMixPool('zh');
+  assert.equal(defaultPoolZh.length, 4, 'Default multi-gel pool must contain 4 standard items');
+  assert.ok(defaultPoolZh.some((p) => p.kind === 'isotonic_gel' && p.carbG === 25 && p.sodiumMg === 110));
+  assert.ok(defaultPoolZh.some((p) => p.kind === 'caffeine_gel' && p.carbG === 25 && p.caffeineMg === 75));
+  assert.ok(defaultPoolZh.some((p) => p.kind === 'drink_mix' && p.carbG === 40 && p.sodiumMg === 300));
+  assert.ok(defaultPoolZh.some((p) => p.kind === 'solid_bar' && p.carbG === 35));
+
+  // (a) 45–60m high-intensity VO2max / threshold qualifies for short_hard fueling
+  const rx50Vo2 = calculateOnBikeFueling({
+    workout: { duration_seconds: 3000, normalized_power_pct: 0.92, category: 'vo2max' },
+    ftp: 220,
+    weightKg: 65,
+    gelSpec: '25g',
+    locale: 'zh',
+  });
+  assert.equal(rx50Vo2.tier, 'short_hard', '50m VO2max must trigger short_hard pre/warmup fueling');
+  assert.equal(rx50Vo2.needsCarbs, true);
+
+  // (b) Empty pantry (inStockCount === 0) on threshold interval workout uses Default Multi-Gel Pool
+  //     with caffeine gel + recovery-valley timing (NEVER inside >=90% FTP intervals!)
+  const thresholdWorkout = {
+    id: 'w_thr_test_80m',
+    name: '3x12m Threshold Intervals',
+    category: 'threshold',
+    duration_seconds: 4800,
+    normalized_power_pct: 0.89,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.45, powerHigh: 0.65 },
+      { type: 'SteadyState', duration: 720, power: 0.95 }, // 10-22m
+      { type: 'SteadyState', duration: 300, power: 0.50 }, // 22-27m valley #1
+      { type: 'SteadyState', duration: 720, power: 0.95 }, // 27-39m
+      { type: 'SteadyState', duration: 300, power: 0.50 }, // 39-44m valley #2
+      { type: 'SteadyState', duration: 720, power: 0.95 }, // 44-56m
+      { type: 'SteadyState', duration: 840, power: 0.62 }, // 56-70m aerobic cruise
+      { type: 'Cooldown', duration: 600, powerLow: 0.60, powerHigh: 0.40 },
+    ],
+  };
+  const thrStructure = analyzeWorkoutStructure(thresholdWorkout);
+  assert.equal(thrStructure.hardIntervals.length, 3);
+  assert.equal(thrStructure.isPureLowIntensityAerobic, false);
+  const thrLocal = buildLocalWorkoutFuelingPlan({
+    workout: thresholdWorkout,
+    ftp: 220,
+    weightKg: 65,
+    pantry: [], // empty cabinet!
+    locale: 'zh',
+  });
+  assert.equal(thrLocal.usingDefaultPantry, true);
+  assert.equal(thrLocal.sourceLabel, '默认多胶组合');
+  assert.ok(thrLocal.caffeineMg > 0 && thrLocal.caffeineMg <= MAX_SAFE_CAFFEINE_MG, 'High-intensity threshold must include safe caffeine gel');
+  assert.ok(thrLocal.packItems.some((i) => i.kind === 'caffeine_gel'), 'Must pick caffeine gel from default pool');
+  for (const step of thrLocal.timeline) {
+    if (/全程|前/.test(step.minuteLabel)) continue;
+    const m = step.minuteLabel.match(/(\d+)/);
+    if (m) {
+      assert.equal(
+        isMinuteInsideHardEffort(Number(m[1]), thrStructure.segments, 0.9),
+        false,
+        `Gel timing ${step.minuteLabel} (${step.phaseAnchor}) must NOT fall inside >=90% FTP interval!`
+      );
+    }
+  }
+
+  // (c) Pure Z1/Z2 low-intensity aerobic workout (90m) MUST NOT include caffeine gel
+  const easyZ2Workout = {
+    id: 'w_z2_90m',
+    name: '90m Aerobic Base',
+    category: 'endurance',
+    duration_seconds: 5400,
+    normalized_power_pct: 0.66,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.45, powerHigh: 0.62 },
+      { type: 'SteadyState', duration: 4200, power: 0.66 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.62, powerHigh: 0.42 },
+    ],
+  };
+  const z2Structure = analyzeWorkoutStructure(easyZ2Workout);
+  assert.equal(z2Structure.isPureLowIntensityAerobic, true);
+  const z2Local = buildLocalWorkoutFuelingPlan({
+    workout: easyZ2Workout,
+    ftp: 220,
+    weightKg: 65,
+    pantry: [],
+    locale: 'zh',
+  });
+  assert.equal(z2Local.caffeineMg, 0, 'Pure Z1/Z2 aerobic ride MUST NOT prescribe caffeine gel');
+  assert.ok(!z2Local.packItems.some((i) => i.kind === 'caffeine_gel'));
+
+  // (d) Cache key bucketing & idempotency (202W vs 208W -> 200W bucket, 64kg vs 66kg -> 65kg bucket)
+  const keyA = computeFuelingPlanCacheKey({
+    workout: thresholdWorkout,
+    ftp: 202,
+    weightKg: 64,
+    pool: defaultPoolZh,
+    usingDefaultPantry: true,
+    locale: 'zh',
+  });
+  const keyB = computeFuelingPlanCacheKey({
+    workout: thresholdWorkout,
+    ftp: 208,
+    weightKg: 66,
+    pool: defaultPoolZh,
+    usingDefaultPantry: true,
+    locale: 'zh',
+  });
+  assert.equal(keyA, keyB, 'Nearby FTP/weight within same bucket must share identical cacheKey');
+
+  // (e) Fault-tolerant LLM JSON parser: markdown fence stripping, mid-interval snapping, safety rejection
+  const fencedGood = '```json\n' + JSON.stringify({
+    packItems: [
+      { name: '咖啡因能量胶', kind: 'caffeine_gel', count: 1 },
+      { name: '等渗能量胶', kind: 'isotonic_gel', count: 2 },
+    ],
+    bottles: 1.5,
+    timeline: [
+      { minuteLabel: "15'", phaseAnchor: '第1组阈值中段', itemText: '咖啡因能量胶 ×1', carbG: 25, isCaffeine: true },
+      { minuteLabel: "25'", phaseAnchor: '第1组后 Z1 恢复谷', itemText: '等渗能量胶 ×1', carbG: 25 },
+      { minuteLabel: "42'", phaseAnchor: '第2组后 Z1 恢复谷', itemText: '等渗能量胶 ×1', carbG: 25 },
+      { minuteLabel: '全程', phaseAnchor: '每 15 分钟小口补水', itemText: '1.5 壶水 / 电解质', carbG: 0 },
+    ],
+    rationale: '主间歇搭配 1 根咖啡因胶提神，其余等渗胶全卡在组间 Z1 恢复谷避免喘气吞咽；晚间训练可换无咖啡因胶。',
+  }) + '\n```';
+  const parsedGood = parseAndValidateLlmFuelingJson({
+    rawText: fencedGood,
+    pool: defaultPoolZh.filter((p) => p.kind !== 'solid_bar'),
+    structure: thrStructure,
+    maxSafeCarbG: 120,
+    bottles: 1.5,
+    fluidMl: 750,
+    baseSodiumMg: 650,
+    usingDefaultPantry: true,
+    sourceLabel: '默认多胶组合',
+    locale: 'zh',
+  });
+  assert.ok(parsedGood, 'Valid fenced LLM JSON must parse cleanly');
+  assert.equal(parsedGood!.totalCarbG, 75);
+  assert.equal(parsedGood!.caffeineMg, 75);
+  // 15' inside 10-22m @ 95% FTP MUST be snapped to pre-ride / warmup end!
+  assert.ok(!parsedGood!.timeline[0].minuteLabel.includes("15'"), `Mid-interval 15' must be snapped out, got ${parsedGood!.timeline[0].minuteLabel}`);
+
+  // Reject hallucinated caffeine on pure Z2 aerobic ride & garbage text
+  const badCafOnZ2 = JSON.stringify({
+    packItems: [{ name: '咖啡因能量胶', kind: 'caffeine_gel', count: 1 }],
+    bottles: 1.5,
+    timeline: [{ minuteLabel: "30'", phaseAnchor: 'Z2 稳态', itemText: '咖啡因能量胶 ×1', carbG: 25, isCaffeine: true }],
+    rationale: '测试拦截纯有氧乱加咖啡因。',
+  });
+  assert.equal(
+    parseAndValidateLlmFuelingJson({
+      rawText: badCafOnZ2,
+      pool: defaultPoolZh,
+      structure: z2Structure,
+      maxSafeCarbG: 120,
+      bottles: 1.5,
+      fluidMl: 750,
+      baseSodiumMg: 750,
+      usingDefaultPantry: true,
+      sourceLabel: '默认多胶组合',
+      locale: 'zh',
+    }),
+    null,
+    'Parser must reject caffeine gel on pure Z1/Z2 low-intensity aerobic workout'
+  );
+
+  // Reject dumping ×2 energy gels at one single timestamp (must stagger ×1 per slot)
+  const badDoubleGelDump = JSON.stringify({
+    packItems: [{ name: '等渗能量胶', kind: 'isotonic_gel', count: 2 }],
+    bottles: 1.5,
+    timeline: [{ minuteLabel: "热身末（开骑第 10'）", phaseAnchor: '热身末', itemText: '等渗能量胶 ×2', carbG: 50 }],
+    rationale: '测试拦截单点连吞两根胶。',
+  });
+  assert.equal(
+    parseAndValidateLlmFuelingJson({
+      rawText: badDoubleGelDump,
+      pool: defaultPoolZh,
+      structure: z2Structure,
+      maxSafeCarbG: 120,
+      bottles: 1.5,
+      fluidMl: 750,
+      baseSodiumMg: 750,
+      usingDefaultPantry: true,
+      sourceLabel: '默认多胶组合',
+      locale: 'zh',
+    }),
+    null,
+    'Parser must reject dumping ×2 gels in a single timeline row'
+  );
+
+  // (f) SQLite persistent cache hit across memory reset + fallback never poisons cache
+  const prevDirFuel = process.env.DATA_DIR;
+  const fuelCacheDir = path.join(tmpDir, 'fuel-cache-store');
+  process.env.DATA_DIR = fuelCacheDir;
+  resetMultiUserDbCache();
+  resetFuelingPlanMemoryCache();
+  try {
+    let llmCalls = 0;
+    const fakeOkCaller = async () => {
+      llmCalls++;
+      return { text: fencedGood, model: 'step-5', live: true };
+    };
+    const r1 = await resolveWorkoutFuelingPlan({
+      workout: thresholdWorkout,
+      ftp: 202,
+      weightKg: 64,
+      pantryItems: [],
+      locale: 'zh',
+      llmCaller: fakeOkCaller,
+    });
+    assert.equal(r1.live, true);
+    assert.equal(r1.cached, false);
+    assert.equal(llmCalls, 1);
+
+    // Clear in-memory LRU to prove SQLite layer persists across server restarts!
+    resetFuelingPlanMemoryCache();
+    const r2 = await resolveWorkoutFuelingPlan({
+      workout: thresholdWorkout,
+      ftp: 208,
+      weightKg: 66,
+      pantryItems: [],
+      locale: 'zh',
+      llmCaller: fakeOkCaller,
+    });
+    assert.equal(r2.live, true);
+    assert.equal(r2.cached, true, '2nd request in same FTP/weight bucket must hit SQLite cache!');
+    assert.equal(llmCalls, 1, 'LLM must NOT be invoked again on cache hit');
+
+    // Garbage LLM output degrades gracefully without throwing and without poisoning cache
+    const brokenRes = await resolveWorkoutFuelingPlan({
+      workout: easyZ2Workout,
+      ftp: 220,
+      weightKg: 65,
+      pantryItems: [],
+      locale: 'zh',
+      llmCaller: async () => ({ text: 'not valid json {{{', model: 'step-5', live: true }),
+    });
+    assert.equal(brokenRes.live, false);
+    assert.equal(brokenRes.cached, false);
+    assert.equal(brokenRes.caffeineMg, 0);
+    assert.ok(brokenRes.timeline.length >= 2);
+  } finally {
+    resetFuelingPlanMemoryCache();
+    resetMultiUserDbCache();
+    if (prevDirFuel === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDirFuel;
+  }
+}
+
+// ── 83. Nutrition Workout Fueling Coach Plugin × CoachBrain Dietary Constraints & Tool Parity ──
+{
+  assert.equal(NUTRITION_WORKOUT_FUELING_PLUGIN_ID, 'plugin:nutrition-workout-fueling');
+  assert.ok(
+    COACH_PLUGIN_REGISTRY.some((p) => p.id === 'plugin:nutrition-workout-fueling'),
+    'plugin:nutrition-workout-fueling must be registered in COACH_PLUGIN_REGISTRY'
+  );
+
+  const defaultPoolZh = getStandardDefaultMixPool('zh');
+  const thresholdWorkout = {
+    id: 'w_thr_brain_75m',
+    name: '3x12m Threshold Intervals',
+    category: 'threshold',
+    duration_seconds: 4500,
+    normalized_power_pct: 0.89,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.45, powerHigh: 0.65 },
+      { type: 'SteadyState', duration: 720, power: 0.95 },
+      { type: 'SteadyState', duration: 300, power: 0.5 },
+      { type: 'SteadyState', duration: 720, power: 0.95 },
+      { type: 'SteadyState', duration: 300, power: 0.5 },
+      { type: 'SteadyState', duration: 720, power: 0.95 },
+      { type: 'SteadyState', duration: 540, power: 0.62 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.6, powerHigh: 0.4 },
+    ],
+  };
+
+  // (a) Evening slot boilerplate ("晚课禁咖啡因") sets eveningRider ONLY — NOT blanket avoidCaffeine
+  const eveningOnlyBrain = createEmptyCoachBrain();
+  eveningOnlyBrain.facts['chrono.evening_slot'] = {
+    key: 'chrono.evening_slot',
+    category: 'chrono_schedule',
+    summaryZh: '周中固定晚课 19:00–21:00（21:00 准时收工，晚课禁咖啡因）',
+    summaryEn: 'Weekday evening training 19:00–21:00 (hard stop 21:00, no late caffeine)',
+    structuredValue: { slotType: 'evening_fixed_end', hardEndHHMM: '21:00' },
+    confidence: 'confirmed',
+    sourcePlugin: 'brain:daily-chat',
+    updatedAt: '2026-12-31T00:00:00Z',
+  };
+  const eveningDc = extractFuelingDietaryConstraints({ coachBrain: eveningOnlyBrain });
+  assert.equal(eveningDc.eveningRider, true);
+  assert.equal(eveningDc.avoidCaffeine, false, 'Evening slot note must NOT blanket-ban daytime caffeine');
+
+  // (b) Explicit caffeine sensitivity in CoachBrain removes caffeine gel on hard threshold workouts
+  //     AND isolates cacheKey so the public guest cache is NEVER polluted!
+  const cafSensitiveBrain = createEmptyCoachBrain();
+  cafSensitiveBrain.facts['diet.caffeine_sensitive'] = {
+    key: 'diet.caffeine_sensitive',
+    category: 'diet_micronutrient',
+    summaryZh: '咖啡因敏感（喝咖啡失眠、心率易飘，忌咖啡因胶）',
+    summaryEn: 'Caffeine sensitive (insomnia & elevated HR; avoid caffeine gels)',
+    confidence: 'confirmed',
+    sourcePlugin: 'plugin:nutrition',
+    updatedAt: '2026-12-31T00:00:00Z',
+  };
+  const cafDc = extractFuelingDietaryConstraints({
+    coachBrain: cafSensitiveBrain,
+    nutritionGoal: 'fat_loss',
+  });
+  assert.equal(cafDc.avoidCaffeine, true);
+  assert.equal(cafDc.fatLossGoal, true);
+  assert.ok(cafDc.signature.includes('caf:0'));
+  assert.ok(cafDc.signature.includes('fl:1'));
+
+  const publicKey = computeFuelingPlanCacheKey({
+    workout: thresholdWorkout,
+    ftp: 225,
+    weightKg: 65,
+    pool: defaultPoolZh,
+    usingDefaultPantry: true,
+    locale: 'zh',
+  });
+  const cafSensitiveKey = computeFuelingPlanCacheKey({
+    workout: thresholdWorkout,
+    ftp: 225,
+    weightKg: 65,
+    pool: defaultPoolZh,
+    usingDefaultPantry: true,
+    locale: 'zh',
+    dietaryConstraints: cafDc,
+  });
+  assert.notEqual(
+    publicKey,
+    cafSensitiveKey,
+    'Caffeine-sensitive CoachBrain plan MUST use an isolated cacheKey distinct from public guest cache'
+  );
+
+  const prevDirBrainFuel = process.env.DATA_DIR;
+  const brainFuelDir = path.join(tmpDir, 'fuel-brain-cache-store');
+  process.env.DATA_DIR = brainFuelDir;
+  resetMultiUserDbCache();
+  resetFuelingPlanMemoryCache();
+  try {
+    // Public guest request gets caffeine gel on hard threshold workout
+    const guestPlan = await resolveWorkoutFuelingPlan({
+      workout: thresholdWorkout,
+      ftp: 225,
+      weightKg: 65,
+      pantryItems: [],
+      locale: 'zh',
+      llmCaller: async () => ({
+        text: JSON.stringify({
+          packItems: [
+            { name: '咖啡因能量胶', kind: 'caffeine_gel', count: 1 },
+            { name: '等渗能量胶', kind: 'isotonic_gel', count: 2 },
+          ],
+          bottles: 1.5,
+          timeline: [
+            { minuteLabel: "开骑前 10'", phaseAnchor: '开骑前预充', itemText: '咖啡因能量胶 ×1', carbG: 25, isCaffeine: true },
+            { minuteLabel: "25'", phaseAnchor: '第1组后 Z1 恢复谷', itemText: '等渗能量胶 ×1', carbG: 25 },
+            { minuteLabel: "42'", phaseAnchor: '第2组后 Z1 恢复谷', itemText: '等渗能量胶 ×1', carbG: 25 },
+            { minuteLabel: '全程', phaseAnchor: '每 15 分钟小口补水', itemText: '1.5 壶水 / 电解质', carbG: 0 },
+          ],
+          rationale: '主间歇前 25 分钟吃 1 根咖啡因胶提神，其余等渗胶落在恢复谷。',
+        }),
+        model: 'step-5',
+        live: true,
+      }),
+    });
+    assert.ok(guestPlan.caffeineMg > 0, 'Guest hard threshold workout should still receive caffeine gel');
+    assert.equal(guestPlan.cacheKey, publicKey);
+
+    // Caffeine-sensitive rider: even if LLM hallucinates caffeine gel, validator rejects it and
+    // falls back safely to caffeine-free isotonic/drink-mix without touching the public guest cache!
+    const sensitivePlan = await resolveWorkoutFuelingPlan({
+      workout: thresholdWorkout,
+      ftp: 225,
+      weightKg: 65,
+      pantryItems: [],
+      locale: 'zh',
+      coachBrain: cafSensitiveBrain,
+      nutritionGoal: 'fat_loss',
+      llmCaller: async () => ({
+        text: JSON.stringify({
+          packItems: [
+            { name: '咖啡因能量胶', kind: 'caffeine_gel', count: 1 },
+            { name: '等渗能量胶', kind: 'isotonic_gel', count: 2 },
+          ],
+          bottles: 1.5,
+          timeline: [
+            { minuteLabel: "开骑前 10'", phaseAnchor: '开骑前预充', itemText: '咖啡因能量胶 ×1', carbG: 25, isCaffeine: true },
+            { minuteLabel: "25'", phaseAnchor: '第1组后 Z1 恢复谷', itemText: '等渗能量胶 ×1', carbG: 25 },
+            { minuteLabel: '全程', phaseAnchor: '每 15 分钟小口补水', itemText: '1.5 壶水 / 电解质', carbG: 0 },
+          ],
+          rationale: '错误输出了咖啡因胶。',
+        }),
+        model: 'step-5',
+        live: true,
+      }),
+    });
+    assert.equal(sensitivePlan.caffeineMg, 0, 'Caffeine-sensitive rider MUST receive 0mg caffeine');
+    assert.ok(!sensitivePlan.packItems.some((i) => i.kind === 'caffeine_gel'));
+    assert.ok(sensitivePlan.rationale.includes('咖啡因敏感'), `Rationale must explain caffeine avoidance, got: ${sensitivePlan.rationale}`);
+    assert.ok(sensitivePlan.appliedConstraints?.includes('无咖啡因'));
+    assert.equal(sensitivePlan.cacheKey, cafSensitiveKey);
+
+    // Verify public guest cache remains untouched and still serves caffeine gel!
+    const guestAgain = await resolveWorkoutFuelingPlan({
+      workout: thresholdWorkout,
+      ftp: 225,
+      weightKg: 65,
+      pantryItems: [],
+      locale: 'zh',
+      llmCaller: async () => {
+        throw new Error('Should hit public cache!');
+      },
+    });
+    assert.equal(guestAgain.cached, true);
+    assert.ok(guestAgain.caffeineMg > 0, 'Public guest cache must remain unpolluted by personal CoachBrain constraints');
+
+    // (c) GI-sensitive + fructose-sensitive rider tilts toward liquid drink mix & isotonic gel
+    const giBrain = createEmptyCoachBrain();
+    giBrain.facts['diet.gut_fueling'] = {
+      key: 'diet.gut_fueling',
+      category: 'diet_micronutrient',
+      summaryZh: '吃浓胶易胃胀，果糖不耐受',
+      summaryEn: 'Gets bloated from thick gels; fructose intolerant',
+      confidence: 'confirmed',
+      sourcePlugin: 'plugin:nutrition',
+      updatedAt: '2026-12-31T00:00:00Z',
+    };
+    const giPlan = buildLocalWorkoutFuelingPlan({
+      workout: thresholdWorkout,
+      ftp: 225,
+      weightKg: 65,
+      pantry: [
+        { id: 'u_hc', name: '双源高碳胶', kind: 'high_carb_gel', carbG: 40, kcal: 160, sodiumMg: 50, caffeineMg: 0, inStock: true },
+        { id: 'u_mix', name: '电解质碳水粉', kind: 'drink_mix', carbG: 40, kcal: 160, sodiumMg: 300, caffeineMg: 0, inStock: true },
+        { id: 'u_iso', name: '等渗胶', kind: 'isotonic_gel', carbG: 25, kcal: 100, sodiumMg: 110, caffeineMg: 0, inStock: true },
+      ],
+      locale: 'zh',
+      dietaryConstraints: extractFuelingDietaryConstraints({ coachBrain: giBrain }),
+    });
+    assert.ok(giPlan.packItems.some((i) => i.kind === 'drink_mix' || i.kind === 'isotonic_gel'));
+    assert.ok(!giPlan.packItems.some((i) => i.kind === 'high_carb_gel'), 'GI/fructose-sensitive rider should avoid concentrated dual-source gels');
+    assert.ok(giPlan.appliedConstraints?.includes('护胃低渗'));
+    assert.ok(giPlan.appliedConstraints?.includes('控果糖'));
+
+    // (d) AI Coach tool runtime parity: empty pantry auto-falls back to default multi-gel pool
+    //     and respects CoachBrain caffeine sensitivity across ALL coach surfaces!
+    const emptyGuestTool = createFuelPantryToolRuntime({
+      pantry: [],
+      ftp: 220,
+      weightKg: 65,
+      locale: 'zh',
+      allowWrite: false,
+    });
+    const hardToolRes = emptyGuestTool.execute('plan_on_bike_fueling', {
+      durationMin: 90,
+      intensity: 'sweetspot_threshold',
+    });
+    assert.equal(hardToolRes.ok, true);
+    assert.equal(hardToolRes.usingDefaultPantry, true);
+    assert.ok(Number(hardToolRes.totalCarbG) > 0);
+    assert.ok(Number(hardToolRes.totalCaffeineMg) > 0, 'Empty-pantry tool on hard session must include caffeine gel from default pool');
+
+    const easyToolRes = emptyGuestTool.execute('plan_on_bike_fueling', {
+      durationMin: 90,
+      intensity: 'endurance',
+    });
+    assert.equal(easyToolRes.usingDefaultPantry, true);
+    assert.equal(easyToolRes.totalCaffeineMg, 0, 'Pure Z1/Z2 endurance tool plan must skip caffeine');
+
+    const cafSensitiveTool = createFuelPantryToolRuntime({
+      pantry: [],
+      ftp: 220,
+      weightKg: 65,
+      locale: 'zh',
+      allowWrite: false,
+      coachBrain: cafSensitiveBrain,
+    });
+    const sensHardToolRes = cafSensitiveTool.execute('plan_on_bike_fueling', {
+      durationMin: 90,
+      intensity: 'sweetspot_threshold',
+    });
+    assert.equal(sensHardToolRes.totalCaffeineMg, 0, 'Tool runtime must respect CoachBrain caffeine sensitivity even on hard sessions');
+  } finally {
+    resetFuelingPlanMemoryCache();
+    resetMultiUserDbCache();
+    if (prevDirBrainFuel === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDirBrainFuel;
+  }
+}
+
+// 84. Calendar Delete + Intervals.icu Event Cleanup + 1-Click Undo Restoration (Scheduled & Applied Plan)
+{
+  const prevDirCalDel = process.env.DATA_DIR;
+  const calDelDir = path.join(tmpDir, 'cal-delete-undo-84');
+  process.env.DATA_DIR = calDelDir;
+  resetMultiUserDbCache();
+  try {
+    const u = createUserAccount({
+      account: 'cal-delete-undo@cycline.top',
+      accountKind: 'email',
+      nickname: 'CalUndoRider',
+    });
+    const sampleW = buildPureSteadyZ2Workout({
+      durationMin: 75,
+      customTitle: '稳态有氧耐力 75m',
+    });
+    const { item: created } = upsertScheduledWorkout(u.id, {
+      date: '2027-01-06',
+      source: 'icu_import',
+      workoutId: sampleW.id,
+      workout: sampleW,
+      title: sampleW.name,
+      notes: 'ICU 导入排课',
+    });
+    const synced = updateScheduledWorkout(u.id, created.id, {
+      icuSyncedWorkoutId: 'icu_evt_8801',
+      lastSyncedAt: '2027-01-01T08:00:00Z',
+    });
+    assert.equal(synced?.icuSyncedWorkoutId, 'icu_evt_8801');
+
+    // Capture removedItem right before deleteScheduledWorkout (mirrors DELETE /api/calendar/items/:id)
+    const stBeforeDel = getUserState(u.id);
+    const removedItem = stBeforeDel.scheduledWorkouts.find((x) => x.id === created.id);
+    assert.ok(removedItem);
+    assert.equal(removedItem.icuSyncedWorkoutId, 'icu_evt_8801');
+    assert.equal(deleteScheduledWorkout(u.id, created.id), true);
+    assert.equal(getUserState(u.id).scheduledWorkouts.length, 0);
+
+    // 1-Click Undo restores workout on original date & re-links new ICU event ID
+    const { item: restored } = upsertScheduledWorkout(u.id, {
+      date: removedItem.date,
+      source: removedItem.source,
+      workoutId: removedItem.workoutId,
+      workout: removedItem.workout,
+      title: removedItem.title,
+      notes: removedItem.notes,
+    });
+    const relinked = updateScheduledWorkout(u.id, restored.id, {
+      icuSyncedWorkoutId: 'icu_evt_8802',
+      lastSyncedAt: '2027-01-01T08:01:00Z',
+    });
+    assert.equal(getUserState(u.id).scheduledWorkouts.length, 1);
+    assert.equal(relinked?.date, '2027-01-06');
+    assert.equal(relinked?.title, '稳态有氧耐力 75m');
+    assert.equal(relinked?.icuSyncedWorkoutId, 'icu_evt_8802');
+
+    // Applied 4-week plan day removal -> snapshot capture -> clean Undo restoration without polluting dynamic replacement banner
+    const plan84 = generateRacePlan({
+      input: {
+        goalMode: 'improvement',
+        raceName: '4 周阈值提瓦',
+        raceDate: '2027-01-29',
+        startDate: '2027-01-01',
+        raceType: 'climb',
+        distanceKm: 80,
+        elevationM: 1200,
+        weeklyHours: 8,
+        availableDays: [2, 4, 6, 7],
+        strengthDays: [],
+        weekendHardRide: false,
+        weightKg: 54,
+        ftp: 210,
+      },
+      catalog: [sampleW],
+      recentActivities: [],
+      gender: 'F',
+    });
+    plan84.appliedToCalendar = true;
+    const rideDay = plan84.days.find((d) => d.dayType !== 'rest' && Boolean(d.workout))!;
+    assert.ok(rideDay, 'Generated plan must contain at least one workout day');
+    rideDay.icuSyncedWorkoutId = 'icu_plan_evt_991';
+    const origTitle = rideDay.title;
+    const origDayType = rideDay.dayType;
+    const savedSnap = snapshotPlanDay(rideDay);
+
+    const afterRest = applySingleDayQuickAction({
+      plan: plan84,
+      date: rideDay.date,
+      action: 'set_rest',
+      catalog: [sampleW],
+      gender: 'F',
+    }).plan;
+    const restTarget = afterRest.days.find((d) => d.date === rideDay.date)!;
+    restTarget.icuSyncedWorkoutId = undefined;
+    assert.equal(restTarget.dayType, 'rest');
+    assert.equal(restTarget.workout, undefined);
+    assert.equal(
+      findUndoableReplacementTarget(afterRest),
+      null,
+      'set_rest must NOT trigger the adaptive fatigue replacement banner'
+    );
+
+    // Restore from snapshot (mirrors POST /api/plan/restore-day)
+    restTarget.preReplacementSnapshot = savedSnap;
+    assert.equal(restorePlanDayFromSnapshot(restTarget), true);
+    assert.equal(restTarget.dayType, origDayType);
+    assert.equal(restTarget.title, origTitle);
+    assert.ok(restTarget.workout);
+    assert.equal(restTarget.preReplacementSnapshot, undefined);
+  } finally {
+    resetMultiUserDbCache();
+    if (prevDirCalDel === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDirCalDel;
+  }
+}
+
+// 85. Per-100g Chinese Meal Parser, SQLite/LRU Meal Parse Cache & Legacy 220/28/10 Auto-Heal
+{
+  const broccoli = fallbackParseChineseMeal('西蓝花50g');
+  assert.equal(broccoli.length, 1);
+  assert.equal(broccoli[0].portion, '50g');
+  assert.ok(broccoli[0].kcal < 30 && broccoli[0].kcal >= 10, `西蓝花50g expected ~17 kcal, got ${broccoli[0].kcal}`);
+
+  const spinach = fallbackParseChineseMeal('菠菜200g');
+  assert.equal(spinach.length, 1);
+  assert.equal(spinach[0].portion, '200g');
+  assert.ok(spinach[0].kcal < 65 && spinach[0].kcal >= 35, `菠菜200g expected ~48 kcal, got ${spinach[0].kcal}`);
+
+  const pork = fallbackParseChineseMeal('猪肉200g');
+  assert.equal(pork.length, 1);
+  assert.equal(pork[0].portion, '200g');
+  assert.ok(pork[0].kcal >= 440 && pork[0].kcal <= 520, `猪肉200g expected ~480 kcal, got ${pork[0].kcal}`);
+
+  const leanPork = fallbackParseChineseMeal('猪里脊200g');
+  assert.equal(leanPork.length, 1);
+  assert.ok(leanPork[0].kcal >= 260 && leanPork[0].kcal <= 310, `猪里脊200g expected ~286 kcal, got ${leanPork[0].kcal}`);
+
+  const friedRice = fallbackParseChineseMeal('蛋炒饭 206g');
+  assert.equal(friedRice.length, 1);
+  assert.equal(friedRice[0].name, '蛋炒饭');
+  assert.equal(friedRice[0].portion, '206g');
+  assert.ok(friedRice[0].kcal >= 320 && friedRice[0].kcal <= 390, `蛋炒饭 206g expected ~361 kcal, got ${friedRice[0].kcal}`);
+
+  const milk = fallbackParseChineseMeal('纯牛奶250ml');
+  assert.equal(milk.length, 1);
+  assert.equal(milk[0].portion, '250ml');
+  assert.ok(milk[0].kcal >= 150 && milk[0].kcal <= 175, `纯牛奶250ml expected ~163 kcal, got ${milk[0].kcal}`);
+
+  const rice170 = fallbackParseChineseMeal('米饭170g');
+  assert.equal(rice170.length, 1);
+  assert.equal(rice170[0].portion, '170g');
+  assert.ok(rice170[0].kcal >= 185 && rice170[0].kcal <= 210, `米饭170g expected ~197 kcal, got ${rice170[0].kcal}`);
+
+  const bread100 = fallbackParseChineseMeal('全麦面包100g');
+  assert.equal(bread100.length, 1);
+  assert.equal(bread100[0].portion, '100g');
+  assert.ok(bread100[0].kcal >= 230 && bread100[0].kcal <= 265, `全麦面包100g expected ~245 kcal, got ${bread100[0].kcal}`);
+
+  const oatsDry = fallbackParseChineseMeal('燕麦200g');
+  assert.equal(oatsDry[0].portion, '200g');
+  assert.ok(oatsDry[0].kcal >= 700 && oatsDry[0].kcal <= 790, `燕麦200g dry expected ~750 kcal, got ${oatsDry[0].kcal}`);
+  const oatsCooked = fallbackParseChineseMeal('熟燕麦粥200g');
+  assert.ok(oatsCooked[0].kcal >= 130 && oatsCooked[0].kcal <= 170, `熟燕麦粥200g expected ~150 kcal, got ${oatsCooked[0].kcal}`);
+
+  const greens5 = fallbackParseChineseMeal('5根青菜');
+  assert.equal(greens5[0].portion, '5根');
+  assert.ok(greens5[0].kcal < 60, `5根青菜 expected ~28 kcal, got ${greens5[0].kcal}`);
+
+  const halfJinBeef = fallbackParseChineseMeal('半斤瘦牛肉');
+  assert.equal(halfJinBeef[0].portion, '250g');
+  assert.ok(halfJinBeef[0].kcal >= 330 && halfJinBeef[0].kcal <= 390, `半斤瘦牛肉 expected ~363 kcal, got ${halfJinBeef[0].kcal}`);
+
+  const bunsAndSoy = fallbackParseChineseMeal('两个菜包、500ml豆浆');
+  assert.equal(bunsAndSoy.length, 2);
+  assert.equal(bunsAndSoy[0].name, '菜包/素包');
+  assert.equal(bunsAndSoy[0].portion, '2个');
+  assert.equal(bunsAndSoy[1].name, '豆浆');
+  assert.equal(bunsAndSoy[1].portion, '500ml');
+
+  const unknown50g = fallbackParseChineseMeal('某种罕见野菜50g');
+  assert.equal(unknown50g[0].portion, '50g');
+  assert.ok(unknown50g[0].kcal < 120, `Unknown 50g food must scale by weight, got ${unknown50g[0].kcal}`);
+
+  // Cache normalization parity
+  assert.equal(normalizeMealCacheText('西蓝花 50 克'), normalizeMealCacheText('西蓝花50g'));
+  assert.equal(
+    computeMealParseCacheKey('西蓝花 50 克', 'zh'),
+    computeMealParseCacheKey('西蓝花50g', 'zh')
+  );
+  assert.notEqual(
+    computeMealParseCacheKey('西蓝花50g', 'zh'),
+    computeMealParseCacheKey('西蓝花50g', 'en')
+  );
+
+  // SQLite boot auto-heal & idempotency + double-layer LRU/SQLite meal_parse_cache
+  const prevDirMeal85 = process.env.DATA_DIR;
+  const meal85Dir = path.join(tmpDir, 'meal-heal-cache-85');
+  process.env.DATA_DIR = meal85Dir;
+  resetMultiUserDbCache();
+  resetMealParseMemoryCache();
+  try {
+    const u85 = createUserAccount({
+      account: 'meal-heal-85@cycline.top',
+      accountKind: 'email',
+      nickname: '巡山测试员',
+    });
+    const st85 = getUserState(u85.id);
+    st85.nutritionLogs = {
+      '2026-12-30': [
+        {
+          id: 'm_broc',
+          date: '2026-12-30',
+          slot: 'lunch',
+          rawText: '西蓝花50g',
+          items: [{ name: '西蓝花50g', portion: '1份（估算）', kcal: 220, carbG: 28, proteinG: 10, fatG: 7, source: 'builtin' }],
+          totalKcal: 220,
+          carbG: 28,
+          proteinG: 10,
+          fatG: 7,
+          createdAt: '2026-12-30T06:00:00Z',
+        },
+        {
+          id: 'm_milk',
+          date: '2026-12-30',
+          slot: 'breakfast',
+          rawText: '纯牛奶250ml',
+          items: [{ name: '拿铁/牛奶', portion: '1.7杯', kcal: 255, carbG: 20, proteinG: 14, fatG: 14, source: 'builtin' }],
+          totalKcal: 255,
+          carbG: 20,
+          proteinG: 14,
+          fatG: 14,
+          createdAt: '2026-12-30T00:38:54Z',
+        },
+        {
+          id: 'm_rice_170',
+          date: '2026-12-30',
+          slot: 'lunch',
+          rawText: '米饭170g',
+          items: [{ name: '米饭', portion: '1.1碗', kcal: 253, carbG: 55, proteinG: 5, fatG: 1, source: 'builtin' }],
+          totalKcal: 253,
+          carbG: 55,
+          proteinG: 5,
+          fatG: 1,
+          createdAt: '2026-12-30T06:00:04Z',
+        },
+        {
+          id: 'm_ai_keep',
+          date: '2026-12-30',
+          slot: 'snack',
+          rawText: '特调蛋白饮',
+          items: [{ name: '特调蛋白饮', portion: '1杯', kcal: 220, carbG: 28, proteinG: 10, fatG: 7, source: 'ai' }],
+          totalKcal: 220,
+          carbG: 28,
+          proteinG: 10,
+          fatG: 7,
+          createdAt: '2026-12-30T09:00:00Z',
+        },
+      ],
+      '2026-12-31': [
+        {
+          id: 'm_fried_rice',
+          date: '2026-12-31',
+          slot: 'breakfast',
+          rawText: '蛋炒饭 206g',
+          items: [{ name: '蛋炒饭 206g', portion: '1份（估算）', kcal: 220, carbG: 28, proteinG: 10, fatG: 7, source: 'fallback' as any }],
+          totalKcal: 220,
+          carbG: 28,
+          proteinG: 10,
+          fatG: 7,
+          createdAt: '2026-12-31T01:07:25Z',
+        },
+      ],
+    };
+    saveUserState(u85.id, st85);
+
+    // Reload from SQLite -> triggers healLoadedMultiUserDb
+    resetMultiUserDbCache();
+    const afterHeal = getUserState(u85.id);
+    const hBroc = afterHeal.nutritionLogs['2026-12-30'].find((m) => m.id === 'm_broc')!;
+    const hMilk = afterHeal.nutritionLogs['2026-12-30'].find((m) => m.id === 'm_milk')!;
+    const hRice = afterHeal.nutritionLogs['2026-12-30'].find((m) => m.id === 'm_rice_170')!;
+    const hAi = afterHeal.nutritionLogs['2026-12-30'].find((m) => m.id === 'm_ai_keep')!;
+    const hFried = afterHeal.nutritionLogs['2026-12-31'].find((m) => m.id === 'm_fried_rice')!;
+    assert.ok(hBroc.totalKcal < 30 && hBroc.createdAt === '2026-12-30T06:00:00Z');
+    assert.ok(hMilk.totalKcal >= 150 && hMilk.totalKcal <= 175 && hMilk.items[0].portion === '250ml');
+    assert.ok(hRice.totalKcal >= 185 && hRice.totalKcal <= 210 && hRice.items[0].portion === '170g');
+    assert.equal(hAi.totalKcal, 220, 'AI-parsed meal MUST NOT be overwritten by legacy fallback healer');
+    assert.ok(hFried.totalKcal >= 320 && hFried.totalKcal <= 390 && hFried.items[0].portion === '206g');
+
+    // Second pass must be strictly idempotent (0 healed)
+    assert.equal(healLegacyFallbackNutritionLogs(afterHeal.nutritionLogs, afterHeal.customFoods), 0);
+
+    // Double-layer cache verification
+    let llmCalls = 0;
+    const mockLlm = async () => {
+      llmCalls++;
+      return {
+        live: true,
+        model: 'step-mock',
+        text: JSON.stringify({
+          items: [{ name: '西兰花', portion: '50g', kcal: 17, carbG: 2, proteinG: 2, fatG: 0 }],
+          micronutrients: [],
+          saveCustomFood: null,
+          note: '清爽低卡高纤维',
+        }),
+      };
+    };
+
+    const p1 = await parseMealWithAi('西蓝花50g', 'lunch', 'zh', [], { llmCaller: mockLlm });
+    assert.equal(p1.live, true);
+    assert.equal(p1.cached, false);
+    assert.equal(p1.items[0].kcal, 17);
+    assert.equal(llmCalls, 1);
+
+    // Normalized equivalent hits memory LRU without calling LLM
+    const p2 = await parseMealWithAi('西蓝花 50 克', 'dinner', 'zh', [], { llmCaller: mockLlm });
+    assert.equal(p2.cached, true);
+    assert.equal(p2.items[0].kcal, 17);
+    assert.equal(llmCalls, 1);
+
+    // Clearing memory LRU still hits persistent SQLite meal_parse_cache
+    resetMealParseMemoryCache();
+    const p3 = await parseMealWithAi('西蓝花50g', 'lunch', 'zh', [], { llmCaller: mockLlm });
+    assert.equal(p3.cached, true);
+    assert.equal(p3.items[0].kcal, 17);
+    assert.equal(llmCalls, 1);
+
+    // Even when allowLiveLlm=false (Free user past daily cap), cache hit still works!
+    const p4 = await parseMealWithAi('西蓝花50g', 'lunch', 'zh', [], { allowLiveLlm: false, llmCaller: mockLlm });
+    assert.equal(p4.live, true);
+    assert.equal(p4.cached, true);
+    assert.equal(llmCalls, 1);
+
+    // Cache miss with allowLiveLlm=false degrades cleanly to per-100g fallback (0 LLM calls)
+    const p5 = await parseMealWithAi('菠菜200g', 'lunch', 'zh', [], { allowLiveLlm: false, llmCaller: mockLlm });
+    assert.equal(p5.live, false);
+    assert.equal(p5.cached, false);
+    assert.ok(p5.items[0].kcal < 65);
+    assert.equal(llmCalls, 1);
+
+    // Save-as-combo request bypasses cache
+    await parseMealWithAi('西蓝花50g，保存为晚间蔬菜套餐', 'dinner', 'zh', [], { llmCaller: mockLlm });
+    assert.equal(llmCalls, 2);
+  } finally {
+    resetMealParseMemoryCache();
+    resetMultiUserDbCache();
+    if (prevDirMeal85 === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDirMeal85;
+  }
+}
+
+// ── 86. Cross-Source Activity Dedup (stravaActivityId, UTC epoch, Dual-Record, SQLite Orphan Cleanup & 365d Window) ──
+{
+  const icuEpoch = parseIcuStartEpochSec({
+    start_date: '2026-12-30T00:30:00Z',
+    start_date_local: '2026-12-30T08:30:00',
+  });
+  const stravaEpoch = parseStravaStartEpochSec({
+    start_date: '2026-12-30T00:30:00Z',
+    start_date_local: '2026-12-30T08:30:00Z', // fake Z local time must NEVER be parsed!
+  });
+  assert.equal(icuEpoch, stravaEpoch, 'ICU and Strava startEpochSec must align on identical true UTC epoch');
+  assert.equal(
+    parseStravaStartEpochSec({ start_date_local: '2026-12-30T08:30:00Z' }),
+    undefined,
+    'Strava parser must never fall back to fake-Z start_date_local'
+  );
+
+  // Test 86b: SQLite orphan deletion when strava_* is replaced by icu_* (same row count 1 -> 1!)
+  const prevDir86 = process.env.DATA_DIR;
+  const dedupDir86 = path.join(tmpDir, 'dedup-sqlite-86');
+  process.env.DATA_DIR = dedupDir86;
+  resetMultiUserDbCache();
+  try {
+    const u = createUserAccount({ account: 'dualbind86@example.com', accountKind: 'email', nickname: 'Dual86' });
+    // Legacy Strava ride with 12.4% shorter movingSec & user check-in + AI review
+    const stravaDup: ActivityRecord = {
+      ...sampleActivity,
+      id: 'strava_16900852679',
+      name: '元旦拉练',
+      date: '2026-01-01',
+      originProvider: 'strava',
+      isStravaDerived: true,
+      stravaActivityId: '16900852679',
+      movingSec: 21343,
+      distanceKm: 117.8,
+      avgWatts: 87,
+      subjectiveFeel: 'heavy',
+      rpe: 8,
+      checkinAt: '2026-01-01T10:00:00Z',
+      aiReview: {
+        summary: '保留此复盘',
+        keyFindings: [],
+        actionableTip: '注意恢复',
+        source: 'ai',
+      },
+      cpWindows: sampleActivity.cpWindows,
+    };
+    // Auto-paused >72% diff on same stravaActivityId (mirrors 20415172964)
+    const stravaHugeDrift: ActivityRecord = {
+      ...sampleActivity,
+      id: 'strava_20415172964',
+      name: '休闲骑',
+      date: '2026-10-02',
+      originProvider: 'strava',
+      isStravaDerived: true,
+      stravaActivityId: '20415172964',
+      movingSec: 7348,
+      distanceKm: 11.4,
+      avgWatts: 0,
+      avgHr: null,
+      cpWindows: {},
+      workBlocks: [],
+    };
+    upsertRealActivities(u.id, [stravaDup]);
+
+    // Incoming ICU ride shares stravaActivityId='16900852679' -> replaces strava_16900852679 (row count stays 1!)
+    const icuPrimary: ActivityRecord = {
+      ...sampleActivity,
+      id: 'icu_i115004557',
+      name: '元旦拉练',
+      date: '2026-01-01',
+      originProvider: 'icu_wahoo',
+      isStravaDerived: false,
+      stravaActivityId: '16900852679',
+      movingSec: 23981,
+      distanceKm: 141.6,
+      avgWatts: 83,
+      cpWindows: {},
+      workBlocks: [],
+      subjectiveFeel: undefined,
+      rpe: undefined,
+      aiReview: undefined,
+    };
+    const rMerge = upsertRealActivities(u.id, [icuPrimary]);
+    assert.equal(rMerge.totalReal, 1, 'Same stravaActivityId must merge into 1 record despite 12.4% movingSec drift');
+    const mergedOne = getUserState(u.id).activities[0];
+    assert.equal(mergedOne.id, 'icu_i115004557', 'Must retain non-Strava ICU record as primary');
+    assert.equal(mergedOne.isStravaDerived, false);
+    assert.equal(mergedOne.stravaActivityId, '16900852679');
+    assert.equal(mergedOne.subjectiveFeel, 'heavy', 'Must preserve check-in subjectiveFeel');
+    assert.equal(mergedOne.rpe, 8, 'Must preserve check-in rpe');
+    assert.equal(mergedOne.aiReview?.summary, '保留此复盘', 'Must preserve aiReview');
+    assert.ok(Object.keys(mergedOne.cpWindows).length >= 5, 'Must preserve richer cpWindows');
+
+    // Force full SQLite reload -> old strava_16900852679 MUST NOT resurrect!
+    resetMultiUserDbCache();
+    const afterReload = getUserState(u.id).activities;
+    assert.equal(afterReload.length, 1, 'Orphan strava_16900852679 must be deleted from SQLite user_activities table');
+    assert.equal(afterReload[0].id, 'icu_i115004557');
+
+    // Huge movingSec drift (72.7%) with exact stravaActivityId still merges
+    const icuHugeDrift: ActivityRecord = {
+      ...stravaHugeDrift,
+      id: 'icu_i192477130',
+      originProvider: 'icu_wahoo',
+      isStravaDerived: false,
+      movingSec: 4254,
+      avgWatts: 35,
+    };
+    const resHuge = dedupeRealActivitiesList([stravaHugeDrift, icuHugeDrift]);
+    assert.equal(resHuge.removedCount, 1);
+    assert.equal(resHuge.items[0].id, 'icu_i192477130');
+
+    // Dual-headunit same-day merge (Garmin + Wahoo: 48.0km vs 48.0km, 23.4% movingSec diff <= 28%)
+    const wahooRec: ActivityRecord = {
+      ...sampleActivity,
+      id: 'icu_i193243845',
+      date: '2026-10-04',
+      originProvider: 'icu_wahoo',
+      isStravaDerived: false,
+      stravaActivityId: '20441840767',
+      movingSec: 8990,
+      distanceKm: 48.0,
+      avgWatts: 75,
+      avgHr: null,
+    };
+    const garminStravaRec: ActivityRecord = {
+      ...sampleActivity,
+      id: 'strava_20441840768',
+      date: '2026-10-04',
+      originProvider: 'strava',
+      isStravaDerived: true,
+      stravaActivityId: '20441840768',
+      movingSec: 11733,
+      distanceKm: 48.0,
+      avgWatts: 0,
+      avgHr: null,
+    };
+    const resDual = dedupeRealActivitiesList([wahooRec, garminStravaRec]);
+    assert.equal(resDual.removedCount, 1, 'Garmin+Wahoo dual recording (same dist, <=28% dur diff) must merge');
+    assert.equal(resDual.items[0].id, 'icu_i193243845');
+
+    // Guard: two distinct same-origin Zwift rides with distinct stravaActivityIds must NOT collapse
+    const zwift1: ActivityRecord = {
+      ...sampleActivity,
+      id: 'icu_zw1',
+      date: '2026-12-25',
+      originProvider: 'icu_zwift',
+      isStravaDerived: false,
+      stravaActivityId: '21463589485',
+      movingSec: 1202,
+      distanceKm: 12.9,
+      avgWatts: 149,
+      avgHr: 133,
+    };
+    const zwift2: ActivityRecord = {
+      ...zwift1,
+      id: 'icu_zw2',
+      stravaActivityId: '21463394207',
+      movingSec: 1559,
+      distanceKm: 13.2,
+      avgWatts: 154,
+      avgHr: 135,
+    };
+    assert.equal(dedupeRealActivitiesList([zwift1, zwift2]).items.length, 2);
+
+    // Guard: conflicting avgWatts (52W vs 167W) must NOT merge
+    const rideLow: ActivityRecord = { ...wahooRec, id: 'icu_a', distanceKm: 28.7, movingSec: 3878, avgWatts: 52, originProvider: 'icu_wahoo' };
+    const rideHigh: ActivityRecord = { ...garminStravaRec, id: 'strava_b', distanceKm: 29.6, movingSec: 5118, avgWatts: 167, originProvider: 'strava' };
+    assert.equal(dedupeRealActivitiesList([rideLow, rideHigh]).items.length, 2);
+
+    // Strict 365-day annualVolume boundary: exclude 365d-ago ride, include 364d-ago ride
+    const todayCnMs = Date.now() + 8 * 3600_000;
+    const d364 = new Date(todayCnMs - 364 * 86_400_000).toISOString().slice(0, 10);
+    const d365 = new Date(todayCnMs - 365 * 86_400_000).toISOString().slice(0, 10);
+    upsertRealActivities(u.id, [
+      { ...sampleActivity, id: 'icu_d364', date: d364, distanceKm: 100, movingSec: 10800, stravaActivityId: undefined },
+      { ...sampleActivity, id: 'icu_d365', date: d365, distanceKm: 200, movingSec: 21600, stravaActivityId: undefined },
+    ]);
+    const pubState = getSafeClientState(u.id);
+    assert.ok(pubState.annualVolume, 'annualVolume should exist');
+    const expectedAnnualIds = getUserState(u.id).activities.filter((a) => a.date >= d364);
+    assert.equal(pubState.annualVolume!.count, expectedAnnualIds.length, '365-day-old ride must be excluded from 365d annualVolume');
+    assert.equal(
+      pubState.annualVolume!.distKm,
+      Math.round(expectedAnnualIds.reduce((s, a) => s + (a.distanceKm || 0), 0)),
+      '365d annualVolume distKm must match rides strictly within 0..364 days ago'
+    );
+  } finally {
+    resetMultiUserDbCache();
+    if (prevDir86 === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir86;
+  }
+}
+
+// ── 87. Four-Dimension Periodic Review (Yearly + Editorial Meta + Dual-Source Reconciliation) ──
+{
+  const yProfile: AthleteProfile = {
+    id: 'u_yearly_87',
+    nickname: '实心兜兜',
+    gender: 'F',
+    ageGroup: '25-29',
+    weightKg: 50,
+    province: '云南',
+    ftp: 210,
+    membership: 'pro',
+    proExpiresAt: '2027-12-31',
+  };
+  const yActs: ActivityRecord[] = [
+    // 2025 full multi-season baseline (12 rides across 6 months Jan–Jun -> valid YoY)
+    ...Array.from({ length: 12 }, (_, i) => ({
+      ...sampleActivity,
+      id: `icu_2025_${i}`,
+      name: `2025 Ride ${i}`,
+      date: `2025-0${(i % 6) + 1}-${String(10 + i).padStart(2, '0')}`,
+      distanceKm: 100,
+      movingSec: 12600,
+      elevationM: 600,
+      tss: 90,
+      workKj: 1400,
+      stravaActivityId: undefined,
+    })),
+    // 2026 mixed Strava-linked + ICU-only rides
+    {
+      ...sampleActivity,
+      id: 'icu_2026_jan',
+      name: '杨武镇-元江-墨江',
+      date: '2026-02-17',
+      distanceKm: 131.7,
+      movingSec: 18000,
+      elevationM: 2554,
+      tss: 240,
+      workKj: 2600,
+      stravaActivityId: '9990001',
+    },
+    {
+      ...sampleActivity,
+      id: 'icu_2026_dec_long',
+      name: '超长耐力骑行',
+      date: '2026-12-05',
+      distanceKm: 208.0,
+      movingSec: 26400,
+      elevationM: 1400,
+      tss: 344,
+      workKj: 3800,
+      stravaActivityId: undefined,
+    },
+    {
+      ...sampleActivity,
+      id: 'icu_2026_dec_th',
+      name: '持续阈值 3x15m',
+      date: '2026-12-30',
+      distanceKm: 62.5,
+      movingSec: 7200,
+      elevationM: 420,
+      npWatts: 182,
+      avgWatts: 169,
+      intensityFactor: 0.87,
+      tss: 148,
+      workKj: 1216,
+      countsAsQuality: true,
+      stravaActivityId: '9990002',
+    },
+  ];
+  const yr = buildYearlyReviewPayload({
+    nowMs: Date.parse('2026-12-31T08:00:00Z'),
+    year: 2026,
+    profile: yProfile,
+    activities: yActs,
+  });
+  assert.equal(yr.year, 2026);
+  assert.equal(yr.ridesCount, 3);
+  assert.equal(yr.distanceKm, 402);
+  assert.equal(yr.elevationM, 4374);
+  assert.equal(yr.everests, 0.5);
+  assert.equal(yr.totalKj, 7616);
+  assert.equal(yr.fatEquivKg, 1.0);
+  assert.equal(yr.prevYearDistanceKm, 1200);
+  assert.equal(yr.yoyDistDeltaKm, -798);
+  assert.equal(yr.yoyDistDeltaPct, -66);
+  assert.equal(yr.monthlySeries.length, 12);
+  assert.equal(yr.stravaLinkedCount, 2);
+  assert.equal(yr.icuOnlyCount, 1);
+  assert.equal(yr.icuOnlyDistKm, 208);
+  assert.ok(yr.editorial.sourceNoteZh?.includes('仅 ICU 未关联 Strava'), 'Must surface dual-source reconciliation note');
+  assert.ok(yr.editorial.bars.some((b) => b.label === '12月' && b.peak === true), 'Peak month 12月 must be highlighted');
+  assert.equal(yr.editorial.records[0].activityId, 'icu_2026_dec_long', 'Signature record must link real activityId');
+  assert.equal(yr.editorial.radarDimensions.length, 6, 'Editorial radar must carry 6 dimensions');
+
+  // Guard: partial late-December 2025 trailing rides (from a 365d sync window) MUST NOT trigger bogus YoY (+3713%)
+  const trailingOnly2025 = [
+    ...Array.from({ length: 7 }, (_, i) => ({
+      ...sampleActivity,
+      id: `icu_2025_dec_${i}`,
+      name: `Dec 2025 Ride ${i}`,
+      date: `2025-12-${String(24 + i).padStart(2, '0')}`,
+      distanceKm: 85,
+      movingSec: 9000,
+      tss: 110,
+      workKj: 1200,
+    })),
+    ...yActs.filter((a) => a.date.startsWith('2026-')),
+  ];
+  const yrNoYoy = buildYearlyReviewPayload({
+    nowMs: Date.parse('2026-12-31T08:00:00Z'),
+    year: 2026,
+    profile: yProfile,
+    activities: trailingOnly2025,
+  });
+  // New Year's Day (January) default year & month rollover guard:
+  // On 2027-01-01 (and throughout Jan even after a Jan 2027 ride), default yearly report must open 2026 (with canGoNext=true).
+  assert.equal(
+    resolveDefaultAnnualReviewYear({
+      todayYmd: '2027-01-01',
+      activities: yActs,
+    }),
+    2026
+  );
+  assert.equal(
+    resolveDefaultAnnualReviewYear({
+      todayYmd: '2027-01-18',
+      activities: [...yActs, { ...sampleActivity, id: 'jan27_1', date: '2027-01-03' }],
+    }),
+    2026,
+    'Throughout January, athletes with prior-year history must still default to 2026 Annual Review'
+  );
+  assert.equal(
+    resolveDefaultAnnualReviewYear({
+      todayYmd: '2027-01-05',
+      activities: [{ ...sampleActivity, id: 'only_2027', date: '2027-01-02' }],
+    }),
+    2027,
+    'Brand-new 2027-only rider with zero 2026 rides defaults to 2027'
+  );
+  const nyDefaultYearly = buildYearlyReviewPayload({
+    nowMs: Date.parse('2027-01-01T00:30:00Z'), // 2027-01-01 08:30 CST
+    profile: yProfile,
+    activities: yActs,
+  });
+  assert.equal(nyDefaultYearly.year, 2026, 'Omitting year on New Year Day must return 2026 report');
+  assert.equal(nyDefaultYearly.canGoNext, true, 'User can still step forward to 2027');
+
+  assert.equal(
+    resolveDefaultMonthlyReviewKey({
+      todayYmd: '2027-01-01',
+      activities: yActs,
+    }),
+    '2026-12',
+    'On 1st of month before any new-month ride, Monthly Review defaults to completed prior month'
+  );
+  const nyDefaultMonthly = buildMonthlyReviewPayload({
+    nowMs: Date.parse('2027-01-01T00:30:00Z'),
+    profile: yProfile,
+    activities: yActs,
+  });
+  assert.equal(nyDefaultMonthly.monthKey, '2026-12');
+  assert.equal(nyDefaultMonthly.canGoNext, true);
+}
+
+// ── 88. Strava API Agreement (2024–2026) AI/LLM Hard Isolation Compliance Test ──
+{
+  const secretStravaName = 'SECRET_STRAVA_ONLY_RIDE_XYZ_991';
+  const icuRideName = 'ICU_NATIVE_TEMPO_RIDE_OK_101';
+  const dualBoundName = 'DUAL_BOUND_MERGED_ICU_STRAVA_202';
+
+  const stravaOnlyRide: ActivityRecord = {
+    ...sampleActivity,
+    id: 'strava_only_comp_1',
+    name: secretStravaName,
+    date: '2026-12-30',
+    originProvider: 'strava',
+    isStravaDerived: true,
+    stravaActivityId: '7770001',
+    movingSec: 5400,
+    distanceKm: 48.2,
+    elevationM: 520,
+    avgWatts: 205,
+    npWatts: 228,
+    intensityFactor: 0.91,
+    tss: 124,
+    workKj: 1107,
+    avgHr: 158,
+    decouplingPct: 3.4,
+    countsAsQuality: true,
+    cpWindows: {
+      '300': { watts: 285, startSec: 1200, endSec: 1500 },
+      '1200': { watts: 252, startSec: 1800, endSec: 3000 },
+    },
+    zoneSeconds: { Z1: 600, Z2: 1800, Z3: 900, Z4: 1800, Z5: 300, Z6: 0, Z7: 0 },
+    workBlocks: [
+      {
+        startSec: 1200,
+        endSec: 2100,
+        durationSec: 900,
+        avgWatts: 245,
+        pctFtp: 98,
+        avgHr: 164,
+        avgCadence: 90,
+        kind: '阈值',
+        score: 88,
+        placement: 'mid',
+      },
+    ],
+  };
+
+  const icuRide: ActivityRecord = {
+    ...sampleActivity,
+    id: 'icu_native_comp_1',
+    name: icuRideName,
+    date: '2026-12-29',
+    originProvider: 'icu',
+    isStravaDerived: false,
+    stravaActivityId: undefined,
+    movingSec: 3600,
+    distanceKm: 32,
+    npWatts: 190,
+    avgWatts: 180,
+    intensityFactor: 0.76,
+    tss: 58,
+    workKj: 648,
+    countsAsQuality: false,
+  };
+
+  const dualBoundMergedRide: ActivityRecord = {
+    ...sampleActivity,
+    id: 'icu_merged_comp_2',
+    name: dualBoundName,
+    date: '2026-12-28',
+    originProvider: 'icu',
+    isStravaDerived: false,
+    stravaActivityId: '7770002',
+    movingSec: 4200,
+    distanceKm: 38,
+    npWatts: 205,
+    avgWatts: 195,
+    intensityFactor: 0.82,
+    tss: 78,
+    workKj: 819,
+    countsAsQuality: true,
+  };
+
+  // (a) Pure filter helpers keep ICU + dual-bound merged (isStravaDerived === false), drop Strava-only
+  const mixed = [stravaOnlyRide, icuRide, dualBoundMergedRide];
+  const eligible = filterLlmEligibleActivities(mixed);
+  assert.deepEqual(
+    eligible.map((a) => a.id),
+    ['icu_native_comp_1', 'icu_merged_comp_2'],
+    'filterLlmEligibleActivities must strip pure Strava rides and preserve ICU & dual-bound merged rides'
+  );
+  assert.equal(hasOnlyStravaActivities([stravaOnlyRide]), true);
+  assert.equal(hasOnlyStravaActivities(mixed), false);
+  assert.equal(hasOnlyStravaActivities([]), false);
+
+  const sanitizedDash = sanitizeDashboardForLlm({
+    date: '2026-12-30',
+    dayActivities: [stravaOnlyRide, icuRide],
+    budget: {
+      date: '2026-12-30',
+      goal: 'maintenance',
+      goalLabel: '维持',
+      deltaKcal: 0,
+      bmrKcal: 1500,
+      baseNonRideKcal: 1900,
+      trainingKj: 1755,
+      trainingKcal: 1755,
+      targetKcal: 3655,
+      carbTargetG: 400,
+      carbGPerKg: 6.2,
+      proteinTargetG: 120,
+      fatTargetG: 80,
+      workSource: 'test',
+    },
+    meals: [],
+    consumed: { kcal: 0, carbG: 0, proteinG: 0, fatG: 0 },
+    remaining: { kcal: 3655, carbG: 400, proteinG: 120, fatG: 80 },
+    customFoods: [],
+  } as any);
+  assert.equal(sanitizedDash.dayActivities.length, 1);
+  assert.equal(sanitizedDash.dayActivities[0].id, icuRide.id);
+  assert.equal(sanitizedDash.budget.trainingKj, icuRide.workKj);
+
+  // (b) Even with a live API key set, pure Strava flows MUST make ZERO outbound fetch calls!
+  const prevFetch = globalThis.fetch;
+  const prevKey = process.env.STEPFUN_API_KEY;
+  process.env.STEPFUN_API_KEY = 'sk-compliance-test-must-not-be-called';
+  let fetchCalls = 0;
+  const capturedBodies: string[] = [];
+
+  try {
+    globalThis.fetch = (async (_url: any, init?: any) => {
+      fetchCalls += 1;
+      capturedBodies.push(String(init?.body || ''));
+      throw new Error('COMPLIANCE_VIOLATION: external fetch called for Strava-derived data');
+    }) as typeof fetch;
+
+    // 1. Strava writeback 1-liner (zh & en) — 0 external calls for BOTH Strava and non-Strava
+    const oneLinerEn = await generateRiduckOneLiner(
+      {
+        name: stravaOnlyRide.name,
+        avgWatts: stravaOnlyRide.avgWatts,
+        npWatts: stravaOnlyRide.npWatts,
+        intensityFactor: stravaOnlyRide.intensityFactor,
+        tss: stravaOnlyRide.tss,
+        workKj: stravaOnlyRide.workKj,
+        movingSec: stravaOnlyRide.movingSec,
+        elevationM: stravaOnlyRide.elevationM,
+        decouplingPct: stravaOnlyRide.decouplingPct,
+        weightKg: 65,
+        ftp: 250,
+        stimulusClass: stravaOnlyRide.stimulusClass,
+        countsAsQuality: stravaOnlyRide.countsAsQuality,
+        workBlocks: stravaOnlyRide.workBlocks,
+        isStravaDerived: true,
+      },
+      'en'
+    );
+    const oneLinerZh = await generateRiduckOneLiner(
+      {
+        name: icuRide.name,
+        npWatts: icuRide.npWatts,
+        intensityFactor: icuRide.intensityFactor,
+        tss: icuRide.tss,
+        workKj: icuRide.workKj,
+        movingSec: icuRide.movingSec,
+        weightKg: 65,
+        stimulusClass: icuRide.stimulusClass,
+        isStravaDerived: false,
+      },
+      'zh'
+    );
+    assert.equal(oneLinerEn.live, false);
+    assert.equal(oneLinerEn.deterministicOnly, true);
+    assert.ok(oneLinerEn.text.includes('NP 228W') && oneLinerEn.text.includes('3.4%'));
+    assert.equal(oneLinerZh.live, false);
+    assert.equal(oneLinerZh.deterministicOnly, true);
+    assert.ok(oneLinerZh.text.includes('NP 190W'));
+
+    // 2. Single-ride review on pure Strava activity (en & zh)
+    const revEn = await generateSingleRideAiReview({
+      activity: stravaOnlyRide,
+      ftp: 250,
+      weightKg: 65,
+      allActivities: [stravaOnlyRide],
+      todayYmd: '2026-12-30',
+      locale: 'en',
+    });
+    const revZh = await generateSingleRideAiReview({
+      activity: stravaOnlyRide,
+      ftp: 250,
+      weightKg: 65,
+      allActivities: [stravaOnlyRide],
+      todayYmd: '2026-12-30',
+      locale: 'zh',
+    });
+    assert.equal(revEn.live, false);
+    assert.equal(revEn.deterministicOnly, true);
+    assert.equal(revEn.model, DETERMINISTIC_POWER_MODEL);
+    assert.ok(revEn.text.includes('Verdict:') && revEn.text.includes('Zones & peaks:') && revEn.text.includes('285W'));
+    assert.ok(revZh.text.includes('定调：') && revZh.text.includes('分布与峰值：') && revZh.text.includes('252W'));
+
+    const complianceCatalog: Workout[] = [
+      {
+        id: 'comp_z2_60',
+        name: 'Steady Z2 60m',
+        description: 'Aerobic base spin',
+        category: 'endurance',
+        source: 'library',
+        sportType: 'Ride',
+        tags: ['endurance'],
+        author: 'CyclingHub',
+        duration_seconds: 3600,
+        normalized_power_pct: 0.68,
+        blocks: [{ type: 'SteadyState', duration: 3600, power: 0.68 }],
+        raw_zwo_file: '',
+      },
+      {
+        id: 'comp_ss_60',
+        name: 'Sweet Spot 3x12m',
+        description: 'Sustained sweet spot',
+        category: 'sweetspot',
+        source: 'library',
+        sportType: 'Ride',
+        tags: ['sweetspot'],
+        author: 'CyclingHub',
+        duration_seconds: 3600,
+        normalized_power_pct: 0.85,
+        blocks: [{ type: 'SteadyState', duration: 3600, power: 0.85 }],
+        raw_zwo_file: '',
+      },
+    ];
+
+    // 3. Today Coach decision for pure Strava user -> 0 fetch calls + structured workouts returned
+    const todayRec = await generateTodayCoachDecision({
+      ftp: 250,
+      weightKg: 65,
+      recentActivities: [stravaOnlyRide],
+      quickTags: [],
+      userNote: '',
+      candidates: complianceCatalog,
+      todayYmd: '2026-12-30',
+      locale: 'en',
+    });
+    assert.ok(todayRec.recommendedWorkouts.length > 0);
+    assert.ok(todayRec.verdictTitle.length > 5);
+
+    // 4. Daily Coach Chat for pure Strava user -> 0 fetch calls + live:false
+    const chatOut = await generateDailyCoachChatReply({
+      message: 'Review my latest ride',
+      todayYmd: '2026-12-30',
+      localHour: 19,
+      ftp: 250,
+      weightKg: 65,
+      isPro: true,
+      recentActivities: [stravaOnlyRide],
+      dashboard: null,
+      history: [],
+      candidateWorkouts: complianceCatalog,
+      locale: 'en',
+    });
+    assert.equal(chatOut.live, false);
+    assert.equal(chatOut.model, DETERMINISTIC_POWER_MODEL);
+
+    // 5. Hexagon Advice, Race Plan Brief, Custom Plan Composer, Nutrition Advice (pure Strava)
+    const hexReport = buildHexagonReport({
+      profile: { ...profile, ftp: 250, weightKg: 65 },
+      activities: [stravaOnlyRide],
+      cohort: { gender: 'ALL', weightBand: 'ALL', ageGroup: 'ALL', province: '全国' },
+      empiricalPool: [],
+      isPro: true,
+    });
+    const hexAdvice = await generateHexagonCoachAdvice(hexReport, 'en', { deterministicOnly: true });
+    assert.equal(hexAdvice.live, false);
+    assert.equal(hexAdvice.model, DETERMINISTIC_POWER_MODEL);
+
+    const dummyPlan = generateRacePlan({
+      input: {
+        goalMode: 'improvement',
+        raceName: 'Threshold Build',
+        raceType: 'climb',
+        raceDate: '2027-01-28',
+        durationWeeks: 4,
+        distanceKm: 60,
+        elevationM: 1200,
+        weeklyHours: 6,
+        availableDays: [2, 4, 6],
+        strengthDays: [],
+        weekendHardRide: false,
+        ftp: 250,
+        weightKg: 65,
+      },
+      catalog: complianceCatalog,
+      recentActivities: [stravaOnlyRide],
+    });
+    const briefOut = await generateRaceCoachBrief(dummyPlan, undefined, 'en', null, { deterministicOnly: true });
+    assert.equal(briefOut.live, false);
+    const customOps = await composeCustomWorkoutsForPlan(dummyPlan, undefined, 'en', { deterministicOnly: true });
+    assert.equal(customOps.length, 0);
+
+    const nutrOut = await generateNutritionAiAdvice({
+      dashboard: sanitizedDash.dayActivities.length
+        ? { ...sanitizedDash, dayActivities: [stravaOnlyRide] }
+        : sanitizedDash,
+      weightKg: 65,
+      ftp: 250,
+      activities: [stravaOnlyRide],
+      locale: 'en',
+    });
+    assert.equal(nutrOut.live, false);
+
+    assert.equal(fetchCalls, 0, `Expected 0 external LLM calls for pure Strava flows, got ${fetchCalls}`);
+
+    // (c) Mixed user (ICU + Strava): outbound LLM payload MUST contain ICU ride and ZERO Strava bytes!
+    globalThis.fetch = (async (_url: any, init?: any) => {
+      fetchCalls += 1;
+      capturedBodies.push(String(init?.body || ''));
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Verdict: Clean ride.\nKey read: Steady.\nNext: Easy tomorrow.' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const mixedRev = await generateSingleRideAiReview({
+      activity: icuRide,
+      ftp: 250,
+      weightKg: 65,
+      allActivities: mixed,
+      todayYmd: '2026-12-30',
+      locale: 'en',
+    });
+    assert.equal(mixedRev.live, true);
+    assert.equal(fetchCalls, 1);
+    assert.ok(capturedBodies[0].includes(icuRideName), 'Non-Strava ICU ride should remain eligible for LLM review');
+    assert.ok(!capturedBodies[0].includes(secretStravaName), 'Pure Strava ride name MUST NEVER appear in LLM request body');
+    assert.ok(!capturedBodies[0].includes('7770001'), 'Pure Strava activity ID MUST NEVER appear in LLM request body');
+
+    // Also test mixed user in Daily Coach Chat
+    capturedBodies.length = 0;
+    await generateDailyCoachChatReply({
+      message: 'How was my latest ride?',
+      todayYmd: '2026-12-30',
+      localHour: 19,
+      ftp: 250,
+      weightKg: 65,
+      isPro: true,
+      recentActivities: mixed,
+      dashboard: { ...sanitizedDash, dayActivities: [stravaOnlyRide, icuRide] },
+      history: [],
+      candidateWorkouts: complianceCatalog,
+      locale: 'en',
+    });
+    assert.ok(capturedBodies.length >= 1);
+    assert.ok(capturedBodies[0].includes(icuRideName), 'Mixed chat prompt must include ICU ride');
+    assert.ok(!capturedBodies[0].includes(secretStravaName), 'Mixed chat prompt MUST exclude pure Strava ride');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.STEPFUN_API_KEY;
+    else process.env.STEPFUN_API_KEY = prevKey;
+  }
+
+  // (d) Public /api/health payload omits all internal LLM vendor/model fields
+  const healthPayload = buildPublicHealthPayload({
+    cfg: {
+      deployRegion: 'domestic',
+      stepfunApiKey: 'sk-secret',
+      stepfunModel: 'step-5-pro',
+      stepfunSource: 'env',
+      stepfunBaseUrl: 'https://api.stepfun.com/v1',
+      icuClientId: 'icu_id',
+      icuClientSecret: 'icu_secret',
+      stravaClientId: 'strava_id',
+      stravaClientSecret: 'strava_secret',
+      stravaAthleteLimit: 1000,
+      overseasRelayUrl: '',
+      localDevIcuApiKey: '',
+      localDevStravaRefreshToken: '',
+      localDevStravaAccessToken: '',
+      realDomesticPayConfigured: false,
+      mbd: { storeUrl: '', urls: {} },
+    } as any,
+    stravaAtCapacity: false,
+    clientCountry: 'US',
+    mockPayEnabled: false,
+    uptimeSec: 123,
+  });
+  const healthJson = JSON.stringify(healthPayload);
+  assert.equal(healthPayload.ok, true);
+  assert.equal(healthPayload.status, 'healthy');
+  assert.equal(healthPayload.region, 'domestic');
+  assert.equal(healthPayload.uptimeSec, 123);
+  assert.ok(!/stepfun|step-5|阶跃|"llm"/i.test(healthJson), `Public /api/health leaked LLM metadata: ${healthJson}`);
+}
+
+// ── 89. Regression Guards: Decoupled Feel/RPE + Idempotent [feel] Timeline + SQLite Memory Heal + Rest-Period Anti-Stack Scheduling ──
+{
+  const restRide: ActivityRecord = {
+    ...sampleActivity,
+    id: 'icu_i230337340',
+    date: '2026-12-31',
+    name: '室内骑行',
+    movingSec: 3230,
+    npWatts: 138,
+    intensityFactor: 0.43,
+    countsAsQuality: false,
+    stimulusClass: 'recovery',
+  };
+
+  // (a) Feel `heavy` + manual `rpe: 3` stay completely decoupled and never overwrite each other
+  const heavyRpe3 = buildSubjectiveFeelPluginMemoryOps({
+    activity: restRide,
+    subjectiveFeel: 'heavy',
+    rpe: 3,
+    todayYmd: '2026-12-31',
+  });
+  assert.equal(heavyRpe3.feelNum, 5);
+  assert.equal(heavyRpe3.rpeNum, 3, 'Manual RPE 3 must NOT be overwritten when feel is heavy');
+
+  // Switching feel to fresh while existingRpe=3 MUST preserve rpe=3 (not reset to 4)
+  const freshKeepRpe3 = buildSubjectiveFeelPluginMemoryOps({
+    activity: restRide,
+    subjectiveFeel: 'fresh',
+    existingRpe: 3,
+    todayYmd: '2026-12-31',
+  });
+  assert.equal(freshKeepRpe3.feelNum, 1);
+  assert.equal(freshKeepRpe3.rpeNum, 3, 'Switching feel MUST preserve existing RPE');
+
+  // Logging RPE-only when feel is null MUST NOT invent subjectiveFeel
+  const rpeOnly = buildSubjectiveFeelPluginMemoryOps({
+    activity: restRide,
+    subjectiveFeel: null,
+    rpe: 3,
+    todayYmd: '2026-12-31',
+  });
+  assert.equal(rpeOnly.feelNum, null, 'Setting RPE without feel must keep feel null');
+  assert.equal(rpeOnly.rpeNum, 3);
+
+  // (b) Submitting 5 sequential feel/RPE updates for the SAME ride keeps strictly 1 [feel] episode in episodicTimeline
+  let seqBrain = ensureCoachBrain(null, null, '2026-12-31');
+  const seqSteps: Array<{ feel: 'fresh' | 'normal' | 'heavy'; rpe: number }> = [
+    { feel: 'heavy', rpe: 8 },
+    { feel: 'normal', rpe: 6 },
+    { feel: 'normal', rpe: 3 },
+    { feel: 'fresh', rpe: 4 },
+    { feel: 'heavy', rpe: 3 },
+  ];
+  for (const step of seqSteps) {
+    const plug = buildSubjectiveFeelPluginMemoryOps({
+      activity: restRide,
+      subjectiveFeel: step.feel,
+      rpe: step.rpe,
+      todayYmd: '2026-12-31',
+    });
+    seqBrain = commitGlobalMemoryOps({
+      brain: seqBrain,
+      ops: plug.ops,
+      todayYmd: '2026-12-31',
+    }).brain;
+  }
+  const feelEntriesAfterSeq = seqBrain.episodicTimeline.filter(
+    (e) => e.sourcePlugin === 'plugin:subjective-feel' || e.summary.startsWith('[feel]')
+  );
+  assert.equal(feelEntriesAfterSeq.length, 1, 'Same ride updated 5 times must produce exactly 1 [feel] entry');
+  assert.ok(
+    feelEntriesAfterSeq[0].summary.includes('骑后体感偏累') && feelEntriesAfterSeq[0].summary.includes('RPE 3'),
+    `Latest [feel] entry mismatch: ${feelEntriesAfterSeq[0].summary}`
+  );
+  assert.equal(feelEntriesAfterSeq[0].episodeKey, 'feel:icu_i230337340');
+  assert.equal(feelEntriesAfterSeq[0].activityId, 'icu_i230337340');
+
+  // (c) Boot/migration healer collapses 17 legacy duplicate [feel] rows into 1 newest entry & dedupes near-duplicate customNotes
+  const dirtyTimeline = [
+    {
+      date: '2026-12-31',
+      tag: 'ride' as const,
+      summary: '[feel] 「室内骑行」骑后体感偏累（RPE 3 · NP 138W · IF 0.43）',
+      sourcePlugin: 'plugin:subjective-feel',
+    },
+    ...Array.from({ length: 16 }, (_, idx) => ({
+      date: '2026-12-31',
+      tag: 'ride' as const,
+      summary: `[feel] 「室内骑行」骑后体感刚好（RPE ${(idx % 6) + 4} · NP 138W · IF 0.43）`,
+      sourcePlugin: 'plugin:subjective-feel',
+    })),
+    {
+      date: '2026-12-30',
+      tag: 'ride' as const,
+      summary: '[feel] 「室内骑行」骑后体感轻松（RPE 6 · NP 207W · IF 0.63）',
+      sourcePlugin: 'plugin:subjective-feel',
+    },
+    {
+      date: '2026-12-30',
+      tag: 'ride' as const,
+      summary: '[feel] 「室内骑行」骑后体感轻松（RPE 4 · NP 206W · IF 0.63）',
+      sourcePlugin: 'plugin:subjective-feel',
+    },
+  ];
+  const dirtyBrain = {
+    ...ensureCoachBrain(null, null, '2026-12-31'),
+    episodicTimeline: dirtyTimeline,
+    facts: {
+      'user.custom_notes': {
+        key: 'user.custom_notes',
+        category: 'preference' as const,
+        summaryZh: '休息期希望减少骑行总量，保留短强度',
+        summaryEn: '休息期希望减少骑行总量，保留短强度',
+        confidence: 'confirmed' as const,
+        sourcePlugin: 'legacy:coachMemory',
+        updatedAt: '2026-12-31T01:09:05.254Z',
+      },
+    },
+  };
+  const dirtyMemory = {
+    strengthDays: [],
+    cycleSensitive: false,
+    outdoorStyle: 'feel_outdoor_structured_indoor' as const,
+    customNotes: '休息期希望减少骑行总量，保留短强度；休息期偏好降低骑行时长和频次，保留短强度',
+    updatedAt: '2026-12-31T01:10:04.672Z',
+  };
+  const healedRes = healCoachBrainAndMemory(dirtyBrain, dirtyMemory, '2026-12-31');
+  assert.equal(healedRes.changed, true);
+  assert.equal(healedRes.removedEpisodes, 17, '17 dupes (16 on 12-31 + 1 on 12-30) should be removed');
+  assert.equal(healedRes.brain?.episodicTimeline.length, 2, 'Should retain exactly 1 [feel] entry per ride date');
+  assert.ok(healedRes.brain?.episodicTimeline[0].summary.includes('RPE 3'));
+  assert.equal(
+    healedRes.legacyMemory?.customNotes,
+    '休息期偏好降低骑行时长和频次，保留短强度',
+    'Near-duplicate rest-period clauses should merge cleanly keeping the more specific newer clause'
+  );
+  // Distinct clauses (e.g. weekdays / food dislikes) must NEVER be collapsed
+  const distinctDedup = dedupeCustomNoteClauses('周一固定休息；周五固定休息；不吃香菜；不吃牛奶');
+  assert.equal(distinctDedup.removedCount, 0);
+
+  // (d) Rest-period / deload scheduling enforces <= 3 days/wk, <= 45 min/session, anti-stacking replacement & full Undo
+  const restMode1 = detectRestPeriodMode({
+    userMessage: '最近在休息期 请帮我安排休息期课表',
+    coachMemory: dirtyMemory,
+  });
+  assert.equal(restMode1.isRestPeriod, true);
+  assert.equal(restMode1.keepShortIntensity, true);
+
+  const restModeMore = detectRestPeriodMode({
+    userMessage: '时长和频次都降低',
+    recentUserMessages: ['最近在休息期 请帮我安排休息期课表', '需要从今天开始安排', '我在休息期我不想骑太多'],
+    coachMemory: dirtyMemory,
+  });
+  assert.equal(restModeMore.isRestPeriod, true);
+  assert.equal(restModeMore.wantsExtraShortAndFewer, true);
+
+  // Build 6 existing stale planned workouts inside [2026-12-31 .. 2027-01-05]
+  const basePlannedWorkout = buildPureSteadyZ2Workout({ durationMin: 90, locale: 'zh' });
+  const stalePlanned: ScheduledWorkoutItem[] = Array.from({ length: 6 }, (_, i) => ({
+    id: `stale_plan_${i}`,
+    date: `2027-01-0${i + 1}`,
+    source: 'today_coach' as const,
+    workoutId: basePlannedWorkout.id,
+    workout: { ...basePlannedWorkout, id: `sw_${i}`, duration_seconds: 5400 },
+    title: `旧课 ${i + 1}`,
+    status: 'planned' as const,
+    createdAt: '2026-12-31T01:04:00.000Z',
+    updatedAt: '2026-12-31T01:04:00.000Z',
+  }));
+  const completedItem: ScheduledWorkoutItem = {
+    id: 'completed_keep_me',
+    date: '2026-12-31',
+    source: 'library',
+    workoutId: basePlannedWorkout.id,
+    workout: basePlannedWorkout,
+    title: '已完成历史课',
+    status: 'completed',
+    createdAt: '2026-12-30T01:00:00.000Z',
+    updatedAt: '2026-12-31T01:00:00.000Z',
+  };
+
+  // Simulate LLM over-scheduling 5 long 75-90m workouts during rest period -> guardrail must clamp to <=3 days, <=45m
+  const guardedOps = buildFallbackCalendarOpsIfNeeded({
+    userMessage: '我在休息期我不想骑太多，从今天开始安排',
+    recentUserMessages: ['最近在休息期 请帮我安排休息期课表'],
+    existingOps: [
+      { action: 'schedule', date: '2026-12-31', focus: 'threshold', durationMin: 90, title: '阈值 3×15分' },
+      { action: 'schedule', date: '2027-01-01', focus: 'endurance', durationMin: 75 },
+      { action: 'schedule', date: '2027-01-02', focus: 'sweetspot', durationMin: 80 },
+      { action: 'schedule', date: '2027-01-03', focus: 'endurance', durationMin: 90 },
+      { action: 'schedule', date: '2027-01-04', focus: 'vo2max', durationMin: 60 },
+    ],
+    todayYmd: '2026-12-31',
+    activities: [restRide],
+    scheduledWorkouts: stalePlanned,
+    coachBrain: healedRes.brain,
+    coachMemory: healedRes.legacyMemory,
+    locale: 'zh',
+  });
+  const schedGuarded = guardedOps.filter((o) => o.action === 'schedule');
+  assert.ok(schedGuarded.length <= 3 && schedGuarded.length >= 2, `Rest-period days must be <=3, got ${schedGuarded.length}`);
+  assert.ok(
+    schedGuarded.every((o) => (o.durationMin || 0) <= 45),
+    `Every rest-period ride must be <=45m, got ${schedGuarded.map((o) => o.durationMin).join(',')}`
+  );
+  const hardCountGuarded = schedGuarded.filter(
+    (o) => o.focus === 'tempo' || o.focus === 'threshold' || o.focus === 'sweetspot' || o.focus === 'vo2max'
+  ).length;
+  assert.ok(hardCountGuarded <= 1, `At most 1 short opener allowed in rest period, got ${hardCountGuarded}`);
+
+  // Execute replacement -> must wipe old 6 planned workouts in window (never stack to 9!), keep completed items, & support full Undo
+  const execRes = executeCoachCalendarOps({
+    ops: guardedOps,
+    todayYmd: '2026-12-31',
+    scheduledWorkouts: [...stalePlanned, completedItem],
+    recentActivities: [restRide],
+    catalog: [basePlannedWorkout],
+    hydrateWorkout: (w) => w,
+  });
+  assert.ok(execRes.receipt, 'Must return calendar receipt');
+  const remainingPlanned = execRes.nextScheduledWorkouts.filter((x) => x.status === 'planned');
+  assert.equal(
+    remainingPlanned.length,
+    schedGuarded.length,
+    `Old 6 planned workouts must be replaced (not stacked): expected ${schedGuarded.length}, got ${remainingPlanned.length}`
+  );
+  assert.ok(
+    remainingPlanned.every((x) => (x.workout.duration_seconds || 0) <= 45 * 60 + 60),
+    'All scheduled rest-period workout durations must be <= 45m'
+  );
+  assert.ok(
+    (execRes.receipt?.previousItems || []).length >= 6,
+    'Undo snapshot must contain all replaced stale planned workouts'
+  );
+  // Simulate Undo
+  const addedIds = new Set(execRes.receipt!.addedItems.map((x) => x.itemId));
+  const restoredAfterUndo = [
+    ...execRes.nextScheduledWorkouts.filter((x) => !addedIds.has(x.id)),
+    ...(execRes.receipt!.previousItems || []),
+  ];
+  assert.equal(
+    restoredAfterUndo.filter((x) => x.status === 'planned').length,
+    6,
+    'Undo must restore all 6 previous planned workouts intact'
+  );
+
+  // Follow-up "时长和频次都降低" must strictly shrink days and duration below the previous rest-period schedule
+  const prevAvgMin = Math.round(
+    remainingPlanned.reduce((s, x) => s + x.workout.duration_seconds / 60, 0) / remainingPlanned.length
+  );
+  const tighterOps = buildFallbackCalendarOpsIfNeeded({
+    userMessage: '时长和频次都降低',
+    recentUserMessages: ['最近在休息期 请帮我安排休息期课表', '需要从今天开始安排', '我在休息期我不想骑太多'],
+    existingOps: [],
+    todayYmd: '2026-12-31',
+    activities: [restRide],
+    scheduledWorkouts: remainingPlanned,
+    coachBrain: healedRes.brain,
+    coachMemory: healedRes.legacyMemory,
+    locale: 'zh',
+  });
+  const tighterSched = tighterOps.filter((o) => o.action === 'schedule');
+  assert.ok(
+    tighterSched.length < remainingPlanned.length && tighterSched.length <= 2,
+    `Follow-up reduction must cut days strictly (${tighterSched.length} vs ${remainingPlanned.length})`
+  );
+  const tighterAvgMin = Math.round(
+    tighterSched.reduce((s, o) => s + (o.durationMin || 0), 0) / tighterSched.length
+  );
+  assert.ok(
+    tighterAvgMin < prevAvgMin || tighterAvgMin <= 35,
+    `Follow-up reduction must cut duration (${tighterAvgMin}m vs ${prevAvgMin}m)`
+  );
+
+  // Verify buildRestPeriodWeekScheduleOps directly without keepShortIntensity has ZERO hard sessions
+  const pureRestOps = buildRestPeriodWeekScheduleOps({
+    blueprint: buildPersonalWeekHabitBlueprint({ todayYmd: '2026-12-31', activities: [restRide] }),
+    startDateYmd: '2026-12-31',
+    keepShortIntensity: false,
+  });
+  assert.ok(pureRestOps.length <= 3 && pureRestOps.every((o) => o.focus === 'recovery' || o.focus === 'endurance'));
+}
+
+// ── 89. Daily Review Deep Integration, Multi-Ride, dailySig Push & Strava Lock ────────
+{
+  const todayYmd = '2026-12-31';
+  const nowMs = Date.parse('2026-12-31T10:00:00Z'); // 18:00 CST
+  const profile89: AthleteProfile = {
+    id: 'u_daily_89',
+    nickname: 'Alex',
+    ftp: 250,
+    weightKg: 65,
+    gender: 'M',
+    membership: 'pro',
+    age: 30,
+    province: '上海',
+  };
+  const makePrior = (id: string, date: string, w20m: number): ActivityRecord => ({
+    id,
+    name: `历史骑行 ${id}`,
+    date,
+    sportType: 'Ride',
+    originProvider: 'icu_garmin',
+    isStravaDerived: false,
+    movingSec: 3600,
+    distanceKm: 35,
+    elevationM: 200,
+    avgWatts: 190,
+    npWatts: 205,
+    intensityFactor: 0.82,
+    tss: 67,
+    workKj: 684,
+    avgHr: 152,
+    decouplingPct: 2.1,
+    cpWindows: {
+      '1200': {
+        durationSec: 1200,
+        watts: w20m,
+        startSec: 600,
+        endSec: 1800,
+        activityId: id,
+        activityName: `历史骑行 ${id}`,
+        activityDate: date,
+      },
+    },
+    workBlocks: [],
+    stimulusClass: 'endurance',
+    countsAsQuality: false,
+  });
+
+  const priorRides89 = [
+    makePrior('p1', '2026-12-10', 228),
+    makePrior('p2', '2026-12-15', 231),
+    makePrior('p3', '2026-12-20', 234),
+    makePrior('p4', '2026-12-25', 230),
+  ];
+
+  const ride1ReviewText =
+    '定调：这场 20 分钟输出 246W 刷新近 90 天新高（+12W），配速和后程抗衰减都在线。\n观察：三组阈值块从 242W 稳步抬升到 250W，心率功率解耦仅 1.8%，有氧底盘稳固。\n衔接：48 小时内不再叠加 Z4/Z5，明天接轻松 Z2 有氧并补足碳水。';
+
+  const ride1: ActivityRecord = {
+    ...makePrior('r_main_1', todayYmd, 246),
+    name: '傍晚阈值主课',
+    movingSec: 4200,
+    distanceKm: 42.5,
+    elevationM: 320,
+    avgWatts: 215,
+    npWatts: 238,
+    intensityFactor: 0.95,
+    tss: 92,
+    workKj: 903,
+    decouplingPct: 1.8,
+    countsAsQuality: true,
+    stimulusClass: 'tempo_threshold',
+    workBlocks: [
+      { startSec: 600, endSec: 1080, durationSec: 480, avgWatts: 242, pctFtp: 97, kind: 'threshold', placement: 'fresh' },
+      { startSec: 1500, endSec: 1980, durationSec: 480, avgWatts: 246, pctFtp: 98, kind: 'threshold', placement: 'mid' },
+      { startSec: 2400, endSec: 2880, durationSec: 480, avgWatts: 250, pctFtp: 100, kind: 'threshold', placement: 'late' },
+    ],
+    aiReview: ride1ReviewText,
+    aiReviewVersion: 3,
+    aiReviewModel: 'stepfun-live',
+  };
+
+  // 89a. Single-ride daily review merges string aiReview sections + detectRideExecutionWins
+  const parsedSec = parseRideReviewSections(ride1ReviewText);
+  assert.equal(parsedSec?.verdict?.includes('246W'), true);
+  assert.equal(parsedSec?.observation?.includes('1.8%'), true);
+  assert.equal(parsedSec?.next?.includes('48 小时'), true);
+
+  const singleDaily = buildDailyReviewPayload({
+    nowMs,
+    dateYmd: todayYmd,
+    profile: profile89,
+    activities: [ride1, ...priorRides89],
+  });
+  assert.equal(singleDaily.isMultiRide, false);
+  assert.equal(singleDaily.rides.length, 1);
+  assert.equal(singleDaily.rides[0].aiReviewText, ride1ReviewText);
+  assert.ok(singleDaily.rides[0].aiReviewSummary?.includes('246W'), 'Must fix legacy aiReview?.summary bug');
+  assert.ok((singleDaily.rides[0].wins || []).some((w) => w.id === 'pr_90d'), 'Must inject 90d PR win badge');
+  assert.ok(singleDaily.editorial?.coachCopyZh.includes('定调：'), 'Single-ride coachCopy must directly reuse rich 3-part review');
+  assert.ok(singleDaily.editorial?.posterHeadlineZh.includes('246W'), 'Poster headline must extract verdict punchline');
+
+  // 89b. Multi-ride (2 rides on same day) generates all-day synthesis + per-ride deep reviews & wins
+  const ride2ReviewText =
+    '定调：轻松通勤排酸骑，心率压在有氧低区很克制。\n观察：全程解耦 1.2%，输出平稳。\n衔接：为傍晚主课留足糖原储备。';
+  const ride2: ActivityRecord = {
+    ...makePrior('r_commute_2', todayYmd, 165),
+    name: '晨间轻松通勤',
+    movingSec: 2700,
+    distanceKm: 20.5,
+    elevationM: 60,
+    avgWatts: 150,
+    npWatts: 158,
+    intensityFactor: 0.63,
+    tss: 30,
+    workKj: 405,
+    decouplingPct: 1.2,
+    countsAsQuality: false,
+    stimulusClass: 'recovery',
+    aiReview: ride2ReviewText,
+    aiReviewVersion: 3,
+    aiReviewModel: 'stepfun-live',
+  };
+  const multiDaily = buildDailyReviewPayload({
+    nowMs,
+    dateYmd: todayYmd,
+    profile: profile89,
+    activities: [ride1, ride2, ...priorRides89],
+  });
+  assert.equal(multiDaily.isMultiRide, true);
+  assert.equal(multiDaily.rides.length, 2);
+  assert.equal(multiDaily.rides[0].id, 'r_main_1', 'Higher TSS key session must lead multi-ride list');
+  assert.ok(multiDaily.dailySynthesisZh?.includes('主课 + 辅助'), 'Multi-ride synthesis must highlight split structure');
+  assert.ok(multiDaily.rides[0].aiReviewSections?.verdict?.includes('246W'));
+  assert.ok(multiDaily.rides[1].aiReviewSections?.verdict?.includes('通勤排酸'));
+  assert.ok((multiDaily.rides[0].wins || []).length >= 1);
+
+  // 89c. dailySig instant dismiss + 2nd-ride re-push lifecycle
+  const sig1 = computeDailyReportSig(todayYmd, [ride1.id]);
+  const b1Open = resolveDailyReportBanner({
+    nowMs,
+    profile: profile89,
+    activities: [ride1, ...priorRides89],
+    dismissedDailyReportSigs: [],
+  });
+  assert.ok(b1Open && b1Open.dailySig === sig1 && b1Open.shouldShow === true);
+
+  const b1Dismissed = resolveDailyReportBanner({
+    nowMs,
+    profile: profile89,
+    activities: [ride1, ...priorRides89],
+    dismissedDailyReportSigs: [sig1],
+  });
+  assert.ok(b1Dismissed && b1Dismissed.shouldShow === false);
+
+  // Add 2nd ride same day -> dailySig changes -> banner reappears!
+  const sig12 = computeDailyReportSig(todayYmd, [ride1.id, ride2.id]);
+  assert.notEqual(sig1, sig12);
+  const b2RePushed = resolveDailyReportBanner({
+    nowMs,
+    profile: profile89,
+    activities: [ride1, ride2, ...priorRides89],
+    dismissedDailyReportSigs: [sig1],
+  });
+  assert.ok(b2RePushed && b2RePushed.dailySig === sig12 && b2RePushed.shouldShow === true && b2RePushed.ridesCount === 2);
+
+  const b2Dismissed = resolveDailyReportBanner({
+    nowMs,
+    profile: profile89,
+    activities: [ride1, ride2, ...priorRides89],
+    dismissedDailyReportSigs: [sig1, sig12],
+  });
+  assert.ok(b2Dismissed && b2Dismissed.shouldShow === false);
+
+  // 89d. Daily report email HTML template & unsubscribe scope=daily
+  const dailyEmail = buildDailyReportEmailHtml({
+    nickname: 'Alex',
+    report: multiDaily,
+    unsubscribeUrl: 'https://hub.cycline.top/api/reports/weekly/unsubscribe?uid=u_89&sig=abc&scope=daily',
+  });
+  assert.ok(dailyEmail.html.includes(`period=daily&amp;date=${todayYmd}`), 'Email CTA must link directly to daily review');
+  assert.ok(dailyEmail.html.includes('scope=daily'), 'Email must use daily-scoped unsubscribe link');
+  assert.ok(dailyEmail.html.includes('分场执行摘要'), 'Multi-ride email must include per-ride summary rows');
+
+  // 89e. Historical backfill NEVER triggers daily report; pure Strava warmup does 0 LLM calls
+  const prevDir89 = process.env.DATA_DIR;
+  const daily89Dir = path.join(tmpDir, 'daily-89-store');
+  fs.mkdirSync(daily89Dir, { recursive: true });
+  process.env.DATA_DIR = daily89Dir;
+  resetMultiUserDbCache();
+  try {
+  const uDaily = createUserAccount({
+    account: 'daily_push_test@cycline.test',
+    accountKind: 'email',
+    email: 'daily_push_test@cycline.test',
+    nickname: 'DailyTester',
+  });
+  const stDaily = getUserState(uDaily.id);
+  assert.equal(isDailyEmailEnabled(stDaily), true);
+  const prevEmpty = getTodayRideIdSet(stDaily.activities, todayYmd);
+  // Insert ONLY a historical ride (< todayYmd)
+  upsertRealActivities(uDaily.id, [
+    { ...makePrior('hist_only_89', '2026-12-01', 210), movingSec: 3600 },
+  ]);
+  let emailCallCount = 0;
+  const mockSend = async () => {
+    emailCallCount++;
+    return { provider: 'resend' as const };
+  };
+  const histRes = await processTodayNewRideSyncNow({
+    userId: uDaily.id,
+    prevTodayRideIds: prevEmpty,
+    source: 'fit_upload',
+    nowMs,
+    ignoreEmailProviderCheck: true,
+    sendEmailFn: mockSend,
+  });
+  assert.equal(histRes.triggered, false, 'Historical ride must never trigger today daily report');
+  assert.equal(emailCallCount, 0);
+
+  // Now insert a PURE Strava ride on todayYmd -> warms with DETERMINISTIC_POWER_MODEL (0 LLM calls) & sends email once
+  const stravaToday: ActivityRecord = {
+    ...makePrior('strava_today_89', todayYmd, 225),
+    originProvider: 'strava',
+    isStravaDerived: true,
+    stravaActivityId: '99887766',
+    movingSec: 3600,
+    aiReview: undefined,
+    aiReviewModel: undefined,
+  };
+  upsertRealActivities(uDaily.id, [stravaToday]);
+  const todayRes = await processTodayNewRideSyncNow({
+    userId: uDaily.id,
+    prevTodayRideIds: prevEmpty,
+    source: 'strava_webhook',
+    nowMs,
+    ignoreEmailProviderCheck: true,
+    sendEmailFn: mockSend,
+  });
+  assert.equal(todayRes.triggered, true);
+  assert.equal(todayRes.warmedCount, 1);
+  assert.equal(todayRes.emailSent, true);
+  assert.equal(emailCallCount, 1);
+  const savedStravaAct = getUserState(uDaily.id).activities.find((a) => a.id === 'strava_today_89');
+  assert.equal(
+    savedStravaAct?.aiReviewModel,
+    DETERMINISTIC_POWER_MODEL,
+    'Strava ride warmup MUST stay 100% deterministic with zero external LLM calls'
+  );
+  assert.ok(typeof savedStravaAct?.aiReview === 'string' && savedStravaAct.aiReview.length > 20);
+
+  // Duplicate call with same dailySig MUST NOT re-send email
+  const dupEmailRes = await processTodayNewRideSyncNow({
+    userId: uDaily.id,
+    prevTodayRideIds: new Set(),
+    source: 'auto_diff',
+    nowMs,
+    ignoreEmailProviderCheck: true,
+    sendEmailFn: mockSend,
+  });
+  assert.equal(dupEmailRes.emailSent, false);
+  assert.equal(dupEmailRes.skippedReason, 'already_sent_sig');
+  assert.equal(emailCallCount, 1);
+
+  // Force SQLite reload -> aiReviewModel & aiReview must persist in cold detail_json
+  resetMultiUserDbCache();
+  const reStrava = getUserState(uDaily.id).activities.find((a) => a.id === 'strava_today_89');
+  assert.equal(reStrava?.aiReviewModel, DETERMINISTIC_POWER_MODEL);
+  assert.equal(reStrava?.aiReview, savedStravaAct?.aiReview);
+  } finally {
+    resetMultiUserDbCache();
+    if (prevDir89 === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir89;
+  }
+}
+
+// 90. Logged-Only Nutrition Weighting ("只取记了的，没记 ≠ 没吃") + Multi-Day Wellness Trajectory & HR Dropout Filter
+{
+  const today90 = '2026-12-25';
+  const bigRideYesterday: ActivityRecord = {
+    ...sampleActivity,
+    id: 'icu_long_90',
+    date: '2026-12-24',
+    name: 'Zwift 4h 长距离有氧耐力',
+    originProvider: 'icu_zwift',
+    isStravaDerived: false,
+    movingSec: 14400,
+    avgWatts: 143,
+    npWatts: 145,
+    intensityFactor: 0.69,
+    tss: 194,
+    workKj: 2062,
+    avgHr: 57, // Broken HR strap dropout (<75 bpm)
+  };
+  const z2Base1: ActivityRecord = {
+    ...sampleActivity,
+    id: 'icu_z2_b1',
+    date: '2026-11-28',
+    originProvider: 'icu_zwift',
+    isStravaDerived: false,
+    movingSec: 7200,
+    avgWatts: 132,
+    npWatts: 133,
+    intensityFactor: 0.63,
+    tss: 80,
+    workKj: 950,
+    avgHr: 125,
+  };
+  const z2Base2: ActivityRecord = { ...z2Base1, id: 'icu_z2_b2', date: '2026-12-03', avgHr: 124 };
+  const z2Rec1: ActivityRecord = {
+    ...z2Base1,
+    id: 'icu_z2_r1',
+    date: '2026-12-18',
+    avgWatts: 148,
+    npWatts: 149,
+    avgHr: 130,
+  };
+  const wellness90 = [
+    { date: '2026-12-20', hrv: 52, restingHr: 45, sleepHours: 8.1, ctl: 98, atl: 96 },
+    { date: '2026-12-21', hrv: 51, restingHr: 44, sleepHours: 8.0, ctl: 98, atl: 95 },
+    { date: '2026-12-22', hrv: 50, restingHr: 44, sleepHours: 8.2, ctl: 98, atl: 96 },
+    { date: '2026-12-23', hrv: 49, restingHr: 45, sleepHours: 7.9, ctl: 99, atl: 101 },
+    { date: '2026-12-24', hrv: 46, restingHr: 48, sleepHours: 7.7, ctl: 99, atl: 108 },
+    { date: '2026-12-25', hrv: 43, restingHr: 50, sleepHours: 7.3, ctl: 99, atl: 114 },
+  ];
+
+  const dossier90 = buildAthleteDossier({
+    activities: [bigRideYesterday, z2Rec1, z2Base2, z2Base1],
+    wellnessRecent: wellness90,
+    ftp: 210,
+    weightKg: 50,
+    todayYmd: today90,
+  });
+  assert.equal(dossier90.baselines.consecutiveRhrRiseDays, 3, '44 -> 45 -> 48 -> 50 must detect 3 consecutive days of RHR rise');
+  assert.ok(dossier90.baselines.wellnessTrajectoryZh?.includes('44→45→48→50bpm'));
+  assert.ok(dossier90.baselines.z2EfRecent && dossier90.baselines.z2EfBaseline);
+  assert.ok(dossier90.baselines.z2EfRecent! > dossier90.baselines.z2EfBaseline!, '149W@130bpm EF (~1.15) > 133W@125bpm EF (~1.06)');
+
+  // (a) ZERO meals logged today & yesterday after a 2062 kJ ride -> MUST NOT trigger false glycogen depletion!
+  const emptyDashboard = {
+    date: today90,
+    budget: calculateGoalAwareDailyBudget({
+      date: today90,
+      weightKg: 50,
+      gender: 'F',
+      goal: 'maintain',
+      dayActivities: [],
+    }),
+    meals: [],
+    consumed: { kcal: 0, carbG: 0, proteinG: 0, fatG: 0 },
+    remaining: { kcal: 2200, carbG: 260, proteinG: 85, fatG: 50 },
+  };
+  const unloggedSig = scanNutritionAndMicronutrientSignals({
+    todayYmd: today90,
+    weightKg: 50,
+    gender: 'F',
+    activities: [bigRideYesterday],
+    nutritionLogs: {},
+    todayDashboard: emptyDashboard,
+    dossier: dossier90,
+  });
+  assert.equal(
+    unloggedSig.glycogenDepletionLikely,
+    false,
+    'Unlogged meals (0 kcal / 0g carbs) must NEVER be misdiagnosed as carb starvation!'
+  );
+  assert.equal(unloggedSig.glycogenEvidenceZh, null);
+
+  // (b) PARTIAL meal log (only 1 breakfast sweet potato logged so far) -> STILL must NOT trigger false full-day carb starvation!
+  const partialBreakfast: import('../../../src/types.ts').MealLogEntry = {
+    id: 'm_sweet_potato',
+    date: today90,
+    slot: 'breakfast',
+    rawText: '早上吃了一个红薯',
+    items: [{ name: '烤红薯', portion: '1个', kcal: 160, carbG: 36, proteinG: 2, fatG: 0.4, source: 'rule' }],
+    totalKcal: 160,
+    carbG: 36,
+    proteinG: 2,
+    fatG: 0.4,
+    createdAt: `${today90}T08:00:00Z`,
+  };
+  const partialSig = scanNutritionAndMicronutrientSignals({
+    todayYmd: today90,
+    weightKg: 50,
+    gender: 'F',
+    activities: [bigRideYesterday],
+    nutritionLogs: { [today90]: [partialBreakfast] },
+    todayDashboard: {
+      ...emptyDashboard,
+      meals: [partialBreakfast],
+      consumed: { kcal: 160, carbG: 36, proteinG: 2, fatG: 0.4 },
+    },
+    dossier: dossier90,
+  });
+  assert.equal(partialSig.todayIsFullDayLog, false);
+  assert.equal(
+    partialSig.glycogenDepletionLikely,
+    false,
+    '1 partial breakfast log must NOT trigger full-day glycogen depletion false alarm'
+  );
+
+  // (c) Dead-legs diagnosis for non-logging rider with consecutive RHR rise + HRV drop -> attributes to acute_load, NEVER "0g carbs"!
+  const dlUnlogged = diagnoseDeadLegs({
+    userMessage: '今天腿沉骑不动，感觉有点累',
+    todayYmd: today90,
+    activities: [bigRideYesterday],
+    dossier: dossier90,
+    nutrSignals: unloggedSig,
+  });
+  assert.equal(dlUnlogged.primaryCause, 'acute_load');
+  assert.ok(dlUnlogged.verdictDirectiveZh?.includes('44→45→48→50bpm'));
+
+  // (d) Confirmed multi-meal low-carb yesterday DOES trigger glycogenDepletionLikely
+  const fullLowCarbYesterday: import('../../../src/types.ts').MealLogEntry[] = [
+    { ...partialBreakfast, id: 'y1', date: '2026-12-24', slot: 'breakfast', totalKcal: 260, carbG: 25 },
+    { ...partialBreakfast, id: 'y2', date: '2026-12-24', slot: 'lunch', totalKcal: 420, carbG: 35 },
+    { ...partialBreakfast, id: 'y3', date: '2026-12-24', slot: 'dinner', totalKcal: 360, carbG: 20 },
+  ];
+  const confirmedLowCarbSig = scanNutritionAndMicronutrientSignals({
+    todayYmd: today90,
+    weightKg: 50,
+    gender: 'F',
+    activities: [bigRideYesterday],
+    nutritionLogs: { '2026-12-24': fullLowCarbYesterday },
+    todayDashboard: emptyDashboard,
+    dossier: dossier90,
+  });
+  assert.equal(confirmedLowCarbSig.glycogenDepletionLikely, true);
+
+  // (e) Broken HR strap dropout (57 bpm) flagged cleanly, and deterministic fallback hides "0 / 2200 kcal" when 0 meals logged
+  const rideBreakdown57 = formatLatestRideDetailForPrompt(bigRideYesterday, 210, 'zh');
+  assert.ok(rideBreakdown57.includes('心率传感器断连异常(57bpm'), `Expected sensor dropout notice, got: ${rideBreakdown57}`);
+  assert.ok(!rideBreakdown57.includes('EF '), 'Broken 57bpm HR must NOT compute a bogus EF');
+
+  const detReplyUnlogged = buildDeterministicCoachChatReply({
+    message: '你好',
+    ftp: 210,
+    weightKg: 50,
+    activities: [bigRideYesterday],
+    dashboard: emptyDashboard,
+    candidateWorkouts: [],
+    todayYmd: today90,
+    locale: 'zh',
+  });
+  assert.ok(!detReplyUnlogged.reply.includes('0 / '), `Unlogged day must not print 0 / target kcal: ${detReplyUnlogged.reply}`);
+}
+
+// 91. WeChat Pay APIv3 RSA-SHA256 Signing/Verification, AES-256-GCM Decrypt, Order Reuse & Idempotent Pro Auto-Activation
+{
+  // (a) Real RSA-2048 signing & webhook signature verification
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const reqBody = JSON.stringify({ out_trade_no: 'CHW20261231210000ABCD1234', amount: { total: 1990 } });
+  const authHeader = buildWechatPayAuthorizationHeader({
+    method: 'POST',
+    canonicalUrl: '/v3/pay/transactions/native',
+    body: reqBody,
+    mchId: '1699999999',
+    serialNo: 'ABCDEF1234567890',
+    privateKeyPem: privateKey,
+    timestamp: 1798722000,
+    nonceStr: 'nonce1234567890',
+  });
+  assert.ok(authHeader.startsWith('WECHATPAY2-SHA256-RSA2048 '));
+  const sigMatch = authHeader.match(/signature="([^"]+)"/);
+  assert.ok(sigMatch && sigMatch[1].length > 32);
+  const reqVerify = crypto.createVerify('RSA-SHA256');
+  reqVerify.update(`POST\n/v3/pay/transactions/native\n1798722000\nnonce1234567890\n${reqBody}\n`, 'utf8');
+  reqVerify.end();
+  assert.equal(reqVerify.verify(publicKey, sigMatch[1], 'base64'), true);
+
+  // Webhook signature check (valid, tampered body, replay expired)
+  const webhookNowSec = 1798722500;
+  const webhookBody = JSON.stringify({ event_type: 'TRANSACTION.SUCCESS', id: 'ev_wx_91' });
+  const webhookNonce = 'wxnonce91';
+  const webhookSigner = crypto.createSign('RSA-SHA256');
+  webhookSigner.update(`${webhookNowSec}\n${webhookNonce}\n${webhookBody}\n`, 'utf8');
+  webhookSigner.end();
+  const webhookSig = webhookSigner.sign(privateKey, 'base64');
+
+  assert.equal(
+    verifyWechatPaySignature({
+      timestamp: String(webhookNowSec),
+      nonce: webhookNonce,
+      body: webhookBody,
+      signatureBase64: webhookSig,
+      verifyKeyPem: publicKey,
+      nowEpochSec: webhookNowSec + 10,
+    }).ok,
+    true
+  );
+  assert.equal(
+    verifyWechatPaySignature({
+      timestamp: String(webhookNowSec),
+      nonce: webhookNonce,
+      body: webhookBody + ' ',
+      signatureBase64: webhookSig,
+      verifyKeyPem: publicKey,
+      nowEpochSec: webhookNowSec + 10,
+    }).reason,
+    'signature_mismatch'
+  );
+  assert.equal(
+    verifyWechatPaySignature({
+      timestamp: String(webhookNowSec - 600),
+      nonce: webhookNonce,
+      body: webhookBody,
+      signatureBase64: webhookSig,
+      verifyKeyPem: publicKey,
+      nowEpochSec: webhookNowSec,
+    }).reason,
+    'timestamp_expired'
+  );
+
+  // (b) AES-256-GCM webhook resource decryption round-trip & tamper rejection
+  const apiV3Key = '12345678901234567890123456789012';
+  const gcmNonce = '123456789012';
+  const aad = 'transaction';
+  const txPayload = {
+    out_trade_no: 'CHW20261231210000TEST0001',
+    transaction_id: '42000024992026123100000001',
+    trade_state: 'SUCCESS',
+    amount: { total: 1990, payer_total: 1990, currency: 'CNY' },
+  };
+  const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(apiV3Key, 'utf8'), Buffer.from(gcmNonce, 'utf8'));
+  cipher.setAAD(Buffer.from(aad, 'utf8'));
+  const enc = Buffer.concat([cipher.update(JSON.stringify(txPayload), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const ciphertext = Buffer.concat([enc, tag]).toString('base64');
+
+  const decrypted = decryptWechatPayResource<typeof txPayload>({
+    ciphertext,
+    nonce: gcmNonce,
+    associatedData: aad,
+    apiV3Key,
+  });
+  assert.equal(decrypted.out_trade_no, txPayload.out_trade_no);
+  assert.equal(decrypted.amount.total, 1990);
+  assert.throws(() =>
+    decryptWechatPayResource({
+      ciphertext,
+      nonce: gcmNonce,
+      associatedData: 'tampered',
+      apiV3Key,
+    })
+  );
+
+  // (c) Pricing, out_trade_no format, pending order reuse & idempotent Pro activation
+  const monthStd = resolveWechatPaySkuAmount('pro_month', false);
+  const monthPromo = resolveWechatPaySkuAmount('pro_month', true);
+  assert.equal(monthStd.amountFen, 1990);
+  assert.equal(monthPromo.amountFen, 1790);
+  const tradeNo = generateWechatOutTradeNo(Date.parse('2026-12-31T13:00:00Z'));
+  assert.ok(/^CHW[0-9A-F]{22}$/.test(tradeNo) && tradeNo.length <= 32);
+
+  const prevDir91 = process.env.DATA_DIR;
+  const dir91 = fs.mkdtempSync(path.join(os.tmpdir(), 'chub-wxpay-91-'));
+  try {
+    process.env.DATA_DIR = dir91;
+    resetMultiUserDbCache();
+    resetWechatOrdersStoreCache();
+    const wxUser = createUserAccount({
+      account: 'wxpay91@example.com',
+      accountKind: 'email',
+      nickname: 'WeChatPayRider',
+    });
+    assert.equal(getUserState(wxUser.id).profile.membership, 'free');
+
+    const nowMs = Date.parse('2026-12-31T13:10:00Z');
+    const pendingOrd = recordPendingWechatPayOrder({
+      orderNo: tradeNo,
+      userId: wxUser.id,
+      sku: 'pro_month',
+      label: monthStd.label,
+      tier: 'pro',
+      days: 30,
+      amountFen: 1990,
+      amountYuan: 19.9,
+      codeUrl: 'weixin://wxpay/bizpayurl?pr=TESTQR91',
+      status: 'pending',
+      createdAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + 2 * 3600_000).toISOString(),
+    });
+    const reused = findReusablePendingWechatOrder({
+      userId: wxUser.id,
+      sku: 'pro_month',
+      amountFen: 1990,
+      nowMs: nowMs + 60_000,
+    });
+    assert.equal(reused?.orderNo, pendingOrd.orderNo);
+
+    // Mismatched amount MUST be rejected and leave user on free tier
+    const badAmt = fulfillWechatPayOrder({
+      orderNo: tradeNo,
+      transactionId: 'tx_bad_amt',
+      paidFen: 1,
+    });
+    assert.equal(badAmt.ok, false);
+    assert.equal(getUserState(wxUser.id).profile.membership, 'free');
+
+    // Valid fulfillment grants 30 days Pro
+    const firstFulfill = fulfillWechatPayOrder({
+      orderNo: tradeNo,
+      transactionId: 'tx_ok_91',
+      paidFen: 1990,
+      paidAtIso: new Date(nowMs + 90_000).toISOString(),
+    });
+    assert.equal(firstFulfill.ok, true);
+    if (firstFulfill.ok) {
+      assert.equal(firstFulfill.alreadyPaid, false);
+      assert.equal(firstFulfill.profile.membership, 'pro');
+      assert.ok(firstFulfill.profile.proExpiresAt);
+    }
+    const expAfterFirst = getUserState(wxUser.id).profile.proExpiresAt;
+
+    // Duplicate webhook retry MUST be strictly idempotent (no double-granting 30 days)
+    const dupFulfill = fulfillWechatPayOrder({
+      orderNo: tradeNo,
+      transactionId: 'tx_ok_91',
+      paidFen: 1990,
+    });
+    assert.equal(dupFulfill.ok, true);
+    if (dupFulfill.ok) {
+      assert.equal(dupFulfill.alreadyPaid, true);
+    }
+    assert.equal(getUserState(wxUser.id).profile.proExpiresAt, expAfterFirst);
+    assert.equal(getWechatPayOrder(tradeNo)?.status, 'paid');
+  } finally {
+    resetMultiUserDbCache();
+    resetWechatOrdersStoreCache();
+    fs.rmSync(dir91, { recursive: true, force: true });
+    if (prevDir91 === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir91;
+  }
+}
+
+// 92. Periodic Review Qualified PR Gate & Weak-Power Suppression Regression Tests
+{
+  const prProfile: AthleteProfile = {
+    id: 'u_pr_92',
+    nickname: 'Danni',
+    gender: 'F',
+    ageGroup: '30-39',
+    weightKg: 50,
+    province: '上海',
+    ftp: 210,
+    membership: 'pro',
+  };
+  const makeCpMap = (id: string, date: string, name: string, vals: Record<string, number>) => {
+    const out: Record<string, import('../../../src/types.ts').CpWindowResult | null> = {};
+    for (const [k, w] of Object.entries(vals)) {
+      const sec = Number(k);
+      out[k] = { durationSec: sec, watts: w, wKg: w / 50, startSec: 0, endSec: sec, activityId: id, activityDate: date, activityName: name };
+    }
+    return out;
+  };
+  const mkRide = (id: string, date: string, name: string, cp: Record<string, number>, npWatts: number, tss: number, distKm: number, movingSec: number): ActivityRecord => ({
+    ...sampleActivity,
+    id,
+    name,
+    date,
+    sportType: 'VirtualRide',
+    distanceKm: distKm,
+    movingSec,
+    elevationM: 280,
+    avgWatts: Math.round(npWatts * 0.96),
+    npWatts,
+    intensityFactor: Math.round((npWatts / 210) * 100) / 100,
+    tss,
+    workKj: Math.round(npWatts * 0.96 * movingSec / 1000),
+    cpWindows: makeCpMap(id, date, name, cp),
+    countsAsQuality: npWatts >= 185,
+    stimulusClass: npWatts >= 185 ? 'tempo_threshold' : 'endurance',
+  });
+
+  // Historical baseline (>= 3 rides before 2026-W52 starting 2026-12-21): 5s 682W / 1m 374W / 5m 242.5W / 20m 220.5W
+  const priorRides92: ActivityRecord[] = [
+    mkRide('h1', '2026-08-10', '夏季爬坡测试', { '5': 682, '60': 374, '300': 242.5, '1200': 220.5 }, 206, 130, 82, 10800),
+    mkRide('h2', '2026-10-15', '秋季间歇课', { '5': 610, '60': 340, '300': 230, '1200': 205 }, 192, 95, 55, 5400),
+    mkRide('h3', '2026-11-20', '冬训阈值课', { '5': 580, '60': 330, '300': 228, '1200': 210 }, 195, 100, 60, 5700),
+    mkRide('h4', '2026-12-10', '近期基础耐力', { '5': 520, '60': 310, '300': 225, '1200': 202 }, 182, 110, 72, 7200),
+  ];
+
+  // (a) 2026-W52 endurance/sweetspot high-volume week with mediocre peaks: 5s 271W / 1m 225W / 5m 212W / 20m 187W
+  const w52EnduranceRides: ActivityRecord[] = [
+    mkRide('w52_1', '2026-12-22', '室内耐力 149km', { '5': 271, '60': 225, '300': 212, '1200': 187 }, 155, 197, 149.3, 14400),
+    mkRide('w52_2', '2026-12-24', '轻松恢复骑', { '5': 210, '60': 170, '300': 155, '1200': 142 }, 138, 85, 68.0, 7200),
+    mkRide('w52_3', '2026-12-26', '稳态耐力骑', { '5': 250, '60': 205, '300': 190, '1200': 176 }, 152, 190, 140.2, 13800),
+    mkRide('w52_4', '2026-12-27', '周末甜区有氧', { '5': 260, '60': 218, '300': 204, '1200': 183 }, 159, 214, 156.4, 15360),
+  ];
+  const w52Payload = buildWeeklyReviewPayload({
+    nowMs: Date.parse('2026-12-31T08:00:00Z'),
+    weekKey: '2026-W52',
+    profile: prProfile,
+    activities: [...priorRides92, ...w52EnduranceRides],
+  });
+  assert.equal(w52Payload.editorial?.earnedPrs?.length, 0, 'Mediocre sub-threshold week MUST earn 0 PRs');
+  assert.ok(!w52Payload.editorial?.coachCopyZh.includes('159W'), 'Sub-0.78*FTP max NP must not be flexed in weekly coach copy');
+  assert.ok(!w52Payload.editorial?.peakSummaryText.includes('271W'), 'Weak 5s peak must not leak into peakSummaryText');
+  assert.ok(!w52Payload.editorial?.peakSummaryText.includes('187W'), 'Weak 20m peak must not leak into peakSummaryText');
+  assert.ok(!w52Payload.peakHighlights.some((h) => h.labelZh.includes('NP') || h.labelZh.includes('新高') || h.labelZh.includes('最佳')));
+
+  const w52Poster = buildPeriodicPosterModel({
+    period: 'weekly',
+    isEn: false,
+    nickname: prProfile.nickname,
+    weekly: w52Payload,
+  });
+  assert.ok(w52Poster, 'Weekly poster model should build');
+  assert.equal(w52Poster.earnedPrTiles.length, 0, 'No fake PR tiles allowed');
+  assert.equal(w52Poster.radarDimensions.length, 6, '6D mini radar must always be present');
+  assert.equal(w52Poster.bars.length, 7, '7-day TSS rhythm bars must always be present');
+  const w52Copy = buildPeriodicReviewCopyText(w52Poster, false);
+  const w52Serialized = JSON.stringify(w52Poster) + '\n' + w52Copy;
+  assert.ok(!w52Serialized.includes('PR'), `W52 poster/copy must NOT contain "PR": ${w52Serialized}`);
+  assert.ok(!w52Serialized.includes('271W'), `W52 poster/copy must NOT leak 271W: ${w52Serialized}`);
+  assert.ok(!w52Serialized.includes('187W'), `W52 poster/copy must NOT leak 187W: ${w52Serialized}`);
+
+  // (b) True PR breakthrough week: only 20m 225W > 221W qualifies; sub-threshold 5s/1m/5m stay out
+  const w52BreakthroughRides: ActivityRecord[] = [
+    mkRide('w52_pr', '2026-12-23', '室内FTP突破测试', { '5': 271, '60': 225, '300': 212, '1200': 225 }, 208, 120, 62, 5400),
+  ];
+  const w52PrPayload = buildWeeklyReviewPayload({
+    nowMs: Date.parse('2026-12-31T08:00:00Z'),
+    weekKey: '2026-W52',
+    profile: prProfile,
+    activities: [...priorRides92, ...w52BreakthroughRides],
+  });
+  assert.equal(w52PrPayload.editorial?.earnedPrs?.length, 1, 'Only true qualified 20m PR should enter earnedPrs');
+  assert.equal(w52PrPayload.editorial?.earnedPrs?.[0].windowLabel, '20m');
+  assert.equal(w52PrPayload.editorial?.earnedPrs?.[0].kind, 'all_time_pr');
+  assert.equal(w52PrPayload.editorial?.earnedPrs?.[0].watts, 225);
+  assert.equal(w52PrPayload.editorial?.earnedPrs?.[0].deltaWatts, 4);
+  const w52PrPoster = buildPeriodicPosterModel({
+    period: 'weekly',
+    isEn: false,
+    nickname: prProfile.nickname,
+    weekly: w52PrPayload,
+  });
+  assert.equal(w52PrPoster?.earnedPrTiles.length, 1, 'Poster must adapt to 1 tile without padding');
+  assert.ok(w52PrPoster?.earnedPrTiles[0].tag.includes('20m PR'));
+
+  // (c) 90-day best (beats recent 90d but NOT all-time) MUST be labeled 90d_best / 90天最佳, NEVER "PR"
+  const w52RecentBestRides: ActivityRecord[] = [
+    mkRide('w52_90d', '2026-12-25', '冬训爬坡冲刺', { '5': 550, '60': 315, '300': 210, '1200': 215 }, 198, 110, 58, 5400),
+  ];
+  const w52Recent90 = detectQualifiedPeriodPrs({
+    period: 'weekly',
+    periodStart: '2026-12-21',
+    periodEnd: '2026-12-27',
+    periodActs: w52RecentBestRides,
+    allActivities: [...priorRides92, ...w52RecentBestRides],
+    ftp: 210,
+    weightKg: 50,
+  });
+  const w52RecentPayload = buildWeeklyReviewPayload({
+    nowMs: Date.parse('2026-12-31T08:00:00Z'),
+    weekKey: '2026-W52',
+    profile: prProfile,
+    activities: [...priorRides92, ...w52RecentBestRides],
+  });
+  assert.ok(w52Recent90.some((p) => p.windowLabel === '20m' && p.kind === '90d_best'), '215W > recent 210W but < all-time 221W => 90d_best');
+  const w52RecentPoster = buildPeriodicPosterModel({
+    period: 'weekly',
+    isEn: false,
+    nickname: prProfile.nickname,
+    weekly: w52RecentPayload,
+  });
+  assert.ok(w52RecentPoster && w52RecentPoster.earnedPrTiles.every((t) => !t.tag.includes('PR')), '90d best tiles MUST NEVER say PR');
+  assert.ok(!w52RecentPoster?.earnedPrSectionTitle.includes('PR'));
+
+  // (d) 2026 Yearly review: 5s 682W, 1m 374W, 5m 242.5W (243W), 20m 220.5W (221W) all pass >= threshold & match all-time best
+  const yr2026Acts = [
+    mkRide('y26_1', '2026-08-10', '夏季峰值骑行', { '5': 682, '60': 374, '300': 242.5, '1200': 220.5 }, 206, 130, 82, 10800),
+    mkRide('y26_2', '2026-10-15', '秋季长距离', { '5': 610, '60': 340, '300': 230, '1200': 205 }, 190, 120, 95, 11400),
+  ];
+  const yr2026 = buildYearlyReviewPayload({
+    nowMs: Date.parse('2026-12-31T08:00:00Z'),
+    year: 2026,
+    profile: prProfile,
+    activities: yr2026Acts,
+  });
+  assert.deepEqual(
+    yr2026.editorial.earnedPrs?.map((p) => `${p.windowLabel}:${p.watts}`),
+    ['5s:682', '1m:374', '5m:243', '20m:221']
+  );
+  // Yearly filter: if 5s is below 2.35*FTP (e.g. 380W < 494W), it must be dropped from earnedPrs, records, and coachCopy
+  const yr2026Low5s = buildYearlyReviewPayload({
+    nowMs: Date.parse('2026-12-31T08:00:00Z'),
+    year: 2026,
+    profile: prProfile,
+    activities: [
+      mkRide('y26_low', '2026-08-10', '爬坡为主', { '5': 380, '60': 374, '300': 242.5, '1200': 220.5 }, 206, 130, 82, 10800),
+    ],
+  });
+  assert.deepEqual(
+    yr2026Low5s.editorial.earnedPrs?.map((p) => p.windowLabel),
+    ['1m', '5m', '20m'],
+    'Sub-threshold 5s 380W must be filtered out of yearly earnedPrs'
+  );
+  assert.ok(!yr2026Low5s.editorial.coachCopyZh.includes('380W'), 'Sub-threshold 5s must not be praised in yearly coachCopy');
+  assert.ok(!yr2026Low5s.editorial.records.some((r) => r.valueText.includes('380W')), 'Sub-threshold 5s must not appear in yearly records');
+
+  // (e) New rider with < 3 prior CP rides must NOT get fake PRs on weekly review
+  const rookieWeek = detectQualifiedPeriodPrs({
+    period: 'weekly',
+    periodStart: '2026-12-21',
+    periodEnd: '2026-12-27',
+    periodActs: [mkRide('rk1', '2026-12-22', '首场骑行', { '5': 650, '60': 360, '300': 250, '1200': 230 }, 205, 110, 60, 5400)],
+    allActivities: [
+      mkRide('rk0', '2026-12-10', '旧骑行1', { '5': 500, '60': 310, '300': 236, '1200': 210 }, 190, 90, 50, 5400),
+      mkRide('rk1', '2026-12-22', '首场骑行', { '5': 650, '60': 360, '300': 250, '1200': 230 }, 205, 110, 60, 5400),
+    ],
+    ftp: 210,
+    weightKg: 50,
+  });
+  assert.equal(rookieWeek.length, 0, 'Must require >= 3 prior rides with cpWindows before awarding weekly PRs');
+}
+
+// 91. Coach Trust & Intelligence System: Personal Response Fingerprint + Pending Loops & A/B Negotiation + Dynamic Gold Exemplars + Implicit Feedback Flywheel
+{
+  const today91 = '2026-12-25';
+  const mkEasy = (id: string, date: string, watts: number, hr: number | undefined, startEpochSec?: number): ActivityRecord => ({
+    ...sampleActivity,
+    id,
+    date,
+    name: `Zwift 耐力骑 ${watts}W`,
+    originProvider: 'icu_zwift',
+    isStravaDerived: false,
+    movingSec: 7200,
+    avgWatts: watts,
+    npWatts: watts,
+    intensityFactor: Math.round((watts / 210) * 100) / 100,
+    tss: Math.round((2 * (watts / 210) * (watts / 210)) * 100),
+    workKj: Math.round((watts * 7200) / 1000),
+    avgHr: hr,
+    workBlocks: [],
+    countsAsQuality: false,
+    ...(startEpochSec ? { startEpochSec } : {}),
+  });
+  const mkHard = (id: string, date: string, name: string, tss: number): ActivityRecord => ({
+    ...sampleActivity,
+    id,
+    date,
+    name,
+    originProvider: 'icu_zwift',
+    isStravaDerived: false,
+    movingSec: 7200,
+    avgWatts: 162,
+    npWatts: 178,
+    intensityFactor: 0.85,
+    tss,
+    workKj: 1160,
+    avgHr: 158,
+    countsAsQuality: true,
+  });
+
+  // Late-night finish on 2026-12-24: start 21:02 CST (13:02 UTC) + 61m -> finishes 22:03 CST
+  const lateStartEpoch = Math.floor(Date.parse('2026-12-24T13:02:00Z') / 1000);
+  const lateEveningSpin: ActivityRecord = {
+    ...mkEasy('late_1224', '2026-12-24', 133, 129, lateStartEpoch),
+    movingSec: 3660,
+    tss: 45,
+    workKj: 490,
+  };
+
+  // Grey-zone ride without low-HR excuse (149W @ 144bpm vs disciplined 130W @ 124bpm)
+  const acts91: ActivityRecord[] = [
+    lateEveningSpin,
+    mkEasy('crept_1222', '2026-12-22', 149, 144),
+    mkHard('hard_1219', '2026-12-19', '3h 长骑+末段VO2 5×4分', 170),
+    mkHard('hard_1217', '2026-12-17', '阈值高低拉扯 Over-Under 3×12分', 125),
+    mkEasy('easy_1211', '2026-12-11', 130, 124),
+    mkEasy('easy_1204', '2026-12-04', 129, 125),
+    mkEasy('easy_1127', '2026-11-27', 131, 124),
+  ];
+  const wellness91 = [
+    { date: '2026-12-17', hrv: 51, restingHr: 46, sleepHours: 8.1, ctl: 97, atl: 98 },
+    { date: '2026-12-18', hrv: 50, restingHr: 46, sleepHours: 8.0, ctl: 98, atl: 96 }, // Rebounded 24h after 12/17!
+    { date: '2026-12-19', hrv: 51, restingHr: 46, sleepHours: 8.2, ctl: 98, atl: 102 },
+    { date: '2026-12-20', hrv: 50, restingHr: 47, sleepHours: 8.0, ctl: 99, atl: 108 }, // Rebounded 24h after 12/19!
+    { date: '2026-12-22', hrv: 50, restingHr: 44, sleepHours: 8.1, ctl: 99, atl: 96 },
+    { date: '2026-12-23', hrv: 49, restingHr: 45, sleepHours: 7.9, ctl: 99, atl: 100 },
+    { date: '2026-12-24', hrv: 47, restingHr: 48, sleepHours: 7.6, ctl: 99, atl: 106 },
+    { date: '2026-12-25', hrv: 43, restingHr: 50, sleepHours: 7.3, ctl: 99, atl: 112 }, // Spiked morning after 22:03 late ride!
+  ];
+  const strConflict: import('../../../src/types.ts').StrengthActivityRecord = {
+    id: 'str_thu_1218',
+    date: '2026-12-18',
+    name: '下肢力量',
+    focus: 'lower_body',
+    durationMin: 40,
+    createdAt: '2026-12-18T10:00:00Z',
+  };
+
+  const dossier91 = buildAthleteDossier({
+    activities: acts91,
+    wellnessRecent: wellness91,
+    strengthActivities: [strConflict],
+    ftp: 210,
+    weightKg: 50,
+    todayYmd: today91,
+  });
+  const fp91 = dossier91.responseFingerprint;
+  assert.equal(fp91.recoveryHalfLifeHours, 24, 'Both hard days rebounded within 24h');
+  assert.equal(fp91.greyZoneCreepDetected, true, '149W @ 144bpm vs 130W baseline must flag grey-zone creep');
+  assert.ok(fp91.greyZoneSummaryZh?.includes('悄悄进灰区'));
+  assert.equal(fp91.lateRidePenaltyDetected, true, '22:03 finish followed by RHR 50 / HRV 43 must detect late-ride penalty');
+  assert.ok(fp91.lateRideSummaryZh?.includes('22:03'));
+  assert.ok(fp91.strengthSynergySummaryZh?.includes('前车之鉴'), '12-18 strength <48h before 12-19 big VO2 ride must surface interference lesson');
+  assert.ok(fp91.fourWeekSplitLedgerZh?.includes('近4周周中/周末真实负荷对账单'));
+
+  // (b) Consultative A/B adjustment negotiation: "今天课程需要调整" holds immediate calendar mutation, records ab_proposal, and "A" executes it!
+  const plannedTodayItem: import('../../../src/types.ts').ScheduledWorkoutItem = {
+    id: 'sched_1225',
+    date: today91,
+    source: 'library',
+    workoutId: 'lib_z2_120',
+    workout: buildPureSteadyZ2Workout({ durationMin: 120, customTitle: '有氧耐力 2小时' }),
+    title: '有氧耐力 2小时',
+    status: 'planned',
+    createdAt: '2026-12-21T08:00:00Z',
+    updatedAt: '2026-12-21T08:00:00Z',
+  };
+  assert.equal(
+    isConsultativeSingleDayAdjustQuery({ userMessage: '今天课程需要调整', hasTodayPlannedWorkout: true }),
+    true
+  );
+  assert.equal(
+    isConsultativeSingleDayAdjustQuery({ userMessage: '今晚最多只有35分钟，咋安排？', hasTodayPlannedWorkout: true }),
+    false,
+    'Explicit time-cap override must remain immediate execution, not consultative A/B'
+  );
+  const opsOnConsult = buildFallbackCalendarOpsIfNeeded({
+    userMessage: '今天课程需要调整',
+    existingOps: [],
+    todayYmd: today91,
+    activities: acts91,
+    scheduledWorkouts: [plannedTodayItem],
+    locale: 'zh',
+  });
+  assert.deepEqual(opsOnConsult, [], 'Consultative turn must NOT mutate calendar before rider picks Plan A or Plan B');
+
+  const abLoop91 = buildConsultativeAbProposalLoop({
+    todayYmd: today91,
+    todayPlannedTitle: plannedTodayItem.title,
+    isFatiguedOrRedline: true,
+    hasUpcomingBigWeekendOrQuality: true,
+  });
+  let brain91 = commitGlobalMemoryOps({
+    brain: createEmptyCoachBrain(),
+    ops: [{ op: 'upsert_pending_loop', loop: abLoop91 }],
+    todayYmd: today91,
+  }).brain;
+  assert.equal(brain91.pendingLoops?.length, 1);
+
+  const pickedA = resolvePendingAbChoice({ brain: brain91, userMessage: 'A', todayYmd: today91 });
+  assert.ok(pickedA && pickedA.choice === 'A');
+  const opsAfterPickA = buildFallbackCalendarOpsIfNeeded({
+    userMessage: 'A',
+    existingOps: [],
+    todayYmd: today91,
+    activities: acts91,
+    scheduledWorkouts: [plannedTodayItem],
+    coachBrain: brain91,
+    locale: 'zh',
+  });
+  assert.equal(opsAfterPickA.length, 1);
+  assert.equal(opsAfterPickA[0].action, 'clear');
+  assert.equal(opsAfterPickA[0].date, today91);
+
+  // (c) Pending Agreed-Workout Continuity Loop -> Homepage opening hook proactively celebrates follow-through!
+  const agreedLoop = buildAgreedWorkoutLoopFromReceipt(
+    {
+      addedItems: [
+        {
+          itemId: 'sched_sat_vo2',
+          date: '2026-12-26',
+          title: '3h长骑+末段VO2 5×4分',
+          durationMin: 180,
+          category: 'vo2max',
+          npPct: 76,
+          workout: buildPureSteadyZ2Workout({ durationMin: 180, customTitle: '3h长骑+末段VO2 5×4分' }),
+        },
+      ],
+      clearedDates: [],
+    },
+    today91
+  );
+  assert.ok(agreedLoop);
+  brain91 = commitGlobalMemoryOps({
+    brain: brain91,
+    ops: [
+      { op: 'resolve_pending_loop', id: abLoop91.id },
+      { op: 'upsert_pending_loop', loop: agreedLoop! },
+    ],
+    todayYmd: today91,
+  }).brain;
+
+  const satCompletedRide = mkHard('sat_done_1226', '2026-12-26', 'Zwift - 3h长骑+末段VO2 5×4分', 170);
+  const completedHit = findCompletedAgreedWorkoutLoop({
+    brain: brain91,
+    activities: [satCompletedRide, ...acts91],
+    todayYmd: '2026-12-26',
+  });
+  assert.equal(completedHit?.matchedRide.id, 'sat_done_1226');
+
+  const hookWithAgreedFollowThrough = buildCoachOpeningHook({
+    profile: { id: 'u91', nickname: '兜兜', weightKg: 50, ftp: 210, gender: 'F', membership: 'pro' },
+    activities: [satCompletedRide, ...acts91],
+    nutritionToday: null,
+    icuConnected: true,
+    stravaConnected: false,
+    coachBrain: { ...brain91, initialIcebreakerSeen: true },
+    todayYmd: '2026-12-26',
+    nowMs: Date.parse('2026-12-26T09:00:00Z'),
+    locale: 'zh',
+  });
+  assert.ok(
+    hookWithAgreedFollowThrough.message.includes('之前咱们敲定的【3h长骑+末段VO2 5×4分】你已经兑现拿下了'),
+    `Expected proactive agreed-loop follow-through greeting, got: ${hookWithAgreedFollowThrough.message}`
+  );
+
+  // (d) 2-Gear Adaptive Depth & Dynamic Gold Exemplars
+  assert.equal(resolveCoachReplyDepthGear({ userMessage: '早上好' }), 'light_breezy');
+  assert.equal(resolveCoachReplyDepthGear({ userMessage: '我这样凭感觉骑会出现问题吗' }), 'deep_head_coach');
+  assert.equal(resolveCoachReplyDepthGear({ userMessage: '我心率没传 今天130左右' }), 'deep_head_coach');
+  const exRetract = selectDynamicGoldExemplars({
+    userMessage: '我心率没传 今天130左右',
+    depthGear: 'deep_head_coach',
+    locale: 'zh',
+  });
+  assert.ok(exRetract.includes('收回刚才“今天骑重了”的担心'));
+
+  // (e) Online Implicit Negative-Feedback Flywheel persistence & anonymization
+  const prevDir91 = process.env.DATA_DIR;
+  const fbDir91 = path.join(tmpDir, 'flywheel-91');
+  process.env.DATA_DIR = fbDir91;
+  try {
+    assert.equal(detectVerbalPushbackSignal('这周周中的负荷会不会太少了一点').matched, true);
+    assert.equal(detectVerbalPushbackSignal('早上吃了一个红薯').matched, false);
+    const rec1 = recordCoachImplicitFeedback({
+      userId: 'sensitive_uid_123',
+      signalKind: 'verbal_pushback_or_retraction',
+      surface: 'daily_chat',
+      userPrompt: '心率带没传，今天才130',
+      detail: '心率带没传',
+    });
+    assert.ok(rec1 && !rec1.userHash.includes('sensitive_uid_123'));
+    recordCoachImplicitFeedback({
+      userId: 'sensitive_uid_123',
+      signalKind: 'calendar_receipt_undo',
+      surface: 'daily_chat',
+      detail: 'added=3',
+    });
+    const sumFb = summarizeCoachFeedbackFlywheel();
+    assert.equal(sumFb.totalCaptured, 2);
+    assert.equal(sumFb.bySignalKind.verbal_pushback_or_retraction, 1);
+    assert.equal(sumFb.bySignalKind.calendar_receipt_undo, 1);
+  } finally {
+    if (prevDir91 === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir91;
+  }
+}
+
+resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 76 TRAINING SCIENCE, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 90 TRAINING SCIENCE, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

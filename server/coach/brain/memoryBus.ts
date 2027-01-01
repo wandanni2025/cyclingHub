@@ -11,6 +11,7 @@ import type {
   CoachBrainFact,
   CoachBrainState,
   CoachCorrectionEntry,
+  CoachEpisodicEntry,
   CoachMemoryOp,
   CoachMemoryProfile,
   CoachPendingFollowUp,
@@ -23,6 +24,389 @@ function addDaysYmd(ymd: string, delta: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+/**
+ * Computes Sunday of the current ISO week for temporary "this week" constraints
+ * (if today is already Sunday, extends 3 days so a Sunday temporary lock doesn't expire at midnight).
+ */
+export function endOfCurrentIsoWeekYmd(todayYmd: string): string {
+  const [y, m, d] = todayYmd.slice(0, 10).split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
+  const utcd = dt.getUTCDay();
+  const isoWd = utcd === 0 ? 7 : utcd; // Mon=1 .. Sun=7
+  const delta = isoWd === 7 ? 3 : 7 - isoWd;
+  return addDaysYmd(todayYmd, delta);
+}
+
+function shortNoteSlug(s: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+const PERMANENT_INTENT_RE =
+  /以后一直|永远|长期|从来不|一贯|平时固定|每周固定|常年|always|forever|permanently|every\s+week/i;
+const CALENDAR_FREEZE_NOTE_RE =
+  /(?:不希望|不要|别|不用|不擅自).{0,10}(?:改|动|碰|排|调整|修改).{0,12}(?:训练)?(?:课|计划|日历)|(?:课表|课程|训练日历).{0,8}(?:别动|不动|不改|别改|按原计划|保留)|don'?t\s+(?:change|touch|modify|edit)\s+my\s+(?:workouts?|calendar|plan|courses?)/i;
+const TEMPORARY_TIME_RE =
+  /这周|本周|这一周|这几天|这两天|最近几天|近期|今天|今晚|明天|后天|周末|出差|旅游|度假|感冒|发烧|咳嗽|拉肚子|肠胃炎|失眠|熬夜|this\s+week|these\s+days|next\s+few\s+days|today|tonight|tomorrow|this\s+weekend|business\s+trip|travel(?:ing)?|sick|cold|flu/i;
+
+function inferFactCategoryFromNote(
+  text: string,
+  forced?: CoachBrainFact['category']
+): CoachBrainFact['category'] {
+  const valid = new Set<CoachBrainFact['category']>([
+    'chrono_schedule',
+    'health_injury',
+    'diet_micronutrient',
+    'strength',
+    'gear_sensor',
+    'preference',
+    'goal',
+  ]);
+  if (forced && valid.has(forced)) return forced;
+  if (/深蹲|练腿|力量|硬拉|撸铁|核心|squat|lift|strength/i.test(text)) return 'strength';
+  if (/点|小时|睡|周一|周二|周三|周四|周五|周六|周日|晚课|早起|sleep|pm|am/i.test(text)) {
+    return 'chrono_schedule';
+  }
+  if (/膝|腰|伤|痛|生理期|黄体|经期|出汗|盐|过敏|knee|injury|cycle/i.test(text)) {
+    return 'health_injury';
+  }
+  if (/减脂|肌酸|吃素|牛肉|红肉|咖啡|饮食|忌口|乳糖|外卖|食堂|能量胶|diet|creatine|iron|lactose|vegan/i.test(text)) {
+    return 'diet_micronutrient';
+  }
+  if (/功率计|心率带|骑行台|风扇|码表|power\s*meter|trainer|hr\s*strap/i.test(text)) {
+    return 'gear_sensor';
+  }
+  return 'preference';
+}
+
+/**
+ * Classifies a coach/user memory note into EITHER:
+ *   1. Time-bounded temporary `set_active_state` (with auto-expiry `expiresAtDate`, e.g. end of current week)
+ *      for "don't touch my courses / this week / next few days / sick / traveling"; OR
+ *   2. Durable `upsert_fact` in `coachBrain.facts` for genuine long-term habits.
+ * Both appear immediately in `教练印象` with a 1-tap `×` delete button!
+ */
+export function buildMemoryOpFromCoachNote(params: {
+  note: string;
+  userMessage?: string;
+  todayYmd: string;
+  sourcePlugin?: string;
+  forcedCategory?: CoachBrainFact['category'];
+}): CoachMemoryOp | null {
+  const cleanNote = String(params.note || '').trim().slice(0, 140);
+  if (cleanNote.length < 2) return null;
+  const combined = `${params.userMessage || ''} ${cleanNote}`;
+  const todayYmd = params.todayYmd.slice(0, 10);
+  const src = params.sourcePlugin || 'brain:daily-chat';
+  const explicitlyPermanent = PERMANENT_INTENT_RE.test(combined);
+
+  // 1. Calendar freeze ("我不希望你改我的课程" / "这周课表别动") -> defaults to this-week temporary state!
+  if (!explicitlyPermanent && CALENDAR_FREEZE_NOTE_RE.test(combined)) {
+    const expiresAtDate = /今天|今晚|today/i.test(combined)
+      ? todayYmd
+      : /明天|tomorrow/i.test(combined)
+        ? addDaysYmd(todayYmd, 1)
+        : endOfCurrentIsoWeekYmd(todayYmd);
+    return {
+      op: 'set_active_state',
+      stateKey: 'calendar_freeze',
+      labelZh: '本周课表按原计划保留，不自动改课',
+      labelEn: 'Keep this week’s planned workouts untouched',
+      severity: 'caution',
+      expiresAtDate,
+      sourcePlugin: src,
+    };
+  }
+
+  // 2. Other short-term / situational constraints ("这周出差" / "这两天感冒") -> temporary activeState!
+  if (!explicitlyPermanent && TEMPORARY_TIME_RE.test(combined)) {
+    const expiresAtDate = /今天|今晚|today|tonight/i.test(combined)
+      ? todayYmd
+      : /明天|tomorrow/i.test(combined)
+        ? addDaysYmd(todayYmd, 1)
+        : /这周|本周|这一周|周末|this\s+week|this\s+weekend/i.test(combined)
+          ? endOfCurrentIsoWeekYmd(todayYmd)
+          : addDaysYmd(todayYmd, 4);
+    return {
+      op: 'set_active_state',
+      stateKey: `temp_note_${shortNoteSlug(cleanNote)}`,
+      labelZh: cleanNote,
+      labelEn: cleanNote,
+      severity: 'caution',
+      expiresAtDate,
+      sourcePlugin: src,
+    };
+  }
+
+  // 3. Genuine durable habit / preference -> visible deletable fact in `教练印象`
+  const category = inferFactCategoryFromNote(combined, params.forcedCategory);
+  const keyPrefix = category === 'diet_micronutrient' ? 'diet.note_' : 'user.note_';
+  return {
+    op: 'upsert_fact',
+    key: `${keyPrefix}${shortNoteSlug(cleanNote)}`,
+    category,
+    summaryZh: cleanNote,
+    summaryEn: cleanNote,
+    confidence: 'confirmed',
+    sourcePlugin: src,
+  };
+}
+
+function isFeelEpisodicEntry(e: Pick<CoachEpisodicEntry, 'sourcePlugin' | 'summary'>): boolean {
+  return e.sourcePlugin === 'plugin:subjective-feel' || /^\[feel\]/.test(String(e.summary || '').trim());
+}
+
+/**
+ * Computes a stable dedup key for subjective-feel episodes (idempotent per activity).
+ * Falls back to `(date + 「ride name」)` for legacy rows written before `activityId` / `episodeKey`.
+ */
+export function extractFeelEpisodeKey(entry: Pick<CoachEpisodicEntry, 'date' | 'summary' | 'sourcePlugin' | 'episodeKey' | 'activityId'>): string | null {
+  if (!isFeelEpisodicEntry(entry)) return null;
+  if (entry.episodeKey && entry.episodeKey.trim()) return entry.episodeKey.trim();
+  if (entry.activityId && entry.activityId.trim()) return `feel:${entry.activityId.trim()}`;
+  const datePart = String(entry.date || '').slice(0, 10);
+  const summary = String(entry.summary || '').trim();
+  const titleMatch = summary.match(/「([^」]+)」/);
+  if (titleMatch && titleMatch[1].trim()) {
+    return `feel_legacy:${datePart}|${titleMatch[1].trim()}`;
+  }
+  return `feel_legacy:${datePart}|${summary}`;
+}
+
+function normalizeNoteClause(s: string): string {
+  return s.replace(/[\s，,。；;：:！？!?、（）()「」""''·\-_/]/g, '').toLowerCase();
+}
+
+function charBigrams(s: string): Set<string> {
+  const out = new Set<string>();
+  for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2));
+  return out;
+}
+
+function charSet(s: string): Set<string> {
+  return new Set(Array.from(s));
+}
+
+function commonPrefixLen(a: string, b: string): number {
+  const max = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < max && a[i] === b[i]) i++;
+  return i;
+}
+
+function commonSuffixLen(a: string, b: string): number {
+  const max = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < max && a[a.length - 1 - i] === b[b.length - 1 - i]) i++;
+  return i;
+}
+
+function extractNoteGuardSignature(s: string): string {
+  const digits = (s.match(/\d+(?:\.\d+)?/g) || []).join(',');
+  const weekdays = (s.match(/周[一二三四五六日天]|星期[一二三四五六日天]/g) || []).sort().join(',');
+  const slots = (s.match(/早餐|午餐|晚餐|早上|中午|晚上|晨练|晚课/g) || []).sort().join(',');
+  return `${digits}|${weekdays}|${slots}`;
+}
+
+function areNoteClausesNearDuplicate(aRaw: string, bRaw: string): boolean {
+  const a = normalizeNoteClause(aRaw);
+  const b = normalizeNoteClause(bRaw);
+  if (!a || !b) return false;
+  if (a === b) return true;
+
+  // Never collapse distinct weekdays, numeric targets, or meal/time slots
+  if (extractNoteGuardSignature(aRaw) !== extractNoteGuardSignature(bRaw)) return false;
+
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (shorter.length >= 4 && longer.includes(shorter)) return true;
+
+  // Same meaningful prefix (>=3) AND same meaningful suffix (>=3) with high shared char ratio
+  // e.g. "休息期希望减少骑行总量，保留短强度" vs "休息期偏好降低骑行时长和频次，保留短强度"
+  const pref = commonPrefixLen(a, b);
+  const suff = commonSuffixLen(a, b);
+  const ca = charSet(a);
+  const cb = charSet(b);
+  let interChars = 0;
+  for (const ch of ca) if (cb.has(ch)) interChars++;
+  const shorterContain = interChars / Math.max(1, Math.min(ca.size, cb.size));
+  if (pref >= 3 && suff >= 3 && shorterContain >= 0.55) return true;
+
+  // High bigram Jaccard similarity for near-identical phrasing
+  if (shorter.length >= 6) {
+    const ba = charBigrams(a);
+    const bb = charBigrams(b);
+    let inter = 0;
+    for (const bg of ba) if (bb.has(bg)) inter++;
+    const union = ba.size + bb.size - inter;
+    if (union > 0 && inter / union >= 0.65) return true;
+  }
+  return false;
+}
+
+/**
+ * Deduplicates `;`- or newline-separated clauses in `customNotes` / `user.custom_notes`,
+ * preserving the newer/more specific clause when two clauses are exact or near duplicates.
+ */
+export function dedupeCustomNoteClauses(raw: string): {
+  text: string;
+  changed: boolean;
+  removedCount: number;
+} {
+  const input = String(raw || '').trim();
+  if (!input) return { text: '', changed: false, removedCount: 0 };
+  const parts = input
+    .split(/[；;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) {
+    return { text: parts[0] || '', changed: parts.length === 0 ? Boolean(raw) : input !== parts[0], removedCount: 0 };
+  }
+  const kept: string[] = [];
+  let removedCount = 0;
+  for (const candidate of parts) {
+    const dupIdx = kept.findIndex((existing) => areNoteClausesNearDuplicate(existing, candidate));
+    if (dupIdx >= 0) {
+      removedCount++;
+      // Keep the later / more specific clause (or longer if equal freshness)
+      const prevNormLen = normalizeNoteClause(kept[dupIdx]).length;
+      const candNormLen = normalizeNoteClause(candidate).length;
+      if (candNormLen >= prevNormLen - 2) {
+        kept[dupIdx] = candidate;
+      }
+    } else {
+      kept.push(candidate);
+    }
+  }
+  const text = kept.join('；');
+  return {
+    text,
+    changed: removedCount > 0 || text !== input,
+    removedCount,
+  };
+}
+
+/**
+ * Idempotent boot/migration healer for `coachBrain.episodicTimeline` duplicate `[feel]` entries
+ * and near-duplicate clauses inside `coachMemory.customNotes` / `coachBrain.facts['user.custom_notes']`.
+ */
+export function healCoachBrainAndMemory(
+  brain?: CoachBrainState | null,
+  legacyMemory?: CoachMemoryProfile | null,
+  todayHintYmd?: string
+): {
+  changed: boolean;
+  removedEpisodes: number;
+  cleanedNotesCount: number;
+  brain?: CoachBrainState;
+  legacyMemory?: CoachMemoryProfile;
+} {
+  let changed = false;
+  let removedEpisodes = 0;
+  let cleanedNotesCount = 0;
+  let nextBrain = brain;
+  let nextMemory = legacyMemory;
+
+  if (brain && Array.isArray(brain.episodicTimeline) && brain.episodicTimeline.length > 0) {
+    const seenKeys = new Set<string>();
+    const dedupedEpisodes: CoachEpisodicEntry[] = [];
+    // `episodicTimeline` is newest-first (`unshift`), so keep the FIRST entry per key.
+    for (const entry of brain.episodicTimeline) {
+      if (!entry || typeof entry !== 'object') {
+        removedEpisodes++;
+        continue;
+      }
+      const key =
+        extractFeelEpisodeKey(entry) ||
+        (entry.episodeKey && entry.episodeKey.trim() ? entry.episodeKey.trim() : null);
+      if (key) {
+        if (seenKeys.has(key)) {
+          removedEpisodes++;
+          continue;
+        }
+        seenKeys.add(key);
+      }
+      dedupedEpisodes.push(entry);
+    }
+    if (removedEpisodes > 0) {
+      nextBrain = {
+        ...brain,
+        episodicTimeline: dedupedEpisodes,
+        updatedAt: new Date().toISOString(),
+      };
+      changed = true;
+    }
+  }
+
+  let survivingMemoryClause: string | null = null;
+  if (legacyMemory && typeof legacyMemory.customNotes === 'string' && legacyMemory.customNotes.trim()) {
+    const cleaned = dedupeCustomNoteClauses(legacyMemory.customNotes);
+    survivingMemoryClause = cleaned.text;
+    if (cleaned.changed) {
+      nextMemory = {
+        ...legacyMemory,
+        customNotes: cleaned.text,
+      };
+      cleanedNotesCount += Math.max(1, cleaned.removedCount);
+      changed = true;
+    }
+  }
+
+  if (nextBrain?.facts?.['user.custom_notes']) {
+    const fact = nextBrain.facts['user.custom_notes'];
+    const cleanedZh = dedupeCustomNoteClauses(fact.summaryZh || '');
+    const cleanedEn = dedupeCustomNoteClauses(fact.summaryEn || '');
+    let finalZh = cleanedZh.text;
+    let finalEn = cleanedEn.text;
+    let factChanged = cleanedZh.changed || cleanedEn.changed;
+
+    // Also align single older `user.custom_notes` fact when `coachMemory.customNotes` was updated to a refined near-duplicate
+    if (
+      survivingMemoryClause &&
+      survivingMemoryClause.split('；').length === 1 &&
+      finalZh.split('；').length === 1 &&
+      finalZh !== survivingMemoryClause &&
+      areNoteClausesNearDuplicate(finalZh, survivingMemoryClause) &&
+      normalizeNoteClause(survivingMemoryClause).length >= normalizeNoteClause(finalZh).length
+    ) {
+      finalZh = survivingMemoryClause;
+      finalEn = survivingMemoryClause;
+      factChanged = true;
+    }
+
+    if (factChanged) {
+      nextBrain = {
+        ...nextBrain,
+        facts: {
+          ...nextBrain.facts,
+          'user.custom_notes': {
+            ...fact,
+            summaryZh: finalZh.slice(0, 160),
+            summaryEn: finalEn.slice(0, 160),
+            updatedAt: new Date().toISOString(),
+          },
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      cleanedNotesCount += Math.max(1, cleanedZh.removedCount + cleanedEn.removedCount);
+      changed = true;
+    }
+  }
+
+  void todayHintYmd;
+  return {
+    changed,
+    removedEpisodes,
+    cleanedNotesCount,
+    ...(nextBrain ? { brain: nextBrain } : {}),
+    ...(nextMemory ? { legacyMemory: nextMemory } : {}),
+  };
+}
+
 export function createEmptyCoachBrain(): CoachBrainState {
   return {
     version: 1,
@@ -32,6 +416,7 @@ export function createEmptyCoachBrain(): CoachBrainState {
     episodicTimeline: [],
     activeStates: {},
     pendingFollowUp: null,
+    pendingLoops: [],
     initialIcebreakerSeen: false,
     onboardingTakeoverDone: false,
   };
@@ -39,7 +424,8 @@ export function createEmptyCoachBrain(): CoachBrainState {
 
 export function ensureCoachBrain(
   existing?: CoachBrainState | null,
-  legacyMemory?: CoachMemoryProfile | null
+  legacyMemory?: CoachMemoryProfile | null,
+  todayHintYmd?: string
 ): CoachBrainState {
   const brain: CoachBrainState = existing
     ? {
@@ -50,6 +436,7 @@ export function ensureCoachBrain(
         episodicTimeline: Array.isArray(existing.episodicTimeline) ? [...existing.episodicTimeline] : [],
         activeStates: { ...(existing.activeStates || {}) },
         pendingFollowUp: existing.pendingFollowUp ?? null,
+        pendingLoops: Array.isArray(existing.pendingLoops) ? [...existing.pendingLoops] : [],
         initialIcebreakerSeen: Boolean(existing.initialIcebreakerSeen),
         onboardingTakeoverDone: Boolean(existing.onboardingTakeoverDone),
       }
@@ -94,17 +481,70 @@ export function ensureCoachBrain(
         updatedAt: legacyMemory.updatedAt || nowIso,
       };
     }
-    if (legacyMemory.customNotes?.trim() && !brain.facts['user.custom_notes']) {
-      brain.facts['user.custom_notes'] = {
-        key: 'user.custom_notes',
-        category: 'preference',
-        summaryZh: legacyMemory.customNotes.trim().slice(0, 160),
-        summaryEn: legacyMemory.customNotes.trim().slice(0, 160),
-        confidence: 'confirmed',
-        sourcePlugin: 'legacy:coachMemory',
-        updatedAt: legacyMemory.updatedAt || nowIso,
-      };
+    if (legacyMemory.customNotes?.trim()) {
+      const refYmd = (legacyMemory.updatedAt || nowIso).slice(0, 10);
+      const effectiveToday =
+        todayHintYmd?.slice(0, 10) ||
+        new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const segments = legacyMemory.customNotes
+        .split(/[；;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const durableSegments: string[] = [];
+      for (const seg of segments) {
+        if (!PERMANENT_INTENT_RE.test(seg) && CALENDAR_FREEZE_NOTE_RE.test(seg)) {
+          const exp = endOfCurrentIsoWeekYmd(refYmd);
+          if (exp >= effectiveToday && !brain.activeStates['calendar_freeze']) {
+            brain.activeStates['calendar_freeze'] = {
+              stateKey: 'calendar_freeze',
+              labelZh: '本周课表按原计划保留，不自动改课',
+              labelEn: 'Keep this week’s planned workouts untouched',
+              severity: 'caution',
+              createdAtDate: refYmd,
+              expiresAtDate: exp,
+              sourcePlugin: 'legacy:coachMemory',
+            };
+          }
+        } else if (!PERMANENT_INTENT_RE.test(seg) && TEMPORARY_TIME_RE.test(seg)) {
+          const exp = /这周|本周|这一周|周末/i.test(seg)
+            ? endOfCurrentIsoWeekYmd(refYmd)
+            : addDaysYmd(refYmd, 4);
+          const sk = `temp_note_${shortNoteSlug(seg)}`;
+          if (exp >= effectiveToday && !brain.activeStates[sk]) {
+            brain.activeStates[sk] = {
+              stateKey: sk,
+              labelZh: seg.slice(0, 140),
+              labelEn: seg.slice(0, 140),
+              severity: 'caution',
+              createdAtDate: refYmd,
+              expiresAtDate: exp,
+              sourcePlugin: 'legacy:coachMemory',
+            };
+          }
+        } else {
+          durableSegments.push(seg);
+        }
+      }
+      if (durableSegments.length > 0 && !brain.facts['user.custom_notes']) {
+        const joined = durableSegments.join('；').slice(0, 160);
+        brain.facts['user.custom_notes'] = {
+          key: 'user.custom_notes',
+          category: 'preference',
+          summaryZh: joined,
+          summaryEn: joined,
+          confidence: 'confirmed',
+          sourcePlugin: 'legacy:coachMemory',
+          updatedAt: legacyMemory.updatedAt || nowIso,
+        };
+      }
     }
+  }
+
+  const pruneToday =
+    todayHintYmd?.slice(0, 10) ||
+    new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  for (const [k, st] of Object.entries(brain.activeStates)) {
+    if (st.expiresAtDate < pruneToday) delete brain.activeStates[k];
   }
 
   return brain;
@@ -160,7 +600,9 @@ export function commitGlobalMemoryOps(params: {
       delete next.facts[op.key];
       if (op.key === 'strength.weekly_days') legacyPatch.strengthDays = [];
       if (op.key === 'health.cycle_sensitive') legacyPatch.cycleSensitive = false;
-      if (op.key === 'user.custom_notes') legacyPatch.customNotes = '';
+      if (op.key === 'user.custom_notes' || op.key.startsWith('user.note_')) {
+        legacyPatch.customNotes = '';
+      }
     } else if (op.op === 'retract_claim') {
       const dupIdx = next.correctionLedger.findIndex(
         (c) => c.active && c.topic === op.topic && c.retractedClaim === op.retractedClaim
@@ -192,18 +634,48 @@ export function commitGlobalMemoryOps(params: {
       next.correctionLedger = next.correctionLedger.filter((c) => c.id !== op.id);
     } else if (op.op === 'append_episode') {
       const cleanSummary = op.summary.trim().slice(0, 120);
-      const alreadyExists = next.episodicTimeline.some(
-        (e) => e.date === op.date && e.tag === op.tag && e.summary === cleanSummary
-      );
-      if (!alreadyExists && cleanSummary) {
-        next.episodicTimeline.unshift({
-          date: op.date.slice(0, 10),
+      if (cleanSummary) {
+        const cleanDate = op.date.slice(0, 10);
+        const newEntry: CoachEpisodicEntry = {
+          date: cleanDate,
           tag: op.tag,
           summary: cleanSummary,
           sourcePlugin: op.sourcePlugin,
-        });
+          ...(op.episodeKey ? { episodeKey: op.episodeKey } : {}),
+          ...(op.activityId ? { activityId: op.activityId } : {}),
+        };
+        const feelKey = extractFeelEpisodeKey(newEntry);
+        const explicitKey = op.episodeKey?.trim() || null;
+        if (feelKey || explicitKey) {
+          const targetKey = explicitKey || feelKey!;
+          const legacyTitleMatch = cleanSummary.match(/「([^」]+)」/);
+          const legacyKey =
+            isFeelEpisodicEntry(newEntry) && legacyTitleMatch?.[1]?.trim()
+              ? `feel_legacy:${cleanDate}|${legacyTitleMatch[1].trim()}`
+              : null;
+          // In-place idempotent replacement: drop any previous matching entry & put the latest at index 0
+          next.episodicTimeline = next.episodicTimeline.filter((e) => {
+            if (!e) return false;
+            if (explicitKey && e.episodeKey === explicitKey) return false;
+            if (op.activityId && e.activityId === op.activityId && isFeelEpisodicEntry(e)) return false;
+            const existingKey = extractFeelEpisodeKey(e);
+            if (existingKey && (existingKey === targetKey || (legacyKey && existingKey === legacyKey))) {
+              return false;
+            }
+            return true;
+          });
+          next.episodicTimeline.unshift(newEntry);
+        } else {
+          const alreadyExists = next.episodicTimeline.some(
+            (e) => e.date === cleanDate && e.tag === op.tag && e.summary === cleanSummary
+          );
+          if (!alreadyExists) {
+            next.episodicTimeline.unshift(newEntry);
+          }
+        }
       }
     } else if (op.op === 'set_active_state') {
+      const prevSt = next.activeStates[op.stateKey];
       next.activeStates[op.stateKey] = {
         stateKey: op.stateKey,
         labelZh: op.labelZh,
@@ -214,8 +686,34 @@ export function commitGlobalMemoryOps(params: {
         sourcePlugin: op.sourcePlugin,
         meta: op.meta,
       };
+      if (
+        !prevSt ||
+        prevSt.labelZh !== op.labelZh ||
+        prevSt.expiresAtDate !== op.expiresAtDate
+      ) {
+        savedSummariesZh.push(`${op.labelZh}（至 ${op.expiresAtDate.slice(5)} 自动解除）`);
+        savedSummariesEn.push(`${op.labelEn} (until ${op.expiresAtDate.slice(5)})`);
+      }
     } else if (op.op === 'clear_active_state') {
       delete next.activeStates[op.stateKey];
+      if (
+        (op.stateKey === 'calendar_freeze' || op.stateKey.startsWith('temp_note_')) &&
+        params.legacyMemory?.customNotes
+      ) {
+        const cleaned = params.legacyMemory.customNotes
+          .split(/[；;\n]+/)
+          .map((s) => s.trim())
+          .filter(
+            (s) =>
+              Boolean(s) &&
+              !(op.stateKey === 'calendar_freeze' && CALENDAR_FREEZE_NOTE_RE.test(s)) &&
+              !(op.stateKey.startsWith('temp_note_') && TEMPORARY_TIME_RE.test(s))
+          )
+          .join('；');
+        if (cleaned !== params.legacyMemory.customNotes) {
+          legacyPatch.customNotes = cleaned;
+        }
+      }
     } else if (op.op === 'set_followup_hook') {
       const cur = next.pendingFollowUp;
       if (
@@ -226,10 +724,32 @@ export function commitGlobalMemoryOps(params: {
       ) {
         next.pendingFollowUp = op.followUp;
       }
+    } else if (op.op === 'upsert_pending_loop') {
+      const curLoops = Array.isArray(next.pendingLoops) ? [...next.pendingLoops] : [];
+      const filtered = curLoops.filter(
+        (l) =>
+          l &&
+          l.id !== op.loop.id &&
+          !(l.kind === op.loop.kind && l.targetDate === op.loop.targetDate && !l.resolvedAt)
+      );
+      filtered.push(op.loop);
+      next.pendingLoops = filtered.slice(-10);
+    } else if (op.op === 'resolve_pending_loop') {
+      if (Array.isArray(next.pendingLoops)) {
+        next.pendingLoops = next.pendingLoops.map((l) =>
+          l && l.id === op.id
+            ? {
+                ...l,
+                resolvedAt: nowIso,
+                ...(op.followedUpRideId ? { followedUpRideId: op.followedUpRideId } : {}),
+              }
+            : l
+        );
+      }
     }
   }
 
-  // Rolling 14-day prune on episodicTimeline & auto-expire activeStates
+  // Rolling 14-day prune on episodicTimeline & auto-expire activeStates / pendingLoops
   const cutoff14d = addDaysYmd(todayYmd, -14);
   next.episodicTimeline = next.episodicTimeline
     .filter((e) => e.date >= cutoff14d)
@@ -239,6 +759,11 @@ export function commitGlobalMemoryOps(params: {
   }
   if (next.pendingFollowUp && next.pendingFollowUp.targetDate < todayYmd) {
     next.pendingFollowUp = null;
+  }
+  if (Array.isArray(next.pendingLoops)) {
+    next.pendingLoops = next.pendingLoops
+      .filter((l) => l && l.expiresAtDate >= addDaysYmd(todayYmd, -2))
+      .slice(-10);
   }
 
   next.updatedAt = nowIso;

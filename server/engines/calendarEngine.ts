@@ -445,6 +445,12 @@ export function buildCalendarRangePayload(params: {
       };
     });
 
+  const futurePlannedItems = (scheduledWorkouts || []).filter(
+    (item) => item && item.status === 'planned' && typeof item.date === 'string' && item.date >= today
+  );
+  const futurePlannedCount = futurePlannedItems.length;
+  const futurePlannedIcuCount = futurePlannedItems.filter((item) => Boolean(item.icuSyncedWorkoutId)).length;
+
   return {
     from,
     to,
@@ -464,5 +470,7 @@ export function buildCalendarRangePayload(params: {
     raceDate: appliedPlan?.input?.raceDate,
     hasDraftPlan: Boolean(draftPlan),
     draftPlanName: draftPlan?.input?.raceName,
+    futurePlannedCount,
+    futurePlannedIcuCount,
   };
 }

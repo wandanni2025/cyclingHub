@@ -9,18 +9,23 @@
  *   3. `update_fuel_pantry`    — add/edit/toggle/remove items in the rider's pantry (write-enabled surfaces)
  */
 import type {
+  CoachBrainState,
+  CoachMemoryProfile,
   CustomFuelProduct,
   CustomFuelProductKind,
+  NutritionGoal,
 } from '../../../src/types.ts';
 import {
   buildPresetTargetWorkout,
-  getDefaultFuelPantry,
   MAX_SAFE_CAFFEINE_MG,
-  planMultiGelMix,
   sanitizeFuelPantry,
   sanitizeFuelProduct,
   type QuickMixIntensity,
 } from '../../../src/utils/multiGelPlanner.ts';
+import {
+  buildLocalWorkoutFuelingPlan,
+  extractFuelingDietaryConstraints,
+} from '../../../src/utils/workoutFuelingSchedule.ts';
 
 export interface StepFunToolDef {
   type: 'function';
@@ -50,7 +55,7 @@ export const TOOL_PLAN_ON_BIKE_FUELING: StepFunToolDef = {
   function: {
     name: 'plan_on_bike_fueling',
     description:
-      'Calculate an exact, physiologically sound on-bike fueling pack list, chronological eating timeline, g/h carb rate, fluid bottles, sodium total, and <=200mg safe caffeine schedule using the rider’s real Gel Pantry, FTP, and weight for any workout, long ride, or race.',
+      'Calculate an exact, physiologically sound on-bike fueling pack list, chronological eating timeline (with pre-load caffeine timing on hard sessions & recovery-valley placement), g/h carb rate, fluid bottles, sodium total, and <=200mg safe caffeine schedule using the rider’s real Gel Pantry (or the standard default multi-gel mix pool when empty), CoachBrain dietary sensitivities, FTP, and weight for any workout, long ride, or race.',
     parameters: {
       type: 'object',
       properties: {
@@ -156,7 +161,7 @@ export interface FuelPantryToolRuntime {
 export function resolveEffectiveFuelPantry(
   customFuelPantry?: CustomFuelProduct[] | null,
   brainPantryItems?: unknown,
-  locale: 'zh' | 'en' = 'zh'
+  _locale: 'zh' | 'en' = 'zh'
 ): CustomFuelProduct[] {
   if (Array.isArray(customFuelPantry)) {
     return sanitizeFuelPantry(customFuelPantry);
@@ -164,7 +169,7 @@ export function resolveEffectiveFuelPantry(
   if (Array.isArray(brainPantryItems)) {
     return sanitizeFuelPantry(brainPantryItems);
   }
-  return getDefaultFuelPantry(locale);
+  return [];
 }
 
 export function formatFuelPantryBriefLine(
@@ -196,6 +201,9 @@ export function createFuelPantryToolRuntime(params: {
   weightKg: number;
   locale?: 'zh' | 'en';
   allowWrite?: boolean;
+  coachBrain?: CoachBrainState | null;
+  legacyMemory?: CoachMemoryProfile | null;
+  nutritionGoal?: NutritionGoal | null;
 }): FuelPantryToolRuntime {
   const locale = params.locale === 'en' ? 'en' : 'zh';
   const allowWrite = Boolean(params.allowWrite);
@@ -203,6 +211,11 @@ export function createFuelPantryToolRuntime(params: {
   let mutated = false;
   const invocations: FuelPantryToolInvocation[] = [];
   const mutationSummaries: string[] = [];
+  const dietaryConstraints = extractFuelingDietaryConstraints({
+    coachBrain: params.coachBrain,
+    legacyMemory: params.legacyMemory,
+    nutritionGoal: params.nutritionGoal,
+  });
 
   const execute = (name: string, args: Record<string, unknown>): Record<string, unknown> => {
     invocations.push({ name, args });
@@ -235,36 +248,56 @@ export function createFuelPantryToolRuntime(params: {
       const effectivePantry = includeOutOfStock
         ? currentPantry.map((p) => ({ ...p, inStock: true }))
         : currentPantry;
+      const effectiveInStockCount = effectivePantry.filter((p) => p.inStock).length;
+      const usingDefaultPantry = effectiveInStockCount === 0;
 
-      const plan = planMultiGelMix({
+      // Shared nutrition plugin schedule engine: auto-falls back to the standard default multi-gel pool
+      // when cabinet is empty, fronts caffeine on intensity rides, keeps pure Z1/Z2 caffeine-free,
+      // and respects CoachBrain sensitivities (caffeine/GI/fructose/lactose/fat-loss).
+      const schedule = buildLocalWorkoutFuelingPlan({
         workout,
         pantry: effectivePantry,
+        usingDefaultPantry,
         ftp: params.ftp,
         weightKg: params.weightKg,
         locale,
+        dietaryConstraints,
       });
+      const hours = Math.max(0.5, durationMin / 60);
+      const totalKcal = schedule.packItems.reduce((sum, it) => {
+        const matched = effectivePantry.find(
+          (p) => p.inStock && p.name === it.name && p.kind === it.kind
+        );
+        return sum + (matched ? matched.kcal * it.count : Math.round(it.carbG * 4));
+      }, 0);
 
       return {
         ok: true,
         workoutName: workout.name,
-        durationMin: plan.durationMin,
-        needsCarbs: plan.needsCarbs,
-        emptyPantry: plan.emptyPantry,
-        targetCarbG: plan.targetCarbG,
-        totalCarbG: plan.totalCarbG,
-        actualCarbGPerHour: plan.actualCarbGPerHour,
-        totalKcal: plan.totalKcal,
-        totalSodiumMg: plan.totalSodiumMg,
-        totalCaffeineMg: plan.totalCaffeineMg,
-        bottles: plan.bottles,
-        fluidMl: plan.fluidMl,
-        packSummary: plan.packSummary,
-        timeline: plan.timeline.map((s) => ({
-          at: s.timingLabel,
-          item: s.role === 'drink_mix' && (s.count || 1) > 1 ? `${s.product.name} ×${s.count}` : s.product.name,
-          note: s.note,
+        durationMin,
+        needsCarbs: schedule.needsCarbs,
+        emptyPantry: usingDefaultPantry,
+        usingDefaultPantry: schedule.usingDefaultPantry,
+        sourceLabel: schedule.sourceLabel,
+        targetCarbG: schedule.totalCarbG,
+        totalCarbG: schedule.totalCarbG,
+        actualCarbGPerHour: schedule.needsCarbs ? Math.round(schedule.totalCarbG / hours) : 0,
+        totalKcal,
+        totalSodiumMg: schedule.sodiumMg,
+        totalCaffeineMg: schedule.caffeineMg,
+        bottles: schedule.bottles,
+        fluidMl: schedule.fluidMl,
+        packSummary: schedule.packSummary,
+        timeline: schedule.timeline.map((s) => ({
+          at: s.minuteLabel,
+          item: s.itemText,
+          note: s.phaseAnchor,
         })),
-        caffeineSafetyNote: plan.caffeineSafetyNote,
+        rationale: schedule.rationale,
+        caffeineSafetyNote: schedule.caffeineSafetyNote,
+        ...(schedule.appliedConstraints?.length
+          ? { appliedConstraints: schedule.appliedConstraints }
+          : {}),
       };
     }
 

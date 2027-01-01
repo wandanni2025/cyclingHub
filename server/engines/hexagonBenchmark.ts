@@ -212,7 +212,7 @@ function bestCp(activities: ActivityRecord[], secKey: string): number | null {
 
 function filterAnnualActivities(activities: ActivityRecord[]): ActivityRecord[] {
   if (activities.length === 0) return [];
-  const cutoffYmd = new Date(Date.now() + 8 * 3600_000 - 365 * 86400_000).toISOString().slice(0, 10);
+  const cutoffYmd = new Date(Date.now() + 8 * 3600_000 - 364 * 86400_000).toISOString().slice(0, 10);
   const inYear = activities.filter((a) => !a.date || a.date >= cutoffYmd);
   return inYear.length > 0 ? inYear : activities;
 }

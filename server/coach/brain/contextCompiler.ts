@@ -18,9 +18,15 @@ import type {
   DailyNutritionDashboard,
   MealLogEntry,
   MicronutrientLogEntry,
+  ScheduledWorkoutItem,
   StrengthActivityRecord,
   WellnessSnapshot,
 } from '../../../src/types.ts';
+import {
+  buildConsultativeAbProposalLoop,
+  findCompletedAgreedWorkoutLoop,
+  isConsultativeSingleDayAdjustQuery,
+} from '../../../src/utils/coachingLoopMatcher.ts';
 import {
   formatFuelPantryBriefLine,
   resolveEffectiveFuelPantry,
@@ -73,6 +79,7 @@ export function compileCoachContext(params: {
   strengthActivities?: StrengthActivityRecord[];
   nutritionLogs?: Record<string, MealLogEntry[]>;
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
+  scheduledWorkouts?: ScheduledWorkoutItem[];
   todayDashboard?: DailyNutritionDashboard | null;
   customFuelPantry?: CustomFuelProduct[] | null;
   coachMemory?: CoachMemoryProfile | null;
@@ -90,6 +97,8 @@ export function compileCoachContext(params: {
     activities: safeActivities,
     wellnessRecent: params.wellnessRecent,
     strengthActivities: params.strengthActivities,
+    nutritionLogs: params.nutritionLogs,
+    scheduledWorkouts: params.scheduledWorkouts,
     ftp: params.ftp,
     weightKg: params.weightKg,
     todayYmd: params.todayYmd,
@@ -173,13 +182,78 @@ export function compileCoachContext(params: {
     5
   );
 
-  // Assemble compact, zero-conflict Chinese coach brief
+  // Assemble compact, zero-conflict Chinese coach brief (Training & Physiology primary; Nutrition logged-only!)
   const zhLines: string[] = [
     `【主私教大脑 · 活体画像与实时基线】`,
-    `- 体能与真实负荷：FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg) · 真实 CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}（恢复分档：${dossier.baselines.recoveryTier}）· 近3天 ${dossier.baselines.recent3dTss} TSS`,
+    `- 体能与真实负荷：FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg) · 真实 CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}（恢复分档：${dossier.baselines.recoveryTier}）· 近3天 ${dossier.baselines.recent3dTss} TSS / 近7天 ${dossier.baselines.recent7dTss} TSS`,
     `- 90天结构诊断：${dossier.structure.bottleneckHeadlineZh}${dossier.structure.isCantRestPersona ? '；执行脾气：恢复日爱加戏（能练不会停）' : ''}`,
     `- 三维时间生物钟：① 周节律：${dossier.chrono.weeklyRhythmSummaryZh}；② 时段锚点：${dossier.chrono.dailyWindowSummaryZh}；③ 睡眠标尺：${dossier.chrono.sleepSummaryZh}`,
   ];
+  if (dossier.baselines.wellnessTrajectoryZh) {
+    zhLines.push(`- ${dossier.baselines.wellnessTrajectoryZh}`);
+  }
+  if (dossier.baselines.z2EfRecent !== null) {
+    zhLines.push(
+      `- 纯有氧效率系数 EF(NP/HR)：近期 ${dossier.baselines.z2EfRecent.toFixed(2)}${
+        dossier.baselines.z2EfBaseline !== null
+          ? `（前 2–8 周常态 ${dossier.baselines.z2EfBaseline.toFixed(2)}）`
+          : ''
+      }`
+    );
+  }
+  const fp = dossier.responseFingerprint;
+  if (fp.recoveryHalfLifeSummaryZh) zhLines.push(`- ${fp.recoveryHalfLifeSummaryZh}`);
+  if (fp.greyZoneSummaryZh) zhLines.push(`- ${fp.greyZoneSummaryZh}`);
+  if (fp.lateRideSummaryZh) zhLines.push(`- ${fp.lateRideSummaryZh}`);
+  if (fp.strengthSynergySummaryZh) zhLines.push(`- ${fp.strengthSynergySummaryZh}`);
+  if (fp.personalDriftTriggerZh) zhLines.push(`- ${fp.personalDriftTriggerZh}`);
+  if (fp.fourWeekSplitLedgerZh) zhLines.push(`- ${fp.fourWeekSplitLedgerZh}`);
+  if (fp.workoutPreferenceZh) zhLines.push(`- ${fp.workoutPreferenceZh}`);
+
+  // Continuity Follow-Through: check if rider just completed a previously agreed workout loop!
+  const completedLoop = findCompletedAgreedWorkoutLoop({
+    brain,
+    activities: safeActivities,
+    todayYmd: params.todayYmd,
+  });
+  if (completedLoop && params.surface === 'daily_chat') {
+    const r = completedLoop.matchedRide;
+    zhLines.push(
+      `【待回访挂念验收（建立深度教练信任关键点）】：之前与车手敲定的 ${completedLoop.loop.targetDate.slice(5)}「${
+        completedLoop.loop.workoutTitle || r.name
+      }」已实测完成（${Math.round((r.movingSec || 0) / 60)}分钟 · NP ${Math.round(r.npWatts || r.avgWatts)}W · ${Math.round(r.tss || 0)} TSS）！若本轮聊训练或问候，请顺嘴第一句回访验收这堂约定课的执行成果并给足肯定。`
+    );
+  }
+  const activeAbLoop = (brain.pendingLoops || []).find(
+    (l) => l && l.kind === 'ab_proposal' && !l.resolvedAt && l.expiresAtDate >= params.todayYmd
+  );
+  if (activeAbLoop && activeAbLoop.optionA && activeAbLoop.optionB && params.surface === 'daily_chat') {
+    zhLines.push(
+      `【当前待车手拍板的调课 A/B 选项】：${activeAbLoop.optionA.labelZh} ｜ ${activeAbLoop.optionB.labelZh}（若车手回复 A 或 B，系统会自动执行对应日历变更，请直接干脆确认执行结果并交代明早观察指标）。`
+    );
+  }
+  if (
+    params.surface === 'daily_chat' &&
+    params.todayPlannedTitle &&
+    isConsultativeSingleDayAdjustQuery({
+      userMessage: params.userText || '',
+      hasTodayPlannedWorkout: Boolean(params.todayPlannedTitle),
+    })
+  ) {
+    const previewRedline =
+      dossier.baselines.consecutiveRhrRiseDays >= 2 ||
+      (dossier.baselines.hrvDropPct !== null && dossier.baselines.hrvDropPct >= 10) ||
+      dossier.baselines.tsb <= -18;
+    const previewAb = buildConsultativeAbProposalLoop({
+      todayYmd: params.todayYmd,
+      todayPlannedTitle: params.todayPlannedTitle,
+      isFatiguedOrRedline: previewRedline,
+      hasUpcomingBigWeekendOrQuality: true,
+    });
+    zhLines.push(
+      `【本轮主教练商量感协议（A/B 选择题，暂不擅自改日历）】：车手正在商量如何调整今日原定「${params.todayPlannedTitle}」。本轮请先摆出近几日 HRV/静息心率轨迹与近期 TSS 的真实数据依据，再严格对齐给出以下两个选项供车手拍板：① ${previewAb.optionA?.labelZh}；② ${previewAb.optionB?.labelZh}。提醒回复 A 或 B 即可一键更新日历，本轮 JSON 中 calendarOps 必须保持为空 []！`
+    );
+  }
 
   if (dossier.baselines.chronicHrShiftBpm !== null && dossier.baselines.chronicHrShiftBpm >= 4) {
     zhLines.push(
@@ -196,6 +270,17 @@ export function compileCoachContext(params: {
     zhLines.push('【全局纠错撤回账本（必须绝对遵守，严禁再犯）】');
     for (const c of activeCorrections.slice(0, 5)) {
       zhLines.push(`- ${c.ruleForAllSurfaces}`);
+    }
+  }
+
+  // Active Temporary / Time-Bounded States (auto-expiring, NEVER misread as permanent rules!)
+  const activeTempStates = Object.values(brain.activeStates || {}).filter(
+    (s) => !s.expiresAtDate || s.expiresAtDate >= params.todayYmd
+  );
+  if (activeTempStates.length > 0) {
+    zhLines.push('【当前短期/本周临时状态（到期自动解除，切勿当成永久死规矩）】');
+    for (const s of activeTempStates.slice(0, 5)) {
+      zhLines.push(`- ${s.labelZh}（有效期至 ${s.expiresAtDate}）`);
     }
   }
 
@@ -223,6 +308,14 @@ export function compileCoachContext(params: {
     brainPantryItems,
     params.locale === 'en' ? 'en' : 'zh'
   );
+  if (otherFacts.length > 0) {
+    zhLines.push(
+      `【全局个人特征】：${otherFacts
+        .slice(0, 6)
+        .map((f) => f.summaryZh)
+        .join('；')}`
+    );
+  }
   if (effectivePantry.length > 0) {
     zhLines.push(
       `【车上补给柜（已接入 get_fuel_pantry / plan_on_bike_fueling 工具，涉及具体骑行/比赛/长课吃胶补水时请优先调工具精确排布，严禁凭空编造根数或突破 200mg 咖啡因上限）】：${formatFuelPantryBriefLine(effectivePantry, 'zh')}`
@@ -232,14 +325,6 @@ export function compileCoachContext(params: {
     zhLines.push(
       `【用户饮食禁忌、偏好与个性化营养诉求（必须严格遵守，严禁推荐忌口/过敏食材）】：${dietaryAndGoalFacts
         .slice(0, 8)
-        .map((f) => f.summaryZh)
-        .join('；')}`
-    );
-  }
-  if (otherFacts.length > 0) {
-    zhLines.push(
-      `【全局个人特征】：${otherFacts
-        .slice(0, 6)
         .map((f) => f.summaryZh)
         .join('；')}`
     );
@@ -275,14 +360,37 @@ export function compileCoachContext(params: {
 
   const enLines: string[] = [
     `[Coach Brain · Living Dossier & Live Baselines]`,
-    `- Fitness & Load: FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg) · True CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb} (${dossier.baselines.recoveryTier}) · 3d TSS ${dossier.baselines.recent3dTss}`,
+    `- Fitness & Load: FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg) · True CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb} (${dossier.baselines.recoveryTier}) · 3d TSS ${dossier.baselines.recent3dTss} / 7d TSS ${dossier.baselines.recent7dTss}`,
     `- 90d Structure: ${dossier.structure.bottleneckHeadlineEn}`,
     `- 3D Chrono-Habits: ${dossier.chrono.weeklyRhythmSummaryEn} | ${dossier.chrono.dailyWindowSummaryEn} | ${dossier.chrono.sleepSummaryEn}`,
   ];
+  if (dossier.baselines.wellnessTrajectoryEn) {
+    enLines.push(`- ${dossier.baselines.wellnessTrajectoryEn}`);
+  }
+  if (dossier.baselines.z2EfRecent !== null) {
+    enLines.push(
+      `- Aerobic Efficiency (EF = NP/HR): recent ${dossier.baselines.z2EfRecent.toFixed(2)}${
+        dossier.baselines.z2EfBaseline !== null ? ` (baseline ${dossier.baselines.z2EfBaseline.toFixed(2)})` : ''
+      }`
+    );
+  }
+  if (fp.recoveryHalfLifeSummaryEn) enLines.push(`- ${fp.recoveryHalfLifeSummaryEn}`);
+  if (fp.greyZoneSummaryEn) enLines.push(`- ${fp.greyZoneSummaryEn}`);
+  if (fp.lateRideSummaryEn) enLines.push(`- ${fp.lateRideSummaryEn}`);
+  if (fp.strengthSynergySummaryEn) enLines.push(`- ${fp.strengthSynergySummaryEn}`);
+  if (fp.personalDriftTriggerEn) enLines.push(`- ${fp.personalDriftTriggerEn}`);
+  if (fp.fourWeekSplitLedgerEn) enLines.push(`- ${fp.fourWeekSplitLedgerEn}`);
+  if (fp.workoutPreferenceEn) enLines.push(`- ${fp.workoutPreferenceEn}`);
   if (activeCorrections.length > 0) {
     enLines.push('[Active Retraction Ledger — strictly obey]');
     for (const c of activeCorrections.slice(0, 4)) {
       enLines.push(`- ${c.verifiedTruth} (retracted: ${c.retractedClaim})`);
+    }
+  }
+  if (activeTempStates.length > 0) {
+    enLines.push('[Active Temporary States — auto-expire after date, treat as short-term NOT permanent]');
+    for (const s of activeTempStates.slice(0, 5)) {
+      enLines.push(`- ${s.labelEn} (valid until ${s.expiresAtDate})`);
     }
   }
   if (effectivePantry.length > 0) {

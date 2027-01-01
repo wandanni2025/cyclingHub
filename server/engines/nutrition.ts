@@ -581,53 +581,234 @@ export function calculateGoalAwareDailyBudget(params: {
 }
 
 /**
- * Deterministic fallback Chinese food dictionary when LLM is unavailable or slow.
+ * Deterministic fallback Chinese food dictionary (per 100g/100ml Chinese Food Composition Table).
+ * Specific multi-word dishes MUST appear before generic single-ingredient entries (e.g. 蛋炒饭 before 鸡蛋/米饭).
  */
-const COMMON_FOODS: Array<{ pattern: RegExp; name: string; kcal: number; carb: number; protein: number; fat: number; unit: string }> = [
-  { pattern: /能量胶|gel/i, name: '运动能量胶', kcal: 100, carb: 25, protein: 0, fat: 0, unit: '条' },
-  { pattern: /运动饮料|电解质水|宝矿力|佳得乐|碳水粉/i, name: '运动碳水饮料', kcal: 140, carb: 35, protein: 0, fat: 0, unit: '瓶' },
-  { pattern: /香蕉/i, name: '香蕉', kcal: 105, carb: 27, protein: 1, fat: 0, unit: '根' },
-  { pattern: /水煮蛋|鸡蛋|荷包蛋|煎蛋/i, name: '鸡蛋', kcal: 78, carb: 1, protein: 6.5, fat: 5.5, unit: '个' },
-  { pattern: /米饭|白饭|杂粮饭/i, name: '米饭', kcal: 230, carb: 50, protein: 4.5, fat: 0.5, unit: '碗' },
-  { pattern: /鸡胸|鸡肉/i, name: '鸡胸肉', kcal: 165, carb: 0, protein: 31, fat: 3.5, unit: '份(150g)' },
-  { pattern: /牛肉|牛排/i, name: '瘦牛肉', kcal: 220, carb: 0, protein: 30, fat: 10, unit: '份(150g)' },
-  { pattern: /三文鱼|鱼肉|虾/i, name: '鱼虾蛋白', kcal: 180, carb: 0, protein: 26, fat: 8, unit: '份(150g)' },
-  { pattern: /拿铁|牛奶|酸奶/i, name: '拿铁/牛奶', kcal: 150, carb: 12, protein: 8, fat: 8, unit: '杯' },
-  { pattern: /美式|黑咖啡/i, name: '黑咖啡/美式', kcal: 10, carb: 1, protein: 0, fat: 0, unit: '杯' },
-  { pattern: /全麦|吐司|面包|贝果|馒头|包子/i, name: '主食面点', kcal: 240, carb: 46, protein: 8, fat: 3, unit: '份' },
-  { pattern: /面条|意面|拌面|米粉|拉面/i, name: '面食/米粉', kcal: 380, carb: 68, protein: 12, fat: 6, unit: '碗' },
-  { pattern: /燕麦/i, name: '燕麦片', kcal: 190, carb: 33, protein: 6.5, fat: 3.5, unit: '份(50g)' },
-  { pattern: /红薯|紫薯|玉米|土豆/i, name: '薯类/玉米', kcal: 160, carb: 37, protein: 3, fat: 0.5, unit: '份' },
-  { pattern: /蛋白粉|乳清/i, name: '乳清蛋白粉', kcal: 120, carb: 3, protein: 24, fat: 1.5, unit: '勺' },
-  { pattern: /蔬菜|沙拉|青菜|西兰花/i, name: '绿叶蔬菜', kcal: 65, carb: 9, protein: 3, fat: 2, unit: '份' },
-  { pattern: /饼干|曲奇|苏打饼|威化/i, name: '饼干', kcal: 460, carb: 66, protein: 8, fat: 18, unit: '100g' },
+interface BuiltinFoodDef {
+  pattern: RegExp;
+  name: string;
+  per100g: { kcal: number; carb: number; protein: number; fat: number };
+  defaultGrams: number;
+  unit: string;
+  measure?: 'g' | 'ml';
+  /** Per-unit gram overrides for small natural counts (e.g. "5根青菜" ≈ 5 × 25g, not 5 bowls). */
+  countUnitWeights?: Record<string, number>;
+}
+
+const COMMON_FOODS: BuiltinFoodDef[] = [
+  // Sports nutrition & supplements
+  { pattern: /能量胶|(?:\b|^)gel(?:\b|$)/i, name: '运动能量胶', per100g: { kcal: 250, carb: 62.5, protein: 0, fat: 0 }, defaultGrams: 40, unit: '条' },
+  { pattern: /能量棒|蛋白棒/, name: '能量/蛋白棒', per100g: { kcal: 390, carb: 46, protein: 25, fat: 11 }, defaultGrams: 55, unit: '根' },
+  { pattern: /运动饮料|电解质水|宝矿力|佳得乐|碳水粉|麦芽糊精/, name: '运动碳水饮料', per100g: { kcal: 28, carb: 7, protein: 0, fat: 0 }, defaultGrams: 500, unit: '瓶', measure: 'ml' },
+  { pattern: /乳清蛋白粉|乳清蛋白|蛋白粉|酪蛋白|大豆蛋白|乳清/, name: '乳清蛋白粉', per100g: { kcal: 400, carb: 10, protein: 80, fat: 5 }, defaultGrams: 30, unit: '勺' },
+
+  // Composite Chinese dishes & fast foods (must precede constituent ingredients)
+  { pattern: /蛋炒饭|火腿炒饭|扬州炒饭|酱油炒饭|炒饭/, name: '蛋炒饭', per100g: { kcal: 175, carb: 25, protein: 5.2, fat: 6 }, defaultGrams: 280, unit: '碗' },
+  { pattern: /番茄炒蛋|西红柿炒蛋|番茄炒鸡蛋|西红柿炒鸡蛋/, name: '番茄炒蛋', per100g: { kcal: 105, carb: 4.5, protein: 5.8, fat: 7.2 }, defaultGrams: 200, unit: '份' },
+  { pattern: /盖浇饭|黄焖鸡米饭|黄焖鸡|煲仔饭|卤肉饭|咖喱饭/, name: '中式盖饭', per100g: { kcal: 155, carb: 20, protein: 7, fat: 5.2 }, defaultGrams: 380, unit: '份' },
+  { pattern: /牛肉面|兰州拉面|牛肉粉|红烧牛肉面/, name: '牛肉面', per100g: { kcal: 110, carb: 15, protein: 5.5, fat: 3 }, defaultGrams: 450, unit: '碗' },
+  { pattern: /夫妻肺片/, name: '夫妻肺片', per100g: { kcal: 185, carb: 3, protein: 16, fat: 12 }, defaultGrams: 150, unit: '份' },
+  { pattern: /皮蛋瘦肉粥/, name: '皮蛋瘦肉粥', per100g: { kcal: 56, carb: 8.5, protein: 3, fat: 1 }, defaultGrams: 350, unit: '碗' },
+  { pattern: /水饺|蒸饺|煎饺|饺子/, name: '饺子', per100g: { kcal: 215, carb: 28, protein: 8.5, fat: 7.5 }, defaultGrams: 25, unit: '个' },
+  { pattern: /小馄饨|大馄饨|馄饨|云吞|抄手/, name: '馄饨', per100g: { kcal: 145, carb: 18, protein: 6.5, fat: 5.2 }, defaultGrams: 250, unit: '碗' },
+  { pattern: /肉包|鲜肉包|酱肉包|叉烧包|小笼包/, name: '肉包', per100g: { kcal: 235, carb: 30, protein: 8, fat: 9 }, defaultGrams: 80, unit: '个' },
+  { pattern: /菜包|素包|粉丝包|豆腐包|香菇青菜包|豆沙包/, name: '菜包/素包', per100g: { kcal: 195, carb: 36, protein: 5.5, fat: 3 }, defaultGrams: 80, unit: '个' },
+  { pattern: /包子/, name: '包子', per100g: { kcal: 215, carb: 33, protein: 6.8, fat: 6 }, defaultGrams: 80, unit: '个' },
+  { pattern: /肉夹馍/, name: '肉夹馍', per100g: { kcal: 260, carb: 32, protein: 11, fat: 10 }, defaultGrams: 160, unit: '个' },
+  { pattern: /煎饼果子|手抓饼|煎饼|葱油饼/, name: '煎饼/手抓饼', per100g: { kcal: 265, carb: 36, protein: 7, fat: 10 }, defaultGrams: 150, unit: '份' },
+  { pattern: /油条/, name: '油条', per100g: { kcal: 388, carb: 51, protein: 7, fat: 17.6 }, defaultGrams: 65, unit: '根' },
+  { pattern: /烧饼|火烧/, name: '烧饼', per100g: { kcal: 310, carb: 52, protein: 8.5, fat: 7.5 }, defaultGrams: 90, unit: '个' },
+  { pattern: /肠粉/, name: '肠粉', per100g: { kcal: 115, carb: 18, protein: 3.5, fat: 3 }, defaultGrams: 200, unit: '份' },
+  { pattern: /寿司|饭团|紫菜包饭/, name: '寿司/饭团', per100g: { kcal: 155, carb: 29, protein: 4.5, fat: 2.2 }, defaultGrams: 120, unit: '个' },
+  { pattern: /汤圆|元宵/, name: '汤圆', per100g: { kcal: 310, carb: 52, protein: 4.5, fat: 9.5 }, defaultGrams: 20, unit: '颗' },
+  { pattern: /粽子/, name: '粽子', per100g: { kcal: 215, carb: 37, protein: 4.5, fat: 5.5 }, defaultGrams: 150, unit: '个' },
+  { pattern: /螺蛳粉|酸辣粉|热干面|炸酱面/, name: '重味面粉', per100g: { kcal: 150, carb: 22, protein: 4.5, fat: 4.8 }, defaultGrams: 400, unit: '碗' },
+  { pattern: /香菜面|方便面|泡面|火鸡面|干脆面/, name: '方便面', per100g: { kcal: 445, carb: 60, protein: 9.5, fat: 18.5 }, defaultGrams: 85, unit: '包' },
+  { pattern: /汉堡/, name: '汉堡', per100g: { kcal: 255, carb: 28, protein: 12, fat: 10.5 }, defaultGrams: 180, unit: '个' },
+  { pattern: /披萨/, name: '披萨', per100g: { kcal: 260, carb: 32, protein: 11, fat: 9.8 }, defaultGrams: 100, unit: '片' },
+  { pattern: /凉皮/, name: '凉皮', per100g: { kcal: 125, carb: 22, protein: 3.5, fat: 2.5 }, defaultGrams: 300, unit: '碗' },
+
+  // Dairy, beverages & soy drinks
+  { pattern: /脱脂牛奶|脱脂奶/, name: '脱脂牛奶', per100g: { kcal: 35, carb: 4.9, protein: 3.4, fat: 0.2 }, defaultGrams: 250, unit: '杯', measure: 'ml' },
+  { pattern: /低脂牛奶|低脂奶/, name: '低脂牛奶', per100g: { kcal: 47, carb: 4.8, protein: 3.3, fat: 1.5 }, defaultGrams: 250, unit: '杯', measure: 'ml' },
+  { pattern: /无糖酸奶|希腊酸奶|脱脂酸奶/, name: '无糖/希腊酸奶', per100g: { kcal: 62, carb: 4.5, protein: 5.5, fat: 2.5 }, defaultGrams: 150, unit: '杯', measure: 'ml' },
+  { pattern: /拿铁|卡布奇诺|澳白|奶咖/, name: '拿铁', per100g: { kcal: 48, carb: 3.8, protein: 2.5, fat: 2.5 }, defaultGrams: 300, unit: '杯', measure: 'ml' },
+  { pattern: /纯牛奶|全脂牛奶|鲜牛奶|牛奶|纯奶/, name: '纯牛奶', per100g: { kcal: 65, carb: 4.8, protein: 3.2, fat: 3.6 }, defaultGrams: 250, unit: '盒', measure: 'ml' },
+  { pattern: /酸奶/, name: '酸奶', per100g: { kcal: 78, carb: 10, protein: 3.2, fat: 2.8 }, defaultGrams: 150, unit: '杯', measure: 'ml' },
+  { pattern: /烟熏芝士|芝士|奶酪/, name: '芝士/奶酪', per100g: { kcal: 325, carb: 2.5, protein: 22, fat: 25 }, defaultGrams: 25, unit: '片' },
+  { pattern: /维他奶|豆奶/, name: '豆奶', per100g: { kcal: 54, carb: 7.5, protein: 2.5, fat: 1.6 }, defaultGrams: 250, unit: '盒', measure: 'ml' },
+  { pattern: /无糖豆浆|纯豆浆/, name: '无糖豆浆', per100g: { kcal: 31, carb: 1.5, protein: 3, fat: 1.6 }, defaultGrams: 300, unit: '杯', measure: 'ml' },
+  { pattern: /豆浆/, name: '豆浆', per100g: { kcal: 36, carb: 3, protein: 3, fat: 1.5 }, defaultGrams: 300, unit: '杯', measure: 'ml' },
+  { pattern: /黑咖啡|美式|冰美式|浓缩|espresso/i, name: '黑咖啡/美式', per100g: { kcal: 3, carb: 0.3, protein: 0.1, fat: 0 }, defaultGrams: 300, unit: '杯', measure: 'ml' },
+  { pattern: /奶茶/, name: '奶茶', per100g: { kcal: 75, carb: 12, protein: 1, fat: 2.5 }, defaultGrams: 400, unit: '杯', measure: 'ml' },
+  { pattern: /可乐|雪碧|果汁|汽水|果茶|橙汁|苹果汁/, name: '含糖饮料/果汁', per100g: { kcal: 43, carb: 10.6, protein: 0.1, fat: 0 }, defaultGrams: 330, unit: '瓶', measure: 'ml' },
+  { pattern: /椰子水/, name: '椰子水', per100g: { kcal: 20, carb: 4.5, protein: 0.2, fat: 0 }, defaultGrams: 330, unit: '瓶', measure: 'ml' },
+  { pattern: /啤酒/, name: '啤酒', per100g: { kcal: 42, carb: 3.5, protein: 0.4, fat: 0 }, defaultGrams: 330, unit: '罐', measure: 'ml' },
+
+  // Eggs & Soy products
+  { pattern: /茶叶蛋|卤蛋|水煮蛋|煮蛋|鸡蛋|荷包蛋|煎蛋|鸭蛋/, name: '鸡蛋', per100g: { kcal: 144, carb: 1.8, protein: 12.8, fat: 10.2 }, defaultGrams: 54, unit: '个' },
+  { pattern: /鹌鹑蛋/, name: '鹌鹑蛋', per100g: { kcal: 160, carb: 2, protein: 12.8, fat: 11 }, defaultGrams: 10, unit: '颗' },
+  { pattern: /豆腐干|豆干|香干/, name: '豆干', per100g: { kcal: 140, carb: 4.5, protein: 16, fat: 6.5 }, defaultGrams: 100, unit: '份' },
+  { pattern: /千张|豆皮|百叶豆腐|腐竹/, name: '豆皮/腐竹', per100g: { kcal: 250, carb: 10, protein: 24, fat: 12 }, defaultGrams: 80, unit: '份' },
+  { pattern: /内酯豆腐|嫩豆腐|北豆腐|南豆腐|老豆腐|冻豆腐|日本豆腐|豆腐/, name: '豆腐', per100g: { kcal: 82, carb: 4, protein: 8.1, fat: 3.7 }, defaultGrams: 150, unit: '份' },
+  { pattern: /素鸡|豆泡|油豆腐/, name: '素鸡/油豆腐', per100g: { kcal: 195, carb: 6, protein: 16, fat: 12 }, defaultGrams: 100, unit: '份' },
+  { pattern: /毛豆/, name: '毛豆', per100g: { kcal: 131, carb: 10.5, protein: 13.1, fat: 5 }, defaultGrams: 100, unit: '份' },
+
+  // Meat, poultry & seafood
+  { pattern: /瘦猪肉|猪瘦肉|猪里脊|里脊肉|梅花肉瘦|瘦肉/, name: '瘦猪肉/里脊', per100g: { kcal: 143, carb: 1.5, protein: 20.3, fat: 6.2 }, defaultGrams: 150, unit: '份' },
+  { pattern: /五花肉|扣肉|东坡肉|红烧肉/, name: '五花肉', per100g: { kcal: 395, carb: 1.5, protein: 14, fat: 37 }, defaultGrams: 120, unit: '份' },
+  { pattern: /猪排骨|排骨|红烧排骨|糖醋排骨/, name: '猪排骨', per100g: { kcal: 278, carb: 2, protein: 18.3, fat: 22.3 }, defaultGrams: 150, unit: '份' },
+  { pattern: /猪肉|炒肉|肉片|肉丝/, name: '猪肉', per100g: { kcal: 240, carb: 1.2, protein: 17.5, fat: 18 }, defaultGrams: 150, unit: '份' },
+  { pattern: /猪肝|猪血|鸭血|牛肚|毛肚/, name: '内脏/血制品', per100g: { kcal: 115, carb: 2.5, protein: 16, fat: 4 }, defaultGrams: 120, unit: '份' },
+  { pattern: /鸡胸肉|鸡胸|鸡丝/, name: '鸡胸肉', per100g: { kcal: 115, carb: 0, protein: 23, fat: 2.3 }, defaultGrams: 150, unit: '份' },
+  { pattern: /白斩鸡|白切鸡|口水鸡|盐焗鸡/, name: '白斩鸡/鸡肉', per100g: { kcal: 175, carb: 0.5, protein: 20, fat: 10 }, defaultGrams: 150, unit: '份' },
+  { pattern: /椒麻鸡腿|鸡腿肉|去皮鸡腿|琵琶腿|鸡腿|烤鸡|炸鸡/, name: '鸡腿肉', per100g: { kcal: 180, carb: 1, protein: 19, fat: 11 }, defaultGrams: 150, unit: '个' },
+  { pattern: /鸡翅中|鸡翅/, name: '鸡翅', per100g: { kcal: 202, carb: 1.5, protein: 17.4, fat: 14 }, defaultGrams: 45, unit: '个' },
+  { pattern: /鸡肉/, name: '鸡肉', per100g: { kcal: 150, carb: 0.5, protein: 21, fat: 6.8 }, defaultGrams: 150, unit: '份' },
+  { pattern: /烤鸭|鸭胸|鸭肉|盐水鸭|卤鸭/, name: '鸭肉', per100g: { kcal: 220, carb: 0.5, protein: 16, fat: 17 }, defaultGrams: 150, unit: '份' },
+  { pattern: /肥牛/, name: '肥牛', per100g: { kcal: 270, carb: 0.5, protein: 16, fat: 22.5 }, defaultGrams: 120, unit: '份' },
+  { pattern: /瘦牛肉|牛腱|卤牛肉|牛肉干|牛排|牛肉/, name: '瘦牛肉', per100g: { kcal: 145, carb: 0.5, protein: 21, fat: 6.5 }, defaultGrams: 150, unit: '份' },
+  { pattern: /羊肉|羊排|羊肉串/, name: '羊肉', per100g: { kcal: 203, carb: 0, protein: 19, fat: 14 }, defaultGrams: 150, unit: '份' },
+  { pattern: /火腿|培根|午餐肉|香肠|腊肉|烤肠/, name: '加工肉/香肠', per100g: { kcal: 280, carb: 3, protein: 14, fat: 23.5 }, defaultGrams: 60, unit: '根' },
+  { pattern: /三文鱼|鲑鱼/, name: '三文鱼', per100g: { kcal: 206, carb: 0, protein: 20.4, fat: 13.4 }, defaultGrams: 150, unit: '份' },
+  { pattern: /金枪鱼|鳕鱼|龙利鱼|巴沙鱼|鲈鱼|鲫鱼|带鱼|黄鱼|鱼片|鱼肉|生鱼片/, name: '鱼肉', per100g: { kcal: 115, carb: 0.5, protein: 19, fat: 4 }, defaultGrams: 150, unit: '份' },
+  { pattern: /虾仁|基围虾|大虾|对虾|白灼虾|虾/, name: '虾仁/虾', per100g: { kcal: 93, carb: 1, protein: 18.6, fat: 1.4 }, defaultGrams: 150, unit: '份' },
+  { pattern: /鱿鱼|章鱼|生蚝|蛤蜊|扇贝|花甲|螃蟹|蟹|海鲜/, name: '贝类/海鲜', per100g: { kcal: 88, carb: 2.5, protein: 15, fat: 1.8 }, defaultGrams: 150, unit: '份' },
+
+  // Staples & grains
+  { pattern: /全麦面包|全麦吐司/, name: '全麦面包', per100g: { kcal: 245, carb: 43, protein: 9.5, fat: 3.5 }, defaultGrams: 60, unit: '片' },
+  { pattern: /吐司|白面包|面包|贝果|法棍|欧包/, name: '面包/贝果', per100g: { kcal: 270, carb: 50, protein: 8.5, fat: 3.8 }, defaultGrams: 80, unit: '份' },
+  { pattern: /馒头|花卷/, name: '馒头', per100g: { kcal: 223, carb: 47, protein: 7, fat: 1.1 }, defaultGrams: 100, unit: '个' },
+  { pattern: /熟燕麦|燕麦粥|煮燕麦|麦片粥/, name: '熟燕麦粥', per100g: { kcal: 75, carb: 13, protein: 2.7, fat: 1.4 }, defaultGrams: 250, unit: '碗' },
+  { pattern: /燕麦片|即食燕麦|生燕麦|燕麦|麦片/, name: '燕麦片', per100g: { kcal: 375, carb: 66, protein: 13, fat: 7 }, defaultGrams: 50, unit: '份' },
+  { pattern: /白粥|大米粥|小米粥|稀饭|粥/, name: '粥/稀饭', per100g: { kcal: 46, carb: 9.8, protein: 1.1, fat: 0.2 }, defaultGrams: 300, unit: '碗' },
+  { pattern: /糙米饭|杂粮饭|黑米饭|紫米饭|五谷饭|米饭|白饭/, name: '米饭', per100g: { kcal: 116, carb: 25.6, protein: 2.6, fat: 0.3 }, defaultGrams: 200, unit: '碗' },
+  { pattern: /荞麦面|乌冬面|挂面|拉面|意面|意大利面|拌面|炒面|面条/, name: '面条', per100g: { kcal: 138, carb: 28, protein: 4.5, fat: 0.8 }, defaultGrams: 260, unit: '碗' },
+  { pattern: /米粉|米线|河粉|红薯粉|粉丝/, name: '米粉/米线', per100g: { kcal: 115, carb: 25, protein: 2, fat: 0.4 }, defaultGrams: 280, unit: '碗' },
+  { pattern: /蒸芋头|芋头/, name: '芋头', per100g: { kcal: 81, carb: 18.1, protein: 2.2, fat: 0.2 }, defaultGrams: 100, unit: '份', countUnitWeights: { 颗: 45, 个: 60, 块: 50 } },
+  { pattern: /红薯|地瓜|白薯|紫薯/, name: '红薯/紫薯', per100g: { kcal: 99, carb: 23, protein: 1.6, fat: 0.2 }, defaultGrams: 160, unit: '根' },
+  { pattern: /土豆|马铃薯/, name: '土豆', per100g: { kcal: 81, carb: 17.8, protein: 2.6, fat: 0.2 }, defaultGrams: 180, unit: '个' },
+  { pattern: /玉米/, name: '玉米', per100g: { kcal: 106, carb: 22.8, protein: 4, fat: 1.2 }, defaultGrams: 150, unit: '根' },
+  { pattern: /山药|铁棍山药/, name: '山药', per100g: { kcal: 57, carb: 12.4, protein: 1.9, fat: 0.2 }, defaultGrams: 150, unit: '份' },
+  { pattern: /南瓜|贝贝南瓜/, name: '南瓜', per100g: { kcal: 38, carb: 8.8, protein: 1, fat: 0.1 }, defaultGrams: 150, unit: '份' },
+
+  // Vegetables & mushrooms
+  { pattern: /西蓝花|西兰花/, name: '西兰花', per100g: { kcal: 34, carb: 4.3, protein: 4.1, fat: 0.6 }, defaultGrams: 150, unit: '份', countUnitWeights: { 朵: 25, 根: 25 } },
+  { pattern: /菠菜/, name: '菠菜', per100g: { kcal: 24, carb: 3.6, protein: 2.6, fat: 0.3 }, defaultGrams: 150, unit: '份', countUnitWeights: { 根: 25, 颗: 25, 棵: 30 } },
+  { pattern: /生菜|油麦菜|茼蒿菜|茼蒿|空心菜|小白菜|大白菜|娃娃菜|白菜|芹菜|西芹|韭菜|芦笋|秋葵|青菜|油菜|菜心|芥蓝|花菜|菜花|包菜|卷心菜|圆白菜|紫甘蓝|绿叶菜|蔬菜|沙拉/, name: '绿叶蔬菜', per100g: { kcal: 22, carb: 3.6, protein: 1.8, fat: 0.3 }, defaultGrams: 150, unit: '份', countUnitWeights: { 根: 25, 颗: 25, 棵: 30, 片: 15 } },
+  { pattern: /杏鲍菇|香菇|金针菇|平菇|木耳|口蘑|蘑菇|菌菇/, name: '菌菇', per100g: { kcal: 31, carb: 5.5, protein: 2.5, fat: 0.3 }, defaultGrams: 100, unit: '份', countUnitWeights: { 根: 50, 朵: 20, 个: 30 } },
+  { pattern: /黄瓜|西葫芦|冬瓜|丝瓜|苦瓜/, name: '瓜类蔬菜', per100g: { kcal: 16, carb: 2.9, protein: 0.8, fat: 0.2 }, defaultGrams: 150, unit: '根' },
+  { pattern: /小番茄|圣女果|番茄|西红柿/, name: '番茄/西红柿', per100g: { kcal: 19, carb: 3.9, protein: 0.9, fat: 0.2 }, defaultGrams: 150, unit: '个', countUnitWeights: { 颗: 15 } },
+  { pattern: /胡萝卜|白萝卜|萝卜/, name: '萝卜', per100g: { kcal: 30, carb: 6.5, protein: 1, fat: 0.2 }, defaultGrams: 120, unit: '根' },
+  { pattern: /茄子|青椒|彩椒|洋葱|豆芽|四季豆|荷兰豆|豇豆|豆角/, name: '家常蔬菜', per100g: { kcal: 28, carb: 5.2, protein: 1.4, fat: 0.2 }, defaultGrams: 150, unit: '份' },
+
+  // Fruits
+  { pattern: /牛油果|鳄梨/, name: '牛油果', per100g: { kcal: 160, carb: 8.5, protein: 2, fat: 14.7 }, defaultGrams: 75, unit: '个' },
+  { pattern: /香蕉/, name: '香蕉', per100g: { kcal: 93, carb: 22.8, protein: 1.4, fat: 0.2 }, defaultGrams: 115, unit: '根' },
+  { pattern: /苹果/, name: '苹果', per100g: { kcal: 53, carb: 13.7, protein: 0.3, fat: 0.2 }, defaultGrams: 180, unit: '个' },
+  { pattern: /橙子|橘子|桔子|柚子|沃柑|砂糖橘/, name: '柑橘/橙子', per100g: { kcal: 47, carb: 11.8, protein: 0.9, fat: 0.2 }, defaultGrams: 150, unit: '个' },
+  { pattern: /蓝莓|草莓|树莓/, name: '浆果/蓝莓', per100g: { kcal: 45, carb: 10.5, protein: 0.8, fat: 0.3 }, defaultGrams: 100, unit: '盒' },
+  { pattern: /西瓜|哈密瓜|甜瓜/, name: '西瓜/甜瓜', per100g: { kcal: 31, carb: 7.5, protein: 0.6, fat: 0.1 }, defaultGrams: 200, unit: '份' },
+  { pattern: /梨|桃|猕猴桃|奇异果|葡萄|提子|芒果|火龙果|车厘子|樱桃/, name: '水果', per100g: { kcal: 52, carb: 13, protein: 0.7, fat: 0.2 }, defaultGrams: 150, unit: '份' },
+
+  // Nuts, fats & snacks
+  { pattern: /花生|杏仁|巴旦木|核桃|腰果|开心果|夏威夷果|瓜子|混合坚果|坚果/, name: '坚果', per100g: { kcal: 590, carb: 18, protein: 20, fat: 50 }, defaultGrams: 25, unit: '份' },
+  { pattern: /花生酱|芝麻酱/, name: '坚果酱', per100g: { kcal: 595, carb: 18, protein: 24, fat: 50 }, defaultGrams: 16, unit: '勺' },
+  { pattern: /黑巧克力|巧克力/, name: '巧克力', per100g: { kcal: 545, carb: 52, protein: 6.5, fat: 33 }, defaultGrams: 25, unit: '块' },
+  { pattern: /可颂|牛角包|蛋挞|蛋糕|甜甜圈|甜点|司康|麻薯/, name: '烘焙甜点', per100g: { kcal: 360, carb: 46, protein: 6.5, fat: 16.5 }, defaultGrams: 65, unit: '个' },
+  { pattern: /冰淇淋|雪糕/, name: '冰淇淋', per100g: { kcal: 205, carb: 24, protein: 3.5, fat: 10.5 }, defaultGrams: 80, unit: '支' },
+  { pattern: /薯片/, name: '薯片', per100g: { kcal: 535, carb: 53, protein: 6.5, fat: 33 }, defaultGrams: 40, unit: '袋' },
+  { pattern: /饼干|曲奇|苏打饼|威化/, name: '饼干', per100g: { kcal: 460, carb: 66, protein: 8, fat: 18 }, defaultGrams: 50, unit: '份' },
 ];
 
-function extractCountNear(text: string): number {
-  const cnMap: Record<string, number> = {
-    半: 0.5,
-    一: 1,
-    两: 2,
-    二: 2,
-    三: 3,
-    四: 4,
-    五: 5,
-    六: 6,
-    七: 7,
-    八: 8,
-    九: 9,
-    十: 10,
-  };
-  const numMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:个|颗|碗|根|条|瓶|杯|片|块|份|勺|只|包|袋)?/);
-  if (numMatch) {
-    const n = parseFloat(numMatch[1]);
-    if (n > 0 && n <= 20) return n;
-    if (n >= 50 && n <= 600) return Math.round((n / 150) * 10) / 10; // grams approx
+const CN_NUM_MAP: Record<string, number> = {
+  半: 0.5,
+  一: 1,
+  两: 2,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+  十: 10,
+};
+
+function fmtPortionNum(n: number): string {
+  const rounded = Math.round(n * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+function parseExplicitGramsOrMl(text: string): { amount: number; unit: 'g' | 'ml' } | null {
+  // Handle Chinese fractional jin/liang like "半斤", "二两", "一斤"
+  const cnJin = text.match(/(半|一|二|两|三|四|五)\s*斤/);
+  if (cnJin) {
+    const mult = CN_NUM_MAP[cnJin[1]] || 0;
+    if (mult > 0) return { amount: mult * 500, unit: 'g' };
   }
-  for (const [k, v] of Object.entries(cnMap)) {
-    if (text.includes(k)) return v;
+  const cnLiang = text.match(/(半|一|二|三|四|五|六|七|八|九|十)\s*两(?!个|碗|杯|根|条|瓶|片|块|份|勺|只|包|袋|颗|棵)/);
+  if (cnLiang) {
+    const mult = CN_NUM_MAP[cnLiang[1]] || 0;
+    if (mult > 0) return { amount: mult * 50, unit: 'g' };
   }
-  return 1;
+
+  const m = text.match(/(\d+(?:\.\d+)?)\s*(kg|千克|公斤|g|克|ml|毫升|l|升|斤|两)(?![a-zA-Z])/i);
+  if (!m) return null;
+  const rawVal = parseFloat(m[1]);
+  if (!Number.isFinite(rawVal) || rawVal <= 0) return null;
+  const rawUnit = m[2].toLowerCase();
+  if (rawUnit === 'kg' || rawUnit === '千克' || rawUnit === '公斤') {
+    const g = rawVal * 1000;
+    return g <= 5000 ? { amount: g, unit: 'g' } : null;
+  }
+  if (rawUnit === 'l' || rawUnit === '升') {
+    const ml = rawVal * 1000;
+    return ml <= 5000 ? { amount: ml, unit: 'ml' } : null;
+  }
+  if (rawUnit === '斤') {
+    const g = rawVal * 500;
+    return g <= 5000 ? { amount: g, unit: 'g' } : null;
+  }
+  if (rawUnit === '两') {
+    // Guard against phrases like "2两碗米饭" where 两 means 2? No, digit+两 before food is liang (50g)
+    if (/[个碗杯根条瓶片块份勺只包袋颗棵]$/.test(text.slice(m.index! + m[0].length, m.index! + m[0].length + 1))) {
+      return null;
+    }
+    const g = rawVal * 50;
+    return g <= 2000 ? { amount: g, unit: 'g' } : null;
+  }
+  if (rawUnit === 'ml' || rawUnit === '毫升') {
+    return rawVal <= 5000 ? { amount: rawVal, unit: 'ml' } : null;
+  }
+  return rawVal <= 5000 ? { amount: rawVal, unit: 'g' } : null;
+}
+
+function extractNaturalCount(text: string): { count: number; matchedUnit: string | null } {
+  const numWithUnit = text.match(/(\d+(?:\.\d+)?)\s*(?:小|大|中)?\s*(个|颗|棵|朵|碗|根|条|瓶|盒|罐|杯|片|块|份|勺|只|包|袋|支)/);
+  if (numWithUnit) {
+    const n = parseFloat(numWithUnit[1]);
+    if (Number.isFinite(n) && n > 0 && n <= 30) {
+      return { count: n, matchedUnit: numWithUnit[2] };
+    }
+  }
+  const bareNum = text.match(/(\d+(?:\.\d+)?)/);
+  if (bareNum) {
+    const n = parseFloat(bareNum[1]);
+    if (Number.isFinite(n) && n > 0 && n <= 30) {
+      return { count: n, matchedUnit: null };
+    }
+  }
+  for (const [k, v] of Object.entries(CN_NUM_MAP)) {
+    const re = new RegExp(`${k}\\s*(?:小|大|中)?\\s*(个|颗|棵|朵|碗|根|条|瓶|盒|罐|杯|片|块|份|勺|只|包|袋|支)`);
+    const cm = text.match(re);
+    if (cm) return { count: v, matchedUnit: cm[1] };
+  }
+  for (const [k, v] of Object.entries(CN_NUM_MAP)) {
+    if (text.includes(k)) return { count: v, matchedUnit: null };
+  }
+  return { count: 1, matchedUnit: null };
 }
 
 function parseCustomFoodQuantity(clause: string, food: CustomFoodItem): { mult: number; portion: string } {
@@ -870,52 +1051,173 @@ export function matchCustomFoodsFromMealText(
 }
 
 export function fallbackParseChineseMeal(rawText: string): FoodItemEstimate[] {
-  const chunks = rawText
-    .split(/[,，、;；\n+＋和与]+/)
+  const chunks = String(rawText || '')
+    .split(/[,，、;；。！？!?\n+＋和与]+/)
     .map((s) => s.trim())
     .filter(Boolean);
   const items: FoodItemEstimate[] = [];
 
   for (const chunk of chunks) {
     const hit = COMMON_FOODS.find((f) => f.pattern.test(chunk));
+    const explicit = parseExplicitGramsOrMl(chunk);
     if (hit) {
-      const gramMatch = hit.unit === '100g' ? chunk.match(/(\d+(?:\.\d+)?)\s*(?:g|克)/i) : null;
-      const qty = gramMatch ? Math.max(0.05, parseFloat(gramMatch[1]) / 100) : extractCountNear(chunk);
-      const portion = gramMatch ? `${Math.round(parseFloat(gramMatch[1]))}g` : `${qty}${hit.unit}`;
+      let grams: number;
+      let portion: string;
+      if (explicit) {
+        grams = explicit.amount;
+        portion = `${fmtPortionNum(explicit.amount)}${hit.measure === 'ml' && explicit.unit === 'g' ? 'ml' : explicit.unit}`;
+      } else {
+        const { count, matchedUnit } = extractNaturalCount(chunk);
+        const unitWeight =
+          matchedUnit && hit.countUnitWeights?.[matchedUnit]
+            ? hit.countUnitWeights[matchedUnit]
+            : hit.defaultGrams;
+        grams = count * unitWeight;
+        const displayUnit =
+          matchedUnit && hit.countUnitWeights?.[matchedUnit] ? matchedUnit : hit.unit;
+        portion = `${fmtPortionNum(count)}${displayUnit}`;
+      }
+      const scale = grams / 100;
       items.push({
         name: hit.name,
         portion,
-        kcal: Math.round(hit.kcal * qty),
-        carbG: Math.round(hit.carb * qty),
-        proteinG: Math.round(hit.protein * qty),
-        fatG: Math.round(hit.fat * qty),
+        kcal: Math.round(hit.per100g.kcal * scale),
+        carbG: Math.round(hit.per100g.carb * scale),
+        proteinG: Math.round(hit.per100g.protein * scale),
+        fatG: Math.round(hit.per100g.fat * scale),
         source: 'builtin',
       });
     } else if (chunk.length >= 2) {
-      items.push({
-        name: chunk.slice(0, 18),
-        portion: '1份（估算）',
-        kcal: 220,
-        carbG: 28,
-        proteinG: 10,
-        fatG: 7,
-        source: 'builtin',
-      });
+      if (explicit) {
+        const isDrink = explicit.unit === 'ml';
+        const density = isDrink
+          ? { kcal: 45, carb: 8, protein: 1, fat: 0.8 }
+          : { kcal: 150, carb: 18, protein: 7, fat: 5 };
+        const scale = explicit.amount / 100;
+        items.push({
+          name: chunk.slice(0, 18),
+          portion: `${fmtPortionNum(explicit.amount)}${explicit.unit}`,
+          kcal: Math.max(5, Math.round(density.kcal * scale)),
+          carbG: Math.round(density.carb * scale),
+          proteinG: Math.round(density.protein * scale),
+          fatG: Math.round(density.fat * scale),
+          source: 'builtin',
+        });
+      } else {
+        items.push({
+          name: chunk.slice(0, 18),
+          portion: '1份（估算）',
+          kcal: 180,
+          carbG: 22,
+          proteinG: 8,
+          fatG: 6,
+          source: 'builtin',
+        });
+      }
     }
   }
 
   if (items.length === 0) {
     items.push({
-      name: rawText.trim().slice(0, 20) || '自定义餐食',
+      name: String(rawText || '').trim().slice(0, 20) || '自定义餐食',
       portion: '1份（估算）',
-      kcal: 300,
-      carbG: 38,
-      proteinG: 14,
-      fatG: 10,
+      kcal: 180,
+      carbG: 22,
+      proteinG: 8,
+      fatG: 6,
       source: 'builtin',
     });
   }
   return items;
+}
+
+const LEGACY_NON_INT_PORTION_RE = /^\d+\.\d+(?:杯|碗|份|份\(50g\)|个|根|条|瓶|盒|罐|片|块|勺|只|包|袋)$/;
+const EXPLICIT_WEIGHT_HINT_RE = /\d+(?:\.\d+)?\s*(?:kg|千克|公斤|g|克|ml|毫升|l|升|斤|两)/i;
+
+/**
+ * Detects legacy meal entries polluted by the pre-fix 17-word regex fallback:
+ * - hard 220 kcal / 28g carb / 10g protein fallback items (`source: 'builtin' | 'fallback'`)
+ * - `/150` gram/ml bug (e.g. `牛奶250ml` -> `1.7杯 / 255 kcal`, `全麦面包100g` -> `0.7份`, `燕麦200g` -> `1.3份(50g)`, `米饭170g` -> `1.1碗`)
+ * - leafy-green count bug (e.g. `5根青菜` -> `5份 / 325 kcal`)
+ */
+export function isLegacyDirtyFallbackMeal(entry: MealLogEntry): boolean {
+  if (!entry || !entry.rawText || !Array.isArray(entry.items) || entry.items.length === 0) {
+    return false;
+  }
+  const hasWeightInRaw = EXPLICIT_WEIGHT_HINT_RE.test(entry.rawText);
+  return entry.items.some((it) => {
+    const src = it?.source as string | undefined;
+    if (src !== 'builtin' && src !== 'fallback') return false;
+    if (it.kcal === 220 && it.carbG === 28 && it.proteinG === 10) return true;
+    if (it.kcal === 255 && /牛奶|酸奶|拿铁/.test(it.name || '') && /250\s*(?:ml|毫升)/i.test(entry.rawText)) {
+      return true;
+    }
+    if (hasWeightInRaw && LEGACY_NON_INT_PORTION_RE.test(String(it.portion || ''))) {
+      return true;
+    }
+    if (
+      it.name === '绿叶蔬菜' &&
+      /根|颗|棵|朵/.test(entry.rawText) &&
+      /份$/.test(String(it.portion || '')) &&
+      it.kcal >= 130
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * Auto-heals legacy broken fallback meal records in-place using the upgraded per-100g parser.
+ * Strictly idempotent: returns the number of entries actually modified.
+ */
+export function healLegacyFallbackNutritionLogs(
+  nutritionLogs: Record<string, MealLogEntry[]> | undefined,
+  customFoods?: CustomFoodItem[]
+): number {
+  if (!nutritionLogs || typeof nutritionLogs !== 'object') return 0;
+  let healed = 0;
+  for (const list of Object.values(nutritionLogs)) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (!isLegacyDirtyFallbackMeal(entry)) continue;
+      // Preserve any custom/AI items if a meal mixed custom + legacy builtin items
+      const allLegacySource = entry.items.every((it) => {
+        const src = it?.source as string | undefined;
+        return src === 'builtin' || src === 'fallback';
+      });
+      let nextItems: FoodItemEstimate[];
+      if (allLegacySource || !customFoods?.length) {
+        nextItems = fallbackParseChineseMeal(entry.rawText);
+      } else {
+        const matched = matchCustomFoodsFromMealText(entry.rawText, customFoods);
+        const rest = matched.unmatchedClauses.length > 0
+          ? fallbackParseChineseMeal(matched.unmatchedClauses.join('、'))
+          : [];
+        nextItems = [...matched.matchedItems, ...rest];
+      }
+      if (nextItems.length === 0) continue;
+      const nextTotalKcal = Math.round(nextItems.reduce((s, i) => s + i.kcal, 0) * 10) / 10;
+      const nextCarbG = Math.round(nextItems.reduce((s, i) => s + i.carbG, 0) * 10) / 10;
+      const nextProteinG = Math.round(nextItems.reduce((s, i) => s + i.proteinG, 0) * 10) / 10;
+      const nextFatG = Math.round(nextItems.reduce((s, i) => s + i.fatG, 0) * 10) / 10;
+      const changed =
+        JSON.stringify(entry.items) !== JSON.stringify(nextItems) ||
+        entry.totalKcal !== nextTotalKcal ||
+        entry.carbG !== nextCarbG ||
+        entry.proteinG !== nextProteinG ||
+        entry.fatG !== nextFatG;
+      if (changed) {
+        entry.items = nextItems;
+        entry.totalKcal = nextTotalKcal;
+        entry.carbG = nextCarbG;
+        entry.proteinG = nextProteinG;
+        entry.fatG = nextFatG;
+        healed++;
+      }
+    }
+  }
+  return healed;
 }
 
 /**

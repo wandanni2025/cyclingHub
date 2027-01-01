@@ -9,11 +9,17 @@ import type {
   ActivityRecord,
   CoachBrainState,
   CoachMemoryProfile,
+  MealLogEntry,
+  ScheduledWorkoutItem,
   StrengthActivityRecord,
   WellnessSnapshot,
 } from '../../../src/types.ts';
 import { buildRiderHabitProfile } from '../../engines/trainingAudit.ts';
 import { computeRecoveryCapacityProfile } from '../../../src/utils/coachOpeningHook.ts';
+import {
+  buildPersonalResponseFingerprint,
+  type PersonalResponseFingerprint,
+} from './personalResponseModel.ts';
 
 export interface ChronoHabitProfile {
   /** Dimension 1: Weekly frequency & stimulus rhythm */
@@ -74,11 +80,17 @@ export interface AthleteDossier {
     hrvBaseline: number | null;
     hrvLatest: number | null;
     hrvDropPct: number | null;
-    /** Chronic aerobic HR-at-same-power shift (recent 14d vs 15-60d baseline) */
+    /** Multi-day longitudinal wellness trajectory (e.g. RHR 44->45->48->50 / HRV 51->43) */
+    consecutiveRhrRiseDays: number;
+    wellnessTrajectoryZh: string | null;
+    wellnessTrajectoryEn: string | null;
+    /** Chronic aerobic HR-at-same-power shift & Aerobic Efficiency (EF = NP/HR) trend */
     z2BaselineWatts: number | null;
     z2BaselineHr: number | null;
     z2RecentHr: number | null;
     chronicHrShiftBpm: number | null;
+    z2EfBaseline: number | null;
+    z2EfRecent: number | null;
     recent3dTss: number;
     recent7dTss: number;
   };
@@ -91,6 +103,7 @@ export interface AthleteDossier {
     usesCreatine: boolean;
   };
   chrono: ChronoHabitProfile;
+  responseFingerprint: PersonalResponseFingerprint;
 }
 
 const ISO_WD_ZH = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -158,6 +171,8 @@ export function buildAthleteDossier(params: {
   activities: ActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   strengthActivities?: StrengthActivityRecord[];
+  nutritionLogs?: Record<string, MealLogEntry[]>;
+  scheduledWorkouts?: ScheduledWorkoutItem[];
   ftp: number;
   weightKg: number;
   todayYmd: string;
@@ -308,6 +323,40 @@ export function buildAthleteDossier(params: {
   const hrvDropPct =
     hrvBaseline && hrvLatest ? Math.round(((hrvBaseline - hrvLatest) / hrvBaseline) * 100) : null;
 
+  // Longitudinal 4-day RHR / HRV trajectory (mirrors Gemini's multi-day trend eye in 8c57ef7a)
+  const recentW4 = sortedW.filter((w) => daysBetween(w.date, todayYmd) <= 6).slice(-4);
+  const recentRhrs = recentW4
+    .map((w) => (typeof w.restingHr === 'number' && w.restingHr > 25 ? Math.round(w.restingHr) : null))
+    .filter((v): v is number => v !== null);
+  const recentHrvs = recentW4
+    .map((w) => (typeof w.hrv === 'number' && w.hrv > 5 ? Math.round(w.hrv) : null))
+    .filter((v): v is number => v !== null);
+  let consecutiveRhrRiseDays = 0;
+  for (let i = recentRhrs.length - 1; i >= 1; i--) {
+    if (recentRhrs[i] > recentRhrs[i - 1]) consecutiveRhrRiseDays++;
+    else break;
+  }
+  const trajPartsZh: string[] = [];
+  const trajPartsEn: string[] = [];
+  if (recentHrvs.length >= 2) {
+    trajPartsZh.push(`HRV ${recentHrvs.join('→')}ms${hrvBaseline ? `（常态 ${Math.round(hrvBaseline)}ms）` : ''}`);
+    trajPartsEn.push(`HRV ${recentHrvs.join('->')}ms${hrvBaseline ? ` (norm ${Math.round(hrvBaseline)}ms)` : ''}`);
+  }
+  if (recentRhrs.length >= 2) {
+    trajPartsZh.push(
+      `静息心率 ${recentRhrs.join('→')}bpm${rhrBaseline ? `（常态 ${Math.round(rhrBaseline)}bpm）` : ''}${
+        consecutiveRhrRiseDays >= 2 ? `（连续 ${consecutiveRhrRiseDays} 天抬升）` : ''
+      }`
+    );
+    trajPartsEn.push(
+      `RHR ${recentRhrs.join('->')}bpm${rhrBaseline ? ` (norm ${Math.round(rhrBaseline)}bpm)` : ''}${
+        consecutiveRhrRiseDays >= 2 ? ` (${consecutiveRhrRiseDays}d consecutive rise)` : ''
+      }`
+    );
+  }
+  const wellnessTrajectoryZh = trajPartsZh.length > 0 ? `近几日恢复轨迹：${trajPartsZh.join(' · ')}` : null;
+  const wellnessTrajectoryEn = trajPartsEn.length > 0 ? `Recent wellness trend: ${trajPartsEn.join(' | ')}` : null;
+
   const recCap = computeRecoveryCapacityProfile(acts, todayYmd);
   // Prefer true ICU wellness CTL/ATL when available (fixes truncated-history CTL 66 vs real 90 and TSB +5 vs -5!)
   const ctl = typeof latestW?.ctl === 'number' && latestW.ctl > 0 ? Math.round(latestW.ctl) : recCap.ctl;
@@ -316,14 +365,15 @@ export function buildAthleteDossier(params: {
   const recoveryTier: AthleteDossier['baselines']['recoveryTier'] =
     ctl >= 60 ? 'high_volume' : ctl >= 35 ? 'trained' : 'building';
 
-  // Chronic HR-at-same-power detector (recent 14d Z2 rides vs 15-60d baseline Z2 rides)
+  // Chronic HR-at-same-power & Aerobic Efficiency (EF = NP / AvgHR) detector
   const z2Rides = rides90.filter(
     (r) =>
       r.movingSec >= 2400 &&
       r.avgWatts >= safeFtp * 0.58 &&
       r.avgWatts <= safeFtp * 0.76 &&
       typeof r.avgHr === 'number' &&
-      r.avgHr >= 95
+      r.avgHr >= 95 &&
+      r.avgHr <= 190
   );
   const z2Recent = z2Rides.filter((r) => daysBetween(r.date, todayYmd) <= 14);
   const z2Base = z2Rides.filter((r) => {
@@ -334,6 +384,18 @@ export function buildAthleteDossier(params: {
   let z2BaselineHr: number | null = null;
   let z2RecentHr: number | null = null;
   let chronicHrShiftBpm: number | null = null;
+  const z2EfRecent =
+    z2Recent.length >= 1
+      ? medianNum(
+          z2Recent.map((r) => Math.round(((r.npWatts || r.avgWatts) / (r.avgHr as number)) * 100) / 100)
+        )
+      : null;
+  const z2EfBaseline =
+    z2Base.length >= 2
+      ? medianNum(
+          z2Base.map((r) => Math.round(((r.npWatts || r.avgWatts) / (r.avgHr as number)) * 100) / 100)
+        )
+      : null;
   if (z2Recent.length >= 2 && z2Base.length >= 2) {
     const baseW = medianNum(z2Base.map((r) => r.avgWatts));
     const recW = medianNum(z2Recent.map((r) => r.avgWatts));
@@ -539,6 +601,21 @@ export function buildAthleteDossier(params: {
         : `Personal sleep norm ${habitualSleepHours}h; last night ${lastNightSleepHours}h (${sleepDebtHours}h sleep debt)`
       : `Personal sleep baseline ~${habitualSleepHours}h`;
 
+  const responseFingerprint = buildPersonalResponseFingerprint({
+    activities: acts,
+    wellnessRecent: params.wellnessRecent,
+    strengthActivities: params.strengthActivities,
+    nutritionLogs: params.nutritionLogs,
+    scheduledWorkouts: params.scheduledWorkouts,
+    ftp: safeFtp,
+    weightKg: safeW,
+    todayYmd,
+    rhrBaseline,
+    hrvBaseline,
+    z2EfBaseline,
+    habitualSleepHours,
+  });
+
   return {
     computedAt: new Date().toISOString(),
     physiology: {
@@ -573,10 +650,15 @@ export function buildAthleteDossier(params: {
       hrvBaseline,
       hrvLatest,
       hrvDropPct,
+      consecutiveRhrRiseDays,
+      wellnessTrajectoryZh,
+      wellnessTrajectoryEn,
       z2BaselineWatts,
       z2BaselineHr,
       z2RecentHr,
       chronicHrShiftBpm,
+      z2EfBaseline,
+      z2EfRecent,
       recent3dTss: recCap.recent3dTss,
       recent7dTss: recCap.recent7dTss,
     },
@@ -607,5 +689,6 @@ export function buildAthleteDossier(params: {
       sleepSummaryZh,
       sleepSummaryEn,
     },
+    responseFingerprint,
   };
 }

@@ -591,7 +591,7 @@ export function renderRiduckBlock(
   if (settings.template !== 'custom' && coachNoteEnabled && resolvedCoachLine) {
     lines.push(
       isEn
-        ? `🤖 Coach Note: ${resolvedCoachLine}`
+        ? `📝 Summary: ${resolvedCoachLine}`
         : `🤖 私教点评: ${resolvedCoachLine}`
     );
   }

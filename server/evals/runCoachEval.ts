@@ -19,6 +19,7 @@ import {
   type EvaluatedCaseReport,
   type EvalSuiteReport,
 } from './judge.ts';
+import { summarizeCoachFeedbackFlywheel } from '../services/coachFeedbackFlywheel.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const reportsDir = path.join(__dirname, 'reports');
@@ -225,6 +226,13 @@ async function main() {
     );
   }
   console.log('------------------------------------------------------------------------');
+  const flywheel = summarizeCoachFeedbackFlywheel();
+  if (flywheel.totalCaptured > 0) {
+    console.log(
+      `🔄 线上隐式负反馈捕获池: 共 ${flywheel.totalCaptured} 条 (排课撤回 ${flywheel.bySignalKind.calendar_receipt_undo} | 日历快删/改期 ${flywheel.bySignalKind.calendar_rapid_delete_or_move} | 记餐撤回 ${flywheel.bySignalKind.meal_or_supplement_undo} | 言语反驳纠错 ${flywheel.bySignalKind.verbal_pushback_or_retraction})`
+    );
+    console.log('------------------------------------------------------------------------');
+  }
   console.log(`📁 详细报告已写入: ${latestMdPath}`);
   console.log('========================================================================');
 }
