@@ -17,6 +17,7 @@ import type {
   CoachChatMessage,
   CoachMemoryProfile,
   CustomFoodItem,
+  CustomDailySupplement,
   CustomFuelProduct,
   FatigueDowngradeRecord,
   MealLogEntry,
@@ -24,6 +25,7 @@ import type {
   MicronutrientLogEntry,
   NutritionGoal,
   OriginProvider,
+  RiderPersonaPreview,
   ScheduledWorkoutItem,
   StimulusClass,
   StravaWritebackSettings,
@@ -31,9 +33,14 @@ import type {
   StrengthActivityRecord,
   TrainingPlan,
   WellnessSnapshot,
+  Workout,
 } from '../../src/types.ts';
 import { evaluateDynamicAdjustmentAlert, healWorkoutObject } from '../engines/racePlanEngine.ts';
-import { calculateDailyNutrition } from '../engines/nutrition.ts';
+import { buildHexagonReport } from '../engines/hexagonBenchmark.ts';
+import { healScheduledWorkoutTitleBlockMismatch } from '../coach/calendarOps.ts';
+import { getActiveDayCoachMessages, resolveCoachChatQuota } from '../engines/coachChat.ts';
+import { ensureCoachBrain, healCoachBrainAndMemory } from '../coach/brain/memoryBus.ts';
+import { calculateDailyNutrition, healLegacyFallbackNutritionLogs } from '../engines/nutrition.ts';
 import { enrichPlanWithCoachNotes } from '../../src/utils/coachWorkoutNotes.ts';
 import {
   reconcileScheduledWorkoutsWithActivities,
@@ -52,13 +59,54 @@ import {
   maskAccount,
   SESSION_TTL_SECONDS,
 } from './auth.ts';
+import {
+  closeActiveSqliteEngine,
+  getSqliteEngine,
+  type SqliteSyncHint,
+} from './sqliteStore.ts';
+import { trackServerEvent } from './analytics.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 function getDataDir(): string {
   return process.env.DATA_DIR || path.resolve(__dirname, '..', 'data');
 }
-function getDbFile(): string {
+function getLegacyJsonDbFile(): string {
   return path.join(getDataDir(), 'users-db.json');
+}
+export function getSqliteDbFilePath(): string {
+  return path.join(getDataDir(), 'cycling-hub.sqlite');
+}
+
+export function readFuelingPlanCache(cacheKey: string): string | null {
+  try {
+    return getSqliteEngine(path.resolve(getDataDir())).getFuelingPlanCache(cacheKey);
+  } catch {
+    return null;
+  }
+}
+
+export function writeFuelingPlanCache(cacheKey: string, payloadJson: string, maxRows = 3000): void {
+  try {
+    getSqliteEngine(path.resolve(getDataDir())).setFuelingPlanCache(cacheKey, payloadJson, maxRows);
+  } catch {
+    // non-fatal cache write error
+  }
+}
+
+export function readMealParseCache(cacheKey: string): string | null {
+  try {
+    return getSqliteEngine(path.resolve(getDataDir())).getMealParseCache(cacheKey);
+  } catch {
+    return null;
+  }
+}
+
+export function writeMealParseCache(cacheKey: string, payloadJson: string, maxRows = 5000): void {
+  try {
+    getSqliteEngine(path.resolve(getDataDir())).setMealParseCache(cacheKey, payloadJson, maxRows);
+  } catch {
+    // non-fatal cache write error
+  }
 }
 
 export interface StoredConnection {
@@ -96,9 +144,10 @@ export interface DomesticPaymentOrder {
   sku: 'pro_race' | 'pro_month' | 'pro_quarter' | 'pro_year';
   channel: 'alipay_f2f' | 'wechat_native' | 'redeem' | 'mbd_redeem';
   amountYuan: number;
-  status: 'pending' | 'paid';
+  status: 'pending' | 'paid' | 'closed' | 'expired';
   createdAt: string;
   paidAt?: string;
+  transactionId?: string;
 }
 
 export interface UserTenantState {
@@ -121,8 +170,13 @@ export interface UserTenantState {
   /** Default true: protects quality workout days at 0 deficit while concentrating fat loss on rest/easy days */
   dynamicDeficitProtectQuality?: boolean;
   nutritionLogs: Record<string, MealLogEntry[]>;
+  mealParseQuota?: {
+    date: string;
+    usedToday: number;
+  };
   micronutrientLogs?: Record<string, MicronutrientLogEntry[]>;
   customFoods?: CustomFoodItem[];
+  customDailySupplements?: CustomDailySupplement[];
   customFuelPantry?: CustomFuelProduct[];
   coachMemory?: CoachMemoryProfile;
   coachBrain?: CoachBrainState;
@@ -132,6 +186,9 @@ export interface UserTenantState {
   sentWeeklyReportWeeks?: string[];
   weeklyReportEmailOptOut?: boolean;
   weeklyReportTestSentAt?: number[];
+  dismissedDailyReportSigs?: string[];
+  lastSentDailyReportSig?: string;
+  dailyReportEmailOptOut?: boolean;
   strengthActivities?: StrengthActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   coachChat?: {
@@ -312,135 +369,263 @@ export function sanitizeActivityRecord(raw: unknown): ActivityRecord | null {
 }
 
 let cachedDb: MultiUserDb | null = null;
+let cachedDbDir: string | null = null;
 
 export function resetMultiUserDbCache(): void {
   cachedDb = null;
+  cachedDbDir = null;
+  closeActiveSqliteEngine();
+}
+
+function healLoadedMultiUserDb(loaded: MultiUserDb): number {
+  let healedCorruptRecords = 0;
+  for (const user of Object.values(loaded.users)) {
+    if (!user?.state) continue;
+    const rawActs = Array.isArray(user.state.activities) ? user.state.activities : [];
+    const cleanActs: ActivityRecord[] = [];
+    for (const item of rawActs) {
+      const clean = sanitizeActivityRecord(item);
+      if (clean) cleanActs.push(clean);
+      else healedCorruptRecords++;
+    }
+    if (cleanActs.length !== rawActs.length || !Array.isArray(user.state.activities)) {
+      user.state.activities = cleanActs;
+    }
+    const dedupActs = dedupeRealActivitiesList(user.state.activities);
+    if (dedupActs.removedCount > 0) {
+      user.state.activities = dedupActs.items;
+      healedCorruptRecords += dedupActs.removedCount;
+      trackServerEvent('server_activities_deduped', {
+        userId: user.id,
+        path: 'boot_heal',
+        props: { removedCount: dedupActs.removedCount, remaining: dedupActs.items.length },
+      });
+    }
+    if (!Array.isArray(user.state.orders)) user.state.orders = [];
+    if (!Array.isArray(user.state.writebackLogs)) user.state.writebackLogs = [];
+    // Auto-heal legacy dirty IntervalsT / truncated / empty / PascalCase-dropped workout blocks in activePlan & scheduledWorkouts
+    if (user.state.activePlan?.days && Array.isArray(user.state.activePlan.days)) {
+      let planHealed = false;
+      for (const day of user.state.activePlan.days) {
+        if (day?.workout) {
+          const h = healWorkoutObject(day.workout);
+          if (h.healed) {
+            day.workout = h.workout;
+            day.workoutId = h.workout.id;
+            if (day.stimulusTag !== 'milestone_retest' && day.stimulusTag !== 'race_day') {
+              day.title = h.workout.name;
+            }
+            const estAvgW = Math.round(
+              (user.state.profile?.ftp || 200) *
+                Math.max(0.52, (h.workout.normalized_power_pct || 0.65) * 0.94)
+            );
+            day.nutrition = calculateDailyNutrition({
+              date: day.date,
+              weightKg: user.state.profile?.weightKg || 65,
+              gender: user.state.profile?.gender || 'M',
+              movingSec: h.workout.duration_seconds,
+              avgWatts: estAvgW,
+              isQuality: day.dayType === 'quality',
+              workSourceLabel: `计划约 ${estAvgW}W × ${(h.workout.duration_seconds / 3600).toFixed(1)}h`,
+            });
+            planHealed = true;
+            healedCorruptRecords++;
+          }
+        }
+      }
+      if (planHealed) {
+        user.state.activePlan = enrichPlanWithCoachNotes(user.state.activePlan, {
+          ftp: user.state.profile?.ftp || 200,
+          coachMemory: user.state.coachMemory,
+        });
+      }
+      // Re-validate dynamicAdjustmentAlert on boot so stale/cross-week alerts auto-clear
+      const todayCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const refreshedAlert = evaluateDynamicAdjustmentAlert({
+        days: user.state.activePlan.days,
+        recentActivities: user.state.activities || [],
+        referenceDate: todayCn,
+        allowBackToBack: Boolean(user.state.activePlan.input?.allowBackToBack),
+        dismissedAlertKeys: user.state.activePlan.dismissedDynamicAlertKeys,
+      });
+      if (
+        JSON.stringify(user.state.activePlan.dynamicAdjustmentAlert ?? null) !==
+        JSON.stringify(refreshedAlert ?? null)
+      ) {
+        user.state.activePlan.dynamicAdjustmentAlert = refreshedAlert;
+        healedCorruptRecords++;
+      }
+    }
+    if (Array.isArray(user.state.scheduledWorkouts)) {
+      const healedById = new Map<string, ScheduledWorkoutItem>();
+      for (let i = 0; i < user.state.scheduledWorkouts.length; i++) {
+        const item = user.state.scheduledWorkouts[i];
+        if (item?.workout) {
+          const h = healWorkoutObject(item.workout);
+          if (h.healed) {
+            item.workout = h.workout;
+            healedCorruptRecords++;
+          }
+          const titleHeal = healScheduledWorkoutTitleBlockMismatch(item);
+          if (titleHeal.healed) {
+            user.state.scheduledWorkouts[i] = titleHeal.item;
+            healedCorruptRecords++;
+          }
+        }
+        const cur = user.state.scheduledWorkouts[i];
+        if (cur?.id) healedById.set(cur.id, cur);
+      }
+      // Also sync any embedded chat calendar receipt entries so clicking inside TodayCoachCard opens the healed workout!
+      const chatMsgs = user.state.coachChat?.messages;
+      if (Array.isArray(chatMsgs)) {
+        for (const msg of chatMsgs) {
+          const addedList = msg?.scheduledCalendar?.addedItems;
+          if (!Array.isArray(addedList)) continue;
+          for (let j = 0; j < addedList.length; j++) {
+            const entry = addedList[j];
+            if (!entry) continue;
+            const matchedSched = entry.itemId ? healedById.get(entry.itemId) : undefined;
+            if (matchedSched && matchedSched.workout) {
+              if (
+                entry.workout?.id !== matchedSched.workout.id ||
+                entry.title !== matchedSched.title
+              ) {
+                addedList[j] = {
+                  ...entry,
+                  title: matchedSched.title,
+                  durationMin: Math.round((matchedSched.workout.duration_seconds || 3600) / 60),
+                  category: matchedSched.workout.category,
+                  npPct: Math.round((matchedSched.workout.normalized_power_pct || 0.65) * 100),
+                  workout: matchedSched.workout,
+                };
+                healedCorruptRecords++;
+              }
+            } else if (entry.workout) {
+              const fakeItem: ScheduledWorkoutItem = {
+                id: entry.itemId || 'chat_entry',
+                date: entry.date,
+                source: 'today_coach',
+                workoutId: entry.workout.id,
+                workout: entry.workout,
+                title: entry.title,
+                status: 'planned',
+                createdAt: '',
+                updatedAt: '',
+              };
+              const th = healScheduledWorkoutTitleBlockMismatch(fakeItem);
+              if (th.healed && th.item.workout) {
+                addedList[j] = {
+                  ...entry,
+                  title: th.item.title,
+                  durationMin: Math.round((th.item.workout.duration_seconds || 3600) / 60),
+                  category: th.item.workout.category,
+                  npPct: Math.round((th.item.workout.normalized_power_pct || 0.65) * 100),
+                  workout: th.item.workout,
+                };
+                healedCorruptRecords++;
+              }
+            }
+          }
+        }
+      }
+      const dedup = dedupeScheduledWorkouts(user.state.scheduledWorkouts);
+      if (dedup.removedCount > 0) {
+        user.state.scheduledWorkouts = dedup.items;
+        healedCorruptRecords += dedup.removedCount;
+      }
+      const rec = reconcileScheduledWorkoutsWithActivities(user.state);
+      if (rec.changed) healedCorruptRecords += rec.reconciledCount + rec.revertedCount;
+    }
+    const healedMeals = healLegacyFallbackNutritionLogs(
+      user.state.nutritionLogs,
+      user.state.customFoods
+    );
+    if (healedMeals > 0) healedCorruptRecords += healedMeals;
+    if (user.state.coachBrain || user.state.coachMemory?.customNotes) {
+      const todayCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const healedBrain = healCoachBrainAndMemory(
+        user.state.coachBrain,
+        user.state.coachMemory,
+        todayCn
+      );
+      if (healedBrain.changed) {
+        if (healedBrain.brain) user.state.coachBrain = healedBrain.brain;
+        if (healedBrain.legacyMemory) user.state.coachMemory = healedBrain.legacyMemory;
+        healedCorruptRecords += Math.max(1, healedBrain.removedEpisodes + healedBrain.cleanedNotesCount);
+      }
+    }
+  }
+  return healedCorruptRecords;
 }
 
 export function loadMultiUserDb(): MultiUserDb {
-  if (cachedDb) return cachedDb;
-  const dir = getDataDir();
-  const file = getDbFile();
+  const dir = path.resolve(getDataDir());
+  if (cachedDb && cachedDbDir === dir) return cachedDb;
   fs.mkdirSync(dir, { recursive: true });
-  if (fs.existsSync(file)) {
+
+  const engine = getSqliteEngine(dir);
+  if (engine.hasAnyPersistedData()) {
+    const loaded = engine.loadAll(sanitizeActivityRecord);
+    const healed = healLoadedMultiUserDb(loaded);
+    cachedDb = loaded;
+    cachedDbDir = dir;
+    if (healed > 0) {
+      console.warn(
+        `[CyclingHub Store] Auto-healed ${healed} corrupted activity/workout record(s) in cycling-hub.sqlite`
+      );
+      engine.sync(cachedDb);
+    }
+    return cachedDb;
+  }
+
+  // One-time seamless migration from legacy users-db.json -> cycling-hub.sqlite (WAL mode)
+  const legacyFile = getLegacyJsonDbFile();
+  if (fs.existsSync(legacyFile)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+      const backupFile = path.join(dir, 'users-db.pre-sqlite.bak.json');
+      if (!fs.existsSync(backupFile)) {
+        try {
+          fs.copyFileSync(legacyFile, backupFile);
+          fs.chmodSync(backupFile, 0o600);
+        } catch {
+          // best-effort backup copy; original users-db.json is also never deleted
+        }
+      }
+      const parsed = JSON.parse(fs.readFileSync(legacyFile, 'utf-8'));
       if (parsed && parsed.version === 2 && parsed.users) {
         const loaded: MultiUserDb = { ...emptyDb(), ...parsed };
-        let healedCorruptRecords = 0;
-        for (const user of Object.values(loaded.users)) {
-          if (!user?.state) continue;
-          const rawActs = Array.isArray(user.state.activities) ? user.state.activities : [];
-          const cleanActs: ActivityRecord[] = [];
-          for (const item of rawActs) {
-            const clean = sanitizeActivityRecord(item);
-            if (clean) cleanActs.push(clean);
-            else healedCorruptRecords++;
-          }
-          if (cleanActs.length !== rawActs.length || !Array.isArray(user.state.activities)) {
-            user.state.activities = cleanActs;
-          }
-          if (!Array.isArray(user.state.orders)) user.state.orders = [];
-          if (!Array.isArray(user.state.writebackLogs)) user.state.writebackLogs = [];
-          // Auto-heal legacy dirty IntervalsT / truncated / empty / PascalCase-dropped workout blocks in activePlan & scheduledWorkouts
-          if (user.state.activePlan?.days && Array.isArray(user.state.activePlan.days)) {
-            let planHealed = false;
-            for (const day of user.state.activePlan.days) {
-              if (day?.workout) {
-                const h = healWorkoutObject(day.workout);
-                if (h.healed) {
-                  day.workout = h.workout;
-                  day.workoutId = h.workout.id;
-                  if (day.stimulusTag !== 'milestone_retest' && day.stimulusTag !== 'race_day') {
-                    day.title = h.workout.name;
-                  }
-                  const estAvgW = Math.round(
-                    (user.state.profile?.ftp || 200) *
-                      Math.max(0.52, (h.workout.normalized_power_pct || 0.65) * 0.94)
-                  );
-                  day.nutrition = calculateDailyNutrition({
-                    date: day.date,
-                    weightKg: user.state.profile?.weightKg || 65,
-                    gender: user.state.profile?.gender || 'M',
-                    movingSec: h.workout.duration_seconds,
-                    avgWatts: estAvgW,
-                    isQuality: day.dayType === 'quality',
-                    workSourceLabel: `计划约 ${estAvgW}W × ${(h.workout.duration_seconds / 3600).toFixed(1)}h`,
-                  });
-                  planHealed = true;
-                  healedCorruptRecords++;
-                }
-              }
-            }
-            if (planHealed) {
-              user.state.activePlan = enrichPlanWithCoachNotes(user.state.activePlan, {
-                ftp: user.state.profile?.ftp || 200,
-                coachMemory: user.state.coachMemory,
-              });
-            }
-            // Re-validate dynamicAdjustmentAlert on boot so stale/cross-week alerts auto-clear
-            const todayCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-            const refreshedAlert = evaluateDynamicAdjustmentAlert({
-              days: user.state.activePlan.days,
-              recentActivities: user.state.activities || [],
-              referenceDate: todayCn,
-              allowBackToBack: Boolean(user.state.activePlan.input?.allowBackToBack),
-              dismissedAlertKeys: user.state.activePlan.dismissedDynamicAlertKeys,
-            });
-            if (
-              JSON.stringify(user.state.activePlan.dynamicAdjustmentAlert ?? null) !==
-              JSON.stringify(refreshedAlert ?? null)
-            ) {
-              user.state.activePlan.dynamicAdjustmentAlert = refreshedAlert;
-              healedCorruptRecords++;
-            }
-          }
-          if (Array.isArray(user.state.scheduledWorkouts)) {
-            for (const item of user.state.scheduledWorkouts) {
-              if (item?.workout) {
-                const h = healWorkoutObject(item.workout);
-                if (h.healed) {
-                  item.workout = h.workout;
-                  healedCorruptRecords++;
-                }
-              }
-            }
-            const dedup = dedupeScheduledWorkouts(user.state.scheduledWorkouts);
-            if (dedup.removedCount > 0) {
-              user.state.scheduledWorkouts = dedup.items;
-              healedCorruptRecords += dedup.removedCount;
-            }
-            const rec = reconcileScheduledWorkoutsWithActivities(user.state);
-            if (rec.changed) healedCorruptRecords += rec.reconciledCount + rec.revertedCount;
-          }
-        }
+        const healed = healLoadedMultiUserDb(loaded);
         cachedDb = loaded;
-        if (healedCorruptRecords > 0) {
-          console.warn(
-            `[CyclingHub Store] Auto-healed ${healedCorruptRecords} corrupted activity/workout record(s) from users-db.json`
-          );
-          saveMultiUserDb(cachedDb);
-        }
-        return cachedDb!;
+        cachedDbDir = dir;
+        engine.sync(cachedDb);
+        const totalUsers = Object.keys(loaded.users).length;
+        const totalActs = Object.values(loaded.users).reduce(
+          (s, u) => s + (u?.state?.activities?.length || 0),
+          0
+        );
+        console.log(
+          `[CyclingHub Store] Migrated ${totalUsers} user(s) & ${totalActs} ride(s) from users-db.json -> cycling-hub.sqlite (WAL mode${
+            healed > 0 ? `, auto-healed ${healed} record(s)` : ''
+          })`
+        );
+        return cachedDb;
       }
     } catch {
-      // fall through to clean db
+      // fall through to clean db if legacy JSON is unreadable
     }
   }
+
   cachedDb = emptyDb();
-  saveMultiUserDb(cachedDb);
+  cachedDbDir = dir;
+  engine.sync(cachedDb);
   return cachedDb;
 }
 
-export function saveMultiUserDb(db: MultiUserDb): void {
+export function saveMultiUserDb(db: MultiUserDb, hint?: SqliteSyncHint): void {
+  const dir = path.resolve(getDataDir());
   cachedDb = db;
-  const dir = getDataDir();
-  const file = getDbFile();
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${file}.tmp`;
-  // Compact JSON shrinks disk footprint ~60% (27MB -> ~11MB) and speeds up atomic flush
-  fs.writeFileSync(tmp, JSON.stringify(db), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  cachedDbDir = dir;
+  getSqliteEngine(dir).sync(db, hint);
 }
 
 // ── User Accounts & Sessions ──────────────────────────────
@@ -619,7 +804,7 @@ export function createSessionForUser(userId: string): string {
     createdAt: new Date(now).toISOString(),
     expiresAt: now + SESSION_TTL_SECONDS * 1000,
   };
-  saveMultiUserDb(db);
+  saveMultiUserDb(db, { onlySessions: true });
   return rawToken;
 }
 
@@ -631,7 +816,7 @@ export function resolveSessionUser(rawToken: string | null): StoredUserAccount |
   if (!sess) return null;
   if (sess.expiresAt < Date.now()) {
     delete db.sessions[tokenHash];
-    saveMultiUserDb(db);
+    saveMultiUserDb(db, { onlySessions: true });
     return null;
   }
   return db.users[sess.userId] || null;
@@ -643,7 +828,7 @@ export function deleteSessionByToken(rawToken: string | null): void {
   const tokenHash = hashSessionToken(rawToken);
   if (db.sessions[tokenHash]) {
     delete db.sessions[tokenHash];
-    saveMultiUserDb(db);
+    saveMultiUserDb(db, { onlySessions: true });
   }
 }
 
@@ -662,7 +847,7 @@ export function issueSmsOtp(phone: string): { code: string; ttlSec: number } {
     expiresAt: now + 5 * 60_000,
     attempts: 0,
   };
-  saveMultiUserDb(db);
+  saveMultiUserDb(db, { onlySms: true });
   return { code, ttlSec: 300 };
 }
 
@@ -672,21 +857,21 @@ export function verifySmsOtp(phone: string, code: string): boolean {
   if (!rec) return false;
   if (Date.now() > rec.expiresAt) {
     delete db.smsCodes[phone];
-    saveMultiUserDb(db);
+    saveMultiUserDb(db, { onlySms: true });
     return false;
   }
   rec.attempts += 1;
   if (rec.attempts > 5) {
     delete db.smsCodes[phone];
-    saveMultiUserDb(db);
+    saveMultiUserDb(db, { onlySms: true });
     return false;
   }
   if (rec.code !== code.trim()) {
-    saveMultiUserDb(db);
+    saveMultiUserDb(db, { onlySms: true });
     return false;
   }
   delete db.smsCodes[phone];
-  saveMultiUserDb(db);
+  saveMultiUserDb(db, { onlySms: true });
   return true;
 }
 
@@ -701,14 +886,45 @@ export function getUserState(userId: string): UserTenantState {
   if (!Array.isArray(user.state.scheduledWorkouts)) user.state.scheduledWorkouts = [];
   if (!Array.isArray(user.state.activities)) {
     user.state.activities = [];
-  } else if (
-    user.state.activities.some(
-      (a) => !a || typeof a.id !== 'string' || typeof a.date !== 'string' || !Array.isArray(a.workBlocks)
-    )
-  ) {
-    user.state.activities = user.state.activities
-      .map((a) => sanitizeActivityRecord(a))
-      .filter((a): a is ActivityRecord => a !== null);
+  } else {
+    if (
+      user.state.activities.some(
+        (a) => !a || typeof a.id !== 'string' || typeof a.date !== 'string' || !Array.isArray(a.workBlocks)
+      )
+    ) {
+      user.state.activities = user.state.activities
+        .map((a) => sanitizeActivityRecord(a))
+        .filter((a): a is ActivityRecord => a !== null);
+    }
+    // Fast O(N) duplicate stravaActivityId check on hot read path
+    const seenStravaIds = new Set<string>();
+    let hasDupStrava = false;
+    for (const a of user.state.activities) {
+      if (a?.stravaActivityId) {
+        const sid = String(a.stravaActivityId);
+        if (seenStravaIds.has(sid)) {
+          hasDupStrava = true;
+          break;
+        }
+        seenStravaIds.add(sid);
+      }
+    }
+    if (hasDupStrava) {
+      const deduped = dedupeRealActivitiesList(user.state.activities);
+      if (deduped.removedCount > 0) {
+        user.state.activities = deduped.items;
+        const db = loadMultiUserDb();
+        if (db.users[userId]) {
+          db.users[userId].state = user.state;
+          saveMultiUserDb(db, { onlyUserId: userId });
+        }
+        trackServerEvent('server_activities_deduped', {
+          userId,
+          path: 'state_read',
+          props: { removedCount: deduped.removedCount, remaining: deduped.items.length },
+        });
+      }
+    }
   }
   return user.state;
 }
@@ -717,7 +933,7 @@ export function saveUserState(userId: string, state: UserTenantState): void {
   const db = loadMultiUserDb();
   if (!db.users[userId]) throw new Error('用户不存在');
   db.users[userId].state = state;
-  saveMultiUserDb(db);
+  saveMultiUserDb(db, { onlyUserId: userId });
 }
 
 export function getEmpiricalPool(): BenchmarkSample[] {
@@ -732,7 +948,7 @@ export function upsertEmpiricalSample(userId: string, sample: Omit<BenchmarkSamp
   const idx = db.empiricalPool.findIndex((s) => s.userId === anonId);
   if (idx >= 0) db.empiricalPool[idx] = full;
   else db.empiricalPool.push(full);
-  saveMultiUserDb(db);
+  saveMultiUserDb(db, { onlyEmpiricalAnonId: anonId });
 }
 
 export function saveConnectionTokens(
@@ -891,6 +1107,19 @@ export function mergeUserAccounts(userIdA: string, userIdB: string): StoredUserA
       }
     }
   }
+  if (Array.isArray(absorbed.state.customDailySupplements) && absorbed.state.customDailySupplements.length > 0) {
+    if (!Array.isArray(survivor.state.customDailySupplements)) {
+      survivor.state.customDailySupplements = [...absorbed.state.customDailySupplements];
+    } else {
+      const seenSuppIds = new Set(survivor.state.customDailySupplements.map((s) => s.id));
+      for (const s of absorbed.state.customDailySupplements) {
+        if (s?.id && !seenSuppIds.has(s.id)) {
+          survivor.state.customDailySupplements.push(s);
+          seenSuppIds.add(s.id);
+        }
+      }
+    }
+  }
   if (!survivor.state.nutritionLogs) survivor.state.nutritionLogs = {};
   for (const [dateKey, entries] of Object.entries(absorbed.state.nutritionLogs || {})) {
     const cur = survivor.state.nutritionLogs[dateKey] || [];
@@ -990,13 +1219,227 @@ export function readConnectionTokens(
   };
 }
 
+const WRITEBACK_RANK: Record<string, number> = {
+  written: 4,
+  preview: 3,
+  skipped: 2,
+  failed: 1,
+  idle: 0,
+};
+
+function countPositiveCpWindows(act: ActivityRecord): number {
+  return Object.values(act.cpWindows || {}).filter((v) => v && v.watts > 0).length;
+}
+
+function hasWattsOrHrConflict(a: ActivityRecord, b: ActivityRecord): boolean {
+  if (a.avgWatts >= 30 && b.avgWatts >= 30) {
+    const wDiff = Math.abs(a.avgWatts - b.avgWatts) / Math.max(a.avgWatts, b.avgWatts);
+    if (wDiff > 0.22) return true;
+  }
+  if (a.avgHr && b.avgHr && a.avgHr >= 60 && b.avgHr >= 60) {
+    if (Math.abs(a.avgHr - b.avgHr) > 10) return true;
+  }
+  return false;
+}
+
+function comparePreferredPrimary(a: ActivityRecord, b: ActivityRecord): number {
+  // Prefer non-Strava source for benchmark eligibility
+  if (a.isStravaDerived !== b.isStravaDerived) {
+    return a.isStravaDerived ? 1 : -1;
+  }
+  // Prefer richer stream / CP data
+  const cpDiff = countPositiveCpWindows(b) - countPositiveCpWindows(a);
+  if (cpDiff !== 0) return cpDiff;
+  const spDiff = (b.streamPreview?.length ? 1 : 0) - (a.streamPreview?.length ? 1 : 0);
+  if (spDiff !== 0) return spDiff;
+  const wbDiff = (b.workBlocks?.length || 0) - (a.workBlocks?.length || 0);
+  if (wbDiff !== 0) return wbDiff;
+  // Prefer icu_* over fit_upload/strava
+  const aIsIcu = a.id.startsWith('icu_') ? 1 : 0;
+  const bIsIcu = b.id.startsWith('icu_') ? 1 : 0;
+  if (aIsIcu !== bIsIcu) return bIsIcu - aIsIcu;
+  return (b.movingSec || 0) - (a.movingSec || 0);
+}
+
+/**
+ * Determines whether two activity records represent the same real-world ride across sources
+ * or dual-recorded bike computers (Garmin + Wahoo).
+ */
+export function isDuplicateActivityPair(e: ActivityRecord, act: ActivityRecord): boolean {
+  // 1) Exact .FIT file SHA-256 fingerprint match
+  if (e.fitSha256 && act.fitSha256 && e.fitSha256 === act.fitSha256) return true;
+  // 2) Exact activity id match
+  if (e.id === act.id) return true;
+  // 3) Highest-priority cross-source match: identical stravaActivityId (ignores auto-pause movingSec drift)
+  if (
+    e.stravaActivityId &&
+    act.stravaActivityId &&
+    String(e.stravaActivityId) === String(act.stravaActivityId)
+  ) {
+    return true;
+  }
+
+  const durDiffMax =
+    Math.abs(e.movingSec - act.movingSec) / Math.max(60, Math.max(e.movingSec, act.movingSec));
+  const durDiffMin =
+    Math.abs(e.movingSec - act.movingSec) / Math.max(60, Math.min(e.movingSec, act.movingSec));
+  const sameOrigin = e.originProvider === act.originProvider;
+
+  // 4) Both carry UTC startEpochSec -> strict 15-minute window separates morning/evening & warmup/race rides
+  if (e.startEpochSec && act.startEpochSec) {
+    const deltaSec = Math.abs(e.startEpochSec - act.startEpochSec);
+    if (deltaSec > 900) return false;
+    if (deltaSec <= 90 && durDiffMax <= 0.15 && !hasWattsOrHrConflict(e, act)) return true;
+    if (e.distanceKm > 5 && act.distanceKm > 5) {
+      const distDiff =
+        Math.abs(e.distanceKm - act.distanceKm) / Math.max(5, Math.min(e.distanceKm, act.distanceKm));
+      if (distDiff <= 0.03 && durDiffMax <= 0.28 && !hasWattsOrHrConflict(e, act)) return true;
+    }
+    return false;
+  }
+
+  // 5) Same-day fuzzy match when at least one side lacks startEpochSec
+  if (e.date !== act.date) return false;
+  if (e.distanceKm > 5 && act.distanceKm > 5) {
+    const distDiff =
+      Math.abs(e.distanceKm - act.distanceKm) / Math.max(5, Math.min(e.distanceKm, act.distanceKm));
+    if (!sameOrigin) {
+      return distDiff <= 0.03 && durDiffMax <= 0.28 && !hasWattsOrHrConflict(e, act);
+    }
+    // Same-origin (e.g. two Zwift sessions on same day): strict guard to avoid collapsing warmup + race
+    if (
+      e.stravaActivityId &&
+      act.stravaActivityId &&
+      String(e.stravaActivityId) !== String(act.stravaActivityId)
+    ) {
+      return false;
+    }
+    return distDiff <= 0.015 && durDiffMax <= 0.08 && !hasWattsOrHrConflict(e, act);
+  }
+
+  if (e.distanceKm > 1 && act.distanceKm > 1) {
+    const distDiff =
+      Math.abs(e.distanceKm - act.distanceKm) / Math.max(1, Math.min(e.distanceKm, act.distanceKm));
+    return !sameOrigin && distDiff <= 0.06 && durDiffMin <= 0.08 && !hasWattsOrHrConflict(e, act);
+  }
+
+  // Indoor/virtual rides without distance: cross-origin only + watts ±10%
+  if (!sameOrigin && durDiffMax <= 0.08 && e.avgWatts > 20 && act.avgWatts > 20) {
+    const wDiff = Math.abs(e.avgWatts - act.avgWatts) / Math.max(20, Math.min(e.avgWatts, act.avgWatts));
+    return wDiff <= 0.1;
+  }
+  return false;
+}
+
+/**
+ * Losslessly merges two duplicate records while preserving non-Strava benchmark eligibility,
+ * richest 1Hz streams/CP curves, user check-in notes, AI review, and writeback status.
+ */
+export function mergeDuplicateActivityPair(a: ActivityRecord, b: ActivityRecord): ActivityRecord {
+  const [primary, secondary] = comparePreferredPrimary(a, b) <= 0 ? [a, b] : [b, a];
+  const pCp = countPositiveCpWindows(primary);
+  const sCp = countPositiveCpWindows(secondary);
+  const pWbRank = WRITEBACK_RANK[primary.writebackStatus || 'idle'] ?? 0;
+  const sWbRank = WRITEBACK_RANK[secondary.writebackStatus || 'idle'] ?? 0;
+  const pickWb = sWbRank > pWbRank ? secondary : primary;
+
+  return {
+    ...secondary,
+    ...primary,
+    id: primary.id,
+    originProvider: primary.originProvider,
+    isStravaDerived: primary.isStravaDerived,
+    fitSha256: primary.fitSha256 || secondary.fitSha256,
+    stravaActivityId: primary.stravaActivityId || secondary.stravaActivityId,
+    startEpochSec: primary.startEpochSec || secondary.startEpochSec,
+    distanceKm: primary.distanceKm > 0 ? primary.distanceKm : secondary.distanceKm,
+    elevationM: primary.elevationM > 0 ? primary.elevationM : secondary.elevationM,
+    avgWatts: primary.avgWatts > 0 ? primary.avgWatts : secondary.avgWatts,
+    npWatts: primary.npWatts > 0 ? primary.npWatts : secondary.npWatts,
+    workKj: primary.workKj > 0 ? primary.workKj : secondary.workKj,
+    avgHr: primary.avgHr ?? secondary.avgHr ?? null,
+    maxHr: primary.maxHr ?? secondary.maxHr ?? null,
+    avgCadence: primary.avgCadence ?? secondary.avgCadence ?? null,
+    avgLrBalance: primary.avgLrBalance ?? secondary.avgLrBalance ?? null,
+    decouplingPct: primary.decouplingPct ?? secondary.decouplingPct ?? null,
+    cpWindows: sCp > pCp ? secondary.cpWindows : primary.cpWindows,
+    workBlocks:
+      (primary.workBlocks?.length || 0) >= (secondary.workBlocks?.length || 0)
+        ? primary.workBlocks
+        : secondary.workBlocks,
+    streamPreview: primary.streamPreview?.length ? primary.streamPreview : secondary.streamPreview,
+    zoneSeconds: primary.zoneSeconds || secondary.zoneSeconds,
+    countsAsQuality: Boolean(primary.countsAsQuality || secondary.countsAsQuality),
+    aiReview: primary.aiReview || secondary.aiReview,
+    aiReviewAt: primary.aiReview ? primary.aiReviewAt : secondary.aiReviewAt || primary.aiReviewAt,
+    aiReviewVersion: primary.aiReview
+      ? primary.aiReviewVersion
+      : secondary.aiReviewVersion ?? primary.aiReviewVersion,
+    aiReviewModel: primary.aiReview
+      ? primary.aiReviewModel
+      : secondary.aiReviewModel || primary.aiReviewModel,
+    subjectiveFeel: primary.subjectiveFeel ?? secondary.subjectiveFeel,
+    feel: primary.feel ?? secondary.feel,
+    rpe: primary.rpe ?? secondary.rpe,
+    checkinAt: primary.checkinAt || secondary.checkinAt,
+    writebackStatus: pickWb.writebackStatus || 'idle',
+    writebackHash: pickWb.writebackHash || primary.writebackHash || secondary.writebackHash,
+  };
+}
+
+/**
+ * Pure, idempotent deduplication pass over an activity array.
+ * Always keeps non-Strava records as primary and merges check-ins, AI reviews, and 1Hz streams losslessly.
+ */
+export function dedupeRealActivitiesList(activities: ActivityRecord[]): {
+  items: ActivityRecord[];
+  removedCount: number;
+  removedIds: string[];
+} {
+  const valid = activities
+    .map((a) => sanitizeActivityRecord(a))
+    .filter((a): a is ActivityRecord => a !== null);
+  const originalIds = new Set(valid.map((a) => a.id));
+
+  // Process non-Strava entries before Strava entries so primary IDs stay deterministic
+  const ordered = [...valid].sort((a, b) => {
+    const p = comparePreferredPrimary(a, b);
+    if (p !== 0) return p;
+    return (b.date || '').localeCompare(a.date || '');
+  });
+
+  const survivors: ActivityRecord[] = [];
+  for (const act of ordered) {
+    const dupIdx = survivors.findIndex((e) => isDuplicateActivityPair(e, act));
+    if (dupIdx >= 0) {
+      survivors[dupIdx] = mergeDuplicateActivityPair(survivors[dupIdx], act);
+    } else {
+      survivors.push(act);
+    }
+  }
+
+  survivors.sort((a, b) => {
+    const dCmp = (b.date || '').localeCompare(a.date || '');
+    if (dCmp !== 0) return dCmp;
+    return (b.startEpochSec || 0) - (a.startEpochSec || 0);
+  });
+
+  const survivingIds = new Set(survivors.map((a) => a.id));
+  const removedIds = Array.from(originalIds).filter((id) => !survivingIds.has(id));
+  return {
+    items: survivors,
+    removedCount: Math.max(0, valid.length - survivors.length),
+    removedIds,
+  };
+}
+
 /**
  * Merge newly synced real activities into this user's isolated store:
  * - Priority 1: Exact `fitSha256` match -> idempotent skip (bulk .FIT / .ZIP safe).
  * - Priority 2: Exact `id` match -> update if richer streams arrived.
- * - Priority 3: `startEpochSec` within 90s + movingSec ±8% -> cross-provider merge.
- * - Priority 4: Fallback (date + movingSec ±8% + distanceKm ±6%), with avgWatts ±10% guard
- *   for VirtualRide / zero-distance trainer sessions so two same-day rides don't collide.
+ * - Priority 3: Exact `stravaActivityId` match -> merge regardless of auto-pause movingSec drift.
+ * - Priority 4: `startEpochSec` within 15m (or 90s) -> cross-source merge.
+ * - Priority 5: Same-day fuzzy cross-source / dual-headunit merge (distance >5km ±3%, movingSec ±28%).
  * Always prioritizes non-Strava source (icu or fit_upload) for benchmark eligibility while
  * keeping stravaActivityId attached for Riduck auto-summary.
  */
@@ -1005,9 +1448,8 @@ export function upsertRealActivities(
   incoming: ActivityRecord[]
 ): { added: number; updated: number; skippedDuplicates: number; totalReal: number } {
   const state = getUserState(userId);
-  const existingReal = state.activities
-    .map((a) => sanitizeActivityRecord(a))
-    .filter((a): a is ActivityRecord => a !== null);
+  const existingInit = dedupeRealActivitiesList(state.activities);
+  const existingReal = existingInit.items;
   const validIncoming = incoming
     .map((a) => sanitizeActivityRecord(a))
     .filter((a): a is ActivityRecord => a !== null);
@@ -1028,8 +1470,8 @@ export function upsertRealActivities(
     const byId = existingReal.findIndex((e) => e.id === act.id);
     if (byId >= 0) {
       const prev = existingReal[byId];
-      const prevCpCount = Object.values(prev.cpWindows || {}).filter((v) => v && v.watts > 0).length;
-      const incomingCpCount = Object.values(act.cpWindows || {}).filter((v) => v && v.watts > 0).length;
+      const prevCpCount = countPositiveCpWindows(prev);
+      const incomingCpCount = countPositiveCpWindows(act);
       const incomingHasRicherStreams =
         incomingCpCount > prevCpCount ||
         (Boolean(act.streamPreview?.length) && !prev.streamPreview?.length) ||
@@ -1050,13 +1492,20 @@ export function upsertRealActivities(
         ...prev,
         ...act,
         fitSha256: prev.fitSha256 || act.fitSha256,
-        startEpochSec: prev.startEpochSec || act.startEpochSec,
+        stravaActivityId: prev.stravaActivityId || act.stravaActivityId,
+        startEpochSec: act.startEpochSec || prev.startEpochSec,
         cpWindows: incomingCpCount >= prevCpCount ? act.cpWindows : prev.cpWindows,
         workBlocks: act.workBlocks.length > 0 ? act.workBlocks : prev.workBlocks,
         streamPreview: act.streamPreview?.length ? act.streamPreview : prev.streamPreview,
         zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
         aiReview: act.aiReview || prev.aiReview,
-        aiReviewAt: act.aiReviewAt || prev.aiReviewAt,
+        aiReviewAt: act.aiReview ? act.aiReviewAt : prev.aiReviewAt || act.aiReviewAt,
+        aiReviewVersion: act.aiReview
+          ? act.aiReviewVersion
+          : prev.aiReviewVersion ?? act.aiReviewVersion,
+        aiReviewModel: act.aiReview
+          ? act.aiReviewModel
+          : prev.aiReviewModel || act.aiReviewModel,
         subjectiveFeel: act.subjectiveFeel ?? prev.subjectiveFeel,
         feel: act.feel ?? prev.feel,
         rpe: act.rpe ?? prev.rpe,
@@ -1068,86 +1517,40 @@ export function upsertRealActivities(
       continue;
     }
 
-    const dupIdx = existingReal.findIndex((e) => {
-      // 3) Exact start timestamp match (within 90s) + moving time within 8%
-      if (e.startEpochSec && act.startEpochSec && Math.abs(e.startEpochSec - act.startEpochSec) <= 90) {
-        const durDiff =
-          Math.abs(e.movingSec - act.movingSec) / Math.max(60, Math.min(e.movingSec, act.movingSec));
-        return durDiff <= 0.08;
-      }
-      // 4) Same-day fuzzy match
-      if (e.date !== act.date) return false;
-      const durDiff =
-        Math.abs(e.movingSec - act.movingSec) / Math.max(60, Math.min(e.movingSec, act.movingSec));
-      if (durDiff > 0.08) return false;
-
-      const bothHaveDist = e.distanceKm > 1 && act.distanceKm > 1;
-      if (bothHaveDist) {
-        const distDiff =
-          Math.abs(e.distanceKm - act.distanceKm) / Math.max(1, Math.min(e.distanceKm, act.distanceKm));
-        if (distDiff > 0.06) return false;
-      } else {
-        // Indoor/virtual rides without distance: require avgWatts within 10% AND if both have startEpochSec they already failed >90s
-        if (e.startEpochSec && act.startEpochSec) return false;
-        if (e.avgWatts > 20 && act.avgWatts > 20) {
-          const wDiff = Math.abs(e.avgWatts - act.avgWatts) / Math.max(20, Math.min(e.avgWatts, act.avgWatts));
-          if (wDiff > 0.1) return false;
-        }
-      }
-      return true;
-    });
+    const dupIdx = existingReal.findIndex((e) => isDuplicateActivityPair(e, act));
 
     if (dupIdx >= 0) {
       const prev = existingReal[dupIdx];
-      const incomingHasRicherStreams =
-        Object.keys(act.cpWindows || {}).length > Object.keys(prev.cpWindows || {}).length;
-      if (prev.isStravaDerived && !act.isStravaDerived) {
-        existingReal[dupIdx] = {
-          ...act,
-          stravaActivityId: prev.stravaActivityId || act.stravaActivityId,
-          cpWindows: incomingHasRicherStreams ? act.cpWindows : prev.cpWindows,
-          workBlocks: act.workBlocks.length > 0 ? act.workBlocks : prev.workBlocks,
-          streamPreview: act.streamPreview?.length ? act.streamPreview : prev.streamPreview,
-          zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
-          aiReview: prev.aiReview || act.aiReview,
-          aiReviewAt: prev.aiReviewAt || act.aiReviewAt,
-          subjectiveFeel: prev.subjectiveFeel ?? act.subjectiveFeel,
-          feel: prev.feel ?? act.feel,
-          rpe: prev.rpe ?? act.rpe,
-          checkinAt: prev.checkinAt || act.checkinAt,
-        };
-        updated++;
-      } else if (incomingHasRicherStreams) {
-        existingReal[dupIdx] = {
-          ...prev,
-          fitSha256: prev.fitSha256 || act.fitSha256,
-          startEpochSec: prev.startEpochSec || act.startEpochSec,
-          stravaActivityId: prev.stravaActivityId || act.stravaActivityId,
-          cpWindows: act.cpWindows,
-          workBlocks: act.workBlocks.length > 0 ? act.workBlocks : prev.workBlocks,
-          streamPreview: act.streamPreview?.length ? act.streamPreview : prev.streamPreview,
-          zoneSeconds: act.zoneSeconds || prev.zoneSeconds,
-          aiReview: prev.aiReview || act.aiReview,
-          aiReviewAt: prev.aiReviewAt || act.aiReviewAt,
-          subjectiveFeel: prev.subjectiveFeel ?? act.subjectiveFeel,
-          feel: prev.feel ?? act.feel,
-          rpe: prev.rpe ?? act.rpe,
-          checkinAt: prev.checkinAt || act.checkinAt,
-        };
-        updated++;
-      } else {
-        skippedDuplicates++;
-      }
+      const merged = mergeDuplicateActivityPair(prev, act);
+      const changed =
+        merged.id !== prev.id ||
+        countPositiveCpWindows(merged) > countPositiveCpWindows(prev) ||
+        Boolean(merged.streamPreview?.length && !prev.streamPreview?.length) ||
+        Boolean(merged.stravaActivityId && !prev.stravaActivityId) ||
+        Boolean(merged.startEpochSec && !prev.startEpochSec) ||
+        (merged.workBlocks?.length || 0) > (prev.workBlocks?.length || 0) ||
+        Boolean(merged.zoneSeconds && !prev.zoneSeconds);
+      existingReal[dupIdx] = merged;
+      if (changed) updated++;
+      else skippedDuplicates++;
     } else {
       existingReal.push(act);
       added++;
     }
   }
 
-  existingReal.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  state.activities = existingReal;
+  const finalDedup = dedupeRealActivitiesList(existingReal);
+  const totalRemoved = existingInit.removedCount + finalDedup.removedCount;
+  if (totalRemoved > 0) {
+    trackServerEvent('server_activities_deduped', {
+      userId,
+      path: 'upsert_sync',
+      props: { removedCount: totalRemoved, remaining: finalDedup.items.length },
+    });
+  }
+  state.activities = finalDedup.items;
   saveUserState(userId, state);
-  return { added, updated, skippedDuplicates, totalReal: existingReal.length };
+  return { added, updated, skippedDuplicates, totalReal: finalDedup.items.length };
 }
 
 export function upsertScheduledWorkout(
@@ -1430,6 +1833,8 @@ export function getSafeAuthUser(user: StoredUserAccount) {
   };
 }
 
+const riderPersonaPreviewCache = new Map<string, RiderPersonaPreview>();
+
 /**
  * Sanitized client snapshot for one authenticated user (strictly strips all encrypted tokens).
  */
@@ -1443,6 +1848,56 @@ export function getSafeClientState(userId: string) {
   }
   const rec = reconcileScheduledWorkoutsWithActivities(st);
   if (dedup.removedCount > 0 || rec.changed) saveUserState(userId, st);
+
+  let riderPersona: RiderPersonaPreview | null = null;
+  if (st.activities.length > 0) {
+    const empiricalPool = getEmpiricalPool();
+    const personaKey = `${userId}|${st.activities.length}|${st.activities[0]?.id || ''}|${st.profile.ftp}|${st.profile.weightKg}|${st.profile.gender}|emp=${empiricalPool.length}`;
+    const hit = riderPersonaPreviewCache.get(personaKey);
+    if (hit) {
+      riderPersona = hit;
+    } else {
+      const hex = buildHexagonReport({
+        profile: st.profile,
+        activities: st.activities,
+        cohort: {
+          gender: st.profile.gender || 'ALL',
+          weightBand: 'ALL',
+          ageGroup: 'ALL',
+          province: '全国',
+        },
+        empiricalPool,
+        isPro: st.profile.membership === 'pro' || st.profile.membership === 'pro_race',
+      });
+      riderPersona = {
+        riderType: hex.riderType,
+        riderTypeEn: hex.riderTypeEn,
+        overallPercentile: hex.overallPercentile,
+        overallScore: hex.overallScore,
+        strengthKey: hex.strength.key,
+        limiterKey: hex.limiter.key,
+      };
+      if (riderPersonaPreviewCache.size > 500) riderPersonaPreviewCache.clear();
+      riderPersonaPreviewCache.set(personaKey, riderPersona);
+    }
+  }
+
+  const cutoff365Ymd = new Date(Date.now() + 8 * 3600_000 - 364 * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const annualRides = st.activities.filter((a) => a && a.date && a.date.slice(0, 10) >= cutoff365Ymd);
+  const annualVolume =
+    annualRides.length > 0
+      ? {
+          count: annualRides.length,
+          hours:
+            Math.round(
+              (annualRides.reduce((s, a) => s + (a.movingSec || 0), 0) / 3600) * 10
+            ) / 10,
+          distKm: Math.round(annualRides.reduce((s, a) => s + (a.distanceKm || 0), 0)),
+          elevM: Math.round(annualRides.reduce((s, a) => s + (a.elevationM || 0), 0)),
+        }
+      : null;
   return {
     user: getSafeAuthUser(user),
     profile: st.profile,
@@ -1474,28 +1929,108 @@ export function getSafeClientState(userId: string) {
     stravaWritebackSettings: st.stravaWritebackSettings,
     stravaRateLimit: st.stravaRateLimit,
     writebackLogs: st.writebackLogs.slice(0, 20),
-    // Strip heavy per-ride streamPreview/zoneSeconds/aiReview from list payload (~7x smaller /api/state).
-    // Single-ride ActivityDetailModal fetches full streamPreview & aiReview on demand via /api/activities/detail.
-    activities: st.activities.map((a) => ({
-      ...a,
-      streamPreview: undefined,
-      zoneSeconds: undefined,
-      aiReview: undefined,
-    })),
+    // Strip heavy per-ride streamPreview/zoneSeconds/aiReview, internal server hashes, and >90d cpWindows
+    // (~92% smaller /api/state: ~800KB -> ~65KB for a 430-ride athlete).
+    // ActivityDetailModal fetches full streamPreview, cpWindows, workBlocks & aiReview on demand via /api/activities/detail,
+    // and server-side radar/FTP/progress engines read full historical cpWindows directly from SQLite.
+    activities: (() => {
+      const cutoff90dYmd = new Date(Date.now() + 8 * 3600_000 - 90 * 86400_000)
+        .toISOString()
+        .slice(0, 10);
+      return st.activities.map((a, idx) => {
+        const compactCp: ActivityRecord['cpWindows'] = {};
+        if (
+          (idx < 90 || (a.date && a.date >= cutoff90dYmd)) &&
+          a.cpWindows &&
+          typeof a.cpWindows === 'object'
+        ) {
+          const keepKeys = ['5', '15', '60', '300', '600', '1200', '3600'];
+          for (const k of keepKeys) {
+            const hit = a.cpWindows[k];
+            if (hit && hit.watts > 0) {
+              compactCp[k] = {
+                durationSec: hit.durationSec ?? (Number(k) || 0),
+                watts: hit.watts,
+                ...(hit.wKg !== undefined ? { wKg: hit.wKg } : {}),
+                startSec: hit.startSec ?? 0,
+                endSec: hit.endSec ?? (Number(k) || 0),
+                activityDate: hit.activityDate || a.date,
+                activityId: '',
+                activityName: '',
+              };
+            }
+          }
+        }
+        return {
+          ...a,
+          cpWindows: compactCp,
+          workBlocks: idx < 15 && Array.isArray(a.workBlocks) ? a.workBlocks : [],
+          fitSha256: undefined,
+          writebackHash: undefined,
+          streamPreview: undefined,
+          zoneSeconds: undefined,
+          aiReview: undefined,
+        };
+      });
+    })(),
     activePlan: st.activePlan,
     scheduledWorkouts: st.scheduledWorkouts || [],
+    coachChatToday: (() => {
+      const todayCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      const rawMsgs = getActiveDayCoachMessages(st.coachChat, todayCn);
+      const messages = rawMsgs.map((msg) => {
+        if (msg.loggedMeal && !msg.loggedMeal.items?.length) {
+          const matchedMeal = (st.nutritionLogs?.[msg.loggedMeal.date] || []).find(
+            (m) => m.id === msg.loggedMeal?.mealId
+          );
+          if (matchedMeal?.items?.length) {
+            return { ...msg, loggedMeal: { ...msg.loggedMeal, items: matchedMeal.items } };
+          }
+        }
+        return msg;
+      });
+      return {
+        date: todayCn,
+        messages,
+        quota: resolveCoachChatQuota(st.coachChat, todayCn, isPro),
+      };
+    })(),
     coachMemory: { ...getDefaultCoachMemory(), ...(st.coachMemory || {}) },
-    coachBrain: st.coachBrain || null,
+    coachBrain:
+      st.coachBrain || st.coachMemory
+        ? ensureCoachBrain(
+            st.coachBrain,
+            st.coachMemory,
+            new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+          )
+        : null,
     dismissedFatigueTriggerKeys: (st.dismissedFatigueTriggerKeys || []).slice(-40),
     activeFatigueDowngrade: st.activeFatigueDowngrade || null,
     dismissedWeeklyReportWeeks: (st.dismissedWeeklyReportWeeks || []).slice(-104),
     weeklyReportEmailOptOut: Boolean(st.weeklyReportEmailOptOut),
+    dismissedDailyReportSigs: (() => {
+      const todayCn = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      const cutoff = new Date(Date.parse(`${todayCn}T00:00:00Z`) - 14 * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      return (st.dismissedDailyReportSigs || [])
+        .filter((s) => typeof s === 'string' && s.slice(0, 10) >= cutoff)
+        .slice(-40);
+    })(),
+    dailyReportEmailOptOut:
+      typeof st.dailyReportEmailOptOut === 'boolean'
+        ? st.dailyReportEmailOptOut
+        : Boolean(st.weeklyReportEmailOptOut),
     strengthActivities: (st.strengthActivities || []).slice(0, 20),
     wellnessRecent: (st.wellnessRecent || []).slice(-14),
+    riderPersona,
+    annualVolume,
     nutritionGoal: st.nutritionGoal || 'maintain',
     customDeficitKcal: st.customDeficitKcal ?? null,
     dynamicDeficitProtectQuality: st.dynamicDeficitProtectQuality !== false,
     ...(Array.isArray(st.customFuelPantry) ? { customFuelPantry: st.customFuelPantry } : {}),
+    ...(Array.isArray(st.customDailySupplements) ? { customDailySupplements: st.customDailySupplements } : {}),
     orders: st.orders.slice(0, 10),
   };
 }
@@ -1590,6 +2125,140 @@ export function getDefaultCoachMemory(): CoachMemoryProfile {
     allowTwoRidesPerDay: false,
     cycleSensitive: false,
     customNotes: '',
+  };
+}
+
+import { computeStackedMembership } from './redeemStore.ts';
+import {
+  getWechatPayOrder,
+  markWechatPayOrderStatus,
+  upsertWechatPayOrder,
+  type WechatPayOrderRecord,
+} from './wechatPay.ts';
+
+export function recordPendingWechatPayOrder(order: WechatPayOrderRecord): WechatPayOrderRecord {
+  upsertWechatPayOrder(order);
+  const user = findUserById(order.userId);
+  if (user) {
+    const st = getUserState(order.userId);
+    const existingIdx = st.orders.findIndex((o) => o.orderNo === order.orderNo);
+    const summary: DomesticPaymentOrder = {
+      orderNo: order.orderNo,
+      sku: order.sku,
+      channel: 'wechat_native',
+      amountYuan: order.amountYuan,
+      status: 'pending',
+      createdAt: order.createdAt,
+    };
+    if (existingIdx >= 0) st.orders[existingIdx] = summary;
+    else st.orders.unshift(summary);
+    st.orders = st.orders.slice(0, 50);
+    saveUserState(order.userId, st);
+  }
+  return order;
+}
+
+export type FulfillWechatPayOrderResult =
+  | {
+      ok: true;
+      alreadyPaid: boolean;
+      order: WechatPayOrderRecord;
+      userId: string;
+      profile: AthleteProfile;
+      extended: boolean;
+    }
+  | {
+      ok: false;
+      reason: 'order_not_found' | 'user_not_found' | 'amount_mismatch';
+      error: string;
+    };
+
+/**
+ * Atomically and idempotently marks a WeChat Pay order as paid and activates/extends Pro membership.
+ * Safe against concurrent webhook retries + active client status polling: never double-grants Pro days.
+ */
+export function fulfillWechatPayOrder(params: {
+  orderNo: string;
+  transactionId?: string;
+  payerOpenId?: string;
+  paidFen?: number;
+  paidAtIso?: string;
+}): FulfillWechatPayOrderResult {
+  const existing = getWechatPayOrder(params.orderNo);
+  if (!existing) {
+    return { ok: false, reason: 'order_not_found', error: `未找到微信支付订单: ${params.orderNo}` };
+  }
+  if (
+    typeof params.paidFen === 'number' &&
+    Number.isFinite(params.paidFen) &&
+    params.paidFen !== existing.amountFen
+  ) {
+    return {
+      ok: false,
+      reason: 'amount_mismatch',
+      error: `支付金额与订单金额不一致 (expected=${existing.amountFen}, got=${params.paidFen})`,
+    };
+  }
+  const user = findUserById(existing.userId);
+  if (!user) {
+    return { ok: false, reason: 'user_not_found', error: `订单对应用户不存在: ${existing.userId}` };
+  }
+  const st = getUserState(existing.userId);
+
+  if (existing.status === 'paid') {
+    return {
+      ok: true,
+      alreadyPaid: true,
+      order: existing,
+      userId: existing.userId,
+      profile: st.profile,
+      extended: false,
+    };
+  }
+
+  const paidAt = params.paidAtIso || new Date().toISOString();
+  const stacked = computeStackedMembership({
+    currentTier: st.profile.membership,
+    currentExpiresAt: st.profile.proExpiresAt,
+    addTier: existing.tier,
+    addDays: existing.days,
+  });
+
+  // Persist paid status on the order record FIRST so any concurrent poll sees `paid`
+  const updatedOrder =
+    markWechatPayOrderStatus(existing.orderNo, {
+      status: 'paid',
+      paidAt,
+      transactionId: params.transactionId || existing.transactionId,
+      payerOpenId: params.payerOpenId || existing.payerOpenId,
+      lastSyncedAt: new Date().toISOString(),
+    }) || { ...existing, status: 'paid' as const, paidAt };
+
+  st.profile.membership = stacked.membership;
+  st.profile.proExpiresAt = stacked.proExpiresAt;
+  const idx = st.orders.findIndex((o) => o.orderNo === existing.orderNo);
+  const summary: DomesticPaymentOrder = {
+    orderNo: existing.orderNo,
+    sku: existing.sku,
+    channel: 'wechat_native',
+    amountYuan: existing.amountYuan,
+    status: 'paid',
+    createdAt: existing.createdAt,
+    paidAt,
+    ...(updatedOrder.transactionId ? { transactionId: updatedOrder.transactionId } : {}),
+  };
+  if (idx >= 0) st.orders[idx] = summary;
+  else st.orders.unshift(summary);
+  st.orders = st.orders.slice(0, 50);
+  saveUserState(existing.userId, st);
+
+  return {
+    ok: true,
+    alreadyPaid: false,
+    order: updatedOrder,
+    userId: existing.userId,
+    profile: st.profile,
+    extended: stacked.extended,
   };
 }
 
