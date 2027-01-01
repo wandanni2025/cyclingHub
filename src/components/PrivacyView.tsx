@@ -97,9 +97,14 @@ export function PrivacyView({ onBack }: { onBack: () => void }) {
               cohort comparison pool. Our anonymous cohort strictly excludes all Strava data.
             </li>
             <li>
-              <strong>Zero AI / ML Model Training</strong>: We <strong>never</strong> use any data
-              obtained from the Strava API to train, fine-tune, or evaluate any artificial
-              intelligence or machine learning models.
+              <strong>Zero AI / ML Training, Inference, or LLM Prompting</strong>: Data obtained from
+              the Strava API (<code>isStravaDerived</code>) is processed exclusively by deterministic
+              mathematical and physiological formulas (Critical Power windows, Normalized Power, TSS,
+              zone distribution, and rule-based ride summaries). Strava API data is{' '}
+              <strong>never</strong> transmitted as input, prompt, context, embedding, or RAG
+              payload to any external artificial intelligence, machine learning, or Large Language
+              Model (LLM) service, and is <strong>never</strong> used to train, fine-tune, ground,
+              or evaluate any AI/ML model.
             </li>
             <li>
               <strong>Non-Destructive Ride Descriptions</strong>: When optional description
@@ -137,8 +142,9 @@ export function PrivacyView({ onBack }: { onBack: () => void }) {
               <strong>1-Click Disconnect</strong>: Clicking <em>Disconnect Strava</em> (or
               disconnecting Intervals.icu) inside <strong>Connections</strong> immediately revokes
               our OAuth tokens and permanently purges cached Strava tokens and Strava-derived
-              activity data from our servers. Revoking access in your Strava account settings
-              triggers the same cleanup automatically via Strava deauthorization webhooks.
+              activity data from our server SQLite store. Revoking access in your Strava account
+              settings triggers the same immediate cleanup automatically via Strava deauthorization
+              webhooks.
             </li>
             <li>
               <strong>Full Account Deletion</strong>: Email{' '}
@@ -159,7 +165,7 @@ export function PrivacyView({ onBack }: { onBack: () => void }) {
           <ul className="list-disc pl-5 space-y-1.5">
             <li>
               <strong>Service Description</strong>: CyclingHub provides cycling workout libraries,
-              power analytics, training calendars, adaptive AI coaching recommendations, and race
+              power analytics, training calendars, adaptive training coaching recommendations, and race
               fueling guidance for individual endurance athletes.
             </li>
             <li>
@@ -266,7 +272,7 @@ export function PrivacyView({ onBack }: { onBack: () => void }) {
             <strong>仅限本人可见（Private to Authenticated Athlete）</strong>：通过 Strava API 获取的骑行活动与功率流严格隔离于您个人账号空间内，<strong>绝不</strong>向任何其他用户展示，也<strong>绝不</strong>进入跨用户全国百分位统计或排行榜计算池。
           </li>
           <li>
-            <strong>严禁用于 AI / 机器学习模型训练（No AI/ML Training）</strong>：我们绝不使用任何来自 Strava API 的数据训练、微调或评估任何人工智能或机器学习模型。
+            <strong>严禁用于 AI / 机器学习训练、推理或大模型输入（Zero AI/ML Training, Inference &amp; LLM Prompting）</strong>：通过 Strava API 获取的数据（<code>isStravaDerived</code>）仅在本地通过确定性数学与运动生理公式处理（连续时间窗临界功率 CP、标准化功率 NP、TSS、功率区间分布与规则摘要）。我们<strong>绝不</strong>将任何 Strava API 数据作为输入、Prompt、上下文、向量 Embedding 或 RAG 载荷发送给任何外部人工智能、机器学习或大语言模型（LLM）服务，也<strong>绝不</strong>用于训练、微调、校准或评估任何 AI/ML 模型。
           </li>
           <li>
             <strong>无损简介写入</strong>：仅在您主动开启 Strava 简介自动生成功能时，才会在保留您原始手写文本的前提下追加骑行摘要块；若您手动删除摘要块，系统会自动尊重偏好停止覆盖。

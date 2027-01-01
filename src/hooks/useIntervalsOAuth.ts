@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getCurrentLocale } from '../i18n';
 import { apiClient } from '../services/apiClient';
+import { safeRandomUUID } from '../utils/dialogCompat';
 
 const OAUTH_STATE_KEY = 'intervals_icu_oauth_state';
 
@@ -83,7 +84,7 @@ export function useIntervalsOAuth(options?: { passive?: boolean }) {
       );
       return;
     }
-    const state = crypto.randomUUID();
+    const state = safeRandomUUID();
     sessionStorage.setItem(OAUTH_STATE_KEY, state);
     localStorage.setItem(OAUTH_STATE_KEY, state);
     const returnPath = window.location.pathname || '/';

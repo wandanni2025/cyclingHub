@@ -41,21 +41,44 @@ const cutoffDate =
   days > 0
     ? new Date(Date.now() + 8 * 3600_000 - (days - 1) * 86_400_000).toISOString().slice(0, 10)
     : '';
+const cutoffYm = cutoffDate ? cutoffDate.slice(0, 7) : '';
 const todayDate = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 
-const rawLines = fs.readFileSync(filePath, 'utf-8').split(/\r?\n/);
+const candidateFiles = [];
+const archiveDir = path.join(path.dirname(filePath), 'archive');
+if (fs.existsSync(archiveDir)) {
+  try {
+    const archNames = fs
+      .readdirSync(archiveDir)
+      .filter((n) => /^events-\d{4}-\d{2}\.jsonl$/.test(n))
+      .sort();
+    for (const name of archNames) {
+      const ym = name.slice('events-'.length, 'events-YYYY-MM'.length);
+      if (!cutoffYm || ym >= cutoffYm) {
+        candidateFiles.push(path.join(archiveDir, name));
+      }
+    }
+  } catch {
+    // ignore archive read errors
+  }
+}
+candidateFiles.push(filePath);
+
 const events = [];
 let parseErrors = 0;
 
-for (const line of rawLines) {
-  if (!line.trim()) continue;
-  try {
-    const ev = JSON.parse(line);
-    if (!ev?.event || !ev?.date) continue;
-    if (cutoffDate && ev.date < cutoffDate) continue;
-    events.push(ev);
-  } catch {
-    parseErrors++;
+for (const fp of candidateFiles) {
+  const rawLines = fs.readFileSync(fp, 'utf-8').split(/\r?\n/);
+  for (const line of rawLines) {
+    if (!line.trim()) continue;
+    try {
+      const ev = JSON.parse(line);
+      if (!ev?.event || !ev?.date) continue;
+      if (cutoffDate && ev.date < cutoffDate) continue;
+      events.push(ev);
+    } catch {
+      parseErrors++;
+    }
   }
 }
 

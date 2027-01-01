@@ -1,6 +1,6 @@
 import { useI18n } from '../i18n';
 import { analytics } from '../services/analytics';
-import { MobileStubRescueTabs } from './StravaStubNoticeCard';
+import { StravaStubResolutionPaths } from './StravaStubNoticeCard';
 
 interface SyncFaqCardProps {
   onUploadFit?: () => void;
@@ -27,12 +27,12 @@ const SYNC_FAQ_ITEMS: SyncFaqItem[] = [
     id: 'zwift_missing',
     tagZh: '最常见',
     tagEn: 'Most Common',
-    questionZh: '为什么同步 Intervals.icu 后单单丢了 Zwift 骑行，或跳过了很多记录？',
-    questionEn: 'Why are my Zwift rides missing or skipped when syncing from Intervals.icu?',
+    questionZh: '为什么同步 Intervals.icu 后只有空占位，或丢了 Zwift 骑行？',
+    questionEn: 'Why do Intervals.icu rides show as empty placeholders or miss Zwift?',
     answerZh:
-      'Garmin 官方不向第三方转发非佳明设备录制的活动（如 Zwift）；Strava API 限制第三方转发功率流，Intervals.icu 内的 Strava 记录仅返回空占位。',
+      'Strava API 政策禁止 Intervals.icu 向第三方转发 Strava 来源活动，因此这些骑行只显示无功率空占位。',
     answerEn:
-      'Garmin does not forward third-party activities (like Zwift), and Strava API terms restrict forwarding power streams so Strava entries in Intervals.icu appear as empty stubs.',
+      "Strava's API policy prevents Intervals.icu from forwarding Strava-sourced activities to third-party apps, so those rides appear as empty placeholders without power data.",
   },
   {
     id: 'stale_date',
@@ -174,19 +174,25 @@ export function SyncFaqCard({
             <div className="pt-2.5 pb-1 pl-0 sm:pl-1 space-y-2.5 text-xs text-[#52525B] leading-relaxed">
               <p>{isEn ? item.answerEn : item.answerZh}</p>
               {item.id === 'zwift_missing' && (
-                <MobileStubRescueTabs
+                <StravaStubResolutionPaths
                   surface="sync_faq"
-                  compact
                   syncing={syncingIcu}
-                  onResync={icuConnected && onSyncIcu ? () => {
-                    analytics.track('sync_faq_action', { itemId: item.id, action: 'resync_icu' });
-                    onSyncIcu();
-                  } : undefined}
-                  onUploadFit={onUploadFit ? () => {
-                    analytics.track('sync_faq_action', { itemId: item.id, action: 'upload_fit' });
-                    onUploadFit();
-                  } : undefined}
-                  uploadLabel={pick('上传 .FIT / .ZIP', 'Upload .FIT / .ZIP')}
+                  onResync={
+                    icuConnected && onSyncIcu
+                      ? () => {
+                          analytics.track('sync_faq_action', { itemId: item.id, action: 'resync_icu' });
+                          onSyncIcu();
+                        }
+                      : undefined
+                  }
+                  onUploadFit={
+                    onUploadFit
+                      ? () => {
+                          analytics.track('sync_faq_action', { itemId: item.id, action: 'upload_fit' });
+                          onUploadFit();
+                        }
+                      : undefined
+                  }
                 />
               )}
               {(isEn ? item.tipEn : item.tipZh) && (

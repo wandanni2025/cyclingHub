@@ -5,7 +5,6 @@ import { analytics } from '../services/analytics';
 import type { StravaWritebackSettings } from '../types';
 import { EcosystemPlatformsGrid, type BatchFitProgress } from './EcosystemPlatformsGrid';
 import { INTERVALS_BRAND_ICON_SRC } from '../services/deviceEcosystems';
-import { extractFitFilesFromZip } from '../utils/zipExtract';
 import { ConnectWithStravaButton, PoweredByStravaBadge } from './StravaBrand';
 import {
   IcuStubDisconnectDialog,
@@ -15,6 +14,11 @@ import {
 } from './StravaStubNoticeCard';
 import { SyncFaqCard } from './SyncFaqCard';
 import { SwissFilterDropdown } from './SwissFilterDropdown';
+import {
+  safeCloseDialog,
+  safeShowModal,
+  useDialogCompatOutsideDismiss,
+} from '../utils/dialogCompat';
 
 interface ConnectionsViewProps {
   appState: ClientAppState;
@@ -66,13 +70,13 @@ const CUSTOM_TEMPLATE_STARTERS: Array<{ id: string; label: string; content: stri
   },
   {
     id: 'detailed',
-    label: '私教点评',
+    label: '执行摘要',
     content: [
       '⚡ NP {np} · IF {if} · TSS {tss} · 做功 {kj}',
       '🔥 连续峰值: {peaks}',
       '⛰ 真实做功块: {blocks}',
       '🧭 {stimulus} · 解耦 {decoupling}',
-      '🤖 私教点评: {coach}',
+      '📝 执行摘要: {coach}',
     ].join('\n'),
   },
   {
@@ -111,13 +115,13 @@ const CUSTOM_TEMPLATE_STARTERS_EN: Array<{ id: string; label: string; content: s
   },
   {
     id: 'detailed',
-    label: 'Coach Note',
+    label: 'Load Summary',
     content: [
       '⚡ NP {np} · IF {if} · TSS {tss} · Work {kj}',
       '🔥 Peaks: {peaks}',
       '⛰ Work blocks: {blocks}',
       '🧭 {stimulus} · Decoupling {decoupling}',
-      '🤖 Coach Note: {coach}',
+      '📝 Summary: {coach}',
     ].join('\n'),
   },
   {
@@ -160,7 +164,7 @@ const CUSTOM_TEMPLATE_TOKENS: Array<{ label: string; labelEn: string; token: str
   { label: '单行分段', labelEn: 'Inline Blocks', token: '{blocks}' },
   { label: '多行分段', labelEn: 'Block List', token: '{blocks_list}' },
   { label: '训练刺激', labelEn: 'Stimulus', token: '{stimulus}' },
-  { label: '私教短评', labelEn: 'Coach Note', token: '{coach}' },
+  { label: '执行摘要', labelEn: 'Execution Summary', token: '{coach}' },
 ];
 
 export function ConnectionsView({
@@ -282,9 +286,15 @@ export function ConnectionsView({
   useEffect(() => {
     const dialog = stravaGuideDialogRef.current;
     if (!dialog) return;
-    if (showStravaArchiveGuide && !dialog.open) dialog.showModal();
-    else if (!showStravaArchiveGuide && dialog.open) dialog.close();
+    if (showStravaArchiveGuide) safeShowModal(dialog);
+    else safeCloseDialog(dialog);
   }, [showStravaArchiveGuide]);
+
+  useDialogCompatOutsideDismiss(
+    stravaGuideDialogRef,
+    showStravaArchiveGuide,
+    () => setShowStravaArchiveGuide(false)
+  );
 
   useEffect(() => {
     if (!onRegisterFitUploader) return;
@@ -575,6 +585,7 @@ export function ConnectionsView({
           zipCount++;
           try {
             const ab = await f.arrayBuffer();
+            const { extractFitFilesFromZip } = await import('../utils/zipExtract');
             const extracted = await extractFitFilesFromZip(ab, locale);
             zipFitCount += extracted.files.length;
             for (const entry of extracted.files) {
@@ -1417,7 +1428,7 @@ export function ConnectionsView({
               {(
                 [
                   { id: 'compact', title: pick('极简指标', 'Compact'), desc: pick('NP / IF / TSS + 峰值', 'NP / IF / TSS + peaks') },
-                  { id: 'detailed', title: pick('详细 + 点评', 'Detailed + Note'), desc: pick('分段 + 私教短评', 'Work blocks + coach note') },
+                  { id: 'detailed', title: pick('详细 + 摘要', 'Detailed + Summary'), desc: pick('分段 + 执行摘要', 'Work blocks + load summary') },
                   { id: 'climb_blocks', title: pick('爬坡战报', 'Climb Report'), desc: pick('爬升与分段保持', 'Elevation & split holds') },
                   { id: 'social_minimal', title: pick('轻社交打卡', 'Social Summary'), desc: pick('距离爬升 + 消耗', 'Distance, elev & kJ') },
                 ] as const
@@ -1542,7 +1553,7 @@ export function ConnectionsView({
                   onChange={(e) => saveWritebackSetting({ includeCoachNote: e.target.checked })}
                   className="w-3.5 h-3.5 rounded accent-[#D94E1F]"
                 />
-                <span>{pick('附私教点评', 'Include Coach note')}</span>
+                <span>{pick('附训练负荷执行摘要', 'Include deterministic load & execution summary')}</span>
               </label>
 
               <label className="inline-flex items-center gap-1.5 text-[11px] text-[#5E626B] cursor-pointer select-none">

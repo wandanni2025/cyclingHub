@@ -9,6 +9,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  extractCertSerialNo,
+  loadPemFromEnvOrFile,
+  type WechatPayRuntimeConfig,
+} from '../services/wechatPay.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -70,6 +75,7 @@ export interface ServerConfig {
   overseasRelaySecret: string;
   allowLegacyRedeemCodes: boolean;
   realDomesticPayConfigured: boolean;
+  wechatPay: WechatPayRuntimeConfig;
   mbd: {
     storeUrl: string;
     urls: {
@@ -183,10 +189,64 @@ export function getServerConfig(): ServerConfig {
       if (explicit === 'false' || explicit === '0') return false;
       return process.env.NODE_ENV !== 'production';
     })(),
-    realDomesticPayConfigured: Boolean(
-      (process.env.ALIPAY_APP_ID && process.env.ALIPAY_PRIVATE_KEY) ||
-        (process.env.WECHAT_MCH_ID && process.env.WECHAT_API_V3_KEY)
-    ),
+    ...(() => {
+      const appId = (process.env.WECHAT_PAY_APP_ID || process.env.WECHAT_APP_ID || '').trim();
+      const mchId = (process.env.WECHAT_MCH_ID || '').trim();
+      const privateKeyPem = loadPemFromEnvOrFile(
+        process.env.WECHAT_MCH_PRIVATE_KEY,
+        process.env.WECHAT_MCH_PRIVATE_KEY_PATH
+      );
+      const mchCertPem = loadPemFromEnvOrFile(
+        process.env.WECHAT_MCH_CERT_PEM,
+        process.env.WECHAT_MCH_CERT_PATH
+      );
+      const mchSerialNo =
+        (process.env.WECHAT_MCH_SERIAL_NO || '').trim().toUpperCase() ||
+        extractCertSerialNo(mchCertPem);
+      const apiV3Key = (process.env.WECHAT_API_V3_KEY || '').trim();
+      const publicKeyId = (process.env.WECHAT_PAY_PUBLIC_KEY_ID || '').trim();
+      const publicKeyPem = loadPemFromEnvOrFile(
+        process.env.WECHAT_PAY_PUBLIC_KEY,
+        process.env.WECHAT_PAY_PUBLIC_KEY_PATH
+      );
+      const platformCertPem = loadPemFromEnvOrFile(
+        process.env.WECHAT_PLATFORM_CERT_PEM,
+        process.env.WECHAT_PLATFORM_CERT_PATH
+      );
+      const publicAppBase = (process.env.PUBLIC_APP_URL || 'https://hub.cycline.top').replace(
+        /\/+$/,
+        ''
+      );
+      const notifyUrl =
+        sanitizeHttpUrl(process.env.WECHAT_PAY_NOTIFY_URL) ||
+        `${publicAppBase}/api/webhooks/wechat-pay`;
+      const promoActive = (() => {
+        const raw = (process.env.WECHAT_PAY_PROMO_ACTIVE || '').trim().toLowerCase();
+        return raw === 'true' || raw === '1';
+      })();
+      const configured = Boolean(
+        appId && mchId && mchSerialNo && privateKeyPem && Buffer.byteLength(apiV3Key, 'utf8') === 32
+      );
+      const wechatPay: WechatPayRuntimeConfig = {
+        appId,
+        mchId,
+        mchSerialNo,
+        privateKeyPem,
+        apiV3Key,
+        notifyUrl,
+        publicKeyId,
+        publicKeyPem,
+        platformCertPem,
+        promoActive,
+        configured,
+      };
+      return {
+        wechatPay,
+        realDomesticPayConfigured: Boolean(
+          configured || (process.env.ALIPAY_APP_ID && process.env.ALIPAY_PRIVATE_KEY)
+        ),
+      };
+    })(),
     mbd: {
       storeUrl: sanitizeHttpUrl(process.env.MBD_STORE_URL),
       urls: {

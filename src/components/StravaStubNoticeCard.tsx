@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { analytics } from '../services/analytics';
+import {
+  isDialogOpenCompat,
+  safeCloseDialog,
+  safeShowModal,
+  useDialogCompatOutsideDismiss,
+} from '../utils/dialogCompat';
 
 function useDialogLightDismissFallback(
   ref: React.RefObject<HTMLDialogElement | null>,
@@ -8,7 +14,13 @@ function useDialogLightDismissFallback(
 ) {
   useEffect(() => {
     const dialog = ref.current;
-    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+    if (
+      !dialog ||
+      typeof HTMLDialogElement === 'undefined' ||
+      'closedBy' in HTMLDialogElement.prototype
+    ) {
+      return;
+    }
     const isOutside = (e: PointerEvent) => {
       const r = dialog.getBoundingClientRect();
       return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
@@ -555,9 +567,153 @@ export function MobileStubRescueTabs({
   );
 }
 
+export interface StravaStubResolutionPathsProps {
+  surface: 'dashboard' | 'connections' | 'radar' | 'sync_faq';
+  skippedStravaStubs?: number;
+  compact?: boolean;
+  syncing?: boolean;
+  onResync?: () => void;
+  onOpenSettings?: () => void;
+  onUploadFit?: () => void;
+}
+
+export function StravaStubResolutionPaths({
+  surface,
+  skippedStravaStubs = 0,
+  compact = false,
+  syncing = false,
+  onResync,
+  onOpenSettings,
+  onUploadFit,
+}: StravaStubResolutionPathsProps) {
+  const { isEn, pick } = useI18n();
+
+  return (
+    <div className="space-y-3 text-left">
+      <div className={`grid grid-cols-1 ${compact ? 'sm:grid-cols-2 gap-2.5' : 'sm:grid-cols-2 gap-3'}`}>
+        {/* Path 1: Permanent Auto-Sync */}
+        <div className="rounded-2xl bg-[#F7F7F5] p-3.5 sm:p-4 space-y-2.5 flex flex-col justify-between">
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-[#FAF6F2] text-[#D94E1F] shrink-0">
+                {pick('推荐', 'Recommended')}
+              </span>
+              <span className="text-[13px] font-semibold text-[#18181B] leading-snug">
+                {pick('永久全自动 · 零手动操作', 'Permanent Auto-Sync · Zero Manual Steps')}
+              </span>
+            </div>
+
+            <ul className="space-y-2 text-xs text-[#3F3F46] leading-relaxed">
+              <li className="space-y-1">
+                <div>
+                  <strong className="text-[#18181B]">{pick('Zwift 骑友：', 'Zwift riders: ')}</strong>
+                  {isEn ? (
+                    <>
+                      Link <strong className="text-[#18181B]">Garmin Connect</strong> in Zwift (free account, no watch needed) → connect Garmin Connect in Intervals.icu.
+                    </>
+                  ) : (
+                    <>
+                      在 Zwift 绑定 <strong className="text-[#18181B]">Garmin Connect</strong>（免费注册即可，无需买表）→ 再在 Intervals.icu 关联 Garmin Connect。
+                    </>
+                  )}
+                </div>
+                <div className="inline-flex items-center rounded-md bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#52525B] tracking-tight">
+                  Zwift → Garmin → ICU → CyclingHub
+                </div>
+              </li>
+              <li>
+                <strong className="text-[#18181B]">
+                  {pick('Garmin / Wahoo / COROS / 迈金等码表骑友：', 'Head-unit riders (Garmin / Wahoo / COROS / Magene): ')}
+                </strong>
+                {pick(
+                  '在 Intervals.icu 设置直连你的码表品牌账号，绕开 Strava 中转即可同步完整 1Hz 功率流。',
+                  'Link your head-unit brand directly in Intervals.icu Settings to bypass Strava and sync full 1Hz power streams.'
+                )}
+              </li>
+            </ul>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap pt-0.5">
+            <a
+              href="https://intervals.icu/settings"
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                analytics.track('strava_stub_open_icu_settings', { surface, path: 'auto_sync' });
+                onOpenSettings?.();
+              }}
+              className="bg-white hover:bg-[#ECECE7] active:scale-[0.98] text-[#18181B] ring-1 ring-[#E4E4DE] transition-colors min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1"
+            >
+              {pick('前往 Intervals.icu 设置 ↗', 'Open Intervals.icu Settings ↗')}
+            </a>
+            {onResync && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={onResync}
+                className="bg-white hover:bg-[#ECECE7] active:scale-[0.98] text-[#18181B] ring-1 ring-[#E4E4DE] transition-colors min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium disabled:opacity-50"
+              >
+                {syncing ? pick('同步中…', 'Syncing…') : pick('重新同步', 'Re-sync')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Path 2: See Results in 10 Seconds via Direct .FIT Upload */}
+        <div className="rounded-2xl bg-[#FFF8F5] ring-1 ring-[#F3DFD6] p-3.5 sm:p-4 flex flex-col justify-between gap-3">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-white text-[#D94E1F] shrink-0">
+                {pick('10 秒立即可用', 'Ready in 10s')}
+              </span>
+              <span className="text-[13px] font-semibold text-[#18181B] leading-snug">
+                {pick('现在就看结果', 'See Results Right Now')}
+              </span>
+            </div>
+            <p className="text-xs text-[#52525B] leading-relaxed">
+              {pick(
+                '直接解析 Garmin / Zwift / 行者 / 迈金导出的 .fit 文件（也支持整包 .zip）。',
+                'Supports direct .fit exports from Garmin, Zwift, Xingzhe & Magene (plus .zip archives).'
+              )}
+            </p>
+          </div>
+
+          {onUploadFit && (
+            <button
+              type="button"
+              onClick={() => {
+                analytics.track('strava_stub_fit_cta_click', {
+                  surface,
+                  skippedStravaStubs,
+                });
+                onUploadFit();
+              }}
+              className="btn-primary w-full min-h-[44px] px-4 py-2.5 rounded-xl text-[13px] font-semibold inline-flex items-center justify-center gap-1.5"
+            >
+              <span>{pick('立即上传 .FIT 文件', 'Upload .FIT File Now')}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Compact 1-line status note on Strava direct connect */}
+      <div className="pt-2.5 border-t border-[#F2F2EE] flex items-start sm:items-center gap-2 text-[11px] text-[#71717A] leading-snug">
+        <span className="w-1.5 h-1.5 rounded-full bg-[#D4D4D8] mt-1 sm:mt-0 shrink-0" />
+        <span>
+          {pick(
+            'Strava 官方扩容审核中，获批后直连将自动解锁同步。',
+            'Strava official capacity expansion is in review — direct auto-sync will unlock automatically once approved.'
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 interface StravaStubNoticeCardProps {
   skippedStravaStubs: number;
   surface: 'dashboard' | 'connections';
+  embedded?: boolean;
   syncing?: boolean;
   onResync?: () => void;
   onGoConnections?: () => void;
@@ -568,6 +724,7 @@ interface StravaStubNoticeCardProps {
 export function StravaStubNoticeCard({
   skippedStravaStubs,
   surface,
+  embedded = false,
   syncing = false,
   onResync,
   onGoConnections,
@@ -586,42 +743,51 @@ export function StravaStubNoticeCard({
     });
   }, [skippedStravaStubs, surface]);
 
-  const handleUpload = surface === 'dashboard' ? onGoConnections : onTriggerUpload;
+  const handleUpload = onTriggerUpload ?? onGoConnections;
 
   return (
-    <div className="bg-white rounded-[20px] p-5 sm:p-6 space-y-4 text-left">
-      <div className="space-y-1">
+    <div
+      className={
+        embedded
+          ? 'space-y-3.5 text-left'
+          : 'bg-white rounded-[20px] p-4 sm:p-6 space-y-3.5 text-left'
+      }
+    >
+      <div className="space-y-1.5">
         <div className="flex items-start justify-between gap-3 flex-wrap">
-          <h3 className="text-sm font-semibold text-[#18181B] num-tabular">
-            {pick(
-              `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
-              `${skippedStravaStubs} Strava stubs · 0 valid rides`
-            )}
+          <h3 className="text-sm sm:text-[15px] font-semibold text-[#18181B] num-tabular flex items-center gap-2">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+            <span>
+              {pick(
+                `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
+                `${skippedStravaStubs} Strava ${skippedStravaStubs === 1 ? 'stub' : 'stubs'} · 0 valid rides`
+              )}
+            </span>
           </h3>
           {onConnectStrava && (
             <button
               type="button"
               onClick={onConnectStrava}
-              className="text-xs text-[#71717A] hover:text-[#18181B] shrink-0"
+              className="text-xs font-medium text-[#71717A] hover:text-[#18181B] shrink-0"
             >
               {pick('直连 Strava', 'Connect Strava')}
             </button>
           )}
         </div>
-        <p className="text-xs text-[#71717A] leading-relaxed">
+        <p className="text-xs text-[#52525B] leading-relaxed">
           {pick(
-            'Strava API 限制第三方转发功率流，Intervals.icu 内仅含空占位记录。',
-            'Strava API terms restrict forwarding power streams, leaving empty stubs in Intervals.icu.'
+            'Strava API 政策禁止 Intervals.icu 向第三方转发 Strava 来源活动，因此这些骑行只显示无功率空占位。',
+            "Strava's API policy prevents Intervals.icu from forwarding Strava-sourced activities to third-party apps, so those rides appear as empty placeholders without power data."
           )}
         </p>
       </div>
 
-      <MobileStubRescueTabs
+      <StravaStubResolutionPaths
         surface={surface}
+        skippedStravaStubs={skippedStravaStubs}
         syncing={syncing}
         onResync={onResync}
         onUploadFit={handleUpload}
-        uploadLabel={pick('上传 .FIT / .ZIP', 'Upload .FIT / .ZIP')}
       />
     </div>
   );
@@ -655,15 +821,15 @@ export function IcuStubRescueDialog({
     if (!dialog) return;
     if (open) {
       actionTakenRef.current = false;
-      if (!dialog.open) {
-        dialog.showModal();
+      if (!isDialogOpenCompat(dialog)) {
+        safeShowModal(dialog);
         analytics.track('icu_stub_resync_rescue_open', {
           surface,
           skippedStravaStubs,
         });
       }
-    } else if (dialog.open) {
-      dialog.close();
+    } else {
+      safeCloseDialog(dialog);
     }
   }, [open, surface, skippedStravaStubs]);
 
@@ -676,11 +842,12 @@ export function IcuStubRescueDialog({
         skippedStravaStubs,
       });
     }
-    if (dialogRef.current?.open) dialogRef.current.close();
+    safeCloseDialog(dialogRef.current);
     onClose();
   }, [onClose, surface, skippedStravaStubs]);
 
   useDialogLightDismissFallback(dialogRef, handleDismiss);
+  useDialogCompatOutsideDismiss(dialogRef, open, handleDismiss);
 
   return (
     <dialog
@@ -694,38 +861,42 @@ export function IcuStubRescueDialog({
       onClose={() => {
         if (open) handleDismiss();
       }}
-      className="m-auto w-[min(92vw,31rem)] rounded-[22px] border-0 bg-white p-0 text-[#18181B] shadow-2xl"
+      className="m-auto w-[min(94vw,39rem)] max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain rounded-[22px] border-0 bg-white p-0 text-[#18181B] shadow-2xl"
     >
-      <div className="px-6 pt-5 pb-3 flex items-start justify-between gap-3">
+      <div className="px-5 sm:px-6 pt-5 pb-3 flex items-start justify-between gap-3">
         <h1
           id="icu-stub-rescue-title"
-          className="text-base font-semibold text-[#18181B] leading-snug num-tabular"
+          className="text-base font-semibold text-[#18181B] leading-snug num-tabular flex items-center gap-2"
         >
-          {pick(
-            `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
-            `${skippedStravaStubs} Strava stubs · 0 valid rides`
-          )}
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+          <span>
+            {pick(
+              `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
+              `${skippedStravaStubs} Strava ${skippedStravaStubs === 1 ? 'stub' : 'stubs'} · 0 valid rides`
+            )}
+          </span>
         </h1>
         <button
           type="button"
           onClick={handleDismiss}
           aria-label={pick('关闭', 'Close')}
-          className="w-8 h-8 -mr-2 -mt-1 rounded-lg flex items-center justify-center text-[#71717A] hover:text-[#18181B] hover:bg-[#F5F5F2] shrink-0"
+          className="w-10 h-10 -mr-2 -mt-2 rounded-xl flex items-center justify-center text-[#71717A] hover:text-[#18181B] hover:bg-[#F5F5F2] text-lg shrink-0"
         >
           ×
         </button>
       </div>
 
-      <div className="px-6 pb-5 space-y-4">
-        <p className="text-[13px] text-[#52525B] leading-relaxed">
+      <div className="px-5 sm:px-6 pb-5 space-y-3.5">
+        <p className="text-xs sm:text-[13px] text-[#52525B] leading-relaxed">
           {pick(
-            'Strava API 限制第三方转发功率流，重复同步仍为 0 场。',
-            'Strava API terms restrict forwarding power streams, so repeating sync returns 0 valid rides.'
+            'Strava API 政策禁止 Intervals.icu 向第三方转发 Strava 来源活动，重复同步仍只显示无功率空占位。',
+            "Strava's API policy prevents Intervals.icu from forwarding Strava-sourced activities to third-party apps, so re-syncing still returns empty placeholders without power data."
           )}
         </p>
 
-        <MobileStubRescueTabs
+        <StravaStubResolutionPaths
           surface={surface}
+          skippedStravaStubs={skippedStravaStubs}
           compact
           syncing={syncing}
           onResync={
@@ -756,11 +927,10 @@ export function IcuStubRescueDialog({
               surface,
               skippedStravaStubs,
             });
-            if (dialogRef.current?.open) dialogRef.current.close();
+            safeCloseDialog(dialogRef.current);
             onClose();
             onUploadFitZip();
           }}
-          uploadLabel={pick('上传 .FIT / .ZIP', 'Upload .FIT / .ZIP')}
         />
       </div>
     </dialog>
@@ -792,16 +962,17 @@ export function IcuStubDisconnectDialog({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    else if (!open && dialog.open) dialog.close();
+    if (open) safeShowModal(dialog);
+    else safeCloseDialog(dialog);
   }, [open]);
 
   const handleClose = useCallback(() => {
-    if (dialogRef.current?.open) dialogRef.current.close();
+    safeCloseDialog(dialogRef.current);
     onClose();
   }, [onClose]);
 
   useDialogLightDismissFallback(dialogRef, handleClose);
+  useDialogCompatOutsideDismiss(dialogRef, open, handleClose);
 
   return (
     <dialog
@@ -851,7 +1022,7 @@ export function IcuStubDisconnectDialog({
                 action: 'upload_instead',
                 skippedStravaStubs,
               });
-              if (dialogRef.current?.open) dialogRef.current.close();
+              safeCloseDialog(dialogRef.current);
               onClose();
               onUploadInstead();
             }}
@@ -866,7 +1037,7 @@ export function IcuStubDisconnectDialog({
                 action: 'confirm_disconnect',
                 skippedStravaStubs,
               });
-              if (dialogRef.current?.open) dialogRef.current.close();
+              safeCloseDialog(dialogRef.current);
               onClose();
               onConfirmDisconnect();
             }}

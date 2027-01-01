@@ -38,6 +38,7 @@ import {
 } from '../engines/stravaWriteback.ts';
 import { generateRiduckOneLiner } from './stepfunClient.ts';
 import { classifyErrorCategory, trackServerEvent } from './analytics.ts';
+import { getTodayRideIdSet, onTodayNewRideSynced } from './dailyReportService.ts';
 import { commitGlobalMemoryOps, ensureCoachBrain } from '../coach/brain/memoryBus.ts';
 import { buildStrengthSyncPluginMemoryOps } from '../coach/plugins/index.ts';
 import type {
@@ -52,10 +53,41 @@ const stravaOriginalNoteCache = new Map<
   string,
   { userNote: string; hasCyclingHubBlock: boolean; cachedAt: number }
 >();
-const riduckAiOneLinerCache = new Map<string, { text: string; cachedAt: number }>();
 
 const ICU_BASE = 'https://intervals.icu/api/v1';
 const STRAVA_BASE = 'https://www.strava.com/api/v3';
+
+const EXPLICIT_TZ_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+function parseUtcIsoEpochSec(raw: unknown): number | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !EXPLICIT_TZ_RE.test(trimmed)) return undefined;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? Math.round(ms / 1000) : undefined;
+}
+
+/**
+ * Parses an Intervals.icu activity timestamp onto the true UTC epoch axis.
+ * Prefers `start_date` (UTC ISO-8601); falls back to `start_date_local` only when absent.
+ */
+export function parseIcuStartEpochSec(a: any): number | undefined {
+  const utcSec = parseUtcIsoEpochSec(a?.start_date);
+  if (utcSec !== undefined) return utcSec;
+  if (typeof a?.start_date_local === 'string' && a.start_date_local.trim()) {
+    const ms = Date.parse(a.start_date_local.trim());
+    if (Number.isFinite(ms)) return Math.round(ms / 1000);
+  }
+  return undefined;
+}
+
+/**
+ * Parses a Strava activity timestamp onto the true UTC epoch axis.
+ * Strictly uses `start_date` (UTC ISO) — NEVER `start_date_local` (which appends a fake `Z` to local time).
+ */
+export function parseStravaStartEpochSec(a: any): number | undefined {
+  return parseUtcIsoEpochSec(a?.start_date);
+}
 
 const stravaRefreshLocks = new Map<string, Promise<string>>();
 const stravaWebhookInFlight = new Set<string>();
@@ -638,23 +670,351 @@ function selectPriorityStreamIds<T>(
   return chosen;
 }
 
-export async function syncRealIcuActivities(userId: string, days = 365) {
+function parseIcuWellnessRows(
+  wList: any[],
+  existingList: import('../../src/types.ts').WellnessSnapshot[] = [],
+  limitDays = 90
+): import('../../src/types.ts').WellnessSnapshot[] {
+  if (!Array.isArray(wList)) return existingList;
+  const byDate = new Map<string, import('../../src/types.ts').WellnessSnapshot>();
+  for (const prev of existingList) {
+    if (prev && typeof prev.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(prev.date)) {
+      byDate.set(prev.date, prev);
+    }
+  }
+  for (const x of wList) {
+    if (!x || typeof x.id !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(x.id)) continue;
+    const date = String(x.id).slice(0, 10);
+    const prev = byDate.get(date);
+    const rawHrv = Number(x.hrv ?? x.hrvSDNN ?? x.rmssd);
+    const rawRhr = Number(x.restingHR ?? x.avgSleepingHR);
+    const sleepSecs = Number(x.sleepSecs);
+    const rawSleepHrs = Number(x.sleepHours);
+    const rawWeight = Number(x.weight);
+    const rawBf = Number(x.bodyFat);
+    const rawSteps = Number(x.steps);
+    const rawSore = Number(x.soreness);
+    const rawFat = Number(x.fatigue);
+
+    const hrv =
+      Number.isFinite(rawHrv) && rawHrv > 0
+        ? Math.round(rawHrv * 10) / 10
+        : (prev?.hrv ?? null);
+    const restingHr =
+      Number.isFinite(rawRhr) && rawRhr > 25 && rawRhr < 140
+        ? Math.round(rawRhr)
+        : (prev?.restingHr ?? null);
+    const sleepHours =
+      Number.isFinite(sleepSecs) && sleepSecs > 600 && sleepSecs < 86400
+        ? Math.round((sleepSecs / 3600) * 10) / 10
+        : Number.isFinite(rawSleepHrs) && rawSleepHrs > 0.2 && rawSleepHrs < 24
+          ? Math.round(rawSleepHrs * 10) / 10
+          : (prev?.sleepHours ?? null);
+    const sleepScore =
+      Number.isFinite(Number(x.sleepScore)) && Number(x.sleepScore) > 0
+        ? Math.round(Number(x.sleepScore))
+        : (prev?.sleepScore ?? null);
+    const readiness =
+      Number.isFinite(Number(x.readiness)) && Number(x.readiness) > 0
+        ? Math.round(Number(x.readiness))
+        : (prev?.readiness ?? null);
+    const ctl = Number.isFinite(Number(x.ctl))
+      ? Math.round(Number(x.ctl) * 10) / 10
+      : (prev?.ctl ?? null);
+    const atl = Number.isFinite(Number(x.atl))
+      ? Math.round(Number(x.atl) * 10) / 10
+      : (prev?.atl ?? null);
+    const weightKg =
+      Number.isFinite(rawWeight) && rawWeight >= 35 && rawWeight <= 150
+        ? Math.round(rawWeight * 10) / 10
+        : (prev?.weightKg ?? null);
+    const bodyFatPct =
+      Number.isFinite(rawBf) && rawBf >= 4 && rawBf <= 55
+        ? Math.round(rawBf * 10) / 10
+        : (prev?.bodyFatPct ?? null);
+    const steps =
+      Number.isFinite(rawSteps) && rawSteps >= 100 && rawSteps <= 100000
+        ? Math.round(rawSteps)
+        : (prev?.steps ?? null);
+    const menstrualPhase =
+      typeof x.menstrualPhase === 'string' && x.menstrualPhase.trim()
+        ? x.menstrualPhase.trim()
+        : (prev?.menstrualPhase ?? null);
+    const soreness =
+      Number.isFinite(rawSore) && rawSore > 0 ? Math.round(rawSore) : (prev?.soreness ?? null);
+    const fatigue =
+      Number.isFinite(rawFat) && rawFat > 0 ? Math.round(rawFat) : (prev?.fatigue ?? null);
+
+    if (
+      hrv !== null ||
+      restingHr !== null ||
+      sleepHours !== null ||
+      ctl !== null ||
+      atl !== null ||
+      weightKg !== null ||
+      steps !== null
+    ) {
+      byDate.set(date, {
+        date,
+        hrv,
+        restingHr,
+        sleepHours,
+        sleepScore,
+        readiness,
+        ctl,
+        atl,
+        weightKg,
+        bodyFatPct,
+        steps,
+        menstrualPhase,
+        soreness,
+        fatigue,
+      });
+    }
+  }
+  return Array.from(byDate.values())
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-limitDays);
+}
+
+/**
+ * Fast, lightweight 30-day Intervals.icu wellness pull (HRV rMSSD / Apple Watch SDNN, Resting HR,
+ * Sleep duration/score, CTL/ATL) so users get fresh morning biometrics without running a 365-day activity sync.
+ */
+function resolveWellnessDiffOldestYmd(
+  st: ReturnType<typeof getUserState>,
+  nowChinaMs: number,
+  requestedDays?: number
+): string {
+  if (typeof requestedDays === 'number' && requestedDays >= 60) {
+    return new Date(nowChinaMs - 90 * 86_400_000).toISOString().slice(0, 10);
+  }
+  const list = Array.isArray(st.wellnessRecent) ? st.wellnessRecent : [];
+  if (list.length < 7) {
+    return new Date(nowChinaMs - 90 * 86_400_000).toISOString().slice(0, 10);
+  }
+  const sortedDates = list
+    .map((w) => w?.date)
+    .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  const lastDate = sortedDates[sortedDates.length - 1];
+  const lastMs = lastDate ? Date.parse(`${lastDate}T00:00:00Z`) : NaN;
+  if (!Number.isFinite(lastMs)) {
+    return new Date(nowChinaMs - 30 * 86_400_000).toISOString().slice(0, 10);
+  }
+  const floor30dMs = nowChinaMs - 30 * 86_400_000;
+  // 3-day overlap catches late watch syncs (morning HRV / sleep written retroactively)
+  const diffStartMs = Math.max(floor30dMs, lastMs - 3 * 86_400_000);
+  return new Date(diffStartMs).toISOString().slice(0, 10);
+}
+
+export function resolveIncrementalSyncDays(
+  st: ReturnType<typeof getUserState>,
+  provider: 'icu' | 'strava',
+  requestedDays?: number
+): number {
+  if (typeof requestedDays === 'number' && Number.isFinite(requestedDays) && requestedDays > 0) {
+    return Math.min(365, Math.max(2, Math.round(requestedDays)));
+  }
+  const conn = st.connections?.[provider];
+  const acts = Array.isArray(st.activities) ? st.activities : [];
+  if (acts.length === 0 || !conn?.lastSyncAt) {
+    return 365;
+  }
+  const lastSyncMs = Date.parse(conn.lastSyncAt);
+  if (!Number.isFinite(lastSyncMs)) return 365;
+  const daysSince = Math.max(0, Math.ceil((Date.now() - lastSyncMs) / 86_400_000));
+  // Pull only the diff since lastSyncAt + 3-day safety overlap for late head-unit uploads
+  return Math.min(365, Math.max(4, daysSince + 3));
+}
+
+const autoDiffInFlight = new Map<
+  string,
+  Promise<{ ran: boolean; addedRides: number; wellnessCount: number; icuDays?: number; stravaDays?: number }>
+>();
+const autoDiffCooldownUntil = new Map<string, number>();
+
+/**
+ * Automatic non-blocking incremental diff sync on app open / foreground return:
+ * Pulls ONLY new activities, 1Hz streams, morning HRV/Sleep/RHR wellness diff, and 14d planned calendar diff
+ * since `lastSyncAt` (with a 10-minute server-side cooldown so multi-tab reloads never spam upstream APIs).
+ */
+export async function syncAutoDiffForUser(userId: string): Promise<{
+  ran: boolean;
+  addedRides: number;
+  wellnessCount: number;
+  icuDays?: number;
+  stravaDays?: number;
+}> {
+  const existingJob = autoDiffInFlight.get(userId);
+  if (existingJob) return existingJob;
+
+  const st = getUserState(userId);
+  const icuConn = Boolean(st.connections?.icu?.connected);
+  const stravaConn = Boolean(st.connections?.strava?.connected);
+  if (!icuConn && !stravaConn) {
+    return { ran: false, addedRides: 0, wellnessCount: (st.wellnessRecent || []).length };
+  }
+
+  const now = Date.now();
+  const wellnessEmpty = (st.wellnessRecent || []).length === 0;
+  const cooldownUntil = autoDiffCooldownUntil.get(userId) || 0;
+  if (now < cooldownUntil && !(icuConn && wellnessEmpty)) {
+    return { ran: false, addedRides: 0, wellnessCount: (st.wellnessRecent || []).length };
+  }
+
+  const icuAgeMs = st.connections?.icu?.lastSyncAt
+    ? now - (Date.parse(st.connections.icu.lastSyncAt) || 0)
+    : Infinity;
+  const stravaAgeMs = st.connections?.strava?.lastSyncAt
+    ? now - (Date.parse(st.connections.strava.lastSyncAt) || 0)
+    : Infinity;
+
+  const shouldDiffIcu = icuConn && (wellnessEmpty || icuAgeMs >= 10 * 60_000);
+  // Strava already receives real-time webhook pushes; run lightweight diff every 15m for Strava-only users or 3h fallback
+  const shouldDiffStrava =
+    stravaConn &&
+    !isStravaRateThrottled(userId) &&
+    (icuConn ? stravaAgeMs >= 3 * 3600_000 : stravaAgeMs >= 15 * 60_000);
+
+  if (!shouldDiffIcu && !shouldDiffStrava) {
+    autoDiffCooldownUntil.set(userId, now + 5 * 60_000);
+    return { ran: false, addedRides: 0, wellnessCount: (st.wellnessRecent || []).length };
+  }
+
+  const job = (async () => {
+    autoDiffCooldownUntil.set(userId, Date.now() + 10 * 60_000);
+    const prevTodayRideIds = getTodayRideIdSet(getUserState(userId).activities);
+    let addedRides = 0;
+    let icuDays: number | undefined;
+    let stravaDays: number | undefined;
+    const tasks: Promise<void>[] = [];
+    if (shouldDiffIcu) {
+      icuDays = resolveIncrementalSyncDays(st, 'icu');
+      tasks.push(
+        syncRealIcuActivities(userId, icuDays, { skipDailyReportTrigger: true })
+          .then((r) => {
+            addedRides += Number(r?.added || 0);
+          })
+          .catch(() => {})
+      );
+    }
+    if (shouldDiffStrava) {
+      stravaDays = resolveIncrementalSyncDays(st, 'strava');
+      tasks.push(
+        syncRealStravaActivities(userId, stravaDays, { skipDailyReportTrigger: true })
+          .then((r) => {
+            addedRides += Number(r?.added || 0);
+          })
+          .catch(() => {})
+      );
+    }
+    await Promise.all(tasks);
+    onTodayNewRideSynced(userId, prevTodayRideIds, 'auto_diff');
+    const afterSt = getUserState(userId);
+    return {
+      ran: true,
+      addedRides,
+      wellnessCount: (afterSt.wellnessRecent || []).length,
+      ...(icuDays !== undefined ? { icuDays } : {}),
+      ...(stravaDays !== undefined ? { stravaDays } : {}),
+    };
+  })();
+
+  autoDiffInFlight.set(userId, job);
+  try {
+    return await job;
+  } finally {
+    autoDiffInFlight.delete(userId);
+  }
+}
+
+export async function syncIcuWellnessRecent(
+  userId: string,
+  days?: number
+): Promise<{
+  synced: boolean;
+  biometricCount: number;
+  wellnessRecent: import('../../src/types.ts').WellnessSnapshot[];
+}> {
+  const stBefore = getUserState(userId);
+  if (!stBefore.connections?.icu?.connected) {
+    return {
+      synced: false,
+      biometricCount: 0,
+      wellnessRecent: (stBefore.wellnessRecent || []).slice(-14),
+    };
+  }
+  try {
+    const { headers, athleteId } = getIcuAuthContext(userId);
+    const nowChinaMs = Date.now() + 8 * 3600_000;
+    const newest = new Date(nowChinaMs).toISOString().slice(0, 10);
+    const oldest = resolveWellnessDiffOldestYmd(stBefore, nowChinaMs, days);
+    const resp = await relayFetch(
+      `${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${oldest}&newest=${newest}`,
+      { headers },
+      14_000
+    );
+    if (!resp.ok) {
+      return {
+        synced: false,
+        biometricCount: 0,
+        wellnessRecent: (stBefore.wellnessRecent || []).slice(-14),
+      };
+    }
+    const wList: any[] = await resp.json();
+    const st = getUserState(userId);
+    const merged = parseIcuWellnessRows(wList, st.wellnessRecent || [], 90);
+    if (merged.length > 0) {
+      st.wellnessRecent = merged;
+      saveUserState(userId, st);
+    }
+    const recent14 = (st.wellnessRecent || []).slice(-14);
+    const biometricCount = recent14.filter(
+      (w) =>
+        (typeof w.hrv === 'number' && w.hrv > 0) ||
+        (typeof w.sleepHours === 'number' && w.sleepHours > 0) ||
+        (typeof w.restingHr === 'number' && w.restingHr > 0)
+    ).length;
+    return { synced: true, biometricCount, wellnessRecent: recent14 };
+  } catch {
+    return {
+      synced: false,
+      biometricCount: 0,
+      wellnessRecent: (getUserState(userId).wellnessRecent || []).slice(-14),
+    };
+  }
+}
+
+export async function syncRealIcuActivities(
+  userId: string,
+  requestedDays?: number,
+  options?: { skipDailyReportTrigger?: boolean }
+) {
   const syncStartedAt = Date.now();
   let stage = 'auth';
   let httpStatus: number | undefined;
-  markSyncState(userId, 'icu', true, '正在拉取 Intervals.icu 近 1 年骑行清单…');
+  const stInit = getUserState(userId);
+  const prevTodayRideIds = getTodayRideIdSet(stInit.activities);
+  const days = resolveIncrementalSyncDays(stInit, 'icu', requestedDays);
+  markSyncState(
+    userId,
+    'icu',
+    true,
+    days >= 180 ? '正在拉取 Intervals.icu 近 1 年骑行清单…' : `正在增量同步 Intervals.icu 近 ${days} 天动态…`
+  );
   try {
     const { headers, athleteId } = getIcuAuthContext(userId);
     const nowChinaMs = Date.now() + 8 * 3600_000;
     const newest = new Date(nowChinaMs).toISOString().slice(0, 10);
     const oldest = new Date(nowChinaMs - days * 86400000).toISOString().slice(0, 10);
-    // Pull 90 days of wellness (HRV, RHR, sleep baseline, steps NEAT, weight trend, menstrual phase)
-    const wellnessOldest = new Date(nowChinaMs - 90 * 86400000).toISOString().slice(0, 10);
+    // Incremental wellness diff (backfills 90d once if empty, otherwise pulls only diff + 3d overlap!)
+    const wellnessOldest = resolveWellnessDiffOldestYmd(stInit, nowChinaMs, requestedDays);
 
     // Fetch wellness + athlete profile (FTP + upstream Zwift/Garmin sync flags) + 365-day activities list IN PARALLEL
     stage = 'fetch_activities';
     const [wResult, pResult, resp] = await Promise.all([
-      relayFetch(`${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${wellnessOldest}&newest=${newest}`, { headers }, 8000).catch(() => null),
+      relayFetch(`${ICU_BASE}/athlete/${athleteId}/wellness?oldest=${wellnessOldest}&newest=${newest}`, { headers }, 14000).catch(() => null),
       relayFetch(`${ICU_BASE}/athlete/${athleteId}`, { headers }, 6000).catch(() => null),
       relayFetch(`${ICU_BASE}/athlete/${athleteId}/activities?oldest=${oldest}&newest=${newest}`, { headers }, 18000),
     ]);
@@ -671,68 +1031,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
           st.profile.weightKg = Math.round(Number(latestW.weight) * 10) / 10;
           profileMutated = true;
         }
-        // Persist 90-day wellness snapshots (HRV, RHR, sleep baseline, steps NEAT, weight trend, cycle, ICU CTL/ATL)
-        const snapshots = wList
-          .filter((x) => x && typeof x.id === 'string' && /^\d{4}-\d{2}-\d{2}/.test(x.id))
-          .slice(-90)
-          .map((x) => {
-            const sleepSecs = Number(x.sleepSecs);
-            const rawWeight = Number(x.weight);
-            const rawBf = Number(x.bodyFat);
-            const rawSteps = Number(x.steps);
-            const rawSore = Number(x.soreness);
-            const rawFat = Number(x.fatigue);
-            return {
-              date: String(x.id).slice(0, 10),
-              hrv: Number.isFinite(Number(x.hrv)) && Number(x.hrv) > 0 ? Math.round(Number(x.hrv) * 10) / 10 : null,
-              restingHr:
-                Number.isFinite(Number(x.restingHR)) && Number(x.restingHR) > 25 && Number(x.restingHR) < 120
-                  ? Math.round(Number(x.restingHR))
-                  : null,
-              sleepHours:
-                Number.isFinite(sleepSecs) && sleepSecs > 600 && sleepSecs < 86400
-                  ? Math.round((sleepSecs / 3600) * 10) / 10
-                  : null,
-              sleepScore:
-                Number.isFinite(Number(x.sleepScore)) && Number(x.sleepScore) > 0
-                  ? Math.round(Number(x.sleepScore))
-                  : null,
-              readiness:
-                Number.isFinite(Number(x.readiness)) && Number(x.readiness) > 0
-                  ? Math.round(Number(x.readiness))
-                  : null,
-              ctl: Number.isFinite(Number(x.ctl)) ? Math.round(Number(x.ctl) * 10) / 10 : null,
-              atl: Number.isFinite(Number(x.atl)) ? Math.round(Number(x.atl) * 10) / 10 : null,
-              weightKg:
-                Number.isFinite(rawWeight) && rawWeight >= 35 && rawWeight <= 150
-                  ? Math.round(rawWeight * 10) / 10
-                  : null,
-              bodyFatPct:
-                Number.isFinite(rawBf) && rawBf >= 4 && rawBf <= 55
-                  ? Math.round(rawBf * 10) / 10
-                  : null,
-              steps:
-                Number.isFinite(rawSteps) && rawSteps >= 100 && rawSteps <= 100000
-                  ? Math.round(rawSteps)
-                  : null,
-              menstrualPhase:
-                typeof x.menstrualPhase === 'string' && x.menstrualPhase.trim()
-                  ? x.menstrualPhase.trim()
-                  : null,
-              soreness: Number.isFinite(rawSore) && rawSore > 0 ? Math.round(rawSore) : null,
-              fatigue: Number.isFinite(rawFat) && rawFat > 0 ? Math.round(rawFat) : null,
-            };
-          })
-          .filter(
-            (s) =>
-              s.hrv !== null ||
-              s.restingHr !== null ||
-              s.sleepHours !== null ||
-              s.ctl !== null ||
-              s.atl !== null ||
-              s.weightKg !== null ||
-              s.steps !== null
-          );
+        const snapshots = parseIcuWellnessRows(wList, st.wellnessRecent || [], 90);
         if (snapshots.length > 0) {
           st.wellnessRecent = snapshots;
           profileMutated = true;
@@ -813,11 +1112,11 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
             : /腿|深蹲|硬拉|下肢|单腿|臀|leg|squat|deadlift|lower|lunge/i.test(name)
               ? 'lower_body'
               : 'full_body';
-        const startMs = a.start_date_local ? Date.parse(String(a.start_date_local)) : NaN;
+        const startEpochSec = parseIcuStartEpochSec(a);
         return {
           id: `icu_str_${a.id}`,
           date: String(a.start_date_local || '').slice(0, 10) || newest,
-          startEpochSec: Number.isFinite(startMs) ? Math.round(startMs / 1000) : undefined,
+          startEpochSec,
           durationMin: Math.round(Number(a.moving_time || 0) / 60),
           name,
           focus,
@@ -893,7 +1192,7 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
             })()
           : undefined;
       const zoneSeconds = streamUpdate ? streamUpdate.zoneSeconds : (prev?.zoneSeconds || icuZoneSecs);
-      const parsedStartMs = a.start_date_local ? Date.parse(String(a.start_date_local)) : NaN;
+      const parsedStartEpochSec = parseIcuStartEpochSec(a);
       const rawLr = Number(a.avg_lr_balance);
       const avgLrBalance =
         Number.isFinite(rawLr) && rawLr >= 25 && rawLr <= 75
@@ -941,8 +1240,8 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
         sportType: String(a.type) === 'VirtualRide' ? 'VirtualRide' : 'Ride',
         originProvider: origin,
         isStravaDerived: isStrava,
-        stravaActivityId: a.strava_id ? String(a.strava_id) : undefined,
-        startEpochSec: Number.isFinite(parsedStartMs) ? Math.round(parsedStartMs / 1000) : prev?.startEpochSec,
+        stravaActivityId: a.strava_id ? String(a.strava_id) : prev?.stravaActivityId,
+        startEpochSec: parsedStartEpochSec ?? prev?.startEpochSec,
         movingSec,
         distanceKm,
         elevationM,
@@ -1069,8 +1368,10 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
         : { added: 0, updated: 0, totalReal: getUserState(userId).activities.length };
     const freshSt = getUserState(userId);
     freshSt.connections.icu.lastSyncAt = new Date().toISOString();
-    freshSt.connections.icu.skippedStravaStubs = skippedStravaStubs;
-    freshSt.connections.icu.lastFetchedCount = yearRides.length;
+    if (days >= 180 || (freshSt.connections.icu.lastFetchedCount ?? 0) === 0) {
+      freshSt.connections.icu.skippedStravaStubs = skippedStravaStubs;
+      freshSt.connections.icu.lastFetchedCount = yearRides.length;
+    }
     if (detectedZwiftDirectSync !== null) freshSt.connections.icu.zwiftDirectSync = detectedZwiftDirectSync;
     if (detectedGarminDirectSync !== null) freshSt.connections.icu.garminDirectSync = detectedGarminDirectSync;
     saveUserState(userId, freshSt);
@@ -1082,6 +1383,9 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
       });
     }
     refreshEmpiricalBenchmarkForUser(userId);
+    if (!options?.skipDailyReportTrigger) {
+      onTodayNewRideSynced(userId, prevTodayRideIds, 'icu_sync');
+    }
     // Best-effort sync upcoming 14d planned workouts from Intervals.icu so Daily Coach & Calendar stay aligned
     const futureTo = new Date(nowChinaMs + 14 * 86400000).toISOString().slice(0, 10);
     await importIcuCalendarEvents(userId, { from: newest, to: futureTo }).catch(() => null);
@@ -1153,9 +1457,16 @@ export async function syncRealIcuActivities(userId: string, days = 365) {
   }
 }
 
-export async function syncRealStravaActivities(userId: string, days = 365) {
+export async function syncRealStravaActivities(
+  userId: string,
+  requestedDays?: number,
+  options?: { skipDailyReportTrigger?: boolean }
+) {
   const syncStartedAt = Date.now();
   let stage = 'auth';
+  const stInit = getUserState(userId);
+  const prevTodayRideIds = getTodayRideIdSet(stInit.activities);
+  const days = resolveIncrementalSyncDays(stInit, 'strava', requestedDays);
   if (isStravaRateThrottled(userId)) {
     trackServerEvent('server_sync_strava_error', {
       userId,
@@ -1163,17 +1474,26 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
     });
     throw new Error('Strava API 15 分钟或日配额已达 80% 安全线，请稍后再试');
   }
-  markSyncState(userId, 'strava', true, '正在拉取 Strava 近 1 年骑行清单…');
+  markSyncState(
+    userId,
+    'strava',
+    true,
+    days >= 180 ? '正在拉取 Strava 近 1 年骑行清单…' : `正在增量同步 Strava 近 ${days} 天动态…`
+  );
   try {
     const token = await getValidStravaAccessToken(userId);
     const st = getUserState(userId);
     const cutoffYmd = new Date(Date.now() + 8 * 3600_000 - days * 86400000).toISOString().slice(0, 10);
+    const stravaPage1Url =
+      days <= 60
+        ? `${STRAVA_BASE}/athlete/activities?after=${Math.floor((Date.now() - days * 86_400_000) / 1000)}&per_page=40&page=1`
+        : `${STRAVA_BASE}/athlete/activities?per_page=100&page=1`;
 
     // Run athlete profile + page 1 activities IN PARALLEL (saves 1 overseas RTT!)
     stage = 'fetch_activities';
     const [pResp, page1Resp] = await Promise.all([
       relayFetch(`${STRAVA_BASE}/athlete`, { headers: { Authorization: `Bearer ${token}` } }, 8000).catch(() => null),
-      relayFetch(`${STRAVA_BASE}/athlete/activities?per_page=100&page=1`, { headers: { Authorization: `Bearer ${token}` } }, 18000),
+      relayFetch(stravaPage1Url, { headers: { Authorization: `Bearer ${token}` } }, 18000),
     ]);
 
     if (pResp) {
@@ -1288,11 +1608,11 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
             : /腿|深蹲|硬拉|下肢|单腿|臀|leg|squat|deadlift|lower|lunge/i.test(name)
               ? 'lower_body'
               : 'full_body';
-        const startMs = a.start_date_local ? Date.parse(String(a.start_date_local)) : NaN;
+        const startEpochSec = parseStravaStartEpochSec(a);
         return {
           id: `strava_str_${a.id}`,
           date: String(a.start_date_local || '').slice(0, 10),
-          startEpochSec: Number.isFinite(startMs) ? Math.round(startMs / 1000) : undefined,
+          startEpochSec,
           durationMin: Math.round(Number(a.moving_time || 0) / 60),
           name,
           focus,
@@ -1373,6 +1693,7 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
         originProvider: 'strava',
         isStravaDerived: true,
         stravaActivityId: String(a.id),
+        startEpochSec: parseStravaStartEpochSec(a) ?? prev?.startEpochSec,
         movingSec,
         distanceKm,
         elevationM,
@@ -1484,6 +1805,9 @@ export async function syncRealStravaActivities(userId: string, days = 365) {
         userId,
         props: { count: stravaReconcile.reconciledCount, trigger: 'strava_sync' },
       });
+    }
+    if (!options?.skipDailyReportTrigger) {
+      onTodayNewRideSynced(userId, prevTodayRideIds, 'strava_sync');
     }
 
     const totalAdded = phase1Stats.added + mergeStats.added;
@@ -1814,6 +2138,55 @@ export async function deleteIcuPlannedEvent(
     throw new Error(`删除 Intervals.icu 计划课表失败 (${resp.status}): ${errText.slice(0, 140)}`);
   }
   return { deleted: true, alreadyMissing: false };
+}
+
+export async function deleteIcuPlannedWorkoutForItem(
+  userId: string,
+  params: {
+    icuEventId?: string | null;
+    dateYmd: string;
+    title?: string;
+    workoutName?: string;
+    overrideBearer?: string;
+  }
+): Promise<{ deleted: boolean; alreadyMissing: boolean; matchedEventId?: string }> {
+  const cleanId = String(params.icuEventId || '').trim();
+  if (cleanId) {
+    const res = await deleteIcuPlannedEvent(userId, cleanId, params.overrideBearer);
+    return { ...res, matchedEventId: cleanId };
+  }
+  const dateYmd = String(params.dateYmd || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) {
+    return { deleted: false, alreadyMissing: true };
+  }
+  const norm = (s?: string) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const targetNames = new Set([norm(params.title), norm(params.workoutName)].filter(Boolean));
+  if (targetNames.size === 0) {
+    return { deleted: false, alreadyMissing: true };
+  }
+  const { headers, athleteId } = getIcuAuthContext(userId, params.overrideBearer);
+  const listUrl = `${ICU_BASE}/athlete/${athleteId}/events?oldest=${encodeURIComponent(dateYmd)}&newest=${encodeURIComponent(dateYmd)}`;
+  const listResp = await relayFetch(listUrl, { headers }, 8000);
+  if (!listResp.ok) {
+    return { deleted: false, alreadyMissing: true };
+  }
+  const eventsOnDate: any[] = await listResp.json().catch(() => []);
+  const matched = Array.isArray(eventsOnDate)
+    ? eventsOnDate.find(
+        (ev) =>
+          ev &&
+          ev.category === 'WORKOUT' &&
+          ev.id !== undefined &&
+          ev.id !== null &&
+          targetNames.has(norm(ev.name))
+      )
+    : null;
+  if (!matched) {
+    return { deleted: false, alreadyMissing: true };
+  }
+  const matchedId = String(matched.id);
+  const delRes = await deleteIcuPlannedEvent(userId, matchedId, params.overrideBearer);
+  return { ...delRes, matchedEventId: matchedId };
 }
 
 export async function syncNutritionNoteToIcu(
@@ -2221,28 +2594,31 @@ export async function executeRiduckWriteback(
     (settings.template === 'detailed' ||
       (settings.template === 'custom' && /\{(ai_comment|ai点评|coach|私教)\}/i.test(settings.customTemplate || '')));
   if (needsAiOneLiner) {
-    const cachedAi = riduckAiOneLinerCache.get(activity.id);
-    if (cachedAi && Date.now() - cachedAi.cachedAt < 15 * 60_000) {
-      aiOneLiner = cachedAi.text;
-    } else {
-      const blockSummary = activity.workBlocks
-        .slice(0, 2)
-        .map((b) => `${Math.round(b.durationSec / 60)}m@${Math.round(b.pctFtp ?? 90)}%`)
-        .join(' + ');
-      const aiRes = await generateRiduckOneLiner({
-        name: activity.name,
-        npWatts: activity.npWatts,
-        intensityFactor: activity.intensityFactor,
-        tss: activity.tss,
-        workKj: activity.workKj,
-        stimulusClass: activity.stimulusClass,
-        blockSummary,
-      });
-      aiOneLiner = aiRes.text;
-      if (aiOneLiner) {
-        riduckAiOneLinerCache.set(activity.id, { text: aiOneLiner, cachedAt: Date.now() });
-      }
-    }
+    // 100% deterministic local physiological/power rule engine — zero external LLM calls
+    // (strictly compliant with Strava API Agreement for both writebacks & isStravaDerived rides).
+    const blockSummary = activity.workBlocks
+      .slice(0, 2)
+      .map((b) => `${Math.round(b.durationSec / 60)}m@${Math.round(b.pctFtp ?? 90)}%`)
+      .join(' + ');
+    const aiRes = await generateRiduckOneLiner({
+      name: activity.name,
+      avgWatts: activity.avgWatts,
+      npWatts: activity.npWatts,
+      intensityFactor: activity.intensityFactor,
+      tss: activity.tss,
+      workKj: activity.workKj,
+      movingSec: activity.movingSec,
+      elevationM: activity.elevationM,
+      decouplingPct: activity.decouplingPct,
+      weightKg: st.profile.weightKg,
+      ftp: st.profile.ftp,
+      stimulusClass: activity.stimulusClass,
+      countsAsQuality: activity.countsAsQuality,
+      workBlocks: activity.workBlocks,
+      blockSummary,
+      isStravaDerived: activity.isStravaDerived,
+    });
+    aiOneLiner = aiRes.text;
   }
 
   const { blockText, payloadHash } = renderRiduckBlock(activity, settings, {
@@ -2504,6 +2880,7 @@ export async function processStravaWebhookActivity(
       originProvider: 'strava',
       isStravaDerived: true,
       stravaActivityId: String(a.id),
+      startEpochSec: parseStravaStartEpochSec(a) ?? prev?.startEpochSec,
       movingSec,
       distanceKm,
       elevationM,
@@ -2524,10 +2901,12 @@ export async function processStravaWebhookActivity(
       writebackHash: prev?.writebackHash,
     };
 
+    const prevTodayRideIds = getTodayRideIdSet(getUserState(userId).activities);
     upsertRealActivities(userId, [record]);
     const latestSt = getUserState(userId);
     latestSt.connections.strava.lastSyncAt = new Date().toISOString();
     saveUserState(userId, latestSt);
+    onTodayNewRideSynced(userId, prevTodayRideIds, 'strava_webhook');
 
     // Only auto-writeback on newly created rides when user explicitly enabled Riduck writeback
     if (aspectType === 'create' && latestSt.stravaWritebackSettings.enabled) {

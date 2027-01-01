@@ -182,11 +182,80 @@ export function classifyErrorCategory(err: unknown): string {
   return 'other';
 }
 
+const ROTATE_CHECK_INTERVAL_MS = 30 * 60_000;
+const ROTATE_THRESHOLD_BYTES = 6 * 1024 * 1024; // Rotate older than 35d once active file > 6MB
+const HOT_WINDOW_DAYS = 35;
+let lastRotateCheckAt = 0;
+let rotationInProgress = false;
+
+export function rotateEventsLogIfNeeded(filePath = getEventsFilePath(), nowMs = Date.now()): boolean {
+  if (rotationInProgress) return false;
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const stat = fs.statSync(filePath);
+    if (stat.size < ROTATE_THRESHOLD_BYTES) return false;
+
+    rotationInProgress = true;
+    const cutoffYmd = getChinaDateYmd(nowMs - HOT_WINDOW_DAYS * 86_400_000);
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    const lines = raw.split(/\r?\n/);
+    const keepLines: string[] = [];
+    const archiveByMonth = new Map<string, string[]>();
+
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const dateMatch = line.match(/"date"\s*:\s*"(\d{4}-\d{2}-\d{2})"/);
+      const ymd = dateMatch ? dateMatch[1] : '';
+      if (ymd && ymd < cutoffYmd) {
+        const ym = ymd.slice(0, 7);
+        let bucket = archiveByMonth.get(ym);
+        if (!bucket) {
+          bucket = [];
+          archiveByMonth.set(ym, bucket);
+        }
+        bucket.push(line);
+      } else {
+        keepLines.push(line);
+      }
+    }
+
+    if (archiveByMonth.size === 0) return false;
+
+    const archiveDir = path.join(path.dirname(filePath), 'archive');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    for (const [ym, archivedLines] of archiveByMonth.entries()) {
+      const archPath = path.join(archiveDir, `events-${ym}.jsonl`);
+      fs.appendFileSync(archPath, `${archivedLines.join('\n')}\n`, {
+        encoding: 'utf-8',
+        mode: 0o600,
+      });
+    }
+
+    const tmpPath = `${filePath}.rot.tmp`;
+    fs.writeFileSync(
+      tmpPath,
+      keepLines.length > 0 ? `${keepLines.join('\n')}\n` : '',
+      { encoding: 'utf-8', mode: 0o600 }
+    );
+    fs.renameSync(tmpPath, filePath);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rotationInProgress = false;
+  }
+}
+
 function appendRecords(records: AnalyticsEventRecord[]): void {
   if (records.length === 0) return;
   try {
     const filePath = getEventsFilePath();
     ensureEventsDir(filePath);
+    const now = Date.now();
+    if (now - lastRotateCheckAt > ROTATE_CHECK_INTERVAL_MS) {
+      lastRotateCheckAt = now;
+      rotateEventsLogIfNeeded(filePath, now);
+    }
     const payload = `${records.map((r) => JSON.stringify(r)).join('\n')}\n`;
     fs.appendFile(filePath, payload, { encoding: 'utf-8', mode: 0o600 }, () => {
       // swallow IO errors so analytics never impact users

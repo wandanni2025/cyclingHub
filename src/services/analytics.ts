@@ -7,6 +7,7 @@
  * - Strictly redacts/drops any sensitive fields (tokens, passwords, emails, redeem codes).
  */
 import type { AppRoute } from '../types';
+import { safeRandomUUID } from '../utils/dialogCompat';
 
 type PrimitiveProp = string | number | boolean | null | undefined;
 export type AnalyticsProps = Record<string, PrimitiveProp | string[]>;
@@ -46,14 +47,8 @@ let activePath = '/';
 let activeRouteEnteredAt = 0;
 
 function randomId(prefix: string): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-    }
-  } catch {
-    // fallback below
-  }
-  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const uuid = safeRandomUUID().replace(/-/g, '').slice(0, 16);
+  return `${prefix}_${uuid}`;
 }
 
 function getAnonId(): string {
