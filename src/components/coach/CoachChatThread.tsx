@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
 import { useI18n } from '../../i18n';
@@ -13,9 +13,20 @@ import {
 import type {
   CoachChatMessage,
   CoachChatQuota,
+  CoachReplyFeedbackReason,
   DailyNutritionDashboard,
   Workout,
 } from '../../types';
+
+const DOWN_FEEDBACK_REASONS: ReadonlyArray<{
+  key: CoachReplyFeedbackReason;
+  labelZh: string;
+  labelEn: string;
+}> = [
+  { key: 'data_wrong', labelZh: '数据有误', labelEn: 'Wrong data' },
+  { key: 'too_conservative_or_hard', labelZh: '太保守或太狠', labelEn: 'Too easy or hard' },
+  { key: 'schedule_mismatch', labelZh: '排课不合适', labelEn: 'Bad schedule' },
+];
 
 interface CoachChatThreadProps {
   messages: CoachChatMessage[];
@@ -58,6 +69,41 @@ export function CoachChatThread({
 }: CoachChatThreadProps) {
   const { pick } = useI18n();
   const threadRef = useRef<HTMLDivElement>(null);
+  const [openDownReasonMsgId, setOpenDownReasonMsgId] = useState<string | null>(null);
+
+  const handleSubmitReplyFeedback = useCallback(
+    (messageId: string, rating: 'up' | 'down', reason?: CoachReplyFeedbackReason) => {
+      const target = messages.find((m) => m.id === messageId && m.role === 'assistant');
+      if (!target) return;
+      const nextFeedback = {
+        rating,
+        ...(rating === 'down' && reason ? { reason } : {}),
+        at: new Date().toISOString(),
+      };
+      const optimisticMessages = messages.map((m) =>
+        m.id === messageId ? { ...m, userFeedback: nextFeedback } : m
+      );
+      onSessionUpdated(optimisticMessages, quota);
+      setOpenDownReasonMsgId(null);
+      analytics.track('coach_reply_feedback', {
+        rating,
+        ...(rating === 'down' && reason ? { reason } : {}),
+        intent: target.intent || null,
+      });
+      apiClient
+        .submitCoachChatFeedback({
+          messageId,
+          rating,
+          ...(rating === 'down' && reason ? { reason } : {}),
+          dateYmd: todayYmd,
+        })
+        .then((res) => {
+          onSessionUpdated(res.messages, res.quota);
+        })
+        .catch(() => {});
+    },
+    [messages, onSessionUpdated, quota, todayYmd]
+  );
 
   const handleToggleReactionEcho = useCallback(
     (messageId: string) => {
@@ -301,6 +347,94 @@ export function CoachChatThread({
                           : pick('✓ 已记入教练印象：', '✓ Saved to Coach Notes: ')
                       }${msg.memorySavedSummaries.slice(0, 2).join(' · ')}`
                     : pick('✓ 已记入教练印象', '✓ Saved to Coach Notes')}
+                </div>
+              )}
+
+              {!msg.id.startsWith('cc_tmp_') && (
+                <div className="pt-0.5 space-y-1.5">
+                  <div className="flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleSubmitReplyFeedback(msg.id, 'up')}
+                      aria-label={pick('赞同回复', 'Thumbs up')}
+                      aria-pressed={msg.userFeedback?.rating === 'up'}
+                      className={`inline-flex items-center justify-center w-6 h-6 rounded-md transition-colors ${
+                        msg.userFeedback?.rating === 'up'
+                          ? 'bg-[#EEFDF3] text-[#15803D]'
+                          : 'text-[#A1A1AA] hover:text-[#52525B] hover:bg-[#EFEFEA]'
+                      }`}
+                    >
+                      <svg
+                        className="w-3.5 h-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M7 10v12" />
+                        <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenDownReasonMsgId((cur) => (cur === msg.id ? null : msg.id))
+                      }
+                      aria-label={pick('反馈问题', 'Thumbs down')}
+                      aria-pressed={msg.userFeedback?.rating === 'down'}
+                      aria-expanded={openDownReasonMsgId === msg.id}
+                      className={`inline-flex items-center justify-center w-6 h-6 rounded-md transition-colors ${
+                        msg.userFeedback?.rating === 'down' || openDownReasonMsgId === msg.id
+                          ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                          : 'text-[#A1A1AA] hover:text-[#52525B] hover:bg-[#EFEFEA]'
+                      }`}
+                    >
+                      <svg
+                        className="w-3.5 h-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M17 14V2" />
+                        <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z" />
+                      </svg>
+                    </button>
+                  </div>
+
+                  {openDownReasonMsgId === msg.id && (
+                    <div
+                      role="group"
+                      aria-label={pick('反馈分类', 'Feedback category')}
+                      className="flex items-center justify-end gap-1.5 flex-wrap"
+                    >
+                      {DOWN_FEEDBACK_REASONS.map((item) => {
+                        const selected =
+                          msg.userFeedback?.rating === 'down' &&
+                          msg.userFeedback?.reason === item.key;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => handleSubmitReplyFeedback(msg.id, 'down', item.key)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                              selected
+                                ? 'bg-[#D94E1F] text-white'
+                                : 'bg-white text-[#52525B] hover:bg-[#FFF4F0] hover:text-[#D94E1F]'
+                            }`}
+                          >
+                            {pick(item.labelZh, item.labelEn)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

@@ -29,6 +29,8 @@ function buildChatSnapshotSignature(date: string, messages: CoachChatMessage[]):
     .map(
       (m) =>
         `${m.id}_${m.coachReaction || ''}_${m.userReactionEchoed ? 1 : 0}_${
+          m.userFeedback?.rating || ''
+        }_${m.userFeedback?.reason || ''}_${
           m.loggedMeal?.undone ? 1 : 0
         }_${m.scheduledCalendar?.undone ? 1 : 0}_${m.loggedStrength?.undone ? 1 : 0}_${
           m.loggedMicronutrients?.undone ? 1 : 0

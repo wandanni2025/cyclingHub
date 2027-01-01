@@ -245,6 +245,8 @@ import {
 import {
   detectVerbalPushbackSignal,
   recordCoachImplicitFeedback,
+  recordCoachReplyFeedback,
+  type CoachReplyFeedbackReasonCode,
 } from '../services/coachFeedbackFlywheel.ts';
 import { buildWeeklyEffortPayoffSummary } from '../../src/utils/coachOnboardingPayoff.ts';
 import { sanitizeFuelPantry } from '../../src/utils/multiGelPlanner.ts';
@@ -268,6 +270,8 @@ import type {
   CoachChatSavedCustomFood,
   CoachMemoryOp,
   CoachOnboardingFocus,
+  CoachReplyFeedback,
+  CoachReplyFeedbackReason,
   CustomFoodItem,
   CustomFoodLinkedMicro,
   DailyNutritionDashboard,
@@ -322,6 +326,139 @@ import {
   type AuthedApiRequestContext,
 } from '../http/sharedContext.ts';
 
+
+const VALID_REPLY_FEEDBACK_REASONS = new Set<CoachReplyFeedbackReason>([
+  'data_wrong',
+  'too_conservative_or_hard',
+  'schedule_mismatch',
+]);
+
+/**
+ * Persists a rider's 1-second 👍 / 👎 feedback onto the target assistant CoachChatMessage
+ * and appends an anonymized summary record to `coach-feedback-flywheel.jsonl`.
+ */
+export function applyCoachChatReplyFeedback(params: {
+  uid: string;
+  messageId: string;
+  rating: 'up' | 'down';
+  reason?: string;
+  dateYmd?: string;
+}): {
+  ok: boolean;
+  status: number;
+  error?: string;
+  dateYmd: string;
+  userFeedback?: CoachReplyFeedback;
+  targetIntent?: string | null;
+  messages?: CoachChatMessage[];
+  quota?: ReturnType<typeof resolveCoachChatQuota>;
+} {
+  const msgId = String(params.messageId || '').trim();
+  const rating = params.rating === 'up' || params.rating === 'down' ? params.rating : null;
+  const dateYmd = resolveSafeCoachDate(params.dateYmd);
+  if (!msgId || !rating) {
+    return { ok: false, status: 400, error: 'Invalid messageId or rating', dateYmd };
+  }
+
+  const rawReason = typeof params.reason === 'string' ? params.reason.trim() : '';
+  const validReason: CoachReplyFeedbackReasonCode | undefined =
+    rating === 'down' && VALID_REPLY_FEEDBACK_REASONS.has(rawReason as CoachReplyFeedbackReason)
+      ? (rawReason as CoachReplyFeedbackReasonCode)
+      : undefined;
+
+  const st = getUserState(params.uid);
+  const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+  if (!st.coachChat) {
+    return { ok: false, status: 404, error: 'Coach chat history not found', dateYmd };
+  }
+
+  let matchedDate = dateYmd;
+  let thread: CoachChatMessage[] | null = null;
+  if (
+    st.coachChat.date === dateYmd &&
+    Array.isArray(st.coachChat.messages) &&
+    st.coachChat.messages.some((m) => m.id === msgId && m.role === 'assistant')
+  ) {
+    thread = st.coachChat.messages;
+  } else if (
+    Array.isArray(st.coachChat.historyByDate?.[dateYmd]) &&
+    st.coachChat.historyByDate![dateYmd].some((m) => m.id === msgId && m.role === 'assistant')
+  ) {
+    thread = st.coachChat.historyByDate![dateYmd];
+  } else if (
+    Array.isArray(st.coachChat.messages) &&
+    st.coachChat.messages.some((m) => m.id === msgId && m.role === 'assistant')
+  ) {
+    matchedDate = st.coachChat.date || dateYmd;
+    thread = st.coachChat.messages;
+  } else if (st.coachChat.historyByDate) {
+    for (const [dKey, msgs] of Object.entries(st.coachChat.historyByDate)) {
+      if (Array.isArray(msgs) && msgs.some((m) => m.id === msgId && m.role === 'assistant')) {
+        matchedDate = dKey;
+        thread = msgs;
+        break;
+      }
+    }
+  }
+
+  if (!thread) {
+    return { ok: false, status: 404, error: 'Assistant message not found', dateYmd };
+  }
+
+  const targetIdx = thread.findIndex((m) => m.id === msgId && m.role === 'assistant');
+  if (targetIdx < 0) {
+    return { ok: false, status: 404, error: 'Assistant message not found', dateYmd: matchedDate };
+  }
+
+  const targetMsg = thread[targetIdx];
+  let precedingUserPrompt: string | undefined;
+  for (let i = targetIdx - 1; i >= 0; i--) {
+    if (thread[i]?.role === 'user' && thread[i].content) {
+      precedingUserPrompt = thread[i].content;
+      break;
+    }
+  }
+
+  const userFeedback: CoachReplyFeedback = {
+    rating,
+    ...(validReason ? { reason: validReason } : {}),
+    at: new Date().toISOString(),
+  };
+
+  const updatedThread = thread.map((m, idx) =>
+    idx === targetIdx ? { ...m, userFeedback } : m
+  );
+
+  if (st.coachChat.date === matchedDate) {
+    st.coachChat.messages = updatedThread;
+  }
+  if (!st.coachChat.historyByDate) {
+    st.coachChat.historyByDate = {};
+  }
+  st.coachChat.historyByDate[matchedDate] = updatedThread;
+  saveUserState(params.uid, st);
+
+  recordCoachReplyFeedback({
+    userId: params.uid,
+    messageId: msgId,
+    rating,
+    ...(validReason ? { reason: validReason } : {}),
+    userPrompt: precedingUserPrompt,
+    coachReply: targetMsg.content,
+    dateYmd: matchedDate,
+    intent: targetMsg.intent || null,
+  });
+
+  return {
+    ok: true,
+    status: 200,
+    dateYmd: matchedDate,
+    userFeedback,
+    targetIntent: targetMsg.intent || null,
+    messages: getActiveDayCoachMessages(st.coachChat, matchedDate),
+    quota: resolveCoachChatQuota(st.coachChat, matchedDate, isPro),
+  };
+}
 
 /**
  * Applies an in-place amendment to the most recently logged meal in the last 4 chat messages when:
@@ -2124,6 +2261,53 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
           scheduledWorkouts: st.scheduledWorkouts || [],
           nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat/feedback') {
+      const body = await readJsonBody<{
+        messageId?: string;
+        rating?: 'up' | 'down';
+        reason?: 'data_wrong' | 'too_conservative_or_hard' | 'schedule_mismatch';
+        dateYmd?: string;
+        date?: string;
+      }>(req);
+      const result = applyCoachChatReplyFeedback({
+        uid,
+        messageId: String(body.messageId || ''),
+        rating: body.rating as 'up' | 'down',
+        reason: body.reason,
+        dateYmd: body.dateYmd || body.date,
+      });
+      if (!result.ok) {
+        return sendJson(
+          res,
+          result.status,
+          { ok: false, error: result.error || 'Failed to save feedback' },
+          allowOrigin
+        );
+      }
+      trackServerEvent('server_coach_reply_feedback', {
+        userId: uid,
+        path: pathname,
+        props: {
+          rating: result.userFeedback!.rating,
+          ...(result.userFeedback?.reason ? { reason: result.userFeedback.reason } : {}),
+          intent: result.targetIntent || null,
+          dateYmd: result.dateYmd,
+        },
+      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          messageId: String(body.messageId || '').trim(),
+          userFeedback: result.userFeedback,
+          messages: result.messages,
+          quota: result.quota,
         },
         allowOrigin
       );

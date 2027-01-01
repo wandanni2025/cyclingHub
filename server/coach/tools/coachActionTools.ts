@@ -1,0 +1,562 @@
+/**
+ * Universal Daily Coach Action Tools (Function Calling).
+ *
+ * Moves side-effect recording actions out of the bloated final JSON prompt into crisp,
+ * schema-enforced Function Calling tools with deterministic arithmetic receipts:
+ *   1. `log_meal_entry`             — log a meal or amend the just-logged meal in-place (returns exact kcal/macro totals)
+ *   2. `log_strength_session`       — record a completed strength / core session
+ *   3. `log_micronutrients`         — record taken micronutrients (sodium, iron, magnesium, vitamin_d, creatine, caffeine)
+ *   4. `save_custom_food_combo`     — save a meal or supplement stack into the rider's Food Library
+ *   5. `manage_supplement_reminder` — set or cancel daily/morning/evening/post-ride supplement reminders
+ *
+ * Design invariants:
+ * - Zero database writes inside tools: tools strictly sanitize, compute deterministic receipts,
+ *   and collect standardized proposals so `coachChatRoutes.ts` persists uniformly, links CoachBrain
+ *   memory, and preserves 1-click Undo.
+ * - Zero regexes: all validation uses typed JSON Schema enums, Sets, and pure sanitizers.
+ * - 100% backward-compatible with legacy JSON fields via `mergeCoachActionOutputs` (tool-first + dedup).
+ */
+import type {
+  FoodItemEstimate,
+  MealSlot,
+  MicronutrientKey,
+} from '../../../src/types.ts';
+import { sanitizeMealItems } from '../../engines/coachChat.ts';
+import {
+  sanitizeLlmMicronutrientLogs,
+  sanitizeLlmReminderOps,
+  sanitizeLlmSaveCustomFood,
+  sanitizeLlmStrengthLog,
+  type LlmMicronutrientLog,
+  type LlmReminderOp,
+  type LlmSaveCustomFood,
+  type LlmStrengthLog,
+} from '../llmActions.ts';
+import type { StepFunToolDef } from './fuelPantryTools.ts';
+
+const VALID_MEAL_SLOTS = new Set<MealSlot>([
+  'breakfast',
+  'lunch',
+  'dinner',
+  'ride_fuel',
+  'snack',
+]);
+
+export interface CoachActionMealProposal {
+  slot: MealSlot;
+  rawText: string;
+  items: FoodItemEstimate[];
+  note: string;
+}
+
+export interface CoachActionToolInvocation {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface CoachActionToolRuntime {
+  tools: StepFunToolDef[];
+  execute: (name: string, args: Record<string, unknown>) => Record<string, unknown>;
+  getMealLog: () => CoachActionMealProposal | null;
+  getAmendLastMeal: () => boolean;
+  getStrengthLog: () => LlmStrengthLog | null;
+  getMicronutrientLogs: () => LlmMicronutrientLog[];
+  getSaveCustomFood: () => LlmSaveCustomFood | null;
+  getReminderOps: () => LlmReminderOp[];
+  getInvocations: () => CoachActionToolInvocation[];
+}
+
+export const TOOL_LOG_MEAL_ENTRY: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'log_meal_entry',
+    description:
+      'Record caloric food, drinks, or caloric supplements (e.g. meals, shakes, fish oil ~20 kcal) that the rider ALREADY ate/drank, OR amend a meal just logged in Recent chat in-place (`amendLastMeal: true`). Returns deterministic summed totals (totalKcal, totalCarbG, totalProteinG, totalFatG) so you never need mental addition. Do NOT call for questions, reminder requests, zero-kcal micronutrients, or accidental duplicate resends of an already-logged meal unless the rider explicitly says they had another/more. When amending a just-logged meal (e.g. correcting carb grams, weight, or portion), pass `amendLastMeal: true` with the COMPLETE revised `items` list (unchanged items + updated item). When referencing a Saved Custom Food / Combo or an earlier logged meal ("same as lunch + 20g cookies"), copy its exact macros into `items` (and call `log_micronutrients` for linked micronutrients).',
+    parameters: {
+      type: 'object',
+      properties: {
+        slot: {
+          type: 'string',
+          enum: ['breakfast', 'lunch', 'dinner', 'ride_fuel', 'snack'],
+          description: 'Meal slot matching what the rider ate or the turn default slot.',
+        },
+        rawText: {
+          type: 'string',
+          description: 'Concise food description in the rider’s wording (<=140 chars).',
+        },
+        items: {
+          type: 'array',
+          description: 'Caloric food items with estimated portion and macros.',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'Food item name (<=32 chars).' },
+              portion: { type: 'string', description: 'Portion size (e.g. "1 bowl", "150g", "1 pack").' },
+              kcal: { type: 'number', description: 'Calories in kcal (0–4000).' },
+              carbG: { type: 'number', description: 'Carbohydrates in grams (0–500).' },
+              proteinG: { type: 'number', description: 'Protein in grams (0–300).' },
+              fatG: { type: 'number', description: 'Fat in grams (0–250).' },
+            },
+            required: ['name', 'portion', 'kcal', 'carbG', 'proteinG', 'fatG'],
+          },
+        },
+        note: {
+          type: 'string',
+          description: 'Optional brief nutrition note (<=14 Chinese chars / <=10 English words).',
+        },
+        amendLastMeal: {
+          type: 'boolean',
+          description:
+            'Set true ONLY when correcting or clarifying the portion/weight/macros of a meal just logged earlier in Recent chat so it updates in-place without inserting a duplicate.',
+        },
+      },
+      required: ['slot', 'rawText', 'items'],
+    },
+  },
+};
+
+export const TOOL_LOG_STRENGTH_SESSION: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'log_strength_session',
+    description:
+      'Record a strength, gym, or core workout that the rider ALREADY completed. Do NOT call for planned future strength sessions or questions. Returns the sanitized session plus estimated daily calorie and protein recovery bonus.',
+    parameters: {
+      type: 'object',
+      properties: {
+        focus: {
+          type: 'string',
+          enum: ['lower_body', 'full_body', 'upper_core'],
+          description: 'Primary muscle focus: lower_body, full_body, or upper_core.',
+        },
+        durationMin: {
+          type: 'number',
+          description: 'Completed workout duration in minutes (10–120).',
+        },
+        name: {
+          type: 'string',
+          description: 'Concise workout title (e.g. "下肢力量 · 深蹲分腿蹲" or "Lower-Body Strength").',
+        },
+        feel: {
+          type: 'string',
+          enum: ['easy', 'normal', 'sore'],
+          description: 'Post-session leg/body feel: easy, normal, or sore.',
+        },
+        rpe: {
+          type: 'number',
+          description: 'Session RPE on a 1–10 scale (e.g. 6, 7.5, 8.5).',
+        },
+        day: {
+          type: 'string',
+          enum: ['today', 'yesterday'],
+          description: 'Whether completed today (default) or yesterday.',
+        },
+      },
+      required: ['focus', 'durationMin', 'name', 'feel', 'rpe'],
+    },
+  },
+};
+
+export const TOOL_LOG_MICRONUTRIENTS: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'log_micronutrients',
+    description:
+      'Record tracked micronutrients/supplements that the rider ALREADY took (`sodium`, `iron`, `magnesium`, `vitamin_d`, `creatine`, `caffeine`). Zero-kcal pure supplements belong here, not in `log_meal_entry`. Do NOT call when the rider is only asking a question or setting/canceling a reminder. Set `day: "yesterday"` if taken yesterday/last night.',
+    parameters: {
+      type: 'object',
+      properties: {
+        entries: {
+          type: 'array',
+          description: 'List of micronutrient entries already taken.',
+          items: {
+            type: 'object',
+            properties: {
+              key: {
+                type: 'string',
+                enum: ['sodium', 'iron', 'magnesium', 'vitamin_d', 'creatine', 'caffeine'],
+                description: 'Tracked micronutrient key.',
+              },
+              amountText: {
+                type: 'string',
+                description: 'Taken dose/amount text (e.g. "1粒", "500mg", "5g", "1 cap").',
+              },
+              day: {
+                type: 'string',
+                enum: ['today', 'yesterday'],
+                description: 'Date taken: today (default) or yesterday.',
+              },
+            },
+            required: ['key', 'amountText'],
+          },
+        },
+      },
+      required: ['entries'],
+    },
+  },
+};
+
+export const TOOL_SAVE_CUSTOM_FOOD_COMBO: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'save_custom_food_combo',
+    description:
+      'Save the current meal/supplement stack OR a recently logged meal/stack from Recent chat into the rider’s reusable Food Library / Saved Combos whenever they express any intent to save, preset, or bundle it for future reuse.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Clean reusable food or combo name (<=28 chars, e.g. "早间固定搭配", "Morning Stack").',
+        },
+        unit: {
+          type: 'string',
+          description: 'Serving unit (<=12 chars, e.g. "份", "套", "set", "pack").',
+        },
+        kcal: { type: 'number', description: 'Calories per serving in kcal (0–4000).' },
+        carbG: { type: 'number', description: 'Carbohydrates per serving in grams (0–500).' },
+        proteinG: { type: 'number', description: 'Protein per serving in grams (0–300).' },
+        fatG: { type: 'number', description: 'Fat per serving in grams (0–250).' },
+        linkedMicronutrients: {
+          type: 'array',
+          description: 'Optional tracked micronutrients automatically checked off whenever this combo is logged.',
+          items: {
+            type: 'object',
+            properties: {
+              key: {
+                type: 'string',
+                enum: ['sodium', 'iron', 'magnesium', 'vitamin_d', 'creatine', 'caffeine'],
+              },
+              amountText: { type: 'string' },
+            },
+            required: ['key'],
+          },
+        },
+      },
+      required: ['name', 'unit', 'kcal', 'carbG', 'proteinG', 'fatG'],
+    },
+  },
+};
+
+export const TOOL_MANAGE_SUPPLEMENT_REMINDER: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'manage_supplement_reminder',
+    description:
+      'Enable (`set`) or disable (`cancel`) recurring supplement reminders for any of the 6 tracked micronutrients (`sodium`, `iron`, `magnesium`, `vitamin_d`, `creatine`, `caffeine`) at `any`, `morning`, `evening`, or `post_ride` timing whenever the rider asks to start or stop reminders.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ops: {
+          type: 'array',
+          description: 'Reminder enable/cancel operations.',
+          items: {
+            type: 'object',
+            properties: {
+              action: {
+                type: 'string',
+                enum: ['set', 'cancel'],
+                description: 'set = turn on reminder; cancel = turn off reminder.',
+              },
+              key: {
+                type: 'string',
+                enum: ['sodium', 'iron', 'magnesium', 'vitamin_d', 'creatine', 'caffeine'],
+                description: 'Tracked micronutrient key.',
+              },
+              timing: {
+                type: 'string',
+                enum: ['any', 'morning', 'evening', 'post_ride'],
+                description: 'Reminder timing window.',
+              },
+            },
+            required: ['action', 'key', 'timing'],
+          },
+        },
+      },
+      required: ['ops'],
+    },
+  },
+};
+
+export const COACH_ACTION_TOOLS: StepFunToolDef[] = [
+  TOOL_LOG_MEAL_ENTRY,
+  TOOL_LOG_STRENGTH_SESSION,
+  TOOL_LOG_MICRONUTRIENTS,
+  TOOL_SAVE_CUSTOM_FOOD_COMBO,
+  TOOL_MANAGE_SUPPLEMENT_REMINDER,
+];
+
+function mealItemDedupKey(item: FoodItemEstimate): string {
+  return `${item.name.trim().toLowerCase()}|${item.portion.trim().toLowerCase()}|${item.kcal}|${item.carbG}|${item.proteinG}|${item.fatG}`;
+}
+
+export function createCoachActionToolRuntime(params: {
+  defaultSlot: MealSlot;
+  defaultRawText?: string;
+  weightKg?: number;
+  locale?: 'zh' | 'en';
+}): CoachActionToolRuntime {
+  const locale = params.locale === 'en' ? 'en' : 'zh';
+  const isEn = locale === 'en';
+  const defaultSlot = VALID_MEAL_SLOTS.has(params.defaultSlot) ? params.defaultSlot : 'snack';
+  const defaultRawText = String(params.defaultRawText || '').trim().slice(0, 140);
+  const safeWeightKg = Math.max(40, Math.min(120, Number(params.weightKg) || 65));
+
+  let mealProposal: CoachActionMealProposal | null = null;
+  let amendLastMealFlag = false;
+  let strengthProposal: LlmStrengthLog | null = null;
+  const microByKey = new Map<MicronutrientKey, LlmMicronutrientLog>();
+  let saveCustomFoodProposal: LlmSaveCustomFood | null = null;
+  const reminderByKey = new Map<MicronutrientKey, LlmReminderOp>();
+  const invocations: CoachActionToolInvocation[] = [];
+
+  const execute = (name: string, args: Record<string, unknown>): Record<string, unknown> => {
+    invocations.push({ name, args });
+
+    if (name === 'log_meal_entry') {
+      const items = sanitizeMealItems(args.items, locale, 'ai');
+      if (items.length === 0) {
+        return {
+          ok: false,
+          error: isEn
+            ? 'At least one food item with positive kcal or macros is required.'
+            : '请至少提供一项含有效热量或宏量营养素的食物。',
+        };
+      }
+      const rawSlot = String(args.slot || '').trim() as MealSlot;
+      const slot: MealSlot = VALID_MEAL_SLOTS.has(rawSlot) ? rawSlot : defaultSlot;
+      const fallbackRaw = items.map((it) => it.name).join(isEn ? ', ' : '、') || defaultRawText;
+      const rawText = String(args.rawText || fallbackRaw).trim().slice(0, 140) || fallbackRaw;
+      const note = typeof args.note === 'string' ? args.note.trim().slice(0, 96) : '';
+      const amendLastMeal = args.amendLastMeal === true;
+
+      if (amendLastMeal) {
+        amendLastMealFlag = true;
+        mealProposal = { slot, rawText, items, note };
+      } else if (mealProposal && mealProposal.slot === slot && !amendLastMealFlag) {
+        const seen = new Set(mealProposal.items.map(mealItemDedupKey));
+        const mergedItems = [...mealProposal.items];
+        for (const it of items) {
+          const k = mealItemDedupKey(it);
+          if (!seen.has(k)) {
+            seen.add(k);
+            mergedItems.push(it);
+          }
+        }
+        const combinedRaw = mealProposal.rawText.includes(rawText)
+          ? mealProposal.rawText
+          : `${mealProposal.rawText}${isEn ? ', ' : '、'}${rawText}`.slice(0, 140);
+        mealProposal = {
+          slot,
+          rawText: combinedRaw,
+          items: mergedItems.slice(0, 12),
+          note: note || mealProposal.note,
+        };
+      } else {
+        mealProposal = { slot, rawText, items, note };
+      }
+
+      const activeItems = mealProposal.items;
+      const totalKcal = activeItems.reduce((sum, i) => sum + i.kcal, 0);
+      const totalCarbG = activeItems.reduce((sum, i) => sum + i.carbG, 0);
+      const totalProteinG = activeItems.reduce((sum, i) => sum + i.proteinG, 0);
+      const totalFatG = activeItems.reduce((sum, i) => sum + i.fatG, 0);
+
+      return {
+        ok: true,
+        action: amendLastMealFlag ? 'amend_last_meal' : 'log_meal_entry',
+        slot: mealProposal.slot,
+        rawText: mealProposal.rawText,
+        amendLastMeal: amendLastMealFlag,
+        itemCount: activeItems.length,
+        totalKcal,
+        totalCarbG,
+        totalProteinG,
+        totalFatG,
+        items: activeItems,
+        note: mealProposal.note,
+        receiptNote: isEn
+          ? 'Meal queued with exact summed totals — cite totalKcal/totalCarbG/totalProteinG/totalFatG directly without mental addition.'
+          : '餐食已收集并算好精确总计 —— 回复时直接引用以上 totalKcal 与碳蛋脂克数，无需自行心算。',
+      };
+    }
+
+    if (name === 'log_strength_session') {
+      const sanitized = sanitizeLlmStrengthLog(args, locale);
+      if (!sanitized) {
+        return {
+          ok: false,
+          error: isEn ? 'Invalid strength session parameters.' : '力量训练参数无效。',
+        };
+      }
+      strengthProposal = sanitized;
+      const estimatedBonusKcal = sanitized.focus === 'upper_core' ? 100 : 200;
+      const estimatedBonusProteinG =
+        sanitized.focus === 'upper_core'
+          ? Math.round(safeWeightKg * 0.1)
+          : Math.round(safeWeightKg * 0.2);
+      return {
+        ok: true,
+        action: 'log_strength_session',
+        session: sanitized,
+        estimatedBonusKcal,
+        estimatedBonusProteinG,
+      };
+    }
+
+    if (name === 'log_micronutrients') {
+      const sanitized = sanitizeLlmMicronutrientLogs(args.entries, locale);
+      if (sanitized.length === 0) {
+        return {
+          ok: false,
+          error: isEn
+            ? 'At least one valid micronutrient entry is required (sodium, iron, magnesium, vitamin_d, creatine, caffeine).'
+            : '请至少提供一项有效的微量元素记录（sodium/iron/magnesium/vitamin_d/creatine/caffeine）。',
+        };
+      }
+      for (const entry of sanitized) {
+        microByKey.set(entry.key, entry);
+      }
+      const allEntries = Array.from(microByKey.values());
+      return {
+        ok: true,
+        action: 'log_micronutrients',
+        count: allEntries.length,
+        entries: allEntries,
+      };
+    }
+
+    if (name === 'save_custom_food_combo') {
+      const sanitized = sanitizeLlmSaveCustomFood(args, locale);
+      if (!sanitized) {
+        return {
+          ok: false,
+          error: isEn
+            ? 'Provide a valid combo name with macros or linked micronutrients.'
+            : '请提供有效的常用食物/套餐名称及热量或绑定微量元素。',
+        };
+      }
+      saveCustomFoodProposal = sanitized;
+      return {
+        ok: true,
+        action: 'save_custom_food_combo',
+        saved: sanitized,
+      };
+    }
+
+    if (name === 'manage_supplement_reminder') {
+      const sanitized = sanitizeLlmReminderOps(args.ops);
+      if (sanitized.length === 0) {
+        return {
+          ok: false,
+          error: isEn
+            ? 'Provide at least one valid reminder operation (action: set|cancel, valid micronutrient key).'
+            : '请提供至少一条有效的补剂提醒开关指令（set/cancel 与有效补剂键名）。',
+        };
+      }
+      for (const op of sanitized) {
+        reminderByKey.set(op.key, op);
+      }
+      const allOps = Array.from(reminderByKey.values());
+      return {
+        ok: true,
+        action: 'manage_supplement_reminder',
+        count: allOps.length,
+        ops: allOps,
+      };
+    }
+
+    return { ok: false, error: `Unknown coach action tool: ${name}` };
+  };
+
+  return {
+    tools: COACH_ACTION_TOOLS,
+    execute,
+    getMealLog: () =>
+      mealProposal
+        ? {
+            ...mealProposal,
+            items: mealProposal.items.map((i) => ({ ...i })),
+          }
+        : null,
+    getAmendLastMeal: () => amendLastMealFlag,
+    getStrengthLog: () => (strengthProposal ? { ...strengthProposal } : null),
+    getMicronutrientLogs: () => Array.from(microByKey.values()).map((e) => ({ ...e })),
+    getSaveCustomFood: () =>
+      saveCustomFoodProposal
+        ? {
+            ...saveCustomFoodProposal,
+            linkedMicronutrients: saveCustomFoodProposal.linkedMicronutrients.map((m) => ({ ...m })),
+          }
+        : null,
+    getReminderOps: () => Array.from(reminderByKey.values()).map((o) => ({ ...o })),
+    getInvocations: () => invocations.slice(),
+  };
+}
+
+/**
+ * Tool-first backward-compatible merger:
+ * Prefers actions submitted via Function Calling tools, seamlessly falling back to legacy
+ * final-JSON fields when the model omits a tool call, and automatically deduplicating
+ * whenever the model emits both.
+ */
+export function mergeCoachActionOutputs(params: {
+  runtime: CoachActionToolRuntime;
+  jsonMealLog: CoachActionMealProposal | null;
+  jsonAmendLastMeal: boolean;
+  jsonStrengthLog: LlmStrengthLog | null;
+  jsonMicronutrientLogs: LlmMicronutrientLog[];
+  jsonSaveCustomFood: LlmSaveCustomFood | null;
+  jsonReminderOps: LlmReminderOp[];
+}): {
+  mealLog: CoachActionMealProposal | null;
+  amendLastMeal: boolean;
+  strengthLog: LlmStrengthLog | null;
+  micronutrientLogs: LlmMicronutrientLog[];
+  saveCustomFood: LlmSaveCustomFood | null;
+  reminderOps: LlmReminderOp[];
+} {
+  const toolMeal = params.runtime.getMealLog();
+  const mealLog =
+    toolMeal && toolMeal.items.length > 0
+      ? toolMeal
+      : params.jsonMealLog && params.jsonMealLog.items.length > 0
+        ? params.jsonMealLog
+        : null;
+  const amendLastMeal = Boolean(params.runtime.getAmendLastMeal() || params.jsonAmendLastMeal);
+
+  const strengthLog = params.runtime.getStrengthLog() || params.jsonStrengthLog || null;
+
+  const microMap = new Map<MicronutrientKey, LlmMicronutrientLog>();
+  for (const entry of params.runtime.getMicronutrientLogs()) {
+    microMap.set(entry.key, entry);
+  }
+  for (const entry of params.jsonMicronutrientLogs || []) {
+    if (!microMap.has(entry.key)) {
+      microMap.set(entry.key, entry);
+    }
+  }
+  const micronutrientLogs = Array.from(microMap.values());
+
+  const saveCustomFood = params.runtime.getSaveCustomFood() || params.jsonSaveCustomFood || null;
+
+  const reminderMap = new Map<MicronutrientKey, LlmReminderOp>();
+  for (const op of params.runtime.getReminderOps()) {
+    reminderMap.set(op.key, op);
+  }
+  for (const op of params.jsonReminderOps || []) {
+    if (!reminderMap.has(op.key)) {
+      reminderMap.set(op.key, op);
+    }
+  }
+  const reminderOps = Array.from(reminderMap.values());
+
+  return {
+    mealLog,
+    amendLastMeal,
+    strengthLog,
+    micronutrientLogs,
+    saveCustomFood,
+    reminderOps,
+  };
+}

@@ -1339,6 +1339,17 @@ export interface FatigueDowngradeRecord {
   appliedAt: string;
 }
 
+export type CoachReplyFeedbackReason =
+  | 'data_wrong'
+  | 'too_conservative_or_hard'
+  | 'schedule_mismatch';
+
+export interface CoachReplyFeedback {
+  rating: 'up' | 'down';
+  reason?: CoachReplyFeedbackReason;
+  at: string;
+}
+
 export interface CoachChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -1348,6 +1359,8 @@ export interface CoachChatMessage {
   coachReaction?: string | null;
   /** Whether the rider tapped the coach's Feishu reaction pill to echo +1 */
   userReactionEchoed?: boolean;
+  /** Optional 1-second 👍 / 👎 rider quality feedback on an assistant reply */
+  userFeedback?: CoachReplyFeedback | null;
   intent?: 'meal_log' | 'ride_review' | 'workout_recommend' | 'plan_adjust' | 'general_coach';
   loggedMeal?: CoachChatLoggedMeal | null;
   loggedStrength?: CoachChatLoggedStrength | null;

@@ -10,6 +10,8 @@ import type {
   CoachChatQuota,
   CoachChatScheduledCalendar,
   CoachMemoryProfile,
+  CoachReplyFeedback,
+  CoachReplyFeedbackReason,
   CustomFoodItem,
   CustomFuelProduct,
   DailyNutritionDashboard,
@@ -436,6 +438,23 @@ export const apiClient = {
       messages: CoachChatMessage[];
       quota: CoachChatQuota;
     }>('/api/coach/chat/reaction-echo', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  submitCoachChatFeedback: (payload: {
+    messageId: string;
+    rating: 'up' | 'down';
+    reason?: CoachReplyFeedbackReason;
+    dateYmd: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      messageId: string;
+      userFeedback: CoachReplyFeedback;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+    }>('/api/coach/chat/feedback', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

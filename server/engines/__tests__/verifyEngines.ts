@@ -113,7 +113,20 @@ import {
   parseDailyCoachChatLlmOutput,
   sanitizeDashboardForLlm,
 } from '../../services/stepfunClient.ts';
-import { applyCoachChatMealAmendment } from '../../routes/coachChatRoutes.ts';
+import {
+  applyCoachChatMealAmendment,
+  applyCoachChatReplyFeedback,
+  handleCoachChatRoutes,
+} from '../../routes/coachChatRoutes.ts';
+import {
+  COACH_ACTION_TOOLS,
+  createCoachActionToolRuntime,
+  mergeCoachActionOutputs,
+} from '../../coach/tools/coachActionTools.ts';
+import {
+  readCapturedCoachFeedbackCases,
+  summarizeCoachFeedbackFlywheel,
+} from '../../services/coachFeedbackFlywheel.ts';
 import {
   buildDeterministicCoachChatReply,
   formatLatestRideDetailForPrompt,
@@ -12946,8 +12959,8 @@ await (async () => {
     'Fragile needsPantryTools regex gate MUST be removed from dailyCoachChatPlugin.ts'
   );
   assert.ok(
-    dailyPluginSrc.includes('tools: [...calendarRuntime.tools, ...chatPantryRuntime.tools]'),
-    'Fuel pantry tools must be unconditionally open alongside calendar tools'
+    dailyPluginSrc.includes('tools: [...calendarRuntime.tools, ...chatPantryRuntime.tools, ...coachActionRuntime.tools]'),
+    'Fuel pantry & recording action tools must be unconditionally open alongside calendar tools'
   );
   assert.equal(
     dailyPluginSrc.includes('\\\\n\\\\n'),
@@ -13678,6 +13691,345 @@ await (async () => {
   }
 }
 
+// =========================================================================
+// 96. Step 3/3: Thin-Brain Function Action Tools + Backward-Compat Dedup
+//     + POST /api/coach/chat/feedback Persistence & Flywheel Logging
+// =========================================================================
+{
+  // 96a. Tool schema completeness & zero-regex guarantee
+  assert.equal(COACH_ACTION_TOOLS.length, 5);
+  const actionToolNames = COACH_ACTION_TOOLS.map((t) => t.function.name).sort();
+  assert.deepEqual(actionToolNames, [
+    'log_meal_entry',
+    'log_micronutrients',
+    'log_strength_session',
+    'manage_supplement_reminder',
+    'save_custom_food_combo',
+  ]);
+  const actionToolSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/coach/tools/coachActionTools.ts'),
+    'utf-8'
+  );
+  assert.equal(actionToolSrc.includes('new RegExp'), false, 'coachActionTools.ts must have zero new RegExp');
+  assert.equal(actionToolSrc.includes('.match('), false, 'coachActionTools.ts must have zero regex .match()');
+  assert.equal(actionToolSrc.includes('.test('), false, 'coachActionTools.ts must have zero regex .test()');
+
+  // 96b. log_meal_entry new meal + exact computed totals + same-slot dedup merge
+  const actRt = createCoachActionToolRuntime({
+    defaultSlot: 'lunch',
+    defaultRawText: '牛肉面加卤蛋',
+    weightKg: 70,
+    locale: 'zh',
+  });
+  const mealRes1: any = actRt.execute('log_meal_entry', {
+    slot: 'lunch',
+    rawText: '牛肉面 + 卤蛋',
+    items: [
+      { name: '牛肉面', portion: '1碗', kcal: 520, carbG: 65, proteinG: 24, fatG: 16 },
+      { name: '卤蛋', portion: '1个', kcal: 78, carbG: 1, proteinG: 7, fatG: 5 },
+    ],
+    note: '碳蛋均衡',
+  });
+  assert.equal(mealRes1.ok, true);
+  assert.equal(mealRes1.totalKcal, 598);
+  assert.equal(mealRes1.totalCarbG, 66);
+  assert.equal(mealRes1.totalProteinG, 31);
+  assert.equal(mealRes1.totalFatG, 21);
+  assert.equal(mealRes1.amendLastMeal, false);
+
+  // Calling again with 1 duplicate item + 1 new item merges & deduplicates cleanly
+  const mealRes2: any = actRt.execute('log_meal_entry', {
+    slot: 'lunch',
+    rawText: '卤蛋 + 冰美式',
+    items: [
+      { name: '卤蛋', portion: '1个', kcal: 78, carbG: 1, proteinG: 7, fatG: 5 },
+      { name: '香蕉', portion: '1根', kcal: 105, carbG: 27, proteinG: 1, fatG: 0 },
+    ],
+  });
+  assert.equal(mealRes2.ok, true);
+  assert.equal(mealRes2.itemCount, 3);
+  assert.equal(mealRes2.totalKcal, 703);
+
+  // 96c. log_meal_entry with amendLastMeal: true replaces in-place
+  const amendRt = createCoachActionToolRuntime({
+    defaultSlot: 'ride_fuel',
+    weightKg: 70,
+    locale: 'zh',
+  });
+  const amendRes: any = amendRt.execute('log_meal_entry', {
+    slot: 'ride_fuel',
+    rawText: '2根Win黑胶(45g碳水)',
+    items: [{ name: 'Win黑胶', portion: '2根', kcal: 360, carbG: 90, proteinG: 0, fatG: 0 }],
+    amendLastMeal: true,
+  });
+  assert.equal(amendRes.ok, true);
+  assert.equal(amendRes.action, 'amend_last_meal');
+  assert.equal(amendRes.amendLastMeal, true);
+  assert.equal(amendRes.totalKcal, 360);
+  assert.equal(amendRes.totalCarbG, 90);
+  assert.equal(amendRt.getAmendLastMeal(), true);
+  assert.equal(amendRt.getMealLog()?.items.length, 1);
+
+  // 96d. log_strength_session, log_micronutrients, save_custom_food_combo, manage_supplement_reminder
+  const strRes: any = actRt.execute('log_strength_session', {
+    focus: 'lower_body',
+    durationMin: 40,
+    name: '深蹲+保加利亚分腿蹲',
+    feel: 'sore',
+    rpe: 8,
+    day: 'today',
+  });
+  assert.equal(strRes.ok, true);
+  assert.equal(strRes.session.focus, 'lower_body');
+  assert.equal(strRes.estimatedBonusKcal, 200);
+  assert.equal(strRes.estimatedBonusProteinG, 14);
+
+  const microRes: any = actRt.execute('log_micronutrients', {
+    entries: [
+      { key: 'magnesium', amountText: '300mg', day: 'today' },
+      { key: 'creatine', amountText: '5g', day: 'today' },
+    ],
+  });
+  assert.equal(microRes.ok, true);
+  assert.equal(microRes.count, 2);
+
+  const comboRes: any = actRt.execute('save_custom_food_combo', {
+    name: '早间固定补剂',
+    unit: '套',
+    kcal: 20,
+    carbG: 0,
+    proteinG: 0,
+    fatG: 2,
+    linkedMicronutrients: [{ key: 'iron', amountText: '1粒' }, { key: 'vitamin_d', amountText: '2000IU' }],
+  });
+  assert.equal(comboRes.ok, true);
+  assert.equal(comboRes.saved.name, '早间固定补剂');
+  assert.equal(comboRes.saved.linkedMicronutrients.length, 2);
+
+  const remRes: any = actRt.execute('manage_supplement_reminder', {
+    ops: [
+      { action: 'set', key: 'magnesium', timing: 'evening' },
+      { action: 'cancel', key: 'creatine', timing: 'any' },
+    ],
+  });
+  assert.equal(remRes.ok, true);
+  assert.equal(remRes.count, 2);
+
+  // 96e. Backward-compatible tool-first merge + automatic dedup with legacy JSON fields
+  const mergedWithBoth = mergeCoachActionOutputs({
+    runtime: actRt,
+    jsonMealLog: {
+      slot: 'lunch',
+      rawText: 'legacy duplicate meal',
+      items: [{ name: '旧格式重复项', portion: '1份', kcal: 999, carbG: 100, proteinG: 50, fatG: 20 }],
+      note: '',
+    },
+    jsonAmendLastMeal: false,
+    jsonStrengthLog: { focus: 'upper_core', durationMin: 20, name: 'Legacy Core', feel: 'easy', rpe: 5, day: 'today' },
+    jsonMicronutrientLogs: [
+      { key: 'magnesium', amountText: '100mg', day: 'today' }, // collides with tool -> tool wins
+      { key: 'sodium', amountText: '500mg', day: 'today' }, // unique legacy -> kept
+    ],
+    jsonSaveCustomFood: { name: 'Legacy Combo', unit: '份', kcal: 10, linkedMicronutrients: [] },
+    jsonReminderOps: [
+      { action: 'cancel', key: 'magnesium', timing: 'morning' }, // collides with tool -> tool wins
+      { action: 'set', key: 'iron', timing: 'morning' }, // unique legacy -> kept
+    ],
+  });
+  assert.equal(mergedWithBoth.mealLog?.items.length, 3, 'Tool meal must take precedence without duplicating JSON meal');
+  assert.equal(mergedWithBoth.strengthLog?.focus, 'lower_body', 'Tool strength must take precedence over JSON');
+  assert.equal(mergedWithBoth.saveCustomFood?.name, '早间固定补剂', 'Tool custom food must take precedence');
+  assert.equal(mergedWithBoth.micronutrientLogs.length, 3, 'Micronutrients must dedupe overlapping keys & keep non-overlapping');
+  assert.equal(
+    mergedWithBoth.micronutrientLogs.find((m) => m.key === 'magnesium')?.amountText,
+    '300mg',
+    'Tool micronutrient dose must beat legacy JSON dose on same key'
+  );
+  assert.equal(mergedWithBoth.reminderOps.length, 3);
+  assert.equal(
+    mergedWithBoth.reminderOps.find((r) => r.key === 'magnesium')?.action,
+    'set',
+    'Tool reminder op must beat legacy JSON op on same key'
+  );
+
+  // Pure legacy JSON path (when model invokes zero action tools) still works 100%
+  const emptyActRt = createCoachActionToolRuntime({ defaultSlot: 'dinner', locale: 'zh' });
+  const mergedLegacyOnly = mergeCoachActionOutputs({
+    runtime: emptyActRt,
+    jsonMealLog: {
+      slot: 'dinner',
+      rawText: '鸡胸肉沙拉',
+      items: [{ name: '鸡胸肉沙拉', portion: '1份', kcal: 420, carbG: 28, proteinG: 42, fatG: 14 }],
+      note: '高蛋白',
+    },
+    jsonAmendLastMeal: true,
+    jsonStrengthLog: { focus: 'upper_core', durationMin: 25, name: '核心训练', feel: 'easy', rpe: 6, day: 'today' },
+    jsonMicronutrientLogs: [{ key: 'iron', amountText: '1粒', day: 'today' }],
+    jsonSaveCustomFood: { name: '晚餐沙拉', unit: '份', kcal: 420, linkedMicronutrients: [] },
+    jsonReminderOps: [{ action: 'set', key: 'iron', timing: 'morning' }],
+  });
+  assert.equal(mergedLegacyOnly.mealLog?.items[0].kcal, 420);
+  assert.equal(mergedLegacyOnly.amendLastMeal, true);
+  assert.equal(mergedLegacyOnly.strengthLog?.durationMin, 25);
+  assert.equal(mergedLegacyOnly.micronutrientLogs.length, 1);
+  assert.equal(mergedLegacyOnly.saveCustomFood?.name, '晚餐沙拉');
+  assert.equal(mergedLegacyOnly.reminderOps.length, 1);
+
+  // 96f. POST /api/coach/chat/feedback persistence + anonymous flywheel write + PII redaction
+  const prevDir96 = process.env.DATA_DIR;
+  const fbDir96 = path.join(tmpDir, 'step3-feedback-96');
+  process.env.DATA_DIR = fbDir96;
+  resetMultiUserDbCache();
+  try {
+    const fbUser = createUserAccount({
+      account: 'coach_fb_tester@example.com',
+      accountKind: 'email',
+      nickname: '反馈测试车手',
+    });
+    const fbUid = fbUser.id;
+    const fbDate = '2027-01-01';
+    const fbState = getUserState(fbUid);
+    fbState.coachChat = {
+      date: fbDate,
+      turnsUsedToday: 1,
+      messages: [
+        {
+          id: 'cc_u_fb_1',
+          role: 'user',
+          content: '我明天还能顶阈值吗？联系邮箱 rider@secret.com 手机 13800138000',
+          createdAt: '2027-01-01T08:00:00.000Z',
+        },
+        {
+          id: 'cc_a_fb_1',
+          role: 'assistant',
+          content: '昨天刚骑完高强度，明天建议改为 90 分钟纯 Z2 有氧。',
+          createdAt: '2027-01-01T08:00:05.000Z',
+          intent: 'plan_adjust',
+        },
+      ],
+      historyByDate: {
+        [fbDate]: [
+          {
+            id: 'cc_u_fb_1',
+            role: 'user',
+            content: '我明天还能顶阈值吗？联系邮箱 rider@secret.com 手机 13800138000',
+            createdAt: '2027-01-01T08:00:00.000Z',
+          },
+          {
+            id: 'cc_a_fb_1',
+            role: 'assistant',
+            content: '昨天刚骑完高强度，明天建议改为 90 分钟纯 Z2 有氧。',
+            createdAt: '2027-01-01T08:00:05.000Z',
+            intent: 'plan_adjust',
+          },
+        ],
+      },
+    };
+    saveUserState(fbUid, fbState);
+
+    // Test real HTTP handler `handleCoachChatRoutes` for POST /api/coach/chat/feedback
+    const { Readable } = await import('node:stream');
+    const invokeFeedbackHttp = async (payload: Record<string, unknown>) => {
+      const reqStream: any = Readable.from([Buffer.from(JSON.stringify(payload), 'utf-8')]);
+      reqStream.method = 'POST';
+      reqStream.url = '/api/coach/chat/feedback';
+      reqStream.headers = { 'content-type': 'application/json' };
+      let statusCode = 0;
+      let bodyStr = '';
+      const resMock: any = {
+        writableEnded: false,
+        writeHead(code: number) {
+          statusCode = code;
+        },
+        end(chunk?: string | Buffer) {
+          if (chunk) bodyStr += chunk.toString();
+          this.writableEnded = true;
+        },
+      };
+      const handled = await handleCoachChatRoutes({
+        req: reqStream,
+        res: resMock,
+        parsedUrl: new URL('http://localhost:3480/api/coach/chat/feedback'),
+        pathname: '/api/coach/chat/feedback',
+        allowOrigin: 'http://localhost:5173',
+        authUser: fbUser,
+        uid: fbUid,
+        buildNutritionDashboardForDate: () => buildNutritionDashboardForUser(fbUid, fbDate, 0, 0, true),
+      });
+      return { handled, statusCode, json: JSON.parse(bodyStr || '{}') };
+    };
+
+    // Thumbs up
+    const upResp = await invokeFeedbackHttp({
+      messageId: 'cc_a_fb_1',
+      rating: 'up',
+      dateYmd: fbDate,
+    });
+    assert.equal(upResp.handled, true);
+    assert.equal(upResp.statusCode, 200);
+    assert.equal(upResp.json.ok, true);
+    assert.equal(upResp.json.userFeedback.rating, 'up');
+
+    // Thumbs down with structured reason
+    const downResp = await invokeFeedbackHttp({
+      messageId: 'cc_a_fb_1',
+      rating: 'down',
+      reason: 'schedule_mismatch',
+      dateYmd: fbDate,
+    });
+    assert.equal(downResp.statusCode, 200);
+    assert.equal(downResp.json.userFeedback.rating, 'down');
+    assert.equal(downResp.json.userFeedback.reason, 'schedule_mismatch');
+
+    // Verify persisted on CoachChatMessage in store
+    const persistedFbMsg = getUserState(fbUid).coachChat?.messages.find((m) => m.id === 'cc_a_fb_1');
+    assert.equal(persistedFbMsg?.userFeedback?.rating, 'down');
+    assert.equal(persistedFbMsg?.userFeedback?.reason, 'schedule_mismatch');
+    assert.ok(Boolean(persistedFbMsg?.userFeedback?.at));
+
+    // Verify anonymized JSONL flywheel log + PII redaction
+    const expectedUserHash = crypto.createHash('sha256').update(fbUid).digest('hex').slice(0, 12);
+    const capturedFb = readCapturedCoachFeedbackCases(50).filter((r) => r.messageId === 'cc_a_fb_1');
+    assert.equal(capturedFb.length, 2, 'Both up and down feedback records must be written to flywheel JSONL');
+    const downRec = capturedFb.find((r) => r.rating === 'down');
+    assert.ok(downRec, 'Thumbs-down flywheel record must exist');
+    assert.equal(downRec?.signalKind, 'reply_thumbs_down');
+    assert.equal(downRec?.reason, 'schedule_mismatch');
+    assert.equal(downRec?.userHash, expectedUserHash);
+    assert.equal(JSON.stringify(downRec).includes(fbUid), false, 'Raw userId must never appear in flywheel JSONL');
+    assert.equal(JSON.stringify(downRec).includes('rider@secret.com'), false, 'Email must be redacted from flywheel summary');
+    assert.equal(JSON.stringify(downRec).includes('13800138000'), false, 'Phone must be redacted from flywheel summary');
+    assert.ok(downRec?.priorCoachReply?.includes('90 分钟纯 Z2'));
+
+    const fbSummary = summarizeCoachFeedbackFlywheel();
+    assert.ok(fbSummary.bySignalKind.reply_thumbs_up >= 1);
+    assert.ok(fbSummary.bySignalKind.reply_thumbs_down >= 1);
+
+    // Validation guards: invalid rating -> 400, missing message -> 404
+    const badRating = applyCoachChatReplyFeedback({
+      uid: fbUid,
+      messageId: 'cc_a_fb_1',
+      rating: 'maybe' as any,
+      dateYmd: fbDate,
+    });
+    assert.equal(badRating.ok, false);
+    assert.equal(badRating.status, 400);
+
+    const missingMsg = applyCoachChatReplyFeedback({
+      uid: fbUid,
+      messageId: 'non_existent_msg',
+      rating: 'up',
+      dateYmd: fbDate,
+    });
+    assert.equal(missingMsg.ok, false);
+    assert.equal(missingMsg.status, 404);
+  } finally {
+    resetMultiUserDbCache();
+    if (prevDir96 === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir96;
+  }
+}
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 95 TRAINING SCIENCE, WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 96 TRAINING SCIENCE, THIN-BRAIN FUNCTION ACTION TOOLS + 1S THUMBS FEEDBACK FLYWHEEL (STEP 3/3), WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

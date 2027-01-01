@@ -88,6 +88,11 @@ import {
   type CalendarToolPickRecord,
 } from '../tools/calendarTools.ts';
 import {
+  createCoachActionToolRuntime,
+  mergeCoachActionOutputs,
+  type CoachActionToolInvocation,
+} from '../tools/coachActionTools.ts';
+import {
   buildPersonalWeekHabitBlueprint,
   detectRestPeriodMode,
   formatMultiDayBlockLoadGuardForPrompt,
@@ -166,6 +171,8 @@ export interface DailyCoachChatLlmOutput {
   memoryOps?: CoachMemoryOp[];
   updatedFuelPantry?: CustomFuelProduct[];
   fuelPantryToolCalls?: FuelPantryToolInvocation[];
+  /** Every recording action tool call the model made this turn, in order (observability). */
+  actionToolCalls?: CoachActionToolInvocation[];
   live: boolean;
   model: string;
 }
@@ -674,6 +681,16 @@ export async function generateDailyCoachChatReply(params: {
     legacyMemory: coachMemory,
   });
 
+  const mealHint = detectMealLogIntent(message);
+  const defaultSlot = inferMealSlotFromText(message, localHour);
+
+  const coachActionRuntime = createCoachActionToolRuntime({
+    defaultSlot,
+    defaultRawText: stripMealCommandWrapper(message),
+    weightKg,
+    locale,
+  });
+
   const rawChatRecovery = computeRecoveryCapacityProfile(llmActivities, todayYmd, ftp);
   const recovery = {
     ...rawChatRecovery,
@@ -692,8 +709,6 @@ export async function generateDailyCoachChatReply(params: {
           : rawChatRecovery.load.acwr,
     },
   };
-  const mealHint = detectMealLogIntent(message);
-  const defaultSlot = inferMealSlotFromText(message, localHour);
 
   const sortedRides = [...llmActivities].sort((a, b) => {
     const dCmp = b.date.localeCompare(a.date);
@@ -995,15 +1010,10 @@ export async function generateDailyCoachChatReply(params: {
         '   - **48h Recovery & Habit Duration Law**: Whenever recommending a workout on the day after a Threshold/Sweet Spot/VO2 session, NEVER recommend Sweet Spot, Threshold, or intervals — strictly recommend steady low-Z2 aerobic endurance matched to their observed habitual duration on that weekday when sufficient history exists (never shrink a 2h–2.5h rider to 60m unless they asked for a short spin!).',
         '   - **Training & physiological signals FIRST; nutrition strictly LOGGED-ONLY ("没记 ≠ 没吃")**: Base training, recovery, and readiness coaching primarily on power/HR (EF, decoupling, work blocks), load (CTL/TSB/3d-7d TSS), multi-day HRV/RHR/sleep trends, and strength schedule. Many riders do NOT log meals — ONLY reference meals that were actually logged, NEVER treat missing/partial meal logs as "0 food eaten / calorie deficit", and NEVER shoehorn daily calorie accounting or meal-logging nagging into non-food conversations (when discussing long rides ≥60m or fueling details, call `plan_on_bike_fueling` for actionable on-bike fueling instead of daily calorie nagging).',
         '   - **FTP & W/kg Arithmetic Law (ZERO MENTAL MATH)**: `FTP ≈ 20-minute maximal power × 0.95` (20-minute maximal output is ~105% of FTP, so FTP is ALWAYS **LOWER** than 20-minute output — NEVER `÷ 0.95`!). Whenever the rider asks about their latest FTP, eFTP, or W/kg, you MUST directly cite the pre-computed numbers from `[System Pre-Computed Authoritative FTP Ledger]` below (current FTP, 42d/90d eFTP, latest 20m × 0.95, and exact W/kg) — NEVER compute `÷ 0.95` or `W/kg` in your head.',
-        '4. **Structured actions — YOU decide all logging, saving, reminders & preferences directly in JSON (do not rely on rigid keywords)**:',
-        '   - `mealLog`: Populate ONLY when the rider states caloric food/drinks/supplements (e.g. meals, shakes, fish oil ~20kcal) they ALREADY ate/drank (NOT questions, NOT reminder requests). **AMEND LAST MEAL (`amendLastMeal: true`)**: When the rider corrects or clarifies the portion, weight, carbs, count, or calories of a meal you JUST logged in `Recent chat` (e.g. "each gel is 45g carbs", "I only ate half a bowl of rice, not 300g", "that sausage was 150g"), you MUST put the COMPLETE revised `items` of that entire meal (keeping unchanged items from that meal + updating the corrected item) into `mealLog` AND set `amendLastMeal: true` (`intent: "meal_log"`). NEVER set `mealLog: null` because of the anti-duplicate rule and only verbally claim "updated" in `reply`! **ANTI-DUPLICATE LAW**: For non-correction accidental resends where the exact same food is ALREADY listed in `Logged meals today` or `Recent chat` for the same meal slot and the rider did NOT say they had ANOTHER / MORE, `mealLog` MUST be `null` — NEVER say "already logged / no need to log again" in `reply` while still populating `mealLog`! If they reference one of their Saved Custom Foods / Combos (even casually), reuse its exact macros and also emit its linked micronutrients in `micronutrientLogs`! If they reference an earlier logged meal (e.g. "same as lunch plus 20g cookies"), copy that meal’s exact items & macros from `Logged meals today` / `Logged meals yesterday` into `mealLog.items` AND append the extra items! NEVER claim "Logged" in `reply` if `mealLog` is `null` — if the referenced earlier meal is missing from logs, only log the explicitly named extra items and ask what the earlier meal was.',
-        '   - `micronutrientLogs`: Populate ONLY when the rider ALREADY took any of the 6 tracked micronutrients (`sodium`, `iron`, `magnesium`, `vitamin_d`, `creatine`, `caffeine`) — NEVER when they are only asking a question or setting/canceling a reminder! Pure zero-kcal supplements go in `micronutrientLogs`, not `mealLog`. Set `day: "yesterday"` if they said yesterday/last night.',
-        '   - `saveCustomFood`: Populate whenever the rider expresses ANY intent to save/bundle the current intake OR a meal/supplement stack from `Recent chat` into their Food Library / presets / combos (e.g. "save as my morning stack", "add what I just ate to my foods"). Include clean `name`, `unit`, macros (`kcal/carbG/proteinG/fatG`), and `linkedMicronutrients`. Otherwise `null`.',
-        '   - `reminderOps`: Populate whenever the rider asks to set or stop daily/morning/evening/post-ride reminders for any of the 6 tracked micronutrients (any wording!). Use `action: "set" | "cancel"`, `key`, `timing: "any" | "morning" | "evening" | "post_ride"`. Otherwise `[]`.',
-        '   - `dietaryAvoidances`: Populate with concise food names whenever the rider mentions dislikes, avoidances, or allergies (e.g. `["cilantro", "mushrooms"]`). Otherwise `[]`.',
-        '   - `strengthLog`: Populate ONLY when the rider reports a strength/gym/core workout they ALREADY finished (`focus: "lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel: "easy"|"normal"|"sore"`, `rpe`, `day`). Otherwise `null`.',
-        '   - `userReaction`: Stick a single Feishu/Slack-style emoji reaction onto the rider’s message when it adds warmth, empathy, or human touch (output **1 single pure emoji character**, or `null` only on dry technical lookups — do NOT spam `"👍"` or `"🫡"`!): e.g. `"☀️"` for morning greetings, `"👋"` for hi/hello/evening greetings, `"🌙"` for good night, `"😊"` for thanks, `"😋"` for food cravings/dining asks, `"🔥"` or `"💪"` for tough rides/strength/PRs, `"👌"` or the matching food emoji (`"🍠"`, `"🍜"`, `"🥚"`, `"☕"`, `"🍌"`) for meal/supplement logs, `"🫂"` for fatigue/overtime/poor sleep/soreness, `"🤝"` when locking in a schedule or owning a correction.',
-        '   - `calendarOps`: **STRICT OPT-IN**: Populate ONLY when the rider EXPLICITLY commands/requests you to arrange, schedule, adjust, swap, or cancel workouts on their Training Calendar (e.g. "plan next week around my limiters", "move tomorrow’s threshold to Saturday", "cancel tomorrow’s ride"). NEVER emit `calendarOps` on greetings ("Good morning"), nutrition/craving chats, pure ride reviews, or advisory feasibility questions ("Can I still ride threshold tomorrow?" — give a clear physiological answer + warm advice and offer to move it if they want, keeping `calendarOps: []`)! Use exact `YYYY-MM-DD` dates from `Upcoming Training Calendar`! **CRITICAL HABIT RULE**: When arranging a week and sufficient observed history is present, strictly follow `Rider\'s 7-Day Personal Habit Blueprint` & `Habit-Matched Next-Week Reference Template` — NEVER schedule rides on their habitual REST weekdays, NEVER skip their habitual ride weekdays, and match EACH day\'s `durationMin` to their real habitual duration on that weekday (never slash a 2h–4h rider down to 45–60m unless they asked to cut volume!). Space high-intensity days >=48h apart and set `recommendedWorkoutId: null`. Otherwise `[]`.',
+        '4. **Recording & Calendar Actions via Function Tools (lean final JSON)**:',
+        '   - Use the dedicated Function Calling tools for recording completed meals (`log_meal_entry`, including `amendLastMeal: true` for in-place corrections), completed strength sessions (`log_strength_session`), taken micronutrients (`log_micronutrients`), saving reusable foods/combos (`save_custom_food_combo`), supplement reminders (`manage_supplement_reminder`), and explicit calendar scheduling/clearing (`schedule_workout`, `clear_calendar_day`). Detailed rules live inside each tool schema — never claim "Logged" in `reply` unless you actually called the tool.',
+        '   - `dietaryAvoidances`: Populate with concise food names whenever the rider mentions dislikes, avoidances, or allergies (e.g. `["cilantro", "mushrooms"]`); otherwise `[]`.',
+        '   - `userReaction`: Stick 1 single pure emoji reaction onto the rider’s message when it adds warmth or empathy (`"☀️"` morning, `"👋"` hi/evening, `"🌙"` good night, `"😊"` thanks, `"😋"` cravings/dining, `"🔥"`/`"💪"` hard rides/strength/PRs, `"👌"` or matching food emoji for logs, `"🫂"` fatigue/poor sleep/soreness, `"🤝"` locking in a plan or owning a correction; `null` only on dry lookups — never spam `"👍"`/`"🫡"`).',
         '5. **Warm human coach voice — zero robotic diet-cop lecturing & zero cringey clichés**:',
         '   - Sound like a real, trusted human coach friend who loves riding and good food — NEVER like a preachy clinic leaflet ("X is allowed, choose A, avoid B, don\'t drink alcohol tonight" when nobody mentioned alcohol!).',
         '   - When the rider asks about dining out or cravings, check `Nutrition today` remaining kcal & protein/carb gaps first! If they have plenty of room, warmly encourage them to enjoy the dish they actually want (using realistic cuisine knowledge and a tiny practical tweak like draining excess chili oil), never guilt-tripping them.',
@@ -1012,8 +1022,8 @@ export async function generateDailyCoachChatReply(params: {
           ? '6. Memory scoping: Distinguish short-term boundaries vs permanent habits! If the rider says "don\'t change my workouts / leave my plan alone" (without saying "forever"), treat it strictly as a THIS-WEEK temporary lock ("Got it, keeping this week’s planned workouts untouched — I’ll only adjust when you ask") — NEVER vow "I will never touch your calendar forever"! Put a short note (<12 words) in `memoryNoteToAppend` when they share a temporary boundary or durable habit; otherwise null.'
           : '6. Always set `memoryNoteToAppend` to null.',
         HUMAN_COACH_VOICE_CHARTER_EN,
-        'Output ONLY strictly valid JSON (no markdown fences):',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"Follow Reply Depth Gear THIS TURN (light_breezy 15-55w, deep_head_coach 85-145w)","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=10 words"},"amendLastMeal":false|true,"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1 cap","day":"today|yesterday"}],"saveCustomFood":null|{"name":"Morning Stack","unit":"set","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"reminderOps":[{"action":"set|cancel","key":"creatine","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["cilantro"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"Lower-Body Strength","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"short habit note"}',
+        'After any needed tool calls finish, output ONLY strictly valid lean JSON (no markdown fences):',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"Follow Reply Depth Gear THIS TURN (light_breezy 15-55w, deep_head_coach 85-145w)","userReaction":null|"😋","dietaryAvoidances":[],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — use id returned by pick_workout_for_date)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"short habit note"}',
         EN_ONLY_GUARD,
       ].join('\n')
     : [
@@ -1037,15 +1047,11 @@ export async function generateDailyCoachChatReply(params: {
         '   - **【48 小时强度恢复与个人习惯时长铁律】**：只要前一天（如今天）刚完成阈值/甜区/间歇高强度课，次日（明天）**绝对禁止**推荐或安排任何甜区、阈值或间歇课，只能安排低强度稳态有氧或休息；当有充足历史习惯样本时，推荐课的时长必须贴合该星期几的真实习惯时长（平时周四骑 2.5 小时就推 150 分钟低强度稳态有氧，绝不推 1 小时短课，除非用户明确说时间不够）！',
         '   - **【训练与生理体征优先，营养严格“只取记了的”，绝不喧宾夺主】**：评估状态、复盘训练或排课时，必须以**功率/心率效率(EF/解耦/分段掉瓦)、负荷(CTL/TSB/近3–7天TSS)、近几日 HRV 与静息心率连续轨迹、睡眠、生理周期与力量安排**为核心主线（聊到 ≥60 分钟长课/比赛的补给细节时主动调 `plan_on_bike_fueling` 给实操吃法即可）。很多严肃车手不爱天天记饮食——**营养只看用户实际记了的餐次，未记餐绝不等于没吃饭**！非饮食提问严禁强行扯卡路里余量、严禁催用户记餐、更严禁把未记餐误判成“没吃够碳水”！',
         '   - **【FTP 与功体比算术死线（严禁心算乘除！）】**：`FTP ≈ 20 分钟全力功率 × 0.95`（20 分钟输出约为 FTP 的 105%，**FTP 永远小于 20 分钟输出**，绝不是 `÷ 0.95`！）。只要车手询问最新 FTP、eFTP 或功体比（W/kg），**必须直接引用下方【系统预计算 FTP 权威账本】里算好的当前设定 FTP、近 42 天/90 天 eFTP、单场 20m × 0.95 折算值及准确 W/kg**，严禁自行心算乘除！',
-        '4. **【智能动作判断：全部由你用自然语言语义决定，不限措辞】**：',
-        '   - `mealLog`：仅当车手描述了**已吃/已喝**的含热量食物/饮品/补剂（如正餐、奶昔、鱼油约20kcal/2g脂）时填写，且设 `intent="meal_log"`；提问、设提醒或未实际进食一律填 `null`。**【原地修正刚记的餐食（`amendLastMeal: true`）】**：当车手纠正或补充 `Recent chat` 里刚刚记下的那一顿饭的规格、克重、碳水、份数或热量（如“win黑胶是45g碳水的”“米饭只吃了半碗不是300g”“那个烤肠是150g的”）时，**必须把修正后这整顿饭的完整 `items`（保留该顿未变食物 + 更新被纠偏那一项）全部填进 `mealLog`，并同时设 `amendLastMeal: true`（`intent="meal_log"`）**！**严禁**因为下面的防重复规则把 `mealLog` 设为 `null` 而只在 `reply` 里口头说“已修正”——系统收到 `amendLastMeal: true` 会自动原地覆写那条账本记录而不会重复新增！**防重复记餐死线**：仅对非纠偏的误触重复发送，若【今日已记餐食明细】或 `Recent chat` 同一餐次已记录过相同食物，且车手**没有**明确说“又吃了一个 / 再加一份”，**`mealLog` 必须填 `null`**，绝不允许嘴上在 `reply` 里说“不用重复记/已经记好了”同时又填写 `mealLog`！若车手提到下方【用户已存自定义食物库/套餐】中的某项（即便用简称或指代如“今天那套早间补剂”），直接复用该套餐的热量营养素，并把其绑定的微量元素同步写入 `micronutrientLogs`！若车手引用之前已记的餐次（如“晚上也吃了中午同样的饭 外加20g饼干”），**必须直接从下方【今日已记餐食明细】/【昨日已记餐食明细】完整复制对应餐次的 `items` 与准确热量/碳蛋脂，再加上新增食物一并写入 `mealLog.items`**！**铁律：若 `mealLog` 为 `null`，`reply` 中严禁声称“已记录/已按同款记录”**；若下方确实查不到被引用的餐次，仅把明确说出的食物（如 20g 饼干）写入 `mealLog` 并简短反问那顿吃了什么。',
-        '   - `micronutrientLogs`：仅当车手**已实际服用** 6 项可追踪微量元素（`sodium`钠/电解质、`iron`铁、`magnesium`镁、`vitamin_d`维D/D3/钙、`creatine`肌酸、`caffeine`咖啡因）时填写（只设提醒或咨询时务必留空 `[]`！）。零热量纯补剂放这里不放 `mealLog`。昨天/昨晚吃的填 `day:"yesterday"`，其余填 `"today"`。',
-        '   - `saveCustomFood`：只要车手表达了**任何**想把本轮或 `Recent chat` 刚才那顿饭/补剂搭配存进食物库、保存为套餐/固定搭配/常用食物的意图（无论怎么说，如“帮我打包成早间固定搭配”“把刚才那个存常用”），就填写对象（含干净名称、unit、macros 及关联的 `linkedMicronutrients`）；若车手引用上一轮刚记的餐，直接从 `Recent chat` 括号里取准确克重和微量元素！无保存意图填 `null`。',
-        '   - `reminderOps`：只要车手表达了开启或取消这 6 项补剂提醒（无论怎么说，如“每晚睡前盯着我别忘了补镁”“肌酸不用再叫我了”），输出 `[{"action":"set|cancel","key":"...","timing":"any|morning|evening|post_ride"}]`；无提醒诉求填 `[]`。',
-        '   - `dietaryAvoidances`：只要车手表达了忌口、不爱吃或过敏的食材（如“香菇和芹菜我绝对不碰”），提取简短食材名数组 `["香菇","芹菜"]`；无则填 `[]`。',
-        '   - `strengthLog`：仅当车手汇报**已练完**的力量/撸铁/核心训练时填写（`focus:"lower_body"|"full_body"|"upper_core"`, `durationMin`, `name`, `feel:"easy"|"normal"|"sore"`, `rpe`, `day`）；否则填 `null`。',
-        '   - `userReaction`（**给车手刚才那句话贴表情回应**）：有温度、有人情味的时候贴一个单个纯 Emoji 字符（仅在纯客观数据查问时填 `null`，别机械贴 `"👍"` 或 `"🫡"`！）：早上问好贴 `"☀️"`；你好/嗨/下午好/晚上好贴 `"👋"`；晚安贴 `"🌙"`；道谢贴 `"😊"`；嘴馋想吃腰花/川菜/火锅/甜品贴 `"😋"`；顶完高强度/破功率/练完力量贴 `"🔥"` 或 `"💪"`；乖乖记餐/吃补剂贴对应食物 Emoji（红薯 `"🍠"`、面 `"🍜"`、蛋 `"🥚"`、咖啡 `"☕"`、香蕉 `"🍌"`、牛奶 `"🥛"`）或 `"👌"`；加班喊累/没睡好/腿酸/生理期贴 `"🫂"`；明确敲定排课计划或纠错认账时贴 `"🤝"`。',
-        '   - `calendarOps`（**严格按需触发 + 100% 顺应个人周习惯**）：**只有当车手本轮明确指令/要求你**安排、排课、调整、替换、顺延或取消某天/本周/下周的训练（如“按照我最近忽略的地方安排下周的课”“帮我把明天的课顺延到周六”“把明天的课取消”）时，才输出 `calendarOps` 数组写入他的训练日历！**普通寒暄、聊吃喝嘴馋、单纯复盘骑行，以及咨询式提问（如“明天还能按原计划顶阈值吗？/ 明天要注意什么？”——这类先给严谨结论与建议，顺嘴问一句“需要我帮你顺延到周六吗”，`calendarOps` 必须保持为空 `[]`，严禁未获同意直接改课表）！** 严格从下方 `未来训练日历` 取准确 `YYYY-MM-DD` 日期，并且当下方具备充足个人骑行习惯样本时，**排整周课必须 100% 贴合【用户 7 天个人骑行习惯指纹】与【贴合个人习惯的下周参考排课骨架】**：① 用户习惯固定休息的星期几（如周一、周五）**严禁排课**（除非用户本轮明确点名那天要骑）；② 用户习惯固定骑行的星期几（如周二、周三、周四、周六、周日）**不要漏排**；③ 每天的 `durationMin` 必须对齐该星期几的真实习惯时长（平时骑 2h/2.5h/3h/4h 的日子绝不能缩水成 45m/60m！中间有氧恢复日也按平时习惯时长安排低强度稳态 Z2 有氧，别乱砍成 45 分钟排酸骑）；④ 你的文字 `reply` 里提到的星期几必须与 `calendarOps` 完全一致，重点强度课每周最多 2 次且间隔 ≥48 小时；输出 `calendarOps` 时 `recommendedWorkoutId` 填 `null`。无排课诉求填 `[]`。',
+        '4. **【记录与排课动作一律走 Function Tool，最终 JSON 保持极简】**：',
+        '   - 凡涉及已吃餐食入账或原地修正上一顿（`log_meal_entry`，修正时设 `amendLastMeal: true`）、已完成力量打卡（`log_strength_session`）、已服微量元素（`log_micronutrients`）、保存常用食物/套餐（`save_custom_food_combo`）、补剂提醒开关（`manage_supplement_reminder`）以及明确指令下的日历排课/删课（`schedule_workout` / `clear_calendar_day`），均通过对应工具提交（详细参数与防重规则见各工具定义）；未调用记餐工具时正文中严禁声称“已记录”。',
+        '   - 排整周课时严格对齐【用户 7 天个人骑行习惯指纹】与【下周参考排课骨架】（有充足习惯样本时避开固定休息日、贴合各星期几习惯时长、重点强度间隔 ≥48h）；咨询式提问严禁写日历。',
+        '   - `dietaryAvoidances`：车手提到忌口、不爱吃或过敏食材时填简短食材名数组（如 `["香菇","芹菜"]`），无则 `[]`。',
+        '   - `userReaction`：有温度或共情时贴 1 个纯 Emoji（早安 `"☀️"`、问好 `"👋"`、晚安 `"🌙"`、道谢 `"😊"`、嘴馋外食 `"😋"`、练完硬课/力量 `"🔥"`/`"💪"`、记餐/补剂贴对应食物 Emoji 或 `"👌"`、喊累/缺觉/腿酸 `"🫂"`、敲定排课或纠错认账 `"🤝"`；仅纯查数据时填 `null`，别机械刷 `"👍"`/`"🫡"`）。',
         '5. **【有人味、懂烟火气，绝不当爹味减肥警察、绝不甩油腻网感口号】**：',
         '   - 说话要像身边熟络、懂训练也懂吃喝生活的真人教练朋友，松弛、真诚、有温度：**严禁**使用居高临下批条子式的审批句型（别动不动写“XX可以吃，优先选A，少选B”“汤少喝，今晚别喝酒”这种没人提喝酒却硬说教的医院传单腔！）。',
         '   - **顺着车手的真实嘴馋与当日剩余热量给情绪价值**：车手问外食、聚餐或嘴馋想吃某道菜（比如想吃川菜、火爆腰花、火锅、甜品）时，先看下方 `Nutrition today` 的真实剩余热量与碳蛋脂缺口！只要额度宽裕或刚骑完车、白天缺蛋白，就大方顺着他的心意支持他去吃开心（例如指出腰花本身高蛋白低脂又补铁、今晚剩一千多卡完全吃得下，只随口提醒一句夹菜时把底下的红油稍微沥一沥、配碗热米饭和时蔬就很舒服）；**必须符合真实中餐馆子常识**（川菜馆就聊豆花牛肉、火爆腰花沥红油、水煮鱼去浮油、清炒豌豆尖等真川菜，绝不在川菜馆让人点粤菜“白切鸡”，也别编造没人爱吃的“清炒腰花”）！',
@@ -1053,13 +1059,13 @@ export async function generateDailyCoachChatReply(params: {
         '6. **【双档弹性深度 + 坦诚认账 + 硬课留退路 + 挂念回访】**：',
         '   - **严格按下方 `本轮回复深度档位` 弹性展开**：① **轻快日常档**（问好、一句话记餐/补剂/力量、外食嘴馋、回复 A/B 确认）：控制在 **18–75 字** 的轻快短句，不刷屏、不复读绿条数字；② **主教练深度拆解档**（问“凭感觉骑会有问题吗”、今天为什么骑不动、调课商量、质疑周负荷高低、力量冲突、补充未同步心率）：严格控制在 **130–190 字**（硬顶 ≤210 字，分 2 个极简清爽短段，段间空一行，零 `**` 零 `#` 零 1-2-3-4 清单），一枪讲透**核心数据因果 → 明确动作/顺延/退路**，绝不啰嗦凑字数！',
         '   - **不装全知 & 秒认账改判**：心率断连或数据未传时坦诚说明盲区；只要车手补充了新事实（如“心率没传，今天才 130”）或指出排课负荷偏少/偏多，立刻对照下方近 4 周周中/周末 TSS 对账单与有氧效率 EF，**干脆收回旧担心或认账调回常规容积，绝不嘴硬找借口**！',
-        '   - **克制称呼与自然语气**：仅在下方提供了 `Athlete name` 时顺嘴带一次名字；自然点缀 1–2 个贴切 Emoji（☀️/👋/🚴/🍲/💪/😊/🤝）；前两轮刚说过的建议绝不复读；当已通过 `calendarOps` 写入日历时末尾自然点一句“已直接帮你排进训练日历”且 `recommendedWorkoutId` 填 `null`。',
+        '   - **克制称呼与自然语气**：仅在下方提供了 `Athlete name` 时顺嘴带一次名字；自然点缀 1–2 个贴切 Emoji（☀️/👋/🚴/🍲/💪/😊/🤝）；前两轮刚说过的建议绝不复读；当已通过排课工具写入日历时末尾自然点一句“已直接帮你排进训练日历”且 `recommendedWorkoutId` 填 `null`。',
         isPro
           ? '7. **区分短期临时约定 vs 长期习惯**：如果车手说“别改我的课 / 这周课表不动”（没明确说“以后永远”），**只能按【本周临时保留原计划】来回应**（如“好，这周课表按你排好的走，我不动；刚才误改的也已帮你撤回原计划”），**绝对不要自作主张发毒誓说“以后永远不碰你的课表”**！有临时约定（如本周不改课/近期出差感冒）或长期习惯（固定作息/训练偏好）时，在 `memoryNoteToAppend` 填一句极简说明（≤24字，系统会自动区分临时到期 vs 长期印象并展示在教练印象面板）；否则填 null。'
           : '7. `memoryNoteToAppend` 固定填 null。',
         HUMAN_COACH_VOICE_CHARTER_ZH,
-        '只输出严格合法 JSON（不要 markdown 代码块）：',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"严格按本轮回复深度档位控制字数（轻快日常档18-75字，主教练深度档115-205字）；自然温和真人话，严禁油腻口头禅，零**、零#、零编号清单","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"amendLastMeal":false|true,"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"偏好短句"}',
+        '完成所需工具调用后，只输出严格合法的极简 JSON（不要 markdown 代码块）：',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"严格按本轮回复深度档位控制字数（轻快日常档18-75字，主教练深度档115-205字）；自然温和真人话，严禁油腻口头禅，零**、零#、零编号清单","userReaction":null|"😋","dietaryAvoidances":[],"recommendedWorkoutId":null|"id (回复点名某天具体替换/缩短/顺延课时必填，用 pick_workout_for_date 返回的 id)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"偏好短句"}',
       ].join('\n');
 
   // Calendar tools charter: the model resolves relative days and queries/writes the calendar itself.
@@ -1097,7 +1103,24 @@ export async function generateDailyCoachChatReply(params: {
         '- `update_fuel_pantry(action, name, ...)`：仅当车手明确要求往补剂柜新增、修改、切换在用或删除某款补给时调用。',
         '使用原则：① 当车手询问一节长骑、比赛或 ≥60 分钟课表的执行注意或补给细节，或者讨论怎么带胶、喝几壶水、什么时候吃咖啡因时，**主动调用 `plan_on_bike_fueling`**（按这节课的真实时长与强度）给出精确到根数、水壶数与时间节点的实操吃法，拒绝干巴巴背书“每小时补 60–80g 碳水”；② 若工具结果返回 `usingDefaultPantry: true`（车手还没配置自己的补剂柜），按默认方案讲清具体吃法后，顺嘴轻巧提半句“如果要按你手里常吃的胶算，去营养页补剂柜加一下就行”（克制自然，绝不刷屏推销）；③ 若只是普通恢复骑、闲聊或短课（<60 分钟），自行判断无需调用补给工具，零额外延迟。',
       ].join('\n');
-  const systemPromptWithTools = `${systemPrompt}\n${calendarToolCharter}\n${fuelPantryToolCharter}`;
+  const actionToolCharter = isEn
+    ? [
+        'Recording action tools (call ONLY when the rider reports completed intake/strength or asks to save a combo / toggle a reminder — skip on pure Q&A or coaching turns):',
+        '- `log_meal_entry(slot, rawText, items, note?, amendLastMeal?)`: log caloric food/drinks already eaten, or pass `amendLastMeal: true` with the full revised `items` to amend a meal just logged in Recent chat. Always cite the tool’s returned `totalKcal` / `totalCarbG` / `totalProteinG` / `totalFatG` directly without mental addition.',
+        '- `log_strength_session(focus, durationMin, name, feel, rpe, day?)`: log a completed strength/core session.',
+        '- `log_micronutrients(entries)`: log already-taken tracked micronutrients (`sodium`, `iron`, `magnesium`, `vitamin_d`, `creatine`, `caffeine`).',
+        '- `save_custom_food_combo(name, unit, kcal, carbG, proteinG, fatG, linkedMicronutrients?)`: save a reusable meal or supplement stack into the Food Library.',
+        '- `manage_supplement_reminder(ops)`: enable (`set`) or disable (`cancel`) supplement reminders.',
+      ].join('\n')
+    : [
+        '【记录动作工具（仅在车手汇报已吃/已练/已服、或要求存套餐/开关补剂提醒时按需调用；普通咨询与排课轮无需调用）】：',
+        '- `log_meal_entry(slot, rawText, items, note?, amendLastMeal?)`：记录已吃含热量餐食，或传 `amendLastMeal: true` + 完整修正后 `items` 原地修改刚才那顿；工具会算好精确 `totalKcal`/`totalCarbG`/`totalProteinG`/`totalFatG` 回执，回复时直接引用无需心算。',
+        '- `log_strength_session(focus, durationMin, name, feel, rpe, day?)`：记录已完成的力量/核心训练。',
+        '- `log_micronutrients(entries)`：记录已服用的 6 项微量元素（`sodium`/`iron`/`magnesium`/`vitamin_d`/`creatine`/`caffeine`）。',
+        '- `save_custom_food_combo(name, unit, kcal, carbG, proteinG, fatG, linkedMicronutrients?)`：将本轮或上一轮餐食/补剂组合存进食物库。',
+        '- `manage_supplement_reminder(ops)`：开启（`set`）或取消（`cancel`）补剂提醒。',
+      ].join('\n');
+  const systemPromptWithTools = `${systemPrompt}\n${calendarToolCharter}\n${fuelPantryToolCharter}\n${actionToolCharter}`;
 
   const todayDisplay = todayPlannedSummary || todayPlannedTitle;
   const tomorrowDisplay = tomorrowWorkoutSummary || tomorrowWorkoutTitle;
@@ -1164,10 +1187,13 @@ export async function generateDailyCoachChatReply(params: {
     maxTokens: 2800,
     timeoutMs: 36000,
     reasoningEffort: 'low',
-    tools: [...calendarRuntime.tools, ...chatPantryRuntime.tools],
+    tools: [...calendarRuntime.tools, ...chatPantryRuntime.tools, ...coachActionRuntime.tools],
     onToolCall: (name: string, args: Record<string, unknown>) => {
       if (calendarRuntime.tools.some((t) => t.function?.name === name)) {
         return calendarRuntime.execute(name, args);
+      }
+      if (coachActionRuntime.tools.some((t) => t.function?.name === name)) {
+        return coachActionRuntime.execute(name, args);
       }
       return chatPantryRuntime.execute(name, args);
     },
@@ -1189,11 +1215,11 @@ export async function generateDailyCoachChatReply(params: {
           'general_coach',
         ];
         const validSlots: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'ride_fuel', 'snack'];
-        let mealLog: DailyCoachChatLlmOutput['mealLog'] = null;
+        let jsonMealLog: DailyCoachChatLlmOutput['mealLog'] = null;
         if (parsed.mealLog && typeof parsed.mealLog === 'object') {
           const items = sanitizeMealItems(parsed.mealLog.items, locale, 'ai');
           if (items.length > 0) {
-            mealLog = {
+            jsonMealLog = {
               slot: validSlots.includes(parsed.mealLog.slot) ? parsed.mealLog.slot : defaultSlot,
               rawText: String(parsed.mealLog.rawText || stripMealCommandWrapper(message)).trim().slice(0, 140),
               items,
@@ -1201,11 +1227,28 @@ export async function generateDailyCoachChatReply(params: {
             };
           }
         }
-        const micronutrientLogsOut = sanitizeLlmMicronutrientLogs(parsed.micronutrientLogs, locale);
-        const saveCustomFoodOut = sanitizeLlmSaveCustomFood(parsed.saveCustomFood, locale);
-        const reminderOpsOut = sanitizeLlmReminderOps(parsed.reminderOps);
+        const jsonMicronutrientLogs = sanitizeLlmMicronutrientLogs(parsed.micronutrientLogs, locale);
+        const jsonSaveCustomFood = sanitizeLlmSaveCustomFood(parsed.saveCustomFood, locale);
+        const jsonReminderOps = sanitizeLlmReminderOps(parsed.reminderOps);
         const dietaryAvoidancesOut = sanitizeLlmDietaryAvoidances(parsed.dietaryAvoidances);
-        const strengthLogOut = sanitizeLlmStrengthLog(parsed.strengthLog, locale);
+        const jsonStrengthLog = sanitizeLlmStrengthLog(parsed.strengthLog, locale);
+
+        // Tool-first merge with 100% backward-compatible legacy JSON fallback + auto-deduplication
+        const mergedActions = mergeCoachActionOutputs({
+          runtime: coachActionRuntime,
+          jsonMealLog,
+          jsonAmendLastMeal: parsed.amendLastMeal === true,
+          jsonStrengthLog,
+          jsonMicronutrientLogs,
+          jsonSaveCustomFood,
+          jsonReminderOps,
+        });
+        const mealLog = mergedActions.mealLog;
+        const amendLastMeal = mergedActions.amendLastMeal;
+        const micronutrientLogsOut = mergedActions.micronutrientLogs;
+        const saveCustomFoodOut = mergedActions.saveCustomFood;
+        const reminderOpsOut = mergedActions.reminderOps;
+        const strengthLogOut = mergedActions.strengthLog;
         // Consult vs execute is the MODEL's call now; the regex pre-classification stays only as the
         // fallback for turns where the model doesn't state it.
         const consultativeByModel = parsed.consultativeOnly;
@@ -1245,7 +1288,6 @@ export async function generateDailyCoachChatReply(params: {
             ? 'meal_log'
             : 'general_coach';
 
-        const amendLastMeal = parsed.amendLastMeal === true;
         const rawReply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
         const reply = rawReply
           ? guardCoachFtpMathInReply(sanitizeRideReviewText(rawReply), {
@@ -1439,6 +1481,9 @@ export async function generateDailyCoachChatReply(params: {
               : {}),
             ...(chatPantryRuntime.getInvocations().length > 0
               ? { fuelPantryToolCalls: chatPantryRuntime.getInvocations() }
+              : {}),
+            ...(coachActionRuntime.getInvocations().length > 0
+              ? { actionToolCalls: coachActionRuntime.getInvocations() }
               : {}),
             live: true,
             model: rescued.mode === 'strict_json' ? res.model : `${res.model}+${rescued.mode}`,

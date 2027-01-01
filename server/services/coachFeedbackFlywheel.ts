@@ -13,13 +13,22 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getServerConfig } from '../config/env.ts';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export type CoachImplicitSignalKind =
   | 'calendar_receipt_undo'
   | 'calendar_rapid_delete_or_move'
   | 'meal_or_supplement_undo'
-  | 'verbal_pushback_or_retraction';
+  | 'verbal_pushback_or_retraction'
+  | 'reply_thumbs_up'
+  | 'reply_thumbs_down';
+
+export type CoachReplyFeedbackReasonCode =
+  | 'data_wrong'
+  | 'too_conservative_or_hard'
+  | 'schedule_mismatch';
 
 export interface CoachImplicitFeedbackRecord {
   id: string;
@@ -27,6 +36,9 @@ export interface CoachImplicitFeedbackRecord {
   userHash: string;
   signalKind: CoachImplicitSignalKind;
   surface: 'daily_chat' | 'calendar' | 'nutrition';
+  rating?: 'up' | 'down';
+  reason?: CoachReplyFeedbackReasonCode;
+  messageId?: string;
   userPrompt?: string;
   priorCoachReply?: string;
   detail?: string;
@@ -52,7 +64,7 @@ export function detectVerbalPushbackSignal(userMessage: string): {
 }
 
 function resolveFlywheelFilePath(): string {
-  const dataDir = process.env.DATA_DIR || getServerConfig().dataDir;
+  const dataDir = process.env.DATA_DIR || path.resolve(__dirname, '..', 'data');
   return path.join(dataDir, 'coach-feedback-flywheel.jsonl');
 }
 
@@ -60,10 +72,48 @@ function hashUserId(userId: string): string {
   return crypto.createHash('sha256').update(String(userId || 'anon')).digest('hex').slice(0, 12);
 }
 
+/**
+ * Redacts obvious PII fragments (emails, 11-digit mainland mobile numbers, bearer/JWT tokens)
+ * from free-text excerpts using pure token scanning (zero new regexes).
+ */
+function redactFlywheelExcerpt(raw: string | undefined, maxLen: number): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return undefined;
+  const tokens = trimmed.split(' ');
+  const safeTokens = tokens.map((tok) => {
+    const clean = tok.trim();
+    if (!clean) return tok;
+    const atIdx = clean.indexOf('@');
+    if (atIdx > 0 && clean.indexOf('.', atIdx) > atIdx + 1) {
+      return '[redacted_email]';
+    }
+    if (clean.startsWith('eyJ') && clean.length >= 24) {
+      return '[redacted_token]';
+    }
+    if (clean.length === 11 && clean[0] === '1') {
+      let allDigits = true;
+      for (let i = 0; i < clean.length; i++) {
+        const ch = clean.charCodeAt(i);
+        if (ch < 48 || ch > 57) {
+          allDigits = false;
+          break;
+        }
+      }
+      if (allDigits) return `${clean.slice(0, 3)}****${clean.slice(7)}`;
+    }
+    return tok;
+  });
+  return safeTokens.join(' ').slice(0, maxLen);
+}
+
 export function recordCoachImplicitFeedback(params: {
   userId: string;
   signalKind: CoachImplicitSignalKind;
   surface: CoachImplicitFeedbackRecord['surface'];
+  rating?: 'up' | 'down';
+  reason?: CoachReplyFeedbackReasonCode;
+  messageId?: string;
   userPrompt?: string;
   priorCoachReply?: string;
   detail?: string;
@@ -72,15 +122,21 @@ export function recordCoachImplicitFeedback(params: {
   try {
     const filePath = resolveFlywheelFilePath();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const safeUserPrompt = redactFlywheelExcerpt(params.userPrompt, 320);
+    const safeCoachReply = redactFlywheelExcerpt(params.priorCoachReply, 480);
+    const safeDetail = redactFlywheelExcerpt(params.detail, 200);
     const rec: CoachImplicitFeedbackRecord = {
       id: `fb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       timestamp: new Date().toISOString(),
       userHash: hashUserId(params.userId),
       signalKind: params.signalKind,
       surface: params.surface,
-      ...(params.userPrompt ? { userPrompt: String(params.userPrompt).slice(0, 320) } : {}),
-      ...(params.priorCoachReply ? { priorCoachReply: String(params.priorCoachReply).slice(0, 480) } : {}),
-      ...(params.detail ? { detail: String(params.detail).slice(0, 200) } : {}),
+      ...(params.rating ? { rating: params.rating } : {}),
+      ...(params.reason ? { reason: params.reason } : {}),
+      ...(params.messageId ? { messageId: String(params.messageId).slice(0, 80) } : {}),
+      ...(safeUserPrompt ? { userPrompt: safeUserPrompt } : {}),
+      ...(safeCoachReply ? { priorCoachReply: safeCoachReply } : {}),
+      ...(safeDetail ? { detail: safeDetail } : {}),
       ...(params.meta ? { meta: params.meta } : {}),
     };
     fs.appendFileSync(filePath, `${JSON.stringify(rec)}\n`, 'utf-8');
@@ -93,6 +149,33 @@ export function recordCoachImplicitFeedback(params: {
   } catch {
     return null;
   }
+}
+
+export function recordCoachReplyFeedback(params: {
+  userId: string;
+  messageId: string;
+  rating: 'up' | 'down';
+  reason?: CoachReplyFeedbackReasonCode;
+  userPrompt?: string;
+  coachReply?: string;
+  dateYmd?: string;
+  intent?: string | null;
+}): CoachImplicitFeedbackRecord | null {
+  return recordCoachImplicitFeedback({
+    userId: params.userId,
+    signalKind: params.rating === 'up' ? 'reply_thumbs_up' : 'reply_thumbs_down',
+    surface: 'daily_chat',
+    rating: params.rating,
+    ...(params.rating === 'down' && params.reason ? { reason: params.reason } : {}),
+    messageId: params.messageId,
+    userPrompt: params.userPrompt,
+    priorCoachReply: params.coachReply,
+    detail: params.rating === 'down' ? params.reason || 'thumbs_down' : 'thumbs_up',
+    meta: {
+      ...(params.dateYmd ? { dateYmd: params.dateYmd } : {}),
+      ...(params.intent ? { intent: params.intent } : {}),
+    },
+  });
 }
 
 function compactFlywheelIfNeeded(filePath: string): void {
@@ -145,6 +228,8 @@ export function summarizeCoachFeedbackFlywheel(): {
     calendar_rapid_delete_or_move: 0,
     meal_or_supplement_undo: 0,
     verbal_pushback_or_retraction: 0,
+    reply_thumbs_up: 0,
+    reply_thumbs_down: 0,
   };
   for (const r of all) {
     if (r.signalKind in bySignalKind) {
