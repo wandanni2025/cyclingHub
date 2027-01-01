@@ -63,7 +63,9 @@ import {
   buildMonthlyReviewPayload,
   buildWeeklyReviewPayload,
   buildYearlyReviewPayload,
+  canonicalDailyRideKey,
   computeDailyReportSig,
+  computeDailyReportSigFromActivities,
   detectQualifiedPeriodPrs,
   getIsoWeekBounds,
   getIsoWeekKey,
@@ -82,10 +84,12 @@ import {
 } from '../../services/weeklyReportMailer.ts';
 import {
   getTodayRideIdSet,
+  getTodayRideKeySet,
   isDailyEmailEnabled,
   processTodayNewRideSyncNow,
 } from '../../services/dailyReportService.ts';
 import {
+  buildDeterministicFtpPromptBlock,
   buildPublicHealthPayload,
   composeCustomWorkoutsForPlan,
   DETERMINISTIC_POWER_MODEL,
@@ -97,10 +101,12 @@ import {
   generateRiduckOneLiner,
   generateSingleRideAiReview,
   generateTodayCoachDecision,
+  guardCoachFtpMathInReply,
   hasOnlyStravaActivities,
   parseDailyCoachChatLlmOutput,
   sanitizeDashboardForLlm,
 } from '../../services/stepfunClient.ts';
+import { applyCoachChatMealAmendment } from '../../routes/coachChatRoutes.ts';
 import {
   buildDeterministicCoachChatReply,
   formatLatestRideDetailForPrompt,
@@ -251,6 +257,7 @@ import {
   deleteMicronutrientEntries,
   deleteStrengthActivity,
   toggleMicronutrientEntry,
+  updateNutritionMealLog,
   upsertMicronutrientEntries,
   upsertStrengthActivities,
 } from '../../services/store.ts';
@@ -12263,6 +12270,462 @@ await (async () => {
   assert.equal(toolOpsKept[0].date, satYmd);
 }
 
+// ── 91. Production Regressions (2027-01-01): FTP Math Guard, Dual-Source Daily Report Dedup & In-Place Meal Amendment ──
+{
+  // Test A: FTP Math Guard (jhon DOC: 20m = 209W -> FTP = 199W / 2.84 W/kg, NEVER 220W = 209 ÷ 0.95)
+  const jhonRide: ActivityRecord = {
+    id: 'icu_jhon_209w',
+    name: '元旦前夜 20 分钟测试',
+    date: '2026-12-31',
+    sportType: 'VirtualRide',
+    originProvider: 'icu_zwift',
+    isStravaDerived: false,
+    movingSec: 3600,
+    distanceKm: 34,
+    elevationM: 220,
+    avgWatts: 188,
+    npWatts: 198,
+    intensityFactor: 0.97,
+    tss: 94,
+    workKj: 677,
+    avgHr: 164,
+    decouplingPct: 2.3,
+    cpWindows: {
+      '1200': {
+        durationSec: 1200,
+        watts: 209,
+        startSec: 900,
+        endSec: 2100,
+        activityId: 'icu_jhon_209w',
+        activityName: '元旦前夜 20 分钟测试',
+        activityDate: '2026-12-31',
+      },
+    },
+    workBlocks: [],
+    stimulusClass: 'tempo_threshold',
+    countsAsQuality: true,
+  };
+  // Strava-only activity with 280W MUST NEVER leak into LLM FTP prompt block
+  const stravaLeakTrap: ActivityRecord = {
+    ...jhonRide,
+    id: 'strava_leak_280',
+    originProvider: 'strava',
+    isStravaDerived: true,
+    stravaActivityId: '777777',
+    cpWindows: {
+      '1200': {
+        durationSec: 1200,
+        watts: 280,
+        startSec: 600,
+        endSec: 1800,
+        activityId: 'strava_leak_280',
+        activityName: 'Strava Only',
+        activityDate: '2026-12-31',
+      },
+    },
+  };
+  const ftpPromptZh = buildDeterministicFtpPromptBlock({
+    activities: [jhonRide, stravaLeakTrap],
+    ftp: 203,
+    weightKg: 70,
+    todayYmd: '2027-01-01',
+    locale: 'zh',
+  });
+  assert.ok(ftpPromptZh.includes('203W'), 'FTP block must show profile FTP 203W');
+  assert.ok(ftpPromptZh.includes('2.90 W/kg'), 'FTP block must show exact profile W/kg 2.90');
+  assert.ok(ftpPromptZh.includes('209W'), 'FTP block must show latest 20m peak 209W');
+  assert.ok(ftpPromptZh.includes('199W'), 'FTP block must pre-compute exact 20m × 0.95 = 199W');
+  assert.ok(ftpPromptZh.includes('2.84 W/kg'), 'FTP block must pre-compute exact 199/70 = 2.84 W/kg');
+  assert.ok(!ftpPromptZh.includes('280W') && !ftpPromptZh.includes('266W'), 'Strava-derived activity MUST be stripped from LLM FTP block');
+
+  // Guardrail catches the exact real production hallucination (209W -> 220W, 3.01W/kg, inverted 95% prose)
+  const buggyZh =
+    '按你昨晚 20 分钟稳定输出 209W 估算，FTP 约在 220W，也就是 3.01W/kg。20 分钟成绩通常按 FTP 的约 95% 折算，建议先观察一周。';
+  const fixedZh = guardCoachFtpMathInReply(buggyZh, { weightKg: 70, currentFtp: 203 });
+  assert.ok(fixedZh.includes('199W'), `Expected 199W in fixed reply, got: ${fixedZh}`);
+  assert.ok(fixedZh.includes('2.84W/kg'), `Expected 2.84W/kg in fixed reply, got: ${fixedZh}`);
+  assert.ok(!fixedZh.includes('220W'), `220W hallucination must be removed, got: ${fixedZh}`);
+  assert.ok(!fixedZh.includes('3.01W/kg'), `3.01W/kg hallucination must be removed, got: ${fixedZh}`);
+  assert.ok(
+    fixedZh.includes('FTP 通常按 20 分钟全力功率的 95% 折算'),
+    `Inverted 95% prose must be corrected, got: ${fixedZh}`
+  );
+
+  // Guardrail also catches FTP-first order & English inverted reply
+  const buggyReverse = '估算你的最新 FTP 约 220W（3.14 W/kg），是按昨晚 20 分钟输出 209W 折算的。';
+  const fixedReverse = guardCoachFtpMathInReply(buggyReverse, { weightKg: 70, currentFtp: 203 });
+  assert.ok(fixedReverse.includes('199W') && fixedReverse.includes('2.84 W/kg') && !fixedReverse.includes('220W'));
+
+  const buggyEn =
+    'Based on your 20-minute output of 209W, your estimated FTP is ~220W (3.14 W/kg). Note that 20-minute power is typically ~95% of FTP.';
+  const fixedEn = guardCoachFtpMathInReply(buggyEn, { weightKg: 70, currentFtp: 203 });
+  assert.ok(fixedEn.includes('199W') && fixedEn.includes('2.84 W/kg') && !fixedEn.includes('220W'));
+  assert.ok(fixedEn.includes('FTP is typically ~95% of 20-minute maximal power'));
+
+  // Zero false positives on valid replies or profile FTP references
+  const validReply =
+    '按昨晚 20 分钟峰值 209W × 0.95 折算，单场估算 FTP 约 199W（2.84 W/kg），略低于你当前档案 FTP 203W（2.90 W/kg）。';
+  assert.equal(guardCoachFtpMathInReply(validReply, { weightKg: 70, currentFtp: 203 }), validReply);
+  const validProfileRef =
+    '昨晚放松骑 20 分钟输出 180W，以你当前档案 FTP 250W（3.57 W/kg）来看完全在有氧区。';
+  assert.equal(guardCoachFtpMathInReply(validProfileRef, { weightKg: 70, currentFtp: 250 }), validProfileRef);
+  const validExactProfileMatch =
+    '昨晚 20 分钟稳定输出 209W，比你当前档案 FTP 220W 略低。';
+  assert.equal(
+    guardCoachFtpMathInReply(validExactProfileMatch, { weightKg: 70, currentFtp: 220 }),
+    validExactProfileMatch
+  );
+
+  // Test B: Dual-Source Daily Report Dedup (Sunsun: Strava Webhook -> ICU merge -> 2nd ride same day)
+  const sunDay = '2027-01-01';
+  const sunNowMs = Date.parse('2027-01-01T04:40:00Z'); // 12:40 CST
+  const sunStartEpoch = Math.floor(Date.parse('2027-01-01T03:00:00Z') / 1000);
+  const sunStravaRide: ActivityRecord = {
+    id: 'strava_1001',
+    name: '元旦晨骑',
+    date: sunDay,
+    startEpochSec: sunStartEpoch,
+    sportType: 'Ride',
+    originProvider: 'strava',
+    isStravaDerived: true,
+    stravaActivityId: '1001',
+    movingSec: 3900,
+    distanceKm: 36.2,
+    elevationM: 280,
+    avgWatts: 195,
+    npWatts: 210,
+    intensityFactor: 0.84,
+    tss: 76,
+    workKj: 760,
+    avgHr: 151,
+    decouplingPct: 2.0,
+    cpWindows: {},
+    workBlocks: [],
+    stimulusClass: 'endurance',
+    countsAsQuality: false,
+  };
+  const sunIcuMergedRide: ActivityRecord = {
+    ...sunStravaRide,
+    id: 'icu_i2001',
+    originProvider: 'icu_garmin',
+    isStravaDerived: false,
+    stravaActivityId: '1001',
+    startEpochSec: sunStartEpoch + 10,
+  };
+  const sunSecondRide: ActivityRecord = {
+    ...sunIcuMergedRide,
+    id: 'icu_i2002',
+    name: '元旦下午加练',
+    stravaActivityId: '1002',
+    startEpochSec: sunStartEpoch + 5 * 3600,
+    movingSec: 2700,
+    distanceKm: 24,
+    tss: 45,
+  };
+  assert.equal(canonicalDailyRideKey(sunStravaRide), 'strava:1001');
+  assert.equal(canonicalDailyRideKey(sunIcuMergedRide), 'strava:1001');
+  assert.equal(
+    computeDailyReportSigFromActivities(sunDay, [sunStravaRide]),
+    computeDailyReportSigFromActivities(sunDay, [sunIcuMergedRide]),
+    'Strava -> ICU cross-source upgrade MUST preserve identical dailySig'
+  );
+
+  // Also verify startEpochSec 5-min fallback stabilizes FIT upload -> ICU merge without stravaActivityId
+  const fitRideNoStrava: ActivityRecord = {
+    ...sunIcuMergedRide,
+    id: 'fit_local_1',
+    originProvider: 'fit_upload',
+    stravaActivityId: undefined,
+    startEpochSec: sunStartEpoch,
+  };
+  const icuRideNoStrava: ActivityRecord = {
+    ...sunIcuMergedRide,
+    id: 'icu_nostrava_1',
+    stravaActivityId: undefined,
+    startEpochSec: sunStartEpoch + 35,
+  };
+  assert.equal(
+    canonicalDailyRideKey(fitRideNoStrava),
+    canonicalDailyRideKey(icuRideNoStrava),
+    'FIT -> ICU merge without stravaActivityId must share stable 5-min start bucket fingerprint'
+  );
+
+  const prevDir91 = process.env.DATA_DIR;
+  const reg91Dir = path.join(tmpDir, 'regression-91-store');
+  fs.mkdirSync(reg91Dir, { recursive: true });
+  process.env.DATA_DIR = reg91Dir;
+  resetMultiUserDbCache();
+  try {
+    const uSun = createUserAccount({
+      account: 'sunsun_dedup@cycline.test',
+      accountKind: 'email',
+      email: 'sunsun_dedup@cycline.test',
+      nickname: 'Sunsun',
+    });
+    let sunEmails = 0;
+    let lastEmailRidesCount = 0;
+    const mockSunSend = async (args: any) => {
+      sunEmails++;
+      lastEmailRidesCount = args?.report?.rides?.length || 0;
+      return { provider: 'resend' as const };
+    };
+
+    // 1) 12:32 Strava Webhook ingests strava_1001 -> sends Email #1
+    const prev1 = getTodayRideKeySet(getUserState(uSun.id).activities, sunDay);
+    upsertRealActivities(uSun.id, [sunStravaRide]);
+    const res1 = await processTodayNewRideSyncNow({
+      userId: uSun.id,
+      prevTodayRideKeys: prev1,
+      source: 'strava_webhook',
+      nowMs: sunNowMs,
+      ignoreEmailProviderCheck: true,
+      sendEmailFn: mockSunSend,
+    });
+    assert.equal(res1.triggered, true);
+    assert.equal(res1.emailSent, true);
+    assert.equal(res1.dailySig, `${sunDay}:strava:1001`);
+    assert.equal(sunEmails, 1);
+    assert.equal(lastEmailRidesCount, 1);
+
+    // User dismisses today's banner on Strava sig
+    const bannerDismissedBeforeMerge = resolveDailyReportBanner({
+      nowMs: sunNowMs,
+      profile: getUserState(uSun.id).profile,
+      activities: getUserState(uSun.id).activities,
+      dismissedDailyReportSigs: [res1.dailySig!],
+    });
+    assert.equal(bannerDismissedBeforeMerge?.shouldShow, false);
+
+    // 2) 12:40 ICU auto_diff merges same ride into icu_i2001 (stravaActivityId: '1001')
+    const prev2 = getTodayRideKeySet(getUserState(uSun.id).activities, sunDay);
+    upsertRealActivities(uSun.id, [sunIcuMergedRide]);
+    const afterMergeActs = getUserState(uSun.id).activities.filter((a) => a.date === sunDay);
+    assert.equal(afterMergeActs.length, 1);
+    assert.equal(afterMergeActs[0].id, 'icu_i2001');
+    assert.equal(afterMergeActs[0].stravaActivityId, '1001');
+
+    const res2 = await processTodayNewRideSyncNow({
+      userId: uSun.id,
+      prevTodayRideKeys: prev2,
+      source: 'auto_diff',
+      nowMs: sunNowMs + 8 * 60_000,
+      ignoreEmailProviderCheck: true,
+      sendEmailFn: mockSunSend,
+    });
+    assert.equal(res2.triggered, false, 'Cross-source upgrade MUST NOT trigger as a new ride');
+    assert.equal(res2.emailSent, false);
+    assert.equal(res2.skippedReason, 'no_new_today_ride');
+    assert.equal(sunEmails, 1, 'MUST NOT send duplicate 2nd daily email after Strava -> ICU merge');
+
+    // Even if prevTodayRideKeys were empty, lastSentDailyReportSig idempotency lock still blocks duplicate email!
+    const res2Force = await processTodayNewRideSyncNow({
+      userId: uSun.id,
+      prevTodayRideKeys: new Set(),
+      source: 'icu_sync',
+      nowMs: sunNowMs + 9 * 60_000,
+      ignoreEmailProviderCheck: true,
+      sendEmailFn: mockSunSend,
+    });
+    assert.equal(res2Force.dailySig, `${sunDay}:strava:1001`);
+    assert.equal(res2Force.emailSent, false);
+    assert.equal(res2Force.skippedReason, 'already_sent_sig');
+    assert.equal(sunEmails, 1);
+
+    // Banner stays dismissed (does not re-pop after ICU merge)
+    const bannerAfterMerge = resolveDailyReportBanner({
+      nowMs: sunNowMs + 9 * 60_000,
+      profile: getUserState(uSun.id).profile,
+      activities: getUserState(uSun.id).activities,
+      dismissedDailyReportSigs: [res1.dailySig!],
+    });
+    assert.equal(bannerAfterMerge?.dailySig, `${sunDay}:strava:1001`);
+    assert.equal(bannerAfterMerge?.shouldShow, false);
+
+    // 3) Same afternoon: genuinely NEW 2nd ride icu_i2002 (stravaActivityId: '1002') -> dailySig changes & triggers 2-ride email!
+    const prev3 = getTodayRideKeySet(getUserState(uSun.id).activities, sunDay);
+    upsertRealActivities(uSun.id, [sunSecondRide]);
+    const res3 = await processTodayNewRideSyncNow({
+      userId: uSun.id,
+      prevTodayRideKeys: prev3,
+      source: 'icu_sync',
+      nowMs: sunNowMs + 5 * 3600_000,
+      ignoreEmailProviderCheck: true,
+      sendEmailFn: mockSunSend,
+    });
+    assert.equal(res3.triggered, true, 'Genuine 2nd ride on same day MUST trigger');
+    assert.equal(res3.emailSent, true, 'Genuine 2nd ride MUST send updated dual-ride daily email');
+    assert.equal(res3.dailySig, `${sunDay}:strava:1001,strava:1002`);
+    assert.equal(sunEmails, 2);
+    assert.equal(lastEmailRidesCount, 2);
+
+    const bannerRide2 = resolveDailyReportBanner({
+      nowMs: sunNowMs + 5 * 3600_000,
+      profile: getUserState(uSun.id).profile,
+      activities: getUserState(uSun.id).activities,
+      dismissedDailyReportSigs: [res1.dailySig!],
+    });
+    assert.equal(bannerRide2?.shouldShow, true);
+    assert.equal(bannerRide2?.ridesCount, 2);
+
+    // Test C: In-Place Meal Amendment (Youyuzhou: 850 kcal -> "win黑胶是45g碳水的" -> 1010 kcal / 165g carb, 0 duplicates)
+    const uMeal = createUserAccount({
+      account: 'youyuzhou_meal@cycline.test',
+      accountKind: 'email',
+      email: 'youyuzhou_meal@cycline.test',
+      nickname: 'Youyuzhou',
+    });
+    const mealDate = '2027-01-01';
+    const initialMeal: MealLogEntry = {
+      id: 'meal_youyuzhou_1',
+      date: mealDate,
+      slot: 'ride_fuel',
+      rawText: '两根win黑胶 吃了一碗三两猪肝面',
+      items: [
+        { name: 'win黑胶', portion: '2根', kcal: 200, carbG: 50, proteinG: 0, fatG: 0, source: 'ai' },
+        { name: '三两猪肝面', portion: '1碗', kcal: 650, carbG: 75, proteinG: 32, fatG: 22, source: 'ai' },
+      ],
+      totalKcal: 850,
+      carbG: 125,
+      proteinG: 32,
+      fatG: 22,
+      aiNote: '骑中补胶 + 骑后面食',
+      createdAt: '2027-01-01T00:12:00.000Z',
+    };
+    const stMeal = getUserState(uMeal.id);
+    stMeal.nutritionLogs[mealDate] = [initialMeal];
+    saveUserState(uMeal.id, stMeal);
+
+    const historyAfterTurn1: CoachChatMessage[] = [
+      {
+        id: 'cc_u_1',
+        role: 'user',
+        content: '路上吃了两根win黑胶 吃了一碗三两猪肝面 这是多少热量',
+        createdAt: '2027-01-01T00:12:00.000Z',
+      },
+      {
+        id: 'cc_a_1',
+        role: 'assistant',
+        content: '两根黑胶约 200 kcal、三两猪肝面约 650 kcal，合计约 850 kcal（碳水 125g）。',
+        createdAt: '2027-01-01T00:12:05.000Z',
+        intent: 'meal_log',
+        loggedMeal: {
+          mealId: initialMeal.id,
+          date: mealDate,
+          slot: initialMeal.slot,
+          rawText: initialMeal.rawText,
+          items: initialMeal.items,
+          totalKcal: initialMeal.totalKcal,
+          carbG: initialMeal.carbG,
+          proteinG: initialMeal.proteinG,
+          fatG: initialMeal.fatG,
+          source: 'ai',
+        },
+      },
+    ];
+
+    // C1: Reply-total deterministic fallback (LLM omitted mealLog & amendLastMeal, only gave corrected totals in reply)
+    const fallbackAmend = await applyCoachChatMealAmendment({
+      uid: uMeal.id,
+      dateYmd: mealDate,
+      userMessage: 'win黑胶是45g碳水的',
+      history: historyAfterTurn1,
+      llmOut: {
+        live: true,
+        reply: '明白，是每根 45g 碳水，两根共 90g。按每根约 180 kcal 修正：这顿合计约 1010 kcal、碳水 165g。',
+        mealLog: null,
+      },
+      locale: 'zh',
+    });
+    assert.equal(fallbackAmend.amended, true, 'Reply-total fallback MUST amend last meal in-place');
+    assert.equal(fallbackAmend.loggedMealPayload?.amended, true);
+    assert.equal(fallbackAmend.loggedMealPayload?.mealId, 'meal_youyuzhou_1');
+    assert.equal(fallbackAmend.loggedMealPayload?.totalKcal, 1010);
+    assert.equal(fallbackAmend.loggedMealPayload?.carbG, 165);
+    assert.equal(fallbackAmend.loggedMealPayload?.previousSnapshot?.totalKcal, 850);
+
+    // Force SQLite cold reload -> confirm persisted in-place with ZERO duplicates!
+    resetMultiUserDbCache();
+    const persistedMeals1 = getUserState(uMeal.id).nutritionLogs[mealDate] || [];
+    assert.equal(persistedMeals1.length, 1, 'In-place meal amendment MUST NOT create a duplicate meal entry');
+    assert.equal(persistedMeals1[0].id, 'meal_youyuzhou_1');
+    assert.equal(persistedMeals1[0].totalKcal, 1010);
+    assert.equal(persistedMeals1[0].carbG, 165);
+    assert.equal(persistedMeals1[0].proteinG, 32);
+    assert.equal(persistedMeals1[0].fatG, 22);
+    assert.equal(persistedMeals1[0].items.length, 2);
+    assert.equal(persistedMeals1[0].items[0].kcal, 360);
+    assert.equal(persistedMeals1[0].items[0].carbG, 90);
+    assert.equal(persistedMeals1[0].items[1].kcal, 650);
+
+    // C2: Undo rollback restores previousSnapshot (850 kcal / 125g carb) via updateNutritionMealLog
+    const snap = fallbackAmend.loggedMealPayload!.previousSnapshot!;
+    const rolledBack = updateNutritionMealLog(uMeal.id, mealDate, initialMeal.id, {
+      slot: snap.slot,
+      rawText: snap.rawText,
+      items: snap.items,
+      totalKcal: snap.totalKcal,
+      carbG: snap.carbG,
+      proteinG: snap.proteinG,
+      fatG: snap.fatG,
+      aiNote: snap.aiNote,
+    });
+    assert.equal(rolledBack?.totalKcal, 850);
+    assert.equal(rolledBack?.carbG, 125);
+
+    // C3: LLM sets amendLastMeal: true with ONLY the changed item -> mergeAmendedMealItems preserves 三两猪肝面!
+    const llmAmend = await applyCoachChatMealAmendment({
+      uid: uMeal.id,
+      dateYmd: mealDate,
+      userMessage: 'win黑胶是45g碳水的',
+      history: historyAfterTurn1,
+      llmOut: {
+        live: true,
+        amendLastMeal: true,
+        reply: '明白，已把这顿修正为 1010 kcal、碳水 165g。',
+        mealLog: {
+          slot: 'ride_fuel',
+          rawText: '两根win黑胶',
+          items: [
+            { name: 'win黑胶', portion: '2根', kcal: 360, carbG: 90, proteinG: 0, fatG: 0, source: 'ai' },
+          ],
+          note: '按每根45g碳水修正',
+        },
+      },
+      locale: 'zh',
+    });
+    assert.equal(llmAmend.amended, true);
+    const persistedMeals2 = getUserState(uMeal.id).nutritionLogs[mealDate] || [];
+    assert.equal(persistedMeals2.length, 1);
+    assert.equal(persistedMeals2[0].items.length, 2, 'Unchanged item 三两猪肝面 must be preserved');
+    assert.equal(persistedMeals2[0].totalKcal, 1010);
+    assert.equal(persistedMeals2[0].carbG, 165);
+
+    // C4: Unrelated new meal or additive intake MUST NOT hijack/overwrite the previous meal
+    const nonCorrection = await applyCoachChatMealAmendment({
+      uid: uMeal.id,
+      dateYmd: mealDate,
+      userMessage: '我又吃了一根香蕉',
+      history: historyAfterTurn1,
+      llmOut: {
+        live: true,
+        reply: '记上啦',
+        mealLog: {
+          slot: 'snack',
+          rawText: '一根香蕉',
+          items: [{ name: '香蕉', portion: '1根', kcal: 105, carbG: 27, proteinG: 1, fatG: 0, source: 'ai' }],
+          note: '',
+        },
+      },
+      locale: 'zh',
+    });
+    assert.equal(nonCorrection.amended, false, 'Additive intake must NOT overwrite previous meal');
+  } finally {
+    resetMultiUserDbCache();
+    if (prevDir91 === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDir91;
+  }
+}
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 90 TRAINING SCIENCE, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 91 TRAINING SCIENCE, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

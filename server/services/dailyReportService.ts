@@ -15,7 +15,9 @@ import type { ActivityRecord } from '../../src/types.ts';
 import { addDaysYmd } from '../engines/calendarEngine.ts';
 import {
   buildDailyReviewPayload,
+  canonicalDailyRideKey,
   computeDailyReportSig,
+  computeDailyReportSigFromActivities,
   getCstDateAndHour,
 } from '../engines/periodicReviewEngine.ts';
 import {
@@ -57,14 +59,24 @@ export function isDailyEmailEnabled(st: UserTenantState): boolean {
   return !st.weeklyReportEmailOptOut;
 }
 
-export function getTodayRideIdSet(activities: ActivityRecord[], todayYmd?: string): Set<string> {
+/**
+ * Returns the set of cross-source stable fingerprints (plus raw IDs for in-place enrichment)
+ * for all activities occurring on `todayYmd`.
+ */
+export function getTodayRideKeySet(activities: ActivityRecord[], todayYmd?: string): Set<string> {
   const day = todayYmd || getCstDateAndHour().todayYmd;
   const set = new Set<string>();
   for (const a of activities || []) {
-    if (a && a.date === day && a.id) set.add(a.id);
+    if (!a || a.date !== day) continue;
+    const key = canonicalDailyRideKey(a);
+    if (key) set.add(key);
+    if (a.id) set.add(a.id);
   }
   return set;
 }
+
+/** Backward-compatible alias returning stable daily ride keys. */
+export const getTodayRideIdSet = getTodayRideKeySet;
 
 function summarizeCalendarDayForState(st: UserTenantState, ymd: string): string | null {
   const parts: string[] = [];
@@ -322,7 +334,8 @@ export async function ensureDailyRideReviewsCached(params: {
 
 export async function processTodayNewRideSyncNow(params: {
   userId: string;
-  prevTodayRideIds: Set<string>;
+  prevTodayRideKeys?: Set<string>;
+  prevTodayRideIds?: Set<string>;
   source: string;
   nowMs?: number;
   locale?: 'zh' | 'en';
@@ -335,19 +348,34 @@ export async function processTodayNewRideSyncNow(params: {
   emailSent: boolean;
   skippedReason?: string;
 }> {
-  const { userId, prevTodayRideIds, source, nowMs, locale = 'zh' } = params;
+  const { userId, source, nowMs, locale = 'zh' } = params;
+  const prevKeys = params.prevTodayRideKeys ?? params.prevTodayRideIds ?? new Set<string>();
   const { todayYmd } = getCstDateAndHour(nowMs);
   const stBefore = getUserState(userId);
   const todayRides = (stBefore.activities || []).filter((a) => a && a.date === todayYmd);
   if (todayRides.length === 0) {
     return { triggered: false, warmedCount: 0, emailSent: false, skippedReason: 'no_today_rides' };
   }
-  const hasNewTodayRide = todayRides.some((a) => !prevTodayRideIds.has(a.id));
+  const hasNewTodayRide = todayRides.some((a) => {
+    const key = canonicalDailyRideKey(a);
+    if (key && prevKeys.has(key)) return false;
+    if (a.id && prevKeys.has(a.id)) return false;
+    if (
+      typeof a.startEpochSec === 'number' &&
+      Number.isFinite(a.startEpochSec) &&
+      a.startEpochSec > 0 &&
+      prevKeys.has(`start:${Math.round(a.startEpochSec / 300)}`)
+    ) {
+      return false;
+    }
+    return true;
+  });
   if (!hasNewTodayRide) {
     return { triggered: false, warmedCount: 0, emailSent: false, skippedReason: 'no_new_today_ride' };
   }
 
-  const dailySig = computeDailyReportSig(todayYmd, todayRides.map((a) => a.id));
+  const dailySig = computeDailyReportSigFromActivities(todayYmd, todayRides);
+  const legacySig = computeDailyReportSig(todayYmd, todayRides.map((a) => a.id));
 
   // Step 1: Warm up single-ride deep reviews (honoring Strava hard compliance lock)
   const warm = await ensureDailyRideReviewsCached({
@@ -389,7 +417,10 @@ export async function processTodayNewRideSyncNow(params: {
       skippedReason: 'daily_email_disabled',
     };
   }
-  if (stFresh.lastSentDailyReportSig === dailySig) {
+  if (
+    stFresh.lastSentDailyReportSig === dailySig ||
+    stFresh.lastSentDailyReportSig === legacySig
+  ) {
     return {
       triggered: true,
       dailySig,
@@ -478,10 +509,10 @@ export async function processTodayNewRideSyncNow(params: {
  */
 export function onTodayNewRideSynced(
   userId: string,
-  prevTodayRideIds: Set<string>,
+  prevTodayRideKeys: Set<string>,
   source: string
 ): void {
   void Promise.resolve()
-    .then(() => processTodayNewRideSyncNow({ userId, prevTodayRideIds, source }))
+    .then(() => processTodayNewRideSyncNow({ userId, prevTodayRideKeys, source }))
     .catch(() => {});
 }

@@ -52,7 +52,9 @@ export {
   sanitizeDashboardForLlm,
 } from './stravaCompliance.ts';
 export {
+  buildDeterministicFtpPromptBlock,
   generateDailyCoachChatReply,
+  guardCoachFtpMathInReply,
   parseDailyCoachChatLlmOutput,
   type DailyCoachChatLlmOutput,
   type ParsedDailyCoachChatResult,

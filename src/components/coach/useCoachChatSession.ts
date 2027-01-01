@@ -436,7 +436,7 @@ export function useCoachChatSession({
           proteinG: res.loggedMeal.proteinG,
           isPro,
           source: res.loggedMeal.source || 'ai',
-          action: 'log',
+          action: res.loggedMeal.amended ? 'amend' : 'log',
         });
       }
       if (res.nutritionDashboard) {

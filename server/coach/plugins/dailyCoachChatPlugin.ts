@@ -30,6 +30,7 @@ import {
 } from '../../engines/goalWorkoutComposer.ts';
 import { sanitizeAiCustomWorkout } from '../../engines/racePlanEngine.ts';
 import { buildLast30DaysAudit, formatAudit30dForPrompt } from '../../engines/trainingAudit.ts';
+import { estimateCurrentFtp } from '../../engines/ftpEstimator.ts';
 import { detectRideExecutionWins } from '../../../src/utils/rideWinsEngine.ts';
 import type {
   ActivityRecord,
@@ -130,6 +131,8 @@ export interface DailyCoachChatLlmOutput {
     items: FoodItemEstimate[];
     note: string;
   } | null;
+  /** True when the rider corrected/clarified a meal just logged earlier in the conversation; updates in-place instead of inserting a duplicate. */
+  amendLastMeal?: boolean;
   micronutrientLogs: LlmMicronutrientLog[];
   saveCustomFood: LlmSaveCustomFood | null;
   reminderOps: LlmReminderOp[];
@@ -171,6 +174,7 @@ const DAILY_CHAT_JSON_KEYS = [
   'reply',
   'userReaction',
   'mealLog',
+  'amendLastMeal',
   'micronutrientLogs',
   'saveCustomFood',
   'reminderOps',
@@ -253,10 +257,12 @@ export function parseDailyCoachChatLlmOutput(rawText: string): ParsedDailyCoachC
         /"intent"\s*:\s*"(meal_log|ride_review|workout_recommend|plan_adjust|general_coach)"/
       );
       const memMatch = candidate.match(/"memoryNoteToAppend"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      const amendMatch = /"amendLastMeal"\s*:\s*true\b/i.test(candidate);
       return {
         parsed: {
           intent: intentMatch ? intentMatch[1] : 'general_coach',
           reply: rescuedReply,
+          ...(amendMatch ? { amendLastMeal: true } : {}),
           ...(memMatch ? { memoryNoteToAppend: unescapeLooseJsonString(memMatch[1]) } : {}),
         },
         mode: 'rescued_json',
@@ -284,6 +290,216 @@ export function parseDailyCoachChatLlmOutput(rawText: string): ParsedDailyCoachC
   }
 
   return null;
+}
+
+/**
+ * Deterministic pre-computed FTP / eFTP / latest-20m×0.95 ledger injected into Daily Coach prompt.
+ * Strictly strips `isStravaDerived === true` activities before calculation so Strava compliance
+ * hard isolation is guaranteed even if callers pass unfiltered activity arrays.
+ */
+export function buildDeterministicFtpPromptBlock(params: {
+  activities: ActivityRecord[];
+  ftp: number;
+  weightKg: number;
+  todayYmd: string;
+  locale: 'zh' | 'en';
+}): string {
+  const isEn = params.locale === 'en';
+  const eligible = filterLlmEligibleActivities(params.activities || []);
+  const safeFtp = Math.max(80, Math.round(Number(params.ftp) || 200));
+  const safeWeight = Math.max(35, Number(params.weightKg) || 65);
+  const currentWKg = (safeFtp / safeWeight).toFixed(2);
+  const parsedNoonMs = Date.parse(`${params.todayYmd}T12:00:00Z`);
+  const nowMs = Number.isFinite(parsedNoonMs) ? parsedNoonMs : Date.now();
+
+  const est42 = estimateCurrentFtp({
+    activities: eligible,
+    currentFtp: safeFtp,
+    weightKg: safeWeight,
+    lookbackDays: 42,
+    nowMs,
+  });
+  const est90 = estimateCurrentFtp({
+    activities: eligible,
+    currentFtp: safeFtp,
+    weightKg: safeWeight,
+    lookbackDays: 90,
+    nowMs,
+  });
+
+  const sortedEligible = [...eligible].sort((a, b) => {
+    const dCmp = (b.date || '').localeCompare(a.date || '');
+    if (dCmp !== 0) return dCmp;
+    return (b.startEpochSec || 0) - (a.startEpochSec || 0);
+  });
+  const latestRide = sortedEligible[0] || null;
+  const latest20W =
+    latestRide && Number(latestRide.cpWindows?.['1200']?.watts || 0) > 0
+      ? Math.round(Number(latestRide.cpWindows['1200'].watts))
+      : null;
+
+  const formatAnchorBasis = (rep: ReturnType<typeof estimateCurrentFtp>): string => {
+    const anchor =
+      rep.candidates.find((c) => c.id === rep.primaryAnchorId) || rep.candidates[0] || null;
+    if (!anchor) return isEn ? 'power envelope' : '连续功率包络';
+    if (anchor.id === 'cp_model') {
+      return `CP ${anchor.rawWatts}W ${anchor.factorLabel} (${anchor.activityName})`;
+    }
+    return `${anchor.durationLabel} ${anchor.rawWatts}W ${anchor.factorLabel} (${anchor.activityDate})`;
+  };
+
+  const lines: string[] = [
+    isEn
+      ? '[System Pre-Computed Authoritative FTP Ledger (cite these exact numbers when discussing FTP or W/kg — NEVER do mental multiplication/division)]'
+      : '【系统预计算 FTP 权威账本（回答 FTP / eFTP / 功体比问题时必须直接引用以下精确数字，严禁自行心算乘除！）】',
+    isEn
+      ? `- Current profile FTP: ${safeFtp}W (${currentWKg} W/kg, weight ${safeWeight}kg)`
+      : `- 当前档案设定 FTP：${safeFtp}W（${currentWKg} W/kg，体重 ${safeWeight}kg）`,
+  ];
+
+  if (est42.estimatedFtp !== null) {
+    const wkg42 = (est42.estimatedFtp / safeWeight).toFixed(2);
+    lines.push(
+      isEn
+        ? `- Deterministic 42d eFTP: ${est42.estimatedFtp}W (${wkg42} W/kg, confidence: ${est42.confidence}; basis: ${formatAnchorBasis(est42)})`
+        : `- 近 42 天确定性 eFTP：${est42.estimatedFtp}W（${wkg42} W/kg，${est42.confidenceLabel}；依据：${formatAnchorBasis(est42)}）`
+    );
+  }
+  if (est90.estimatedFtp !== null) {
+    const wkg90 = (est90.estimatedFtp / safeWeight).toFixed(2);
+    lines.push(
+      isEn
+        ? `- Deterministic 90d eFTP: ${est90.estimatedFtp}W (${wkg90} W/kg, confidence: ${est90.confidence}; basis: ${formatAnchorBasis(est90)})`
+        : `- 近 90 天确定性 eFTP：${est90.estimatedFtp}W（${wkg90} W/kg，${est90.confidenceLabel}；依据：${formatAnchorBasis(est90)}）`
+    );
+  }
+  if (latestRide && latest20W !== null) {
+    const single20Est = Math.round(latest20W * 0.95);
+    const single20WKg = (single20Est / safeWeight).toFixed(2);
+    lines.push(
+      isEn
+        ? `- Latest ride (${latestRide.date} "${latestRide.name}") 20m peak ${latest20W}W -> exact 20m × 0.95 = ${single20Est}W (${single20WKg} W/kg; reminder: FTP is always LOWER than 20m power, NEVER ÷ 0.95!)`
+        : `- 最近一场（${latestRide.date}「${latestRide.name}」）20 分钟峰值 ${latest20W}W → 系统精确折算 20m × 0.95 = ${single20Est}W（${single20WKg} W/kg；切记 FTP 永远小于 20 分钟功率，绝不是 ÷ 0.95！）`
+    );
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Pure deterministic output guardrail catching inverted 20-minute FTP arithmetic
+ * (`Math.round(W20 / 0.95)` producing `FTP > W20`, e.g. `209W -> 220W`) and inverted prose
+ * ("20 分钟成绩通常按 FTP 的约 95% 折算") in Daily Coach replies.
+ */
+export function guardCoachFtpMathInReply(
+  reply: string,
+  opts?: { weightKg?: number; currentFtp?: number }
+): string {
+  if (typeof reply !== 'string' || !reply.trim()) return reply;
+  const safeWeight =
+    typeof opts?.weightKg === 'number' && Number.isFinite(opts.weightKg) && opts.weightKg >= 35
+      ? opts.weightKg
+      : null;
+  const currentFtp =
+    typeof opts?.currentFtp === 'number' && Number.isFinite(opts.currentFtp) && opts.currentFtp >= 80
+      ? Math.round(opts.currentFtp)
+      : null;
+
+  let text = reply;
+  const invertedReplacements: Array<{ wrongFtp: number; correctedFtp: number }> = [];
+
+  const isInverted95Estimate = (w20: number, estFtp: number, contextSpan: string): boolean => {
+    if (!Number.isFinite(w20) || !Number.isFinite(estFtp)) return false;
+    if (w20 < 80 || w20 > 600 || estFtp <= w20) return false;
+    const expectedDiv95 = w20 / 0.95;
+    const tol = Math.max(3, w20 * 0.02);
+    if (Math.abs(estFtp - expectedDiv95) > tol) return false;
+
+    // Guard against rewriting an explicit profile/current FTP reference when NOT estimating FTP
+    const hasEstimationCue =
+      /估算|推算|折算|对应|估计|约在|大约|大概|约\s*\d|≈|~|95%|0\.95|estimat|convers|rough|around|about|puts?\s+(?:your\s+)?e?ftp|gives?\s+(?:an?\s+)?e?ftp/i.test(
+        contextSpan
+      );
+    const hasProfileOnlyCue =
+      /(?:当前|目前|原本|原来|原|档案|设定)\s*(?:的)?\s*(?:设定|档案)?\s*e?FTP|(?:current|profile)\s+e?FTP/i.test(
+        contextSpan
+      );
+    if (hasProfileOnlyCue && !hasEstimationCue) return false;
+    if (currentFtp !== null && estFtp === currentFtp && hasProfileOnlyCue) return false;
+    return true;
+  };
+
+  const fixNearbyWkg = (tail: string, correctedFtp: number): string => {
+    if (!safeWeight || !tail) return tail;
+    const exactWKg = (correctedFtp / safeWeight).toFixed(2);
+    return tail.replace(/(\d+(?:\.\d{1,2})?)(\s*W\/kg)/i, `${exactWKg}$2`);
+  };
+
+  // Pattern A: 20m power X W ... (e)FTP ... Y W [optional nearby W/kg]
+  const patternA =
+    /((?:20[\s-]*(?:分钟|min(?:ute)?s?|m\b)|CP[\s-]*20)[^\n]{0,32}?)(\d{2,3})(\s*(?:W|w|瓦))([^\n]{0,95}?(?:e?FTP|阈值功率)[^\n]{0,28}?)(\d{2,3})(\s*(?:W|w|瓦))([^\n]{0,32}?\d+(?:\.\d{1,2})?\s*W\/kg)?/gi;
+
+  text = text.replace(
+    patternA,
+    (full, p1, w20Str, w20Unit, mid, ftpStr, ftpUnit, wkgTail = '') => {
+      const w20 = Number(w20Str);
+      const estFtp = Number(ftpStr);
+      if (!isInverted95Estimate(w20, estFtp, `${p1}${w20Str}${w20Unit}${mid}${ftpStr}${ftpUnit}`)) {
+        return full;
+      }
+      const correctedFtp = Math.round(w20 * 0.95);
+      invertedReplacements.push({ wrongFtp: estFtp, correctedFtp });
+      const fixedTail = fixNearbyWkg(wkgTail, correctedFtp);
+      return `${p1}${w20Str}${w20Unit}${mid}${correctedFtp}${ftpUnit}${fixedTail}`;
+    }
+  );
+
+  // Pattern B: (e)FTP ... Y W [optional nearby W/kg] ... 20m power X W
+  const patternB =
+    /((?:e?FTP|阈值功率)[^\n]{0,24}?)(\d{2,3})(\s*(?:W|w|瓦))([^\n]{0,28}?\d+(?:\.\d{1,2})?\s*W\/kg)?([^\n]{0,70}?(?:20[\s-]*(?:分钟|min(?:ute)?s?|m\b)|CP[\s-]*20)[^\n]{0,28}?)(\d{2,3})(\s*(?:W|w|瓦))/gi;
+
+  text = text.replace(
+    patternB,
+    (full, p1, ftpStr, ftpUnit, wkgTail = '', mid, w20Str, w20Unit) => {
+      const w20 = Number(w20Str);
+      const estFtp = Number(ftpStr);
+      if (!isInverted95Estimate(w20, estFtp, `${p1}${ftpStr}${ftpUnit}${mid}${w20Str}${w20Unit}`)) {
+        return full;
+      }
+      const correctedFtp = Math.round(w20 * 0.95);
+      invertedReplacements.push({ wrongFtp: estFtp, correctedFtp });
+      const fixedTail = fixNearbyWkg(wkgTail, correctedFtp);
+      return `${p1}${correctedFtp}${ftpUnit}${fixedTail}${mid}${w20Str}${w20Unit}`;
+    }
+  );
+
+  // Propagate confirmed inverted FTP replacement to follow-up mentions of the same wrong number
+  // (only when it does not collide with the athlete's real profile currentFtp).
+  for (const { wrongFtp, correctedFtp } of invertedReplacements) {
+    if (currentFtp !== null && wrongFtp === currentFtp) continue;
+    const followUpRe = new RegExp(`(?<!\\d)${wrongFtp}(\\s*(?:W|w|瓦))`, 'g');
+    text = text.replace(followUpRe, `${correctedFtp}$1`);
+  }
+
+  // Fix inverted physiological explanation prose (20m is ~105% of FTP; FTP is ~95% of 20m!)
+  text = text.replace(
+    /(?:20\s*(?:分钟|min(?:ute)?s?|m)|CP\s*20)\s*(?:的)?\s*(?:成绩|功率|输出|测试|峰值|表现)\s*(?:通常|一般|大概|大约|大致)?\s*(?:按|是|为|约占|占|取)\s*e?FTP\s*的?\s*(?:约|大概|大约|~)?\s*(?:95%|0\.95)\s*(?:折算|计算|估算|左右)?/gi,
+    'FTP 通常按 20 分钟全力功率的 95% 折算'
+  );
+  text = text.replace(
+    /(?:20\s*(?:分钟|min(?:ute)?s?|m)|CP\s*20)\s*(?:成绩|功率|输出)?\s*(?:÷|\/|除以)\s*0\.95/gi,
+    '20 分钟功率 × 0.95'
+  );
+  text = text.replace(
+    /(?:20[- ]?(?:min(?:ute)?|m)|CP\s*20)\s+(?:power|output|effort|test|result)\s+is\s+(?:typically|usually|roughly|about|around|~)?\s*(?:~?\s*95%|0\.95)\s+of\s+e?FTP/gi,
+    'FTP is typically ~95% of 20-minute maximal power'
+  );
+  text = text.replace(
+    /(?:20[- ]?(?:min(?:ute)?|m)|CP\s*20)\s*(?:power|output)?\s*(?:÷|\/|divided\s+by)\s*0\.95/gi,
+    '20-minute power × 0.95'
+  );
+
+  return text;
 }
 
 /**
@@ -496,9 +712,17 @@ export async function generateDailyCoachChatReply(params: {
         if (m.loggedMeal.undone) {
           tags.push('[Note: meal undone by user]');
         } else {
-          const itemNames = (m.loggedMeal.items || []).map((i) => i.name).join('、') || m.loggedMeal.rawText;
+          const itemSummary =
+            m.loggedMeal.items && m.loggedMeal.items.length > 0
+              ? m.loggedMeal.items
+                  .map(
+                    (i) =>
+                      `${i.name}(${i.portion} ${i.kcal}kcal C${i.carbG}g P${i.proteinG}g F${i.fatG}g)`
+                  )
+                  .join('、')
+              : m.loggedMeal.rawText;
           tags.push(
-            `[Logged meal: ${itemNames} | ${m.loggedMeal.totalKcal}kcal C${m.loggedMeal.carbG}g P${m.loggedMeal.proteinG}g F${m.loggedMeal.fatG}g]`
+            `[Logged meal${m.loggedMeal.amended ? ' (amended)' : ''}: ${itemSummary} | Total ${m.loggedMeal.totalKcal}kcal C${m.loggedMeal.carbG}g P${m.loggedMeal.proteinG}g F${m.loggedMeal.fatG}g]`
           );
         }
       }
@@ -747,8 +971,9 @@ export async function generateDailyCoachChatReply(params: {
         '   - **When the rider asks about an EXISTING scheduled workout** (e.g. "What should I watch out for on tomorrow’s workout?" / "How should I ride tomorrow’s session?"): ALWAYS inspect `Tomorrow planned workout` (or `Today planned workout` / `Upcoming Training Calendar`)! If a workout is already scheduled and safe, coach THAT EXACT scheduled workout’s duration, target Watts, early HR/feel check, and carb fueling (60–80g/h if ≥90m) — NEVER ignore their calendar to push an unrelated workout (`recommendedWorkoutId` MUST be `null`)! (Exception: if this turn’s circumstances genuinely CHANGE that scheduled session — shorter, easier, swapped, or postponed to another date — that is a modification: use `pick_workout_for_date` and fill `recommendedWorkoutId` + `recommendedTargetDate` per the CARD LAW, do NOT leave it null.) ONLY suggest replacing tomorrow’s scheduled workout if it stacks back-to-back high-intensity (Sweet Spot/Threshold/VO2) <48h after today’s quality/threshold ride, in which case warn about the back-to-back conflict and set `recommendedWorkoutId` to the habit-duration steady low-Z2 candidate returned by `pick_workout_for_date`, with `recommendedTargetDate` set to that exact date. If that day’s calendar is empty (`none`), call `get_calendar_day` to confirm, say plainly nothing is scheduled yet, and recommend a habit-duration & 48h-recovery-safe candidate from `pick_workout_for_date`.',
         '   - **48h Recovery & Habit Duration Law**: Whenever recommending a workout on the day after a Threshold/Sweet Spot/VO2 session, NEVER recommend Sweet Spot, Threshold, or intervals — strictly recommend steady low-Z2 aerobic endurance matched to their habitual duration on that weekday (never shrink a 2h–2.5h rider to 60m unless they asked for a short spin!).',
         '   - **Training & physiological signals FIRST; nutrition strictly LOGGED-ONLY ("没记 ≠ 没吃")**: Base training, recovery, and readiness coaching primarily on power/HR (EF, decoupling, work blocks), load (CTL/TSB/3d-7d TSS), multi-day HRV/RHR/sleep trends, and strength schedule. Many riders do NOT log meals — ONLY reference meals that were actually logged, NEVER treat missing/partial meal logs as "0 food eaten / calorie deficit", and NEVER shoehorn daily calorie accounting or meal-logging nagging into non-food conversations (at most 1 brief on-bike g/h carb cue for rides ≥2.5h / ≥1500kJ).',
+        '   - **FTP & W/kg Arithmetic Law (ZERO MENTAL MATH)**: `FTP ≈ 20-minute maximal power × 0.95` (20-minute maximal output is ~105% of FTP, so FTP is ALWAYS **LOWER** than 20-minute output — NEVER `÷ 0.95`!). Whenever the rider asks about their latest FTP, eFTP, or W/kg, you MUST directly cite the pre-computed numbers from `[System Pre-Computed Authoritative FTP Ledger]` below (current FTP, 42d/90d eFTP, latest 20m × 0.95, and exact W/kg) — NEVER compute `÷ 0.95` or `W/kg` in your head.',
         '4. **Structured actions — YOU decide all logging, saving, reminders & preferences directly in JSON (do not rely on rigid keywords)**:',
-        '   - `mealLog`: Populate ONLY when the rider states caloric food/drinks/supplements (e.g. meals, shakes, fish oil ~20kcal) they ALREADY ate/drank (NOT questions, NOT reminder requests). **ANTI-DUPLICATE LAW**: If the same food is ALREADY listed in `Logged meals today` or `Recent chat` for the same meal slot and the rider did NOT explicitly say they had ANOTHER / MORE (e.g. accidental resend), `mealLog` MUST be `null` — NEVER say "already logged / no need to log again" in `reply` while still populating `mealLog`! If they reference one of their Saved Custom Foods / Combos (even casually), reuse its exact macros and also emit its linked micronutrients in `micronutrientLogs`! If they reference an earlier logged meal (e.g. "same as lunch plus 20g cookies"), copy that meal’s exact items & macros from `Logged meals today` / `Logged meals yesterday` into `mealLog.items` AND append the extra items! NEVER claim "Logged" in `reply` if `mealLog` is `null` — if the referenced earlier meal is missing from logs, only log the explicitly named extra items and ask what the earlier meal was.',
+        '   - `mealLog`: Populate ONLY when the rider states caloric food/drinks/supplements (e.g. meals, shakes, fish oil ~20kcal) they ALREADY ate/drank (NOT questions, NOT reminder requests). **AMEND LAST MEAL (`amendLastMeal: true`)**: When the rider corrects or clarifies the portion, weight, carbs, count, or calories of a meal you JUST logged in `Recent chat` (e.g. "each gel is 45g carbs", "I only ate half a bowl of rice, not 300g", "that sausage was 150g"), you MUST put the COMPLETE revised `items` of that entire meal (keeping unchanged items from that meal + updating the corrected item) into `mealLog` AND set `amendLastMeal: true` (`intent: "meal_log"`). NEVER set `mealLog: null` because of the anti-duplicate rule and only verbally claim "updated" in `reply`! **ANTI-DUPLICATE LAW**: For non-correction accidental resends where the exact same food is ALREADY listed in `Logged meals today` or `Recent chat` for the same meal slot and the rider did NOT say they had ANOTHER / MORE, `mealLog` MUST be `null` — NEVER say "already logged / no need to log again" in `reply` while still populating `mealLog`! If they reference one of their Saved Custom Foods / Combos (even casually), reuse its exact macros and also emit its linked micronutrients in `micronutrientLogs`! If they reference an earlier logged meal (e.g. "same as lunch plus 20g cookies"), copy that meal’s exact items & macros from `Logged meals today` / `Logged meals yesterday` into `mealLog.items` AND append the extra items! NEVER claim "Logged" in `reply` if `mealLog` is `null` — if the referenced earlier meal is missing from logs, only log the explicitly named extra items and ask what the earlier meal was.',
         '   - `micronutrientLogs`: Populate ONLY when the rider ALREADY took any of the 6 tracked micronutrients (`sodium`, `iron`, `magnesium`, `vitamin_d`, `creatine`, `caffeine`) — NEVER when they are only asking a question or setting/canceling a reminder! Pure zero-kcal supplements go in `micronutrientLogs`, not `mealLog`. Set `day: "yesterday"` if they said yesterday/last night.',
         '   - `saveCustomFood`: Populate whenever the rider expresses ANY intent to save/bundle the current intake OR a meal/supplement stack from `Recent chat` into their Food Library / presets / combos (e.g. "save as my morning stack", "add what I just ate to my foods"). Include clean `name`, `unit`, macros (`kcal/carbG/proteinG/fatG`), and `linkedMicronutrients`. Otherwise `null`.',
         '   - `reminderOps`: Populate whenever the rider asks to set or stop daily/morning/evening/post-ride reminders for any of the 6 tracked micronutrients (any wording!). Use `action: "set" | "cancel"`, `key`, `timing: "any" | "morning" | "evening" | "post_ride"`. Otherwise `[]`.',
@@ -765,7 +990,7 @@ export async function generateDailyCoachChatReply(params: {
           : '6. Always set `memoryNoteToAppend` to null.',
         HUMAN_COACH_VOICE_CHARTER_EN,
         'Output ONLY strictly valid JSON (no markdown fences):',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"Follow Reply Depth Gear THIS TURN (light_breezy 15-55w, deep_head_coach 85-145w)","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=10 words"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1 cap","day":"today|yesterday"}],"saveCustomFood":null|{"name":"Morning Stack","unit":"set","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"reminderOps":[{"action":"set|cancel","key":"creatine","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["cilantro"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"Lower-Body Strength","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"short habit note"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"Follow Reply Depth Gear THIS TURN (light_breezy 15-55w, deep_head_coach 85-145w)","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"food text","items":[{"name":"Food","portion":"1 bowl","kcal":450,"carbG":60,"proteinG":22,"fatG":10}],"note":"<=10 words"},"amendLastMeal":false|true,"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1 cap","day":"today|yesterday"}],"saveCustomFood":null|{"name":"Morning Stack","unit":"set","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1 cap"}]},"reminderOps":[{"action":"set|cancel","key":"creatine","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["cilantro"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"Lower-Body Strength","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"short habit note"}',
         EN_ONLY_GUARD,
       ].join('\n')
     : [
@@ -783,8 +1008,9 @@ export async function generateDailyCoachChatReply(params: {
         '   - **【询问日历已排课程注意事项（如“明天课程我需要注意什么 / 明天的课怎么骑”）】**：必须先核对下方 `Tomorrow planned workout`（或 `Today planned workout` / `未来训练日历`）！① 若该日日历**已有排课**且不存在背靠背高强度冲突：**必须直接围绕日历里这节已排课程的名称、时长与具体目标瓦数给出执行要点**（如刚骑完今天阈值课后明天稳在多少瓦上限内别越界、前 20 分钟观察心率与踩踏顺畅度、超过 90 分钟每小时补 60–80g 碳水），**严禁无视日历已排课去另推别的课，此时 `recommendedWorkoutId` 必须填 `null`**！（例外：若本轮车手的情况确实让这节已排课**改了**——缩短、降强度、换课或顺延到别的日期——那属于改课，按课卡铁律用 `pick_workout_for_date` 取新 id 填 `recommendedWorkoutId` + `recommendedTargetDate`，不要填 null）② 只有当今天刚完成高强度阈值/甜区/间歇课，而明天日历已排的也是甜区/阈值/间歇（不足 48 小时恢复形成背靠背冲突）时，才明确点出连续两天上强度恢复不过来，建议换成贴合明天习惯时长的低强度稳态有氧，并把 `pick_workout_for_date` 返回的该日纯有氧课 id 填入 `recommendedWorkoutId`、把该日期填入 `recommendedTargetDate`。③ 若日历里明天确实**暂未排课**（`none`），先自然点一句“看了一下你明天日历里暂时还没排课”，再用 `pick_workout_for_date` 取贴合该星期几习惯时长且符合 48h 恢复原则的课程，并填写 `recommendedWorkoutId` + `recommendedTargetDate`。',
         '   - **【48 小时强度恢复与个人习惯时长铁律】**：只要前一天（如今天）刚完成阈值/甜区/间歇高强度课，次日（明天）**绝对禁止**推荐或安排任何甜区、阈值或间歇课，只能安排低强度稳态有氧或休息；且推荐课的时长必须贴合该星期几的真实习惯时长（平时周四骑 2.5 小时就推 150 分钟低强度稳态有氧，绝不推 1 小时短课，除非用户明确说时间不够）！',
         '   - **【训练与生理体征优先，营养严格“只取记了的”，绝不喧宾夺主】**：评估状态、复盘训练或排课时，必须以**功率/心率效率(EF/解耦/分段掉瓦)、负荷(CTL/TSB/近3–7天TSS)、近几日 HRV 与静息心率连续轨迹、睡眠、生理周期与力量安排**为核心主线（仅在 ≥2.5h / ≥1500kJ 大课顺嘴带半句骑中按时补碳水即可）。很多严肃车手不爱天天记饮食——**营养只看用户实际记了的餐次，未记餐绝不等于没吃饭**！非饮食提问严禁强行扯卡路里余量、严禁催用户记餐、更严禁把未记餐误判成“没吃够碳水”！',
+        '   - **【FTP 与功体比算术死线（严禁心算乘除！）】**：`FTP ≈ 20 分钟全力功率 × 0.95`（20 分钟输出约为 FTP 的 105%，**FTP 永远小于 20 分钟输出**，绝不是 `÷ 0.95`！）。只要车手询问最新 FTP、eFTP 或功体比（W/kg），**必须直接引用下方【系统预计算 FTP 权威账本】里算好的当前设定 FTP、近 42 天/90 天 eFTP、单场 20m × 0.95 折算值及准确 W/kg**，严禁自行心算乘除！',
         '3. **【智能动作判断：全部由你用自然语言语义决定，不限措辞】**：',
-        '   - `mealLog`：仅当车手描述了**已吃/已喝**的含热量食物/饮品/补剂（如正餐、奶昔、鱼油约20kcal/2g脂）时填写，且设 `intent="meal_log"`；提问、设提醒或未实际进食一律填 `null`。**防重复记餐死线**：若【今日已记餐食明细】或 `Recent chat` 同一餐次已记录过相同食物，且车手**没有**明确说“又吃了一个 / 再加一份”（属于重复发送），**`mealLog` 必须填 `null`**，绝不允许嘴上在 `reply` 里说“不用重复记/已经记好了”同时又填写 `mealLog`！若车手提到下方【用户已存自定义食物库/套餐】中的某项（即便用简称或指代如“今天那套早间补剂”），直接复用该套餐的热量营养素，并把其绑定的微量元素同步写入 `micronutrientLogs`！若车手引用之前已记的餐次（如“晚上也吃了中午同样的饭 外加20g饼干”），**必须直接从下方【今日已记餐食明细】/【昨日已记餐食明细】完整复制对应餐次的 `items` 与准确热量/碳蛋脂，再加上新增食物一并写入 `mealLog.items`**！**铁律：若 `mealLog` 为 `null`，`reply` 中严禁声称“已记录/已按同款记录”**；若下方确实查不到被引用的餐次，仅把明确说出的食物（如 20g 饼干）写入 `mealLog` 并简短反问那顿吃了什么。',
+        '   - `mealLog`：仅当车手描述了**已吃/已喝**的含热量食物/饮品/补剂（如正餐、奶昔、鱼油约20kcal/2g脂）时填写，且设 `intent="meal_log"`；提问、设提醒或未实际进食一律填 `null`。**【原地修正刚记的餐食（`amendLastMeal: true`）】**：当车手纠正或补充 `Recent chat` 里刚刚记下的那一顿饭的规格、克重、碳水、份数或热量（如“win黑胶是45g碳水的”“米饭只吃了半碗不是300g”“那个烤肠是150g的”）时，**必须把修正后这整顿饭的完整 `items`（保留该顿未变食物 + 更新被纠偏那一项）全部填进 `mealLog`，并同时设 `amendLastMeal: true`（`intent="meal_log"`）**！**严禁**因为下面的防重复规则把 `mealLog` 设为 `null` 而只在 `reply` 里口头说“已修正”——系统收到 `amendLastMeal: true` 会自动原地覆写那条账本记录而不会重复新增！**防重复记餐死线**：仅对非纠偏的误触重复发送，若【今日已记餐食明细】或 `Recent chat` 同一餐次已记录过相同食物，且车手**没有**明确说“又吃了一个 / 再加一份”，**`mealLog` 必须填 `null`**，绝不允许嘴上在 `reply` 里说“不用重复记/已经记好了”同时又填写 `mealLog`！若车手提到下方【用户已存自定义食物库/套餐】中的某项（即便用简称或指代如“今天那套早间补剂”），直接复用该套餐的热量营养素，并把其绑定的微量元素同步写入 `micronutrientLogs`！若车手引用之前已记的餐次（如“晚上也吃了中午同样的饭 外加20g饼干”），**必须直接从下方【今日已记餐食明细】/【昨日已记餐食明细】完整复制对应餐次的 `items` 与准确热量/碳蛋脂，再加上新增食物一并写入 `mealLog.items`**！**铁律：若 `mealLog` 为 `null`，`reply` 中严禁声称“已记录/已按同款记录”**；若下方确实查不到被引用的餐次，仅把明确说出的食物（如 20g 饼干）写入 `mealLog` 并简短反问那顿吃了什么。',
         '   - `micronutrientLogs`：仅当车手**已实际服用** 6 项可追踪微量元素（`sodium`钠/电解质、`iron`铁、`magnesium`镁、`vitamin_d`维D/D3/钙、`creatine`肌酸、`caffeine`咖啡因）时填写（只设提醒或咨询时务必留空 `[]`！）。零热量纯补剂放这里不放 `mealLog`。昨天/昨晚吃的填 `day:"yesterday"`，其余填 `"today"`。',
         '   - `saveCustomFood`：只要车手表达了**任何**想把本轮或 `Recent chat` 刚才那顿饭/补剂搭配存进食物库、保存为套餐/固定搭配/常用食物的意图（无论怎么说，如“帮我打包成早间固定搭配”“把刚才那个存常用”），就填写对象（含干净名称、unit、macros 及关联的 `linkedMicronutrients`）；若车手引用上一轮刚记的餐，直接从 `Recent chat` 括号里取准确克重和微量元素！无保存意图填 `null`。',
         '   - `reminderOps`：只要车手表达了开启或取消这 6 项补剂提醒（无论怎么说，如“每晚睡前盯着我别忘了补镁”“肌酸不用再叫我了”），输出 `[{"action":"set|cancel","key":"...","timing":"any|morning|evening|post_ride"}]`；无提醒诉求填 `[]`。',
@@ -805,7 +1031,7 @@ export async function generateDailyCoachChatReply(params: {
           : '6. `memoryNoteToAppend` 固定填 null。',
         HUMAN_COACH_VOICE_CHARTER_ZH,
         '只输出严格合法 JSON（不要 markdown 代码块）：',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"严格按本轮回复深度档位控制字数（轻快日常档18-75字，主教练深度档115-205字）；自然温和真人话，严禁油腻口头禅，零**、零#、零编号清单","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"偏好短句"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"严格按本轮回复深度档位控制字数（轻快日常档18-75字，主教练深度档115-205字）；自然温和真人话，严禁油腻口头禅，零**、零#、零编号清单","userReaction":null|"😋","mealLog":null|{"slot":"breakfast|lunch|dinner|ride_fuel|snack","rawText":"食物原文","items":[{"name":"牛肉面","portion":"1碗","kcal":520,"carbG":65,"proteinG":24,"fatG":16}],"note":"不超过14字评价"},"amendLastMeal":false|true,"micronutrientLogs":[{"key":"sodium|iron|magnesium|vitamin_d|creatine|caffeine","amountText":"1粒","day":"today|yesterday"}],"saveCustomFood":null|{"name":"早间固定搭配","unit":"份","kcal":20,"carbG":0,"proteinG":0,"fatG":2,"linkedMicronutrients":[{"key":"iron","amountText":"1粒"}]},"reminderOps":[{"action":"set|cancel","key":"magnesium","timing":"any|morning|evening|post_ride"}],"dietaryAvoidances":["香菇"],"strengthLog":null|{"focus":"lower_body|full_body|upper_core","durationMin":35,"name":"下肢力量","feel":"easy|normal|sore","rpe":7.5,"day":"today|yesterday"},"calendarOps":[],"recommendedWorkoutId":null|"id (REQUIRED whenever your reply names a specific session for a date — a swap, a shorter ride, a postponed session. Use the id returned by pick_workout_for_date.)","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"偏好短句"}',
       ].join('\n');
 
   // Calendar tools charter: the model resolves relative days and queries/writes the calendar itself.
@@ -853,11 +1079,19 @@ export async function generateDailyCoachChatReply(params: {
       message.trim()
     );
   const allowNameThisTurn = Boolean(athleteName && !nameUsedRecently && isNameWorthyTurn);
+  const authoritativeFtpBlock = buildDeterministicFtpPromptBlock({
+    activities: llmActivities,
+    ftp,
+    weightKg,
+    todayYmd,
+    locale,
+  });
   const userPrompt = [
     `Date: ${todayYmd} | Local hour: ${localHour}:00 | Default meal slot if logging: ${defaultSlot}`,
     depthGearPromptLine,
     allowNameThisTurn ? `Athlete name (you may use it once naturally this turn): ${athleteName}` : '',
     `Athlete: FTP ${ftp}W, weight ${weightKg}kg (${(ftp / Math.max(40, weightKg)).toFixed(2)} W/kg) | Tier: ${isPro ? 'Pro' : 'Free'}`,
+    authoritativeFtpBlock,
     restPeriodGuardPrompt,
     multiDayBlockGuardPrompt,
     isEn ? brainCtx.promptBriefEn : brainCtx.promptBriefZh,
@@ -976,8 +1210,14 @@ export async function generateDailyCoachChatReply(params: {
             ? 'meal_log'
             : 'general_coach';
 
+        const amendLastMeal = parsed.amendLastMeal === true;
         const rawReply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
-        const reply = rawReply ? sanitizeRideReviewText(rawReply) : '';
+        const reply = rawReply
+          ? guardCoachFtpMathInReply(sanitizeRideReviewText(rawReply), {
+              weightKg,
+              currentFtp: ftp,
+            })
+          : '';
         const userReaction = sanitizeCoachReactionEmoji(parsed.userReaction);
         if (reply) {
           // The model owns the calendar decision: it queried the day with the calendar tools, resolved
@@ -1133,6 +1373,7 @@ export async function generateDailyCoachChatReply(params: {
             reply,
             userReaction,
             mealLog,
+            ...(amendLastMeal ? { amendLastMeal: true } : {}),
             micronutrientLogs: micronutrientLogsOut,
             saveCustomFood: saveCustomFoodOut,
             reminderOps: reminderOpsOut,

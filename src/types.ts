@@ -1257,6 +1257,19 @@ export interface CoachChatLoggedMeal {
   fatG: number;
   aiNote?: string;
   source?: 'ai' | 'custom' | 'fallback';
+  /** True when this turn amended an existing meal entry in-place rather than inserting a new row. */
+  amended?: boolean;
+  /** Snapshot before amendment so clicking Undo restores the previous values instead of deleting the meal. */
+  previousSnapshot?: {
+    slot: MealSlot;
+    rawText: string;
+    items: FoodItemEstimate[];
+    totalKcal: number;
+    carbG: number;
+    proteinG: number;
+    fatG: number;
+    aiNote?: string;
+  };
   undone?: boolean;
   savedCustomFood?: CoachChatSavedCustomFood;
 }

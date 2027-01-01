@@ -2102,6 +2102,37 @@ export function upsertMicronutrientEntries(
   return list;
 }
 
+export function updateNutritionMealLog(
+  userId: string,
+  dateYmd: string,
+  mealId: string,
+  updatedEntry: Partial<Omit<MealLogEntry, 'id' | 'date' | 'createdAt'>> & {
+    items: MealLogEntry['items'];
+    totalKcal: number;
+    carbG: number;
+    proteinG: number;
+    fatG: number;
+  }
+): MealLogEntry | null {
+  if (!mealId || !dateYmd) return null;
+  const st = getUserState(userId);
+  const list = st.nutritionLogs?.[dateYmd];
+  if (!Array.isArray(list)) return null;
+  const idx = list.findIndex((m) => m && m.id === mealId);
+  if (idx < 0) return null;
+  const prev = list[idx];
+  const next: MealLogEntry = {
+    ...prev,
+    ...updatedEntry,
+    id: prev.id,
+    date: prev.date,
+    createdAt: prev.createdAt,
+  };
+  list[idx] = next;
+  saveUserState(userId, st);
+  return next;
+}
+
 export function deleteMicronutrientEntries(
   userId: string,
   dateYmd: string,

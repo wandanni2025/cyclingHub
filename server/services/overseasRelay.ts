@@ -38,7 +38,7 @@ import {
 } from '../engines/stravaWriteback.ts';
 import { generateRiduckOneLiner } from './stepfunClient.ts';
 import { classifyErrorCategory, trackServerEvent } from './analytics.ts';
-import { getTodayRideIdSet, onTodayNewRideSynced } from './dailyReportService.ts';
+import { getTodayRideKeySet, onTodayNewRideSynced } from './dailyReportService.ts';
 import { commitGlobalMemoryOps, ensureCoachBrain } from '../coach/brain/memoryBus.ts';
 import { buildStrengthSyncPluginMemoryOps } from '../coach/plugins/index.ts';
 import type {
@@ -884,7 +884,7 @@ export async function syncAutoDiffForUser(userId: string): Promise<{
 
   const job = (async () => {
     autoDiffCooldownUntil.set(userId, Date.now() + 10 * 60_000);
-    const prevTodayRideIds = getTodayRideIdSet(getUserState(userId).activities);
+    const prevTodayRideKeys = getTodayRideKeySet(getUserState(userId).activities);
     let addedRides = 0;
     let icuDays: number | undefined;
     let stravaDays: number | undefined;
@@ -910,7 +910,7 @@ export async function syncAutoDiffForUser(userId: string): Promise<{
       );
     }
     await Promise.all(tasks);
-    onTodayNewRideSynced(userId, prevTodayRideIds, 'auto_diff');
+    onTodayNewRideSynced(userId, prevTodayRideKeys, 'auto_diff');
     const afterSt = getUserState(userId);
     return {
       ran: true,
@@ -995,7 +995,7 @@ export async function syncRealIcuActivities(
   let stage = 'auth';
   let httpStatus: number | undefined;
   const stInit = getUserState(userId);
-  const prevTodayRideIds = getTodayRideIdSet(stInit.activities);
+  const prevTodayRideKeys = getTodayRideKeySet(stInit.activities);
   const days = resolveIncrementalSyncDays(stInit, 'icu', requestedDays);
   markSyncState(
     userId,
@@ -1384,7 +1384,7 @@ export async function syncRealIcuActivities(
     }
     refreshEmpiricalBenchmarkForUser(userId);
     if (!options?.skipDailyReportTrigger) {
-      onTodayNewRideSynced(userId, prevTodayRideIds, 'icu_sync');
+      onTodayNewRideSynced(userId, prevTodayRideKeys, 'icu_sync');
     }
     // Best-effort sync upcoming 14d planned workouts from Intervals.icu so Daily Coach & Calendar stay aligned
     const futureTo = new Date(nowChinaMs + 14 * 86400000).toISOString().slice(0, 10);
@@ -1465,7 +1465,7 @@ export async function syncRealStravaActivities(
   const syncStartedAt = Date.now();
   let stage = 'auth';
   const stInit = getUserState(userId);
-  const prevTodayRideIds = getTodayRideIdSet(stInit.activities);
+  const prevTodayRideKeys = getTodayRideKeySet(stInit.activities);
   const days = resolveIncrementalSyncDays(stInit, 'strava', requestedDays);
   if (isStravaRateThrottled(userId)) {
     trackServerEvent('server_sync_strava_error', {
@@ -1807,7 +1807,7 @@ export async function syncRealStravaActivities(
       });
     }
     if (!options?.skipDailyReportTrigger) {
-      onTodayNewRideSynced(userId, prevTodayRideIds, 'strava_sync');
+      onTodayNewRideSynced(userId, prevTodayRideKeys, 'strava_sync');
     }
 
     const totalAdded = phase1Stats.added + mergeStats.added;
@@ -2901,12 +2901,12 @@ export async function processStravaWebhookActivity(
       writebackHash: prev?.writebackHash,
     };
 
-    const prevTodayRideIds = getTodayRideIdSet(getUserState(userId).activities);
+    const prevTodayRideKeys = getTodayRideKeySet(getUserState(userId).activities);
     upsertRealActivities(userId, [record]);
     const latestSt = getUserState(userId);
     latestSt.connections.strava.lastSyncAt = new Date().toISOString();
     saveUserState(userId, latestSt);
-    onTodayNewRideSynced(userId, prevTodayRideIds, 'strava_webhook');
+    onTodayNewRideSynced(userId, prevTodayRideKeys, 'strava_webhook');
 
     // Only auto-writeback on newly created rides when user explicitly enabled Riduck writeback
     if (aspectType === 'create' && latestSt.stravaWritebackSettings.enabled) {

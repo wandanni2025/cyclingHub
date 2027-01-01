@@ -1127,9 +1127,35 @@ export function buildWeeklyReviewPayload(params: {
   };
 }
 
+/**
+ * Cross-source stable daily ride fingerprint so upgrading a ride from Strava Webhook (`strava_xxx`)
+ * to Intervals.icu (`icu_xxx` carrying the same `stravaActivityId`) or merging a local `.fit` file
+ * with ICU (`startEpochSec` within the same 5-minute window) preserves the exact same `dailySig`.
+ */
+export function canonicalDailyRideKey(
+  a: Pick<ActivityRecord, 'id' | 'stravaActivityId' | 'startEpochSec'>
+): string {
+  const stravaId = a.stravaActivityId ? String(a.stravaActivityId).trim() : '';
+  if (stravaId) return `strava:${stravaId}`;
+  if (typeof a.startEpochSec === 'number' && Number.isFinite(a.startEpochSec) && a.startEpochSec > 0) {
+    return `start:${Math.round(a.startEpochSec / 300)}`;
+  }
+  return String(a.id || '').trim();
+}
+
 export function computeDailyReportSig(dateYmd: string, rideIds: string[]): string {
   const cleanIds = Array.from(new Set(rideIds.map((id) => String(id || '').trim()).filter(Boolean))).sort();
   return `${dateYmd}:${cleanIds.join(',')}`;
+}
+
+export function computeDailyReportSigFromActivities(
+  dateYmd: string,
+  rides: Array<Pick<ActivityRecord, 'id' | 'stravaActivityId' | 'startEpochSec'>>
+): string {
+  return computeDailyReportSig(
+    dateYmd,
+    (rides || []).map((r) => canonicalDailyRideKey(r)).filter(Boolean)
+  );
 }
 
 export function pruneDismissedDailySigs(
@@ -1269,9 +1295,10 @@ export function resolveDailyReportBanner(params: {
     .sort((a, b) => (b.tss || b.movingSec || 0) - (a.tss || a.movingSec || 0));
   if (todayRides.length === 0) return null;
 
-  const dailySig = computeDailyReportSig(todayYmd, todayRides.map((a) => a.id));
+  const dailySig = computeDailyReportSigFromActivities(todayYmd, todayRides);
+  const legacySig = computeDailyReportSig(todayYmd, todayRides.map((a) => a.id));
   const dismissedSet = new Set(pruneDismissedDailySigs(params.dismissedDailyReportSigs, todayYmd));
-  const dismissed = dismissedSet.has(dailySig);
+  const dismissed = dismissedSet.has(dailySig) || dismissedSet.has(legacySig);
 
   const durationSec = todayRides.reduce((s, a) => s + (a.movingSec || 0), 0);
   const totalTss = Math.round(todayRides.reduce((s, a) => s + (a.tss || 0), 0));
@@ -1373,7 +1400,7 @@ export function buildDailyReviewPayload(params: {
     });
   const dayStrengths = strengthActivities.filter((s) => s && s.date === date);
   const dayMeals = (nutritionLogs[date] || []).filter(Boolean);
-  const dailySig = dayActs.length > 0 ? computeDailyReportSig(date, dayActs.map((a) => a.id)) : undefined;
+  const dailySig = dayActs.length > 0 ? computeDailyReportSigFromActivities(date, dayActs) : undefined;
   const isMultiRide = dayActs.length >= 2;
 
   const budget = calculateGoalAwareDailyBudget({

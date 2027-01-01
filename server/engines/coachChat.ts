@@ -340,6 +340,330 @@ export function detectFalseMealLogClaim(replyText: string): boolean {
 }
 
 /**
+ * Finds the most recent un-undone logged meal in the last `maxLookbackMessages` of today's chat
+ * that still exists in `dayMeals` (so a follow-up correction like "win黑胶是45g碳水的" can amend it in-place).
+ */
+export function findRecentAmendableMealFromHistory(
+  history: CoachChatMessage[],
+  dayMeals: MealLogEntry[],
+  maxLookbackMessages = 4
+): { message: CoachChatMessage; meal: MealLogEntry } | null {
+  if (!Array.isArray(history) || history.length === 0 || !Array.isArray(dayMeals) || dayMeals.length === 0) {
+    return null;
+  }
+  const recentSlice = history.slice(-Math.max(1, maxLookbackMessages));
+  for (let i = recentSlice.length - 1; i >= 0; i--) {
+    const m = recentSlice[i];
+    if (m?.role !== 'assistant' || !m.loggedMeal || m.loggedMeal.undone) continue;
+    const matched = dayMeals.find((entry) => entry && entry.id === m.loggedMeal?.mealId);
+    if (matched) {
+      return { message: m, meal: matched };
+    }
+  }
+  return null;
+}
+
+export interface ExtractedReplyMealTotals {
+  kcal: number | null;
+  carbG: number | null;
+  proteinG: number | null;
+  fatG: number | null;
+}
+
+export interface MealAmendmentDetection {
+  isCorrectionMessage: boolean;
+  referencesTargetItem: boolean;
+  extractedReplyTotals: ExtractedReplyMealTotals | null;
+}
+
+function normalizeMealItemMatchStr(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[\s,，。！!？?、；;：:·()（）【】[\]"'“”‘’~～\-_/]+/g, '');
+}
+
+function mealItemMatchesText(itemName: string, userMessage: string): boolean {
+  const normItem = normalizeMealItemMatchStr(itemName);
+  const normMsg = normalizeMealItemMatchStr(userMessage);
+  if (!normItem || !normMsg) return false;
+  if (normMsg.includes(normItem) || normItem.includes(normMsg)) return true;
+  // Extract meaningful tokens (ASCII brand words >=2 chars or CJK substrings >=2 chars)
+  const asciiTokens = normItem.match(/[a-z0-9]{2,}/g) || [];
+  if (asciiTokens.some((tok) => normMsg.includes(tok))) return true;
+  const cjk = normItem.replace(/[^一-龥]/g, '');
+  if (cjk.length >= 2) {
+    for (let i = 0; i <= cjk.length - 2; i++) {
+      const bi = cjk.slice(i, i + 2);
+      if (normMsg.includes(bi)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Extracts revised meal totals (kcal / carbG / proteinG / fatG) stated in a coach reply
+ * such as "按每根约 180 kcal 修正：这顿合计约 1010 kcal、碳水 165g".
+ */
+export function extractRevisedMealTotalsFromReply(
+  replyText: string,
+  prevMeal?: Pick<MealLogEntry, 'totalKcal' | 'carbG' | 'proteinG' | 'fatG'> | null
+): ExtractedReplyMealTotals | null {
+  const s = String(replyText || '').trim();
+  if (!s) return null;
+
+  // Prefer the sentence/clause carrying correction or total cues ("修正/更新/调整/重算/合计/总共/共/revised/total")
+  const totalKcalMatches = Array.from(
+    s.matchAll(
+      /(?:修正(?:后|为)?|更正(?:后|为)?|调整(?:后|为)?|更新(?:后|为)?|重算(?:后|为)?|这顿|本顿|整顿|合计|总计|总共|一共|共|revised|updated|total)[^\n。！？!?;；]{0,24}?(?:约|大概|大约|在|为|~|≈)?\s*(\d{2,4})\s*(?:kcal|千卡|大卡|cal\b)/gi
+    )
+  );
+  let kcal: number | null = null;
+  let totalClauseStart = 0;
+  if (totalKcalMatches.length > 0) {
+    const last = totalKcalMatches[totalKcalMatches.length - 1];
+    const parsed = Number(last[1]);
+    if (Number.isFinite(parsed) && parsed >= 30 && parsed <= 4500) {
+      kcal = Math.round(parsed);
+      totalClauseStart = Math.max(0, (last.index ?? 0) - 8);
+    }
+  }
+  if (kcal === null) return null;
+
+  // Scan macros preferentially from the clause where the revised total was stated (so we don't pick up per-unit "每根 45g 碳水")
+  const macroScope = s.slice(totalClauseStart);
+  const pickMacro = (re: RegExp): number | null => {
+    const m = macroScope.match(re);
+    if (!m) return null;
+    const v = Number(m[1]);
+    return Number.isFinite(v) && v >= 0 && v <= 600 ? Math.round(v) : null;
+  };
+
+  const carbG = pickMacro(/(?:碳水(?:化合物)?|碳|carbs?)\s*(?:约|大概|大约|为|合计|共|~|≈)?\s*(\d{1,3})\s*(?:g|克)/i);
+  const proteinG = pickMacro(/(?:蛋白(?:质)?|protein)\s*(?:约|大概|大约|为|合计|共|~|≈)?\s*(\d{1,3})\s*(?:g|克)/i);
+  const fatG = pickMacro(/(?:脂肪|fat)\s*(?:约|大概|大约|为|合计|共|~|≈)?\s*(\d{1,3})\s*(?:g|克)/i);
+
+  if (
+    prevMeal &&
+    kcal === prevMeal.totalKcal &&
+    (carbG === null || carbG === prevMeal.carbG) &&
+    (proteinG === null || proteinG === prevMeal.proteinG) &&
+    (fatG === null || fatG === prevMeal.fatG)
+  ) {
+    return null;
+  }
+
+  return { kcal, carbG, proteinG, fatG };
+}
+
+/**
+ * Deterministic detector for follow-up meal specification/weight/carb/portion corrections
+ * right after a meal was logged (e.g. "win黑胶是45g碳水的", "米饭只吃了半碗不是300g", "那个烤肠是150g的").
+ */
+export function detectMealAmendmentFallback(params: {
+  userMessage: string;
+  replyText?: string;
+  targetMeal: MealLogEntry;
+}): MealAmendmentDetection {
+  const s = String(params.userMessage || '').trim();
+  const targetMeal = params.targetMeal;
+  if (!s || !targetMeal) {
+    return { isCorrectionMessage: false, referencesTargetItem: false, extractedReplyTotals: null };
+  }
+
+  const referencesTargetItem =
+    (targetMeal.items || []).some((it) => mealItemMatchesText(it.name, s)) ||
+    mealItemMatchesText(targetMeal.rawText || '', s);
+
+  const hasExplicitCorrectionCue =
+    /(?:其实是?|实际是?|不是.{1,14}是|算错了?|算少了?|算多了?|记错了?|记少了?|记多了?|修正|更正|改成|改为|改一下|只吃了?|没吃完|少吃了?|每(?:根|袋|包|条|份|瓶|勺|个|颗|片|碗|杯).{0,10}\d|actually\s+(?:it['’]?s|was|had|is)|each\s+(?:gel|pack|bar|scoop|serving)\s+(?:is|has)\s+\d+|only\s+ate\s+half|not\s+\d+\s*g|change\s+(?:it\s+)?to|should\s+be\s+\d+)/i.test(
+      s
+    );
+
+  // Short declarative spec like "win黑胶是45g碳水的" / "烤肠是150g的" / "面是二两的"
+  const hasSpecDeclCue =
+    s.length <= 60 &&
+    /(?:是|为|有|含|标称|包装写)\s*(?:每(?:根|袋|包|条|份|个|碗))?\s*\d+(?:\.\d+)?\s*(?:g|克|ml|毫升|kcal|千卡|大卡|卡|两|斤|碗|根|份|个)/i.test(
+      s
+    );
+
+  const isPureAdditiveNewIntake =
+    isExplicitAdditiveIntake(s) && !hasExplicitCorrectionCue && !referencesTargetItem;
+
+  const isNonNutritionTopic =
+    /(?:FTP|心率|课表|明天.{0,6}骑|日历|训练计划|睡眠|HRV)/i.test(s) &&
+    !referencesTargetItem &&
+    !/(?:碳水|蛋白|脂肪|热量|大卡|kcal|克|g\b)/i.test(s);
+
+  const isCorrectionMessage = Boolean(
+    !isPureAdditiveNewIntake &&
+      !isNonNutritionTopic &&
+      (hasExplicitCorrectionCue || hasSpecDeclCue)
+  );
+
+  const extractedReplyTotals = params.replyText
+    ? extractRevisedMealTotalsFromReply(params.replyText, targetMeal)
+    : null;
+
+  return {
+    isCorrectionMessage,
+    referencesTargetItem,
+    extractedReplyTotals,
+  };
+}
+
+/**
+ * Merges LLM-provided amended items with the previous meal's items so that if the LLM only emitted
+ * the single corrected item (e.g. only `win黑胶`) without repeating unchanged items (e.g. `三两猪肝面`),
+ * unchanged items are preserved unless the user explicitly said they didn't eat / removed them.
+ */
+export function mergeAmendedMealItems(
+  prevItems: FoodItemEstimate[],
+  incomingItems: FoodItemEstimate[],
+  userMessage: string
+): FoodItemEstimate[] {
+  if (!Array.isArray(incomingItems) || incomingItems.length === 0) return prevItems || [];
+  if (!Array.isArray(prevItems) || prevItems.length === 0) return incomingItems;
+
+  const userExplicitlyRemoved =
+    /没吃|去掉|删掉|取消|不要|没喝|其实没|didn['’]?t\s+eat|remove\b|skip(?:ped)?\b/i.test(
+      userMessage
+    );
+  if (userExplicitlyRemoved || incomingItems.length >= prevItems.length) {
+    return incomingItems;
+  }
+
+  // Check if incomingItems is a subset updating specific existing items
+  const matchedPrevIndices = new Set<number>();
+  let allIncomingMatchedPrev = true;
+  for (const inc of incomingItems) {
+    const idx = prevItems.findIndex(
+      (p, i) => !matchedPrevIndices.has(i) && mealItemMatchesText(p.name, inc.name)
+    );
+    if (idx >= 0) {
+      matchedPrevIndices.add(idx);
+    } else {
+      allIncomingMatchedPrev = false;
+    }
+  }
+
+  if (!allIncomingMatchedPrev) {
+    return incomingItems;
+  }
+
+  const out: FoodItemEstimate[] = [];
+  let incomingCursor = 0;
+  for (let i = 0; i < prevItems.length; i++) {
+    if (matchedPrevIndices.has(i)) {
+      const replacement =
+        incomingItems.find((inc) => mealItemMatchesText(prevItems[i].name, inc.name)) ||
+        incomingItems[incomingCursor++];
+      out.push(replacement);
+    } else {
+      out.push({ ...prevItems[i] });
+    }
+  }
+  return out;
+}
+
+/**
+ * Reconciles an existing meal's items with revised totals stated in the coach's reply
+ * (e.g. "修正：这顿合计约 1010 kcal、碳水 165g") so the persisted nutrition ledger stays
+ * 100% arithmetically consistent with what the coach just told the rider.
+ */
+export function reconcileAmendedMealWithReplyTotals(params: {
+  targetMeal: MealLogEntry;
+  userMessage: string;
+  extractedTotals: ExtractedReplyMealTotals;
+}): FoodItemEstimate[] | null {
+  const { targetMeal, userMessage, extractedTotals } = params;
+  if (extractedTotals.kcal === null || extractedTotals.kcal <= 0) return null;
+
+  const baseItems: FoodItemEstimate[] =
+    Array.isArray(targetMeal.items) && targetMeal.items.length > 0
+      ? targetMeal.items.map((it) => ({ ...it }))
+      : [
+          {
+            name: String(targetMeal.rawText || '餐食').slice(0, 28),
+            portion: '1份',
+            kcal: targetMeal.totalKcal,
+            carbG: targetMeal.carbG,
+            proteinG: targetMeal.proteinG,
+            fatG: targetMeal.fatG,
+            source: 'ai',
+          },
+        ];
+
+  const prevKcal = baseItems.reduce((s, i) => s + (i.kcal || 0), 0);
+  const prevCarb = baseItems.reduce((s, i) => s + (i.carbG || 0), 0);
+  const prevProtein = baseItems.reduce((s, i) => s + (i.proteinG || 0), 0);
+  const prevFat = baseItems.reduce((s, i) => s + (i.fatG || 0), 0);
+
+  const deltaKcal = extractedTotals.kcal - prevKcal;
+  const deltaCarb = extractedTotals.carbG !== null ? extractedTotals.carbG - prevCarb : 0;
+  const deltaProtein =
+    extractedTotals.proteinG !== null ? extractedTotals.proteinG - prevProtein : 0;
+  const deltaFat = extractedTotals.fatG !== null ? extractedTotals.fatG - prevFat : 0;
+
+  let targetIdx = baseItems.findIndex((it) => mealItemMatchesText(it.name, userMessage));
+  if (targetIdx < 0 && baseItems.length === 1) {
+    targetIdx = 0;
+  }
+
+  if (targetIdx >= 0) {
+    const t = baseItems[targetIdx];
+    const nextKcal = Math.max(0, t.kcal + deltaKcal);
+    const nextCarb = Math.max(0, t.carbG + deltaCarb);
+    const nextProtein = Math.max(0, t.proteinG + deltaProtein);
+    const nextFat = Math.max(0, t.fatG + deltaFat);
+    // Only apply to single item if it can absorb the delta cleanly without going negative
+    if (
+      t.kcal + deltaKcal >= 0 &&
+      t.carbG + deltaCarb >= 0 &&
+      t.proteinG + deltaProtein >= 0 &&
+      t.fatG + deltaFat >= 0
+    ) {
+      baseItems[targetIdx] = {
+        ...t,
+        kcal: Math.round(nextKcal),
+        carbG: Math.round(nextCarb),
+        proteinG: Math.round(nextProtein),
+        fatG: Math.round(nextFat),
+      };
+      return baseItems;
+    }
+  }
+
+  // Fallback: scale items proportionally to match the new total kcal / macros
+  const ratio = prevKcal > 0 ? extractedTotals.kcal / prevKcal : 1;
+  const scaled = baseItems.map((it) => ({
+    ...it,
+    kcal: Math.max(0, Math.round(it.kcal * ratio)),
+    carbG:
+      extractedTotals.carbG !== null && prevCarb > 0
+        ? Math.max(0, Math.round((it.carbG / prevCarb) * extractedTotals.carbG))
+        : Math.max(0, Math.round(it.carbG * ratio)),
+    proteinG:
+      extractedTotals.proteinG !== null && prevProtein > 0
+        ? Math.max(0, Math.round((it.proteinG / prevProtein) * extractedTotals.proteinG))
+        : it.proteinG,
+    fatG:
+      extractedTotals.fatG !== null && prevFat > 0
+        ? Math.max(0, Math.round((it.fatG / prevFat) * extractedTotals.fatG))
+        : it.fatG,
+  }));
+  // Fix rounding remainder on the largest item so totals match exactly
+  const diffKcal = extractedTotals.kcal - scaled.reduce((s, i) => s + i.kcal, 0);
+  if (scaled.length > 0 && diffKcal !== 0) {
+    scaled[0].kcal = Math.max(0, scaled[0].kcal + diffKcal);
+  }
+  if (extractedTotals.carbG !== null && scaled.length > 0) {
+    const diffCarb = extractedTotals.carbG - scaled.reduce((s, i) => s + i.carbG, 0);
+    if (diffCarb !== 0) scaled[0].carbG = Math.max(0, scaled[0].carbG + diffCarb);
+  }
+  return scaled;
+}
+
+/**
  * Extracts at most ONE clean emoji grapheme for Feishu-style coach message reactions,
  * rejecting any plain letters, digits, CJK characters, or multi-emoji strings.
  */

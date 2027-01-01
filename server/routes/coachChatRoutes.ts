@@ -58,6 +58,7 @@ import {
   saveConnectionTokens,
   saveUserState,
   toggleMicronutrientEntry,
+  updateNutritionMealLog,
   updateScheduledWorkout,
   upsertMicronutrientEntries,
   upsertRealActivities,
@@ -147,13 +148,17 @@ import {
   buildDeterministicMealCoachReply,
   detectDuplicateActionRefusal,
   detectFalseMealLogClaim,
+  detectMealAmendmentFallback,
   detectMealLogIntent,
+  findRecentAmendableMealFromHistory,
   getActiveDayCoachMessages,
   inferDeterministicCoachReaction,
   inferMealSlotFromText,
   isExplicitAdditiveIntake,
   formatCoachCallName,
   MAX_COACH_CHAT_MESSAGES,
+  mergeAmendedMealItems,
+  reconcileAmendedMealWithReplyTotals,
   resolveCoachChatQuota,
   resolveMealReferenceFromLogs,
   sanitizeCoachReactionEmoji,
@@ -256,8 +261,10 @@ import {
 } from '../coach/plugins/index.ts';
 import type {
   ActivityRecord,
+  CoachChatLoggedMeal,
   CoachChatLoggedMicronutrients,
   CoachChatLoggedStrength,
+  CoachChatMessage,
   CoachChatSavedCustomFood,
   CoachMemoryOp,
   CoachOnboardingFocus,
@@ -315,6 +322,160 @@ import {
   type AuthedApiRequestContext,
 } from '../http/sharedContext.ts';
 
+
+/**
+ * Applies an in-place amendment to the most recently logged meal in the last 4 chat messages when:
+ * 1) The LLM sets `amendLastMeal: true` (with or without full `mealLog.items`), OR
+ * 2) Deterministic fallback detects a specification/weight/carb/portion correction turn
+ *    (e.g. "win黑胶是45g碳水的") and either the LLM's reply states revised totals or `parseMealWithAi`
+ *    can re-estimate the corrected meal.
+ * Never inserts a duplicate meal row; updates the existing `mealId` in-place via `updateNutritionMealLog`.
+ */
+export async function applyCoachChatMealAmendment(params: {
+  uid: string;
+  dateYmd: string;
+  userMessage: string;
+  history: CoachChatMessage[];
+  llmOut: {
+    live: boolean;
+    reply: string;
+    amendLastMeal?: boolean;
+    mealLog: {
+      slot: MealSlot;
+      rawText: string;
+      items: FoodItemEstimate[];
+      note: string;
+    } | null;
+  };
+  customFoods?: CustomFoodItem[];
+  locale: 'zh' | 'en';
+  parseMealFn?: typeof parseMealWithAi;
+}): Promise<{
+  amended: boolean;
+  updatedEntry: MealLogEntry | null;
+  loggedMealPayload: CoachChatLoggedMeal | null;
+}> {
+  const { uid, dateYmd, userMessage, history, llmOut, customFoods = [], locale } = params;
+  const isEn = locale === 'en';
+  const st = getUserState(uid);
+  const dayMeals = st.nutritionLogs?.[dateYmd] || [];
+  const recentTarget = findRecentAmendableMealFromHistory(history, dayMeals, 4);
+  if (!recentTarget) {
+    return { amended: false, updatedEntry: null, loggedMealPayload: null };
+  }
+
+  const targetMeal = recentTarget.meal;
+  const amendDetect = detectMealAmendmentFallback({
+    userMessage,
+    replyText: llmOut.reply,
+    targetMeal,
+  });
+
+  const shouldAmend = Boolean(
+    llmOut.amendLastMeal === true ||
+      (amendDetect.isCorrectionMessage &&
+        (Boolean(llmOut.mealLog && llmOut.mealLog.items.length > 0) ||
+          Boolean(amendDetect.extractedReplyTotals?.kcal) ||
+          amendDetect.referencesTargetItem))
+  );
+  if (!shouldAmend) {
+    return { amended: false, updatedEntry: null, loggedMealPayload: null };
+  }
+
+  let amendedItems: FoodItemEstimate[] = [];
+  let mealSource: 'ai' | 'custom' | 'fallback' = 'ai';
+  let aiNote = llmOut.mealLog?.note || '';
+
+  if (llmOut.mealLog && llmOut.mealLog.items.length > 0) {
+    amendedItems = mergeAmendedMealItems(targetMeal.items || [], llmOut.mealLog.items, userMessage);
+    mealSource = 'ai';
+  } else if (amendDetect.extractedReplyTotals?.kcal) {
+    const reconciled = reconcileAmendedMealWithReplyTotals({
+      targetMeal,
+      userMessage,
+      extractedTotals: amendDetect.extractedReplyTotals,
+    });
+    if (reconciled && reconciled.length > 0) {
+      amendedItems = reconciled;
+      mealSource = 'ai';
+      aiNote = aiNote || (isEn ? 'Updated per coach revision' : '已按纠偏后数值原地修正');
+    }
+  } else {
+    const combinedText = isEn
+      ? `${targetMeal.rawText} (correction: ${userMessage})`
+      : `${targetMeal.rawText}（更正说明：${userMessage}）`;
+    const parsed = await (params.parseMealFn || parseMealWithAi)(
+      combinedText,
+      targetMeal.slot,
+      locale,
+      customFoods,
+      { skipCache: true }
+    );
+    if (parsed.items.length > 0) {
+      amendedItems = mergeAmendedMealItems(targetMeal.items || [], parsed.items, userMessage);
+      mealSource = parsed.items.some((x) => x.source === 'ai') ? 'ai' : 'fallback';
+      aiNote = parsed.aiNote || aiNote;
+    }
+  }
+
+  if (amendedItems.length === 0) {
+    return { amended: false, updatedEntry: null, loggedMealPayload: null };
+  }
+
+  const totalKcal = amendedItems.reduce((s, i) => s + (i.kcal || 0), 0);
+  const carbG = amendedItems.reduce((s, i) => s + (i.carbG || 0), 0);
+  const proteinG = amendedItems.reduce((s, i) => s + (i.proteinG || 0), 0);
+  const fatG = amendedItems.reduce((s, i) => s + (i.fatG || 0), 0);
+  const nextSlot = llmOut.mealLog?.slot || targetMeal.slot;
+  const nextRawText =
+    llmOut.mealLog?.rawText && llmOut.mealLog.rawText.length >= targetMeal.rawText.length
+      ? llmOut.mealLog.rawText.slice(0, 140)
+      : `${targetMeal.rawText}（${userMessage.trim()}）`.slice(0, 140);
+  const nextAiNote = aiNote || (isEn ? 'Updated per your correction' : '已按补充规格原地修正');
+
+  const previousSnapshot: NonNullable<CoachChatLoggedMeal['previousSnapshot']> = {
+    slot: targetMeal.slot,
+    rawText: targetMeal.rawText,
+    items: (targetMeal.items || []).map((i) => ({ ...i })),
+    totalKcal: targetMeal.totalKcal,
+    carbG: targetMeal.carbG,
+    proteinG: targetMeal.proteinG,
+    fatG: targetMeal.fatG,
+    ...(targetMeal.aiNote ? { aiNote: targetMeal.aiNote } : {}),
+  };
+
+  const updatedEntry = updateNutritionMealLog(uid, dateYmd, targetMeal.id, {
+    slot: nextSlot,
+    rawText: nextRawText,
+    items: amendedItems,
+    totalKcal,
+    carbG,
+    proteinG,
+    fatG,
+    aiNote: nextAiNote,
+  });
+  if (!updatedEntry) {
+    return { amended: false, updatedEntry: null, loggedMealPayload: null };
+  }
+
+  const loggedMealPayload: CoachChatLoggedMeal = {
+    mealId: updatedEntry.id,
+    date: dateYmd,
+    slot: updatedEntry.slot,
+    rawText: updatedEntry.rawText,
+    items: updatedEntry.items,
+    totalKcal: updatedEntry.totalKcal,
+    carbG: updatedEntry.carbG,
+    proteinG: updatedEntry.proteinG,
+    fatG: updatedEntry.fatG,
+    aiNote: updatedEntry.aiNote,
+    source: mealSource,
+    amended: true,
+    previousSnapshot,
+  };
+
+  return { amended: true, updatedEntry, loggedMealPayload };
+}
 
 export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promise<boolean> {
   const { req, res, parsedUrl, pathname, allowOrigin, authUser, uid, buildNutritionDashboardForDate } = ctx;
@@ -618,20 +779,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           )
         : !isPureReminderFallback && (detectMealLogIntent(userMessage) || mealRef.matched);
 
-      let loggedMealPayload: {
-        mealId: string;
-        date: string;
-        slot: MealSlot;
-        rawText: string;
-        items?: FoodItemEstimate[];
-        totalKcal: number;
-        carbG: number;
-        proteinG: number;
-        fatG: number;
-        aiNote?: string;
-        source: 'ai' | 'custom' | 'fallback';
-        savedCustomFood?: CoachChatSavedCustomFood;
-      } | null = null;
+      let loggedMealPayload: CoachChatLoggedMeal | null = null;
       let matchedCustomFoodsInChat: CustomFoodItem[] = [];
       let updatedDashboard = nutritionBefore;
       let replyText = llmOut.reply;
@@ -640,8 +788,47 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       let recommendedTargetDate: string | null = null;
       let memoryUpdated = false;
       let updatedMemory = null as typeof st.coachMemory | null;
+      let didAmendLastMeal = false;
 
-      if (shouldAutoLogMeal) {
+      // Priority 0: In-place amendment of a just-logged meal (e.g. "win黑胶是45g碳水的")
+      if (!isReminderOnlyTurn) {
+        const amendRes = await applyCoachChatMealAmendment({
+          uid,
+          dateYmd,
+          userMessage,
+          history,
+          llmOut,
+          customFoods: st.customFoods || [],
+          locale,
+        });
+        if (amendRes.amended && amendRes.updatedEntry && amendRes.loggedMealPayload) {
+          didAmendLastMeal = true;
+          resolvedIntent = 'meal_log';
+          st.nutritionLogs = getUserState(uid).nutritionLogs;
+          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
+          loggedMealPayload = amendRes.loggedMealPayload;
+          trackServerEvent('server_coach_chat_nutrition_autolog', {
+            userId: uid,
+            path: pathname,
+            props: {
+              slot: amendRes.updatedEntry.slot,
+              totalKcal: amendRes.updatedEntry.totalKcal,
+              carbG: amendRes.updatedEntry.carbG,
+              proteinG: amendRes.updatedEntry.proteinG,
+              source: amendRes.loggedMealPayload.source || 'ai',
+              amended: true,
+              isPro,
+            },
+          });
+          if (!llmOut.live || !replyText) {
+            replyText = isEn
+              ? `Updated that meal entry to ~${amendRes.updatedEntry.totalKcal} kcal (C ${amendRes.updatedEntry.carbG}g · P ${amendRes.updatedEntry.proteinG}g · F ${amendRes.updatedEntry.fatG}g).`
+              : `已按修正后的规格更新刚才那顿记录：合计约 ${amendRes.updatedEntry.totalKcal} kcal（碳水 ${amendRes.updatedEntry.carbG}g · 蛋白 ${amendRes.updatedEntry.proteinG}g · 脂肪 ${amendRes.updatedEntry.fatG}g）。`;
+          }
+        }
+      }
+
+      if (!didAmendLastMeal && shouldAutoLogMeal) {
         resolvedIntent = 'meal_log';
         const rawFoodText = stripSaveComboCommand(
           llmOut.mealLog?.rawText || stripMealCommandWrapper(userMessage)
@@ -1560,7 +1747,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       }
 
       const wasDuplicateMealSuppressed = Boolean(
-        shouldAutoLogMeal && !loggedMealPayload && detectDuplicateActionRefusal(replyText)
+        shouldAutoLogMeal && !didAmendLastMeal && !loggedMealPayload && detectDuplicateActionRefusal(replyText)
       );
       const resolvedCoachReaction = wasDuplicateMealSuppressed
         ? null
@@ -1685,20 +1872,55 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       }>(req);
       const st = getUserState(uid);
       const dateYmd = resolveSafeCoachDate(body.date);
-      if (body.mealId && st.nutritionLogs?.[dateYmd]) {
-        st.nutritionLogs[dateYmd] = st.nutritionLogs[dateYmd].filter((m) => m.id !== body.mealId);
-      }
-      if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
-        st.coachChat.messages = st.coachChat.messages.map((m) => {
-          if (
-            m.loggedMeal &&
-            ((body.messageId && m.id === body.messageId) ||
-              (body.mealId && m.loggedMeal.mealId === body.mealId))
-          ) {
-            return { ...m, loggedMeal: { ...m.loggedMeal, undone: true } };
-          }
-          return m;
+      const targetMsg =
+        st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)
+          ? st.coachChat.messages.find(
+              (m) =>
+                m.loggedMeal &&
+                ((body.messageId && m.id === body.messageId) ||
+                  (!body.messageId && body.mealId && m.loggedMeal.mealId === body.mealId))
+            )
+          : undefined;
+
+      if (
+        targetMsg?.loggedMeal?.amended &&
+        targetMsg.loggedMeal.previousSnapshot &&
+        targetMsg.loggedMeal.mealId
+      ) {
+        const snap = targetMsg.loggedMeal.previousSnapshot;
+        updateNutritionMealLog(uid, dateYmd, targetMsg.loggedMeal.mealId, {
+          slot: snap.slot,
+          rawText: snap.rawText,
+          items: snap.items,
+          totalKcal: snap.totalKcal,
+          carbG: snap.carbG,
+          proteinG: snap.proteinG,
+          fatG: snap.fatG,
+          aiNote: snap.aiNote,
         });
+        if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
+          st.coachChat.messages = st.coachChat.messages.map((m) =>
+            m.id === targetMsg.id && m.loggedMeal
+              ? { ...m, loggedMeal: { ...m.loggedMeal, undone: true } }
+              : m
+          );
+        }
+      } else {
+        if (body.mealId && st.nutritionLogs?.[dateYmd]) {
+          st.nutritionLogs[dateYmd] = st.nutritionLogs[dateYmd].filter((m) => m.id !== body.mealId);
+        }
+        if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
+          st.coachChat.messages = st.coachChat.messages.map((m) => {
+            if (
+              m.loggedMeal &&
+              ((body.messageId && m.id === body.messageId) ||
+                (body.mealId && m.loggedMeal.mealId === body.mealId))
+            ) {
+              return { ...m, loggedMeal: { ...m.loggedMeal, undone: true } };
+            }
+            return m;
+          });
+        }
       }
       saveUserState(uid, st);
       recordCoachImplicitFeedback({

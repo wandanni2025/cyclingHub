@@ -90,7 +90,7 @@ import {
 import {
   ensureDailyRideReviewsCached,
   ensureSingleRideReviewForUser,
-  getTodayRideIdSet,
+  getTodayRideKeySet,
   onTodayNewRideSynced,
 } from '../services/dailyReportService.ts';
 import {
@@ -402,9 +402,9 @@ export async function handleActivitiesAndCalendarRoutes(ctx: AuthedApiRequestCon
           allowOrigin
         );
       }
-      const prevTodayRideIds = getTodayRideIdSet(getUserState(uid).activities);
+      const prevTodayRideKeys = getTodayRideKeySet(getUserState(uid).activities);
       const mergeStats = upsertRealActivities(uid, [activity]);
-      onTodayNewRideSynced(uid, prevTodayRideIds, 'fit_upload');
+      onTodayNewRideSynced(uid, prevTodayRideKeys, 'fit_upload');
       const fitReconcile = reconcileUserScheduledWorkouts(uid);
       if (fitReconcile.reconciledCount > 0) {
         trackServerEvent('server_scheduled_workout_reconciled', {

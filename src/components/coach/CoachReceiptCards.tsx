@@ -196,16 +196,24 @@ export function MealReceiptCard({
   return (
     <div className="rounded-xl bg-white px-3 py-2 space-y-2 text-xs">
       {meal.undone ? (
-        <span className="text-[#A1A1AA]">{pick('已撤销该餐记录', 'Meal entry undone')}</span>
+        <span className="text-[#A1A1AA]">
+          {meal.amended
+            ? pick('已回滚本次修正', 'Meal update reverted')
+            : pick('已撤销该餐记录', 'Meal entry undone')}
+        </span>
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
               <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
               <span className="font-medium text-[#18181B]">
-                {isEn
-                  ? `Logged · ~${meal.totalKcal} kcal · C ${meal.carbG}g · P ${meal.proteinG}g`
-                  : `已自动记入今日营养 · ~${meal.totalKcal} kcal · 碳水 ${meal.carbG}g · 蛋白 ${meal.proteinG}g`}
+                {meal.amended
+                  ? isEn
+                    ? `Updated · ~${meal.totalKcal} kcal · C ${meal.carbG}g · P ${meal.proteinG}g`
+                    : `已修正今日饮食 · ~${meal.totalKcal} kcal · 碳水 ${meal.carbG}g · 蛋白 ${meal.proteinG}g`
+                  : isEn
+                    ? `Logged · ~${meal.totalKcal} kcal · C ${meal.carbG}g · P ${meal.proteinG}g`
+                    : `已自动记入今日营养 · ~${meal.totalKcal} kcal · 碳水 ${meal.carbG}g · 蛋白 ${meal.proteinG}g`}
               </span>
             </div>
             <div className="flex items-center gap-3 shrink-0">
