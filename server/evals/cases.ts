@@ -606,9 +606,23 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
             dashboard: null,
             todayPlannedTitle: '60分钟最大摄氧量 5×4m (VO2max)',
             tomorrowWorkoutTitle: '60分钟稳态有氧耐力',
+            // The planned VO2max session really IS on the calendar, so `get_calendar_day` agrees
+            // with the prompt (production resolves the title from the same calendar).
+            scheduledWorkouts: [
+              {
+                id: 'sw_today_vo2',
+                date: EVAL_TODAY_YMD,
+                workoutId: EVAL_CANDIDATE_WORKOUTS[5].id,
+                title: '60分钟最大摄氧量 5×4m (VO2max)',
+                source: 'today_coach',
+                workout: EVAL_CANDIDATE_WORKOUTS[5],
+                createdAt: shiftYmd(EVAL_TODAY_YMD, -1),
+              },
+            ],
             coachMemory,
             history: [],
             candidateWorkouts: EVAL_CANDIDATE_WORKOUTS,
+            catalogWorkouts: EVAL_CANDIDATE_WORKOUTS,
             locale: 'zh',
           })
         : { reply: '[offline fast mode]', intent: 'workout_recommend' as const, recommendedWorkoutId: null };
@@ -679,9 +693,23 @@ export const COACH_EVAL_CASES: CoachEvalCase[] = [
             dashboard,
             todayPlannedTitle: '75分钟甜区巡航 2×20m',
             tomorrowWorkoutTitle: '60分钟稳态有氧耐力',
+            // Keep the harness consistent with production: the title handed to the coach IS the
+            // calendar entry, so `get_calendar_day` sees the same session the prompt describes.
+            scheduledWorkouts: [
+              {
+                id: 'sw_today_ss',
+                date: EVAL_TODAY_YMD,
+                workoutId: EVAL_CANDIDATE_WORKOUTS[3].id,
+                title: '75分钟甜区巡航 2×20m',
+                source: 'today_coach',
+                workout: EVAL_CANDIDATE_WORKOUTS[3],
+                createdAt: shiftYmd(EVAL_TODAY_YMD, -1),
+              },
+            ],
             coachMemory,
             history: [],
             candidateWorkouts: EVAL_CANDIDATE_WORKOUTS,
+            catalogWorkouts: EVAL_CANDIDATE_WORKOUTS,
             locale: 'zh',
           })
         : { reply: '[offline fast mode]', intent: 'workout_recommend' as const, recommendedWorkoutId: null };

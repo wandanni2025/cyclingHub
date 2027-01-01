@@ -162,6 +162,8 @@ export interface CalendarToolRuntime {
   getInvocations: () => CalendarToolInvocation[];
   /** Dates the model asked about (so the route can resolve its recommendation date). */
   getQueriedDates: () => string[];
+  /** Latest `pick_workout_for_date` result — the model's own shortlist for a date. */
+  getLastPick: () => { date: string; candidateIds: string[] } | null;
 }
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -202,6 +204,7 @@ export function createCalendarToolRuntime(params: {
   const invocations: CalendarToolInvocation[] = [];
   const proposedOps: LlmCalendarOp[] = [];
   const queriedDates: string[] = [];
+  let lastPick: { date: string; candidateIds: string[] } | null = null;
 
   const weekdayLabel = (date: string): string => {
     const wd = getIsoWeekday(date);
@@ -313,6 +316,8 @@ export function createCalendarToolRuntime(params: {
         .sort((a, b) => a.score - b.score)
         .slice(0, 5);
 
+      lastPick = { date, candidateIds: scored.map(({ w }) => w.id) };
+
       return {
         ok: true,
         date,
@@ -321,6 +326,9 @@ export function createCalendarToolRuntime(params: {
         habitDurationMin: habitMinFor(date),
         allowHighIntensity: elig.allowHighIntensity,
         recoveryReason: elig.reason,
+        cardHint: isEn
+          ? `If your reply names one of these sessions, you MUST set recommendedWorkoutId to its id and recommendedTargetDate to "${date}". Leaving recommendedWorkoutId null while naming a session is a failure.`
+          : `如果你在回复里点名了下面某一节课，就必须把它的 id 填进 recommendedWorkoutId、把日期填成 "${date}"；点了课名却把 recommendedWorkoutId 留成 null ＝ 失败。`,
         candidates: scored.map(({ w, min }) => ({
           id: w.id,
           name: w.name,
@@ -416,5 +424,6 @@ export function createCalendarToolRuntime(params: {
     getProposedOps: () => proposedOps.slice(),
     getInvocations: () => invocations.slice(),
     getQueriedDates: () => queriedDates.slice(),
+    getLastPick: () => (lastPick ? { ...lastPick, candidateIds: lastPick.candidateIds.slice() } : null),
   };
 }

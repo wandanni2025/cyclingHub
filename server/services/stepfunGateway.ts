@@ -158,6 +158,24 @@ export async function callStepFunChat(params: {
 
       const content = String(msg?.content || '').trim();
       if (!content) {
+        // A long tool loop can end on an empty assistant message. One plain (tool-free) retry
+        // beats handing the caller an empty reply that silently falls back to rules.
+        if (toolsActive) {
+          toolsActive = false;
+          const retry = await fetchOnce(basePayload);
+          if (retry.ok) {
+            const retryJson = (await retry.json()) as ChatCompletionResponse;
+            const retryContent = String(retryJson.choices?.[0]?.message?.content || '').trim();
+            if (retryContent) {
+              return {
+                text: retryContent,
+                model,
+                live: true,
+                ...(toolCallsUsed.length > 0 ? { toolCallsUsed } : {}),
+              };
+            }
+          }
+        }
         return { text: '', model: 'fallback-rule', live: false };
       }
       return {
