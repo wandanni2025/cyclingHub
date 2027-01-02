@@ -14835,6 +14835,44 @@ await (async () => {
       '热身 10 分钟后大腿仍发紧或刺痛，立刻下台休息',
       'bailoutRule must strip duplicate prefix cleanly'
     );
+
+    // (h) Strava-isolated user with no non-Strava CTL/TSS must NEVER be told "近3天 0 TSS" or "0/276 TSS"
+    const stravaIsolatedCtx = compileCoachContext({
+      surface: 'daily_chat',
+      todayYmd: '2027-01-02',
+      ftp: 332,
+      weightKg: 68,
+      activities: [],
+      wellnessRecent: [],
+      activityLoadOmittedForCompliance: true,
+      userText: '推荐今天最合适的一节训练课',
+      locale: 'zh',
+    });
+    assert.equal(stravaIsolatedCtx.loadHistoryUnavailable, true);
+    assert.ok(stravaIsolatedCtx.promptBriefZh.includes('FTP 332W'));
+    assert.equal(
+      stravaIsolatedCtx.promptBriefZh.includes('近3天 0 TSS'),
+      false,
+      'Strava-isolated user without non-Strava telemetry must NEVER get fake 0 TSS prompt'
+    );
+    assert.equal(
+      stravaIsolatedCtx.promptBriefZh.includes('本周训练配额账本'),
+      false,
+      'Strava-isolated user without non-Strava telemetry must NOT receive fake 0/276 weekly budget'
+    );
+    const stravaCalRt = createCalendarToolRuntime({
+      todayYmd: '2027-01-02',
+      athleteFtp: 332,
+      recentActivities: [],
+      scheduledWorkouts: [],
+      activePlan: null,
+      catalog: [],
+      weeklyBudget: stravaIsolatedCtx.weeklyBudget,
+      loadHistoryUnavailable: stravaIsolatedCtx.loadHistoryUnavailable,
+      locale: 'zh',
+    });
+    const stravaCalDay = stravaCalRt.execute('get_calendar_day', { date: '2027-01-02' }) as any;
+    assert.equal(stravaCalDay.weeklyBudget?.unavailable, true, 'Calendar tool must mark weeklyBudget unavailable for Strava-isolated zero-telemetry user');
   } finally {
     if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemKey;

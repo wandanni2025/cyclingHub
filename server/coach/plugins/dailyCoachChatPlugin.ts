@@ -767,6 +767,7 @@ export async function generateDailyCoachChatReply(params: {
     userText: message,
     localHour,
     todayPlannedTitle,
+    activityLoadOmittedForCompliance: pureStravaUser,
     locale,
   });
 
@@ -998,6 +999,7 @@ export async function generateDailyCoachChatReply(params: {
     hardVetoReasons: brainCtx.hardVetoReasons,
     softCautionReasons: brainCtx.softCautionReasons,
     weeklyBudget: brainCtx.weeklyBudget,
+    loadHistoryUnavailable: brainCtx.loadHistoryUnavailable,
     isRestPeriod: restPeriodMode.isRestPeriod,
     locale,
     allowWrite: allowCalendarWrite && !isConsultativeAbTurn,

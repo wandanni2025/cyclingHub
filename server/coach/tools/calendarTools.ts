@@ -294,6 +294,8 @@ export function createCalendarToolRuntime(params: {
   hardVetoReasons?: string[];
   softCautionReasons?: string[];
   weeklyBudget?: WeeklyTrainingBudget | null;
+  /** True when external ride load is omitted for Strava compliance and no non-Strava CTL/TSS exists. */
+  loadHistoryUnavailable?: boolean;
   isRestPeriod?: boolean;
   locale?: 'zh' | 'en';
   allowWrite?: boolean;
@@ -318,6 +320,7 @@ export function createCalendarToolRuntime(params: {
   const hardVetoReasons = Array.isArray(params.hardVetoReasons) ? params.hardVetoReasons : [];
   const softCautionReasons = Array.isArray(params.softCautionReasons) ? params.softCautionReasons : [];
   const precomputedWeeklyBudget = params.weeklyBudget || null;
+  const loadHistoryUnavailable = Boolean(params.loadHistoryUnavailable);
   const isRestPeriod = Boolean(params.isRestPeriod);
   const allowWrite = params.allowWrite !== false;
 
@@ -554,6 +557,18 @@ export function createCalendarToolRuntime(params: {
     return re && re.test(hay) ? 1 : 0;
   };
 
+  const getWeeklyBudgetPayload = (): Record<string, unknown> => {
+    if (loadHistoryUnavailable) {
+      return {
+        unavailable: true,
+        note: isEn
+          ? 'External ride load history is omitted in chat; do NOT assume 0 TSS or tell the rider their weekly load is empty — coach from FTP, calendar, and rider feel.'
+          : '当前对话未引入第三方同步负荷明细，切勿假设近期 0 TSS 或对车手说“近期负荷是空的/本周进度 0 TSS”；请结合 FTP、日历与车手主观体感评估。',
+      };
+    }
+    return toWeeklyBudgetToolSummary(getCurrentWeeklyBudget(), locale);
+  };
+
   const execute = (name: string, args: Record<string, unknown>): Record<string, unknown> => {
     invocations.push({ name, args });
 
@@ -564,7 +579,7 @@ export function createCalendarToolRuntime(params: {
       return {
         ok: true,
         ...describeDay(date),
-        weeklyBudget: toWeeklyBudgetToolSummary(getCurrentWeeklyBudget(), locale),
+        weeklyBudget: getWeeklyBudgetPayload(),
       };
     }
 
@@ -583,7 +598,7 @@ export function createCalendarToolRuntime(params: {
         startDate: start,
         count,
         days,
-        weeklyBudget: toWeeklyBudgetToolSummary(getCurrentWeeklyBudget(), locale),
+        weeklyBudget: getWeeklyBudgetPayload(),
       };
     }
 

@@ -67,6 +67,8 @@ export interface CompiledCoachContext {
   dossier: AthleteDossier;
   brain: CoachBrainState;
   weeklyBudget: WeeklyTrainingBudget;
+  /** True when external ride load is omitted for Strava compliance and no non-Strava CTL/TSS exists (never tell LLM "0 TSS / empty"). */
+  loadHistoryUnavailable: boolean;
   nutrSignals: MicronutrientAndFuelSignals;
   deadLegs: DeadLegsDiagnosis;
   biomech: RideBiomechanicsAlert | null;
@@ -107,6 +109,8 @@ export function compileCoachContext(params: {
   localHour?: number;
   todayPlannedTitle?: string | null;
   focusActivity?: ActivityRecord | null;
+  /** True when activities were omitted due to Strava compliance isolation (never surface fake 0 TSS / empty weekly budget). */
+  activityLoadOmittedForCompliance?: boolean;
   locale?: 'zh' | 'en';
 }): CompiledCoachContext {
   const safeActivities = Array.isArray(params.activities) ? params.activities : [];
@@ -201,10 +205,16 @@ export function compileCoachContext(params: {
     isRestPeriod: params.isRestPeriod,
     usePlanTargetEvenIfUnapplied: params.surface === 'plan_revise',
   });
+  const loadHistoryUnavailable =
+    Boolean(params.activityLoadOmittedForCompliance) &&
+    safeActivities.length === 0 &&
+    dossier.baselines.ctl === 0 &&
+    weeklyBudget.completedTss === 0;
   const includeWeeklyBudgetInPrompt =
-    params.surface === 'daily_chat' ||
-    params.surface === 'today_adjust' ||
-    params.surface === 'plan_revise';
+    !loadHistoryUnavailable &&
+    (params.surface === 'daily_chat' ||
+      params.surface === 'today_adjust' ||
+      params.surface === 'plan_revise');
 
   const isFatLossGoal =
     params.todayDashboard?.budget.goal === 'fat_loss' ||
@@ -257,7 +267,9 @@ export function compileCoachContext(params: {
   // Assemble compact, zero-conflict Chinese coach brief (Training & Physiology primary; Nutrition logged-only!)
   const zhLines: string[] = [
     `【体能与生理基线】`,
-    `- 功率与负荷：FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg，常规 Z2 约 ${z2LowW}–${z2HighW}W) · CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}（${recoveryTierZh}）${showShortWindowTss ? `· 近3天 ${dossier.baselines.recent3dTss} TSS / 近7天 ${dossier.baselines.recent7dTss} TSS` : ''}`,
+    loadHistoryUnavailable
+      ? `- 功率与负荷：FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg，常规 Z2 约 ${z2LowW}–${z2HighW}W)（注：当前对话未引入第三方同步的历史负荷明细，切勿把近期 TSS/CTL 当成 0 或对车手说“近期负荷是空的/本周进度 0 TSS/身体完全新鲜”；请结合 FTP、日历排课与车手体感评估，需要时直接简短问一句近两三天骑了多少）`
+      : `- 功率与负荷：FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg，常规 Z2 约 ${z2LowW}–${z2HighW}W) · CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}（${recoveryTierZh}）${showShortWindowTss ? `· 近3天 ${dossier.baselines.recent3dTss} TSS / 近7天 ${dossier.baselines.recent7dTss} TSS` : ''}`,
     `- 睡眠与节律：${dossier.chrono.sleepSummaryZh}${dossier.chrono.weeklyRhythmSummaryZh !== '暂未固化固定周节律' ? ` ｜ ${dossier.chrono.weeklyRhythmSummaryZh}` : ''}${dossier.chrono.dailyWindowSummaryZh !== '训练时段弹性' ? ` ｜ ${dossier.chrono.dailyWindowSummaryZh}` : ''}`,
   ];
   if (dossier.structure.bottleneckHeadlineZh !== '有氧与强度结构整体均衡' || dossier.structure.isCantRestPersona) {
@@ -458,7 +470,9 @@ export function compileCoachContext(params: {
 
   const enLines: string[] = [
     `[Coach Brain · Living Dossier & Live Baselines]`,
-    `- Fitness & Load: FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg) · True CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb} (${dossier.baselines.recoveryTier}) · 3d TSS ${dossier.baselines.recent3dTss} / 7d TSS ${dossier.baselines.recent7dTss}`,
+    loadHistoryUnavailable
+      ? `- Fitness & Load: FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg, typical Z2 ~${z2LowW}–${z2HighW}W) — note: external ride load history is omitted in chat; NEVER assume 0 TSS/CTL or tell the rider their recent load is empty or completely fresh; coach from FTP, calendar, and rider feel (ask briefly about recent rides if needed).`
+      : `- Fitness & Load: FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg) · True CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb} (${dossier.baselines.recoveryTier}) · 3d TSS ${dossier.baselines.recent3dTss} / 7d TSS ${dossier.baselines.recent7dTss}`,
     `- 90d Structure: ${dossier.structure.bottleneckHeadlineEn}`,
     `- 3D Chrono-Habits: ${dossier.chrono.weeklyRhythmSummaryEn} | ${dossier.chrono.dailyWindowSummaryEn} | ${dossier.chrono.sleepSummaryEn}`,
   ];
@@ -530,6 +544,7 @@ export function compileCoachContext(params: {
     dossier,
     brain,
     weeklyBudget,
+    loadHistoryUnavailable,
     nutrSignals,
     deadLegs,
     biomech,
