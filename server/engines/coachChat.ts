@@ -18,7 +18,7 @@ import {
   type RecoveryCapacityProfile,
 } from '../../src/utils/coachOpeningHook.ts';
 
-export const FREE_DAILY_COACH_TURNS = 2;
+export const FREE_DAILY_COACH_TURNS = 3;
 export const PRO_DAILY_COACH_TURNS = 30;
 export const MAX_COACH_CHAT_MESSAGES = 64;
 

@@ -111,8 +111,8 @@ export function useCoachChatSession({
         messages: isPro ? cached.messages.filter((m) => !m.proGateCard) : cached.messages,
         quota: cached.quota || {
           used: 0,
-          limit: isPro ? 30 : 2,
-          remaining: isPro ? 30 : 2,
+          limit: isPro ? 30 : 3,
+          remaining: isPro ? 30 : 3,
           isPro,
           date: todayYmd,
         },
@@ -140,8 +140,8 @@ export function useCoachChatSession({
     () =>
       initialSnapshot?.quota || {
         used: 0,
-        limit: isPro ? 30 : 2,
-        remaining: isPro ? 30 : 2,
+        limit: isPro ? 30 : 3,
+        remaining: isPro ? 30 : 3,
         isPro,
         date: todayYmd,
       }
@@ -208,8 +208,8 @@ export function useCoachChatSession({
         setMessages([]);
         setQuota({
           used: 0,
-          limit: isPro ? 30 : 2,
-          remaining: isPro ? 30 : 2,
+          limit: isPro ? 30 : 3,
+          remaining: isPro ? 30 : 3,
           isPro,
           date: todayYmd,
         });

@@ -177,6 +177,13 @@ export function TodayCoachCard({
 
   const [showImpressions, setShowImpressions] = useState(false);
   const [guideTagsDismissed, setGuideTagsDismissed] = useState(false);
+  const [triReleaseDismissed, setTriReleaseDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('chub_release_tri_v1_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [takeoverConfirm, setTakeoverConfirm] = useState<TakeoverConfirmState | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
 
@@ -683,6 +690,36 @@ export function TodayCoachCard({
             onError={session.setError}
           />
         </Suspense>
+      )}
+
+      {/* Site-Wide Dismissible Release Note (identical for all users) */}
+      {!triReleaseDismissed && (
+        <div className="rounded-xl bg-[#F7F7F5] px-3 py-2 flex items-center justify-between gap-2.5 text-xs text-[#3F3F46]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+            <span className="leading-snug">
+              {pick(
+                '版本更新：现已支持同步 Intervals.icu 铁三跑步与游泳负荷，自动计入疲劳恢复与每日热量预算',
+                'Release update: Intervals.icu run & swim loads now sync automatically into recovery & daily nutrition'
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label={pick('关闭更新提示', 'Dismiss update')}
+            onClick={() => {
+              setTriReleaseDismissed(true);
+              try {
+                window.localStorage.setItem('chub_release_tri_v1_dismissed', '1');
+              } catch {
+                // ignore storage quota errors
+              }
+            }}
+            className="text-[#A1A1AA] hover:text-[#18181B] px-1 text-sm leading-none transition-colors shrink-0"
+          >
+            ×
+          </button>
+        </div>
       )}
 
       {/* Fatigue -> Schedule Conflict Guard (1-tap 45m Z2 downgrade + ICU sync + Undo) */}

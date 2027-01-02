@@ -4827,11 +4827,11 @@ await (async () => {
   // Quota enforcement & midnight reset
   const qFree0 = resolveCoachChatQuota(undefined, today, false);
   assert.equal(qFree0.limit, FREE_DAILY_COACH_TURNS);
-  assert.equal(qFree0.remaining, 2);
-  const qFree2 = resolveCoachChatQuota({ date: today, turnsUsedToday: 2, messages: [] }, today, false);
-  assert.equal(qFree2.remaining, 0);
-  const qFreeNextDay = resolveCoachChatQuota({ date: '2026-12-29', turnsUsedToday: 2, messages: [] }, today, false);
-  assert.equal(qFreeNextDay.remaining, 2, 'Daily free quota must reset on a new date');
+  assert.equal(qFree0.remaining, 3);
+  const qFree3 = resolveCoachChatQuota({ date: today, turnsUsedToday: 3, messages: [] }, today, false);
+  assert.equal(qFree3.remaining, 0);
+  const qFreeNextDay = resolveCoachChatQuota({ date: '2026-12-29', turnsUsedToday: 3, messages: [] }, today, false);
+  assert.equal(qFreeNextDay.remaining, 3, 'Daily free quota must reset on a new date');
   const qPro = resolveCoachChatQuota({ date: today, turnsUsedToday: 5, messages: [] }, today, true);
   assert.equal(qPro.limit, PRO_DAILY_COACH_TURNS);
   assert.equal(qPro.remaining, 25);

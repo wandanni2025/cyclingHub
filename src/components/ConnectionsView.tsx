@@ -902,7 +902,7 @@ export function ConnectionsView({
                   onClick={handleSyncIcu}
                   className="btn-surface h-9 px-4 rounded-[10px] text-[13px] font-medium disabled:opacity-50"
                 >
-                  {syncingIcu ? pick('同步中…', 'Syncing…') : pick('同步骑行', 'Sync Rides')}
+                  {syncingIcu ? pick('同步中…', 'Syncing…') : pick('立即同步', 'Sync Now')}
                 </button>
                 <button
                   type="button"
@@ -998,6 +998,13 @@ export function ConnectionsView({
             ) : (
               <span>{pick('未连接', 'Not connected')}</span>
             )}
+            <span className="text-[11px] text-[#71717A] num-tabular">
+              {(appState.crossSportActivities?.length || 0) > 0
+                ? isEn
+                  ? `${appState.activities.length} rides · ${appState.crossSportActivities!.length} run/swim`
+                  : `骑行 ${appState.activities.length} · 跑/游 ${appState.crossSportActivities!.length}`
+                : pick('骑行 · 铁三跑/游 · HRV', 'Bike · Run/Swim · HRV')}
+            </span>
           </div>
           {icuOauth.error && <div className="text-xs text-[#D94E1F]">{icuOauth.error}</div>}
         </div>

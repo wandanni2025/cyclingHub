@@ -767,8 +767,8 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
               ok: false,
               code: 'pro_required',
               error: isEn
-                ? 'You’ve used today’s 2 free coach turns. Upgrade to Pro for unlimited daily coaching, 1-sentence meal logging, and training memory.'
-                : '今日 2 次免费私教对话已用完 · 升级 Pro 解锁每日深度私教问答、不限次一句话营养自动记录与长期训练记忆',
+                ? `You’ve used today’s ${quotaBefore.limit} free coach turns. Upgrade to Pro for unlimited daily coaching, 1-sentence meal logging, and training memory.`
+                : `今日 ${quotaBefore.limit} 次免费私教对话已用完 · 升级 Pro 解锁每日深度私教问答、不限次一句话营养自动记录与长期训练记忆`,
               quota: quotaBefore,
             },
             allowOrigin

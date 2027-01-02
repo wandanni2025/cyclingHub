@@ -98,7 +98,7 @@ export function CoachChatThread({
   onSessionUpdated,
   onError,
 }: CoachChatThreadProps) {
-  const { pick } = useI18n();
+  const { isEn, pick } = useI18n();
   const threadRef = useRef<HTMLDivElement>(null);
   const [openDownReasonMsgId, setOpenDownReasonMsgId] = useState<string | null>(null);
   const [pendingOptionByMsg, setPendingOptionByMsg] = useState<Record<string, string>>({});
@@ -200,7 +200,9 @@ export function CoachChatThread({
             >
               <div className="space-y-1 min-w-0">
                 <div className="text-xs font-semibold text-[#D94E1F]">
-                  {pick('今日 2 次免费私教对话已用完', 'Today’s 2 free coach turns used')}
+                  {isEn
+                    ? `Today’s ${quota.limit || 3} free coach turns used`
+                    : `今日 ${quota.limit || 3} 次免费私教对话已用完`}
                 </div>
                 <p className="text-[13px] text-[#52525B] leading-relaxed">
                   {pick(
