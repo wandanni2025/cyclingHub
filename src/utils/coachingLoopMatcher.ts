@@ -7,6 +7,8 @@ import type {
   CoachBrainState,
   CoachChatScheduledCalendar,
   CoachPendingLoop,
+  ScheduledWorkoutItem,
+  TrainingPlan,
 } from '../types.ts';
 
 function addDaysYmd(ymd: string, delta: number): string {
@@ -224,4 +226,176 @@ export function findCompletedAgreedWorkoutLoop(params: {
     }
   }
   return null;
+}
+
+export interface YesterdayMissedWorkoutSignal {
+  date: string;
+  title: string;
+  durationMin: number | null;
+  isAgreedLoop: boolean;
+  loopId?: string;
+}
+
+/**
+ * Deterministically detects if yesterday had an agreed or scheduled workout that wasn't ridden,
+ * and the rider hasn't ridden today yet either — powering a zero-guilt proactive reschedule prompt.
+ */
+export function findYesterdayMissedWorkout(params: {
+  todayYmd: string;
+  activities: ActivityRecord[];
+  scheduledWorkouts?: ScheduledWorkoutItem[] | null;
+  brain?: CoachBrainState | null;
+}): YesterdayMissedWorkoutSignal | null {
+  const yesterdayYmd = addDaysYmd(params.todayYmd, -1);
+  const acts = Array.isArray(params.activities) ? params.activities : [];
+  const rodeYesterdayOrToday = acts.some((a) => {
+    if (!a || typeof a.date !== 'string') return false;
+    const d = a.date.slice(0, 10);
+    return (d === yesterdayYmd || d === params.todayYmd) && ((a.movingSec || 0) >= 900 || (a.tss || 0) >= 15);
+  });
+  if (rodeYesterdayOrToday) return null;
+
+  const loops = Array.isArray(params.brain?.pendingLoops) ? params.brain!.pendingLoops : [];
+  const missedLoop = [...loops]
+    .reverse()
+    .find(
+      (l) =>
+        l &&
+        l.kind === 'agreed_workout' &&
+        !l.resolvedAt &&
+        !l.followedUpRideId &&
+        l.targetDate === yesterdayYmd
+    );
+  if (missedLoop && missedLoop.workoutTitle) {
+    return {
+      date: yesterdayYmd,
+      title: missedLoop.workoutTitle,
+      durationMin: null,
+      isAgreedLoop: true,
+      loopId: missedLoop.id,
+    };
+  }
+
+  const sched = Array.isArray(params.scheduledWorkouts) ? params.scheduledWorkouts : [];
+  const missedItem = sched.find(
+    (s) => s && s.date === yesterdayYmd && !s.completedActivityId && (s.title || s.workout?.name)
+  );
+  if (missedItem) {
+    const durSec = missedItem.workout?.duration_seconds || 0;
+    return {
+      date: yesterdayYmd,
+      title: missedItem.title || missedItem.workout?.name || '',
+      durationMin: durSec > 0 ? Math.round(durSec / 60) : null,
+      isAgreedLoop: false,
+    };
+  }
+  return null;
+}
+
+export interface TomorrowKeySessionPreloadSignal {
+  date: string;
+  title: string;
+  durationMin: number;
+  estTss: number;
+  estKj: number;
+}
+
+/**
+ * Deterministically detects when tomorrow has a >=150m long ride or >=115 TSS key workout
+ * scheduled on the active calendar so the coach can proactively cue glycogen preload + bottle/gel prep.
+ */
+export function detectTomorrowKeySessionPreloadSignal(params: {
+  todayYmd: string;
+  scheduledWorkouts?: ScheduledWorkoutItem[] | null;
+  activePlan?: TrainingPlan | null;
+  ftp: number;
+}): TomorrowKeySessionPreloadSignal | null {
+  const tomorrowYmd = addDaysYmd(params.todayYmd, 1);
+  const safeFtp = Math.max(80, Math.round(Number(params.ftp) || 200));
+  const sched = Array.isArray(params.scheduledWorkouts) ? params.scheduledWorkouts : [];
+  const tomorrowItems = sched.filter((s) => s && s.date === tomorrowYmd && !s.completedActivityId);
+
+  let title = '';
+  let durSec = 0;
+  let npPct = 0.68;
+
+  if (tomorrowItems.length > 0) {
+    const pick = [...tomorrowItems].sort(
+      (a, b) => (b.workout?.duration_seconds || 0) - (a.workout?.duration_seconds || 0)
+    )[0];
+    title = pick.title || pick.workout?.name || '';
+    durSec = Number(pick.workout?.duration_seconds || 0);
+    npPct = Number(pick.workout?.normalized_power_pct || 0.68);
+  } else if (params.activePlan && params.activePlan.appliedToCalendar) {
+    const planDay = (params.activePlan.days || []).find(
+      (d) => d && d.date === tomorrowYmd && d.workout && d.dayType !== 'rest'
+    );
+    if (planDay?.workout) {
+      title = planDay.workout.name || '';
+      durSec = Number(planDay.workout.duration_seconds || 0);
+      npPct = Number(planDay.workout.normalized_power_pct || 0.68);
+    }
+  }
+
+  if (!title || durSec <= 0) return null;
+  const durationMin = Math.round(durSec / 60);
+  const clampedNp = npPct > 2 ? npPct / 100 : npPct;
+  const estTss = Math.round((durSec / 3600) * clampedNp * clampedNp * 100);
+  if (durationMin < 150 && estTss < 115) return null;
+
+  const estKj = Math.round((durSec * clampedNp * safeFtp) / 1000);
+  return {
+    date: tomorrowYmd,
+    title,
+    durationMin,
+    estTss,
+    estKj,
+  };
+}
+
+export interface FtpBreakthroughSignal {
+  suggestedFtp: number;
+  deltaWatts: number;
+  rideDate: string;
+  rideTitle: string;
+  basis: '20m×0.95' | '60m';
+  rawWatts: number;
+}
+
+/**
+ * Pure power-curve breakthrough detector (strictly skips `isStravaDerived` rides for Strava LLM compliance).
+ * Fires when a recent <=21d ride proves eFTP >= currentFtp + 4W via 20m×0.95 or 60m CP window.
+ */
+export function detectRecentFtpBreakthroughSignal(params: {
+  activities: ActivityRecord[];
+  currentFtp: number;
+  todayYmd: string;
+}): FtpBreakthroughSignal | null {
+  const safeFtp = Math.max(80, Math.round(Number(params.currentFtp) || 0));
+  if (safeFtp <= 0) return null;
+  const acts = Array.isArray(params.activities) ? params.activities : [];
+
+  let best: FtpBreakthroughSignal | null = null;
+  for (const a of acts) {
+    if (!a || a.isStravaDerived || typeof a.date !== 'string') continue;
+    const age = diffDaysYmd(params.todayYmd, a.date.slice(0, 10));
+    if (age < 0 || age > 21) continue;
+    const w20 = Number(a.cpWindows?.['1200']?.watts || 0);
+    const w60 = Number(a.cpWindows?.['3600']?.watts || 0);
+    const est20 = w20 > 0 ? Math.round(w20 * 0.95) : 0;
+    const est60 = w60 > 0 ? Math.round(w60) : 0;
+    const est = Math.max(est20, est60);
+    if (est >= safeFtp + 4 && (!best || est > best.suggestedFtp)) {
+      const use60 = est60 >= est20;
+      best = {
+        suggestedFtp: est,
+        deltaWatts: est - safeFtp,
+        rideDate: a.date.slice(0, 10),
+        rideTitle: a.name || '',
+        basis: use60 ? '60m' : '20m×0.95',
+        rawWatts: Math.round(use60 ? w60 : w20),
+      };
+    }
+  }
+  return best;
 }

@@ -16,8 +16,60 @@ const RELOAD_COOLDOWN_MS = 60_000;
 let initialized = false;
 let currentEntryScript: string | null = null;
 let pendingEntryScript: string | null = null;
+let bannerDismissedForEntry: string | null = null;
 let lastCheckAt = 0;
 let inFlightCheck: Promise<boolean> | null = null;
+const updateListeners = new Set<(visible: boolean) => void>();
+
+function isBannerVisible(): boolean {
+  return Boolean(pendingEntryScript && pendingEntryScript !== bannerDismissedForEntry);
+}
+
+function notifyUpdateListeners(): void {
+  const visible = isBannerVisible();
+  for (const fn of updateListeners) {
+    try {
+      fn(visible);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeAppUpdateAvailable(listener: (visible: boolean) => void): () => void {
+  updateListeners.add(listener);
+  listener(isBannerVisible());
+  return () => {
+    updateListeners.delete(listener);
+  };
+}
+
+export function dismissAppUpdateBanner(): void {
+  bannerDismissedForEntry = pendingEntryScript;
+  notifyUpdateListeners();
+}
+
+export function notifyServerAppEntry(serverEntry?: string | null): void {
+  if (!serverEntry || typeof window === 'undefined') return;
+  if (!currentEntryScript) currentEntryScript = readCurrentDomEntry();
+  if (!currentEntryScript) return;
+  if (isNewerEntryBuild(currentEntryScript, serverEntry)) {
+    pendingEntryScript = serverEntry;
+    notifyUpdateListeners();
+  }
+}
+
+export function triggerImmediateAppRefresh(): void {
+  if (typeof window === 'undefined') return;
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => reg?.update())
+      .finally(() => window.location.reload());
+    return;
+  }
+  window.location.reload();
+}
 
 export function extractEntryScriptFromHtml(html: string): string | null {
   if (!html || typeof html !== 'string') return null;
@@ -116,6 +168,7 @@ export async function checkForAppUpdate(opts?: {
       const latest = extractEntryScriptFromHtml(html);
       if (isNewerEntryBuild(currentEntryScript, latest)) {
         pendingEntryScript = latest;
+        notifyUpdateListeners();
         if ('serviceWorker' in navigator) {
           navigator.serviceWorker
             .getRegistration()

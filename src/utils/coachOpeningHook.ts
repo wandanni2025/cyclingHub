@@ -17,7 +17,12 @@ import type {
 import { formatDuration } from '../types.ts';
 import { formatShortDateLabel } from '../i18n/cyclingTerms.ts';
 import { detectRideExecutionWins } from './rideWinsEngine.ts';
-import { findCompletedAgreedWorkoutLoop } from './coachingLoopMatcher.ts';
+import {
+  detectRecentFtpBreakthroughSignal,
+  detectTomorrowKeySessionPreloadSignal,
+  findCompletedAgreedWorkoutLoop,
+  findYesterdayMissedWorkout,
+} from './coachingLoopMatcher.ts';
 import { shouldShowPostRideHook } from './postRideImpression.ts';
 
 export type CoachHookCase = 'recent_ride' | 'rest_day' | 'not_synced';
@@ -1158,15 +1163,29 @@ export function buildCoachOpeningHook(params: {
     }
 
     const isTodayRide = daysSinceRide <= 0;
+    const ftpBreakthrough = detectRecentFtpBreakthroughSignal({
+      activities: safeActs,
+      currentFtp: profile.ftp,
+      todayYmd,
+    });
     const postRideChips: CoachOpeningChip[] = [
-      {
-        id: 'review_ride',
-        label: isEn ? 'Debrief this ride' : '复盘这场表现',
-        action: 'send',
-        prompt: isEn
-          ? `Review my latest ride "${title}" — did my power or HR fade, and what should I note for recovery?`
-          : `复盘我最近这场「${title}」，看看整体表现、有没有掉功或心率漂移，以及恢复重点`,
-      },
+      matchedAgreedLoop?.workoutTitle
+        ? {
+            id: 'review_ride',
+            label: isEn ? 'Check agreed targets' : '验收约定课表现',
+            action: 'send',
+            prompt: isEn
+              ? `Check my execution on our agreed workout "${matchedAgreedLoop.workoutTitle}" (ridden as "${title}") — how well did I hit the target watts/duration, and should we progress the next session?`
+              : `验收我刚兑现的约定课「${matchedAgreedLoop.workoutTitle}」（实骑「${title}」），对照目标功率和时长看看完成度，接下来该升一档还是稳一下？`,
+          }
+        : {
+            id: 'review_ride',
+            label: isEn ? 'Debrief this ride' : '复盘这场表现',
+            action: 'send',
+            prompt: isEn
+              ? `Review my latest ride "${title}" — did my power or HR fade, and what should I note for recovery?`
+              : `复盘我最近这场「${title}」，看看整体表现、有没有掉功或心率漂移，以及恢复重点`,
+          },
       {
         id: 'recommend_tomorrow',
         label: isTodayRide
@@ -1218,6 +1237,18 @@ export function buildCoachOpeningHook(params: {
         strengthHint,
       });
     }
+    if (ftpBreakthrough) {
+      postRideChips.push({
+        id: 'ftp_breakthrough_upgrade',
+        label: isEn
+          ? `⚡ Upgrade FTP to ${ftpBreakthrough.suggestedFtp}W`
+          : `⚡ 实测可升 FTP 至 ${ftpBreakthrough.suggestedFtp}W`,
+        action: 'send',
+        prompt: isEn
+          ? `My recent ${ftpBreakthrough.basis} effort (${ftpBreakthrough.rawWatts}W) points to an eFTP of ~${ftpBreakthrough.suggestedFtp}W (vs current ${profile.ftp}W). Verify the data and update my FTP if solid.`
+          : `我近期 ${ftpBreakthrough.basis} 实测达到 ${ftpBreakthrough.rawWatts}W，推算 eFTP 约 ${ftpBreakthrough.suggestedFtp}W（当前设置 ${profile.ftp}W），帮我核对数据并把 FTP 更新上去`,
+      });
+    }
 
     return {
       hookCase: 'recent_ride',
@@ -1235,6 +1266,23 @@ export function buildCoachOpeningHook(params: {
   // ── Case B: Rest day / No ride within 48h ───────────────
   const daysSinceLast = latestRide ? Math.max(2, diffDaysYmd(todayYmd, latestRide.date.slice(0, 10))) : 0;
   const tsbStr = load.tsb >= 0 ? `+${load.tsb}` : `${load.tsb}`;
+  const yesterdayMissed = findYesterdayMissedWorkout({
+    todayYmd,
+    activities: safeActs,
+    scheduledWorkouts,
+    brain: coachBrain,
+  });
+  const tomorrowPreload = detectTomorrowKeySessionPreloadSignal({
+    todayYmd,
+    scheduledWorkouts,
+    activePlan,
+    ftp: profile.ftp,
+  });
+  const restDayFtpBreakthrough = detectRecentFtpBreakthroughSignal({
+    activities: safeActs,
+    currentFtp: profile.ftp,
+    todayYmd,
+  });
 
   const formTagZh = load.hasEnoughLoadHistory
     ? recovery.readinessZone === 'high_fatigue'
@@ -1274,12 +1322,39 @@ export function buildCoachOpeningHook(params: {
         : `, with ${mealLoggedCount} meal${mealLoggedCount === 1 ? '' : 's'} logged (${consumedKcalToday} kcal)`
       : '';
 
-  const planClauseZh = todayPlannedTitle ? `，日历里排了「${todayPlannedTitle}」` : '';
-  const planClauseEn = todayPlannedTitle ? `, and "${todayPlannedTitle}" is on your calendar` : '';
+  const planClauseZh = todayPlannedTitle
+    ? `，日历里排了「${todayPlannedTitle}」`
+    : tomorrowPreload
+      ? `，明天有 ${tomorrowPreload.durationMin} 分钟重点课「${tomorrowPreload.title.slice(0, 22)}」`
+      : '';
+  const planClauseEn = todayPlannedTitle
+    ? `, and "${todayPlannedTitle}" is on your calendar`
+    : tomorrowPreload
+      ? `, with "${tomorrowPreload.title.slice(0, 26)}" (${tomorrowPreload.durationMin}m) coming up tomorrow`
+      : '';
+
+  const missedClauseZh = yesterdayMissed
+    ? `昨天原定的「${yesterdayMissed.title.slice(0, 22)}」没骑上没事，顺着生活节奏来就好——`
+    : '';
+  const missedClauseEn = yesterdayMissed
+    ? `No worries about missing yesterday's "${yesterdayMissed.title.slice(0, 26)}" — `
+    : '';
 
   const message = isEn
-    ? `${formTagEn}${planClauseEn}${kcalClauseEn}. Want to talk through today’s training?`
-    : `${formTagZh}${planClauseZh}${kcalClauseZh}。想聊聊今天怎么安排吗？`;
+    ? `${missedClauseEn}${formTagEn}${planClauseEn}${kcalClauseEn}. ${
+        yesterdayMissed
+          ? 'Want to slide yesterday’s ride forward or rebalance the week?'
+          : tomorrowPreload
+            ? 'Want to prep tonight’s carbs and tomorrow’s bottles/gels?'
+            : 'Want to talk through today’s training?'
+      }`
+    : `${missedClauseZh}${formTagZh}${planClauseZh}${kcalClauseZh}。${
+        yesterdayMissed
+          ? '要把昨天的课顺延补上，还是按今天状态重新排？'
+          : tomorrowPreload
+            ? '要先备好今晚碳水预充和明天的车上补给吗？'
+            : '想聊聊今天怎么安排吗？'
+      }`;
 
   const eyebrowParts: string[] = [isEn ? 'Daily Check-In' : '今日状态'];
   if (load.hasEnoughLoadHistory) {
@@ -1318,22 +1393,40 @@ export function buildCoachOpeningHook(params: {
               ? 'Based on my current readiness and this week’s training schedule, what workout fits best today?'
               : '结合我当前的体能恢复状态和本周日历安排，推荐今天最合适的一节训练课',
           },
-    {
-      id: 'adjust_week_plan',
-      label: isEn ? "Adjust week's plan" : '调整接下来安排',
-      action: 'send',
-      prompt: isEn
-        ? 'Check my current recovery, weekly load, and calendar, and help adjust my upcoming workouts.'
-        : '结合我当前的恢复状态、本周负荷和已排课表，帮我调整安排好接下来几天的训练',
-    },
-    {
-      id: 'plan_on_bike_fuel',
-      label: isEn ? 'On-bike fueling' : '算车上补给',
-      action: 'send',
-      prompt: isEn
-        ? 'Using my supplement cabinet, calculate my exact gels, bottles, and timed fueling schedule for my next long ride.'
-        : '按我补剂柜里的东西，帮我算一下接下来长骑怎么带胶、喝水和分时吃法',
-    },
+    yesterdayMissed
+      ? {
+          id: 'adjust_week_plan',
+          label: isEn ? 'Reschedule missed ride' : '顺延/重排昨天的课',
+          action: 'send',
+          prompt: isEn
+            ? `I missed yesterday's "${yesterdayMissed.title}". Check my remaining calendar open days and recovery state, and give me A/B options to slide it forward or absorb it cleanly into the week.`
+            : `昨天原定的「${yesterdayMissed.title}」没骑上，请结合我本周接下来的空档和恢复状态，给我顺延补课或平滑并入周末的两个方案让我选`,
+        }
+      : {
+          id: 'adjust_week_plan',
+          label: isEn ? "Adjust week's plan" : '调整接下来安排',
+          action: 'send',
+          prompt: isEn
+            ? 'Check my current recovery, weekly load, and calendar, and help adjust my upcoming workouts.'
+            : '结合我当前的恢复状态、本周负荷和已排课表，帮我调整安排好接下来几天的训练',
+        },
+    tomorrowPreload
+      ? {
+          id: 'plan_on_bike_fuel',
+          label: isEn ? 'Prep tomorrow’s fuel & carbs' : '备好明日大课碳水与补给',
+          action: 'send',
+          prompt: isEn
+            ? `Tomorrow I have "${tomorrowPreload.title}" (${tomorrowPreload.durationMin}m, ~${tomorrowPreload.estKj} kJ). Using my logged meals today and my supplement cabinet, tell me how many carbs to top up tonight and build tomorrow's exact on-bike fueling timeline.`
+            : `明天有 ${tomorrowPreload.durationMin} 分钟的「${tomorrowPreload.title}」（预估消耗约 ${tomorrowPreload.estKj} kJ），按我今天已记饮食和补剂柜库存，帮我算好今晚还该补多少碳水、并生成明天车上的分时补给方案`,
+        }
+      : {
+          id: 'plan_on_bike_fuel',
+          label: isEn ? 'On-bike fueling' : '算车上补给',
+          action: 'send',
+          prompt: isEn
+            ? 'Using my supplement cabinet, calculate my exact gels, bottles, and timed fueling schedule for my next long ride.'
+            : '按我补剂柜里的东西，帮我算一下接下来长骑怎么带胶、喝水和分时吃法',
+        },
   ];
   if (shouldShowMealChip) {
     dailyChips.push({
@@ -1349,6 +1442,18 @@ export function buildCoachOpeningHook(params: {
       label: isEn ? 'Log strength' : '记一下力量训练',
       action: 'focus_strength',
       strengthHint,
+    });
+  }
+  if (restDayFtpBreakthrough) {
+    dailyChips.push({
+      id: 'ftp_breakthrough_upgrade',
+      label: isEn
+        ? `⚡ Upgrade FTP to ${restDayFtpBreakthrough.suggestedFtp}W`
+        : `⚡ 实测可升 FTP 至 ${restDayFtpBreakthrough.suggestedFtp}W`,
+      action: 'send',
+      prompt: isEn
+        ? `My recent ${restDayFtpBreakthrough.basis} effort (${restDayFtpBreakthrough.rawWatts}W) points to an eFTP of ~${restDayFtpBreakthrough.suggestedFtp}W (vs current ${profile.ftp}W). Verify the data and update my FTP if solid.`
+        : `我近期 ${restDayFtpBreakthrough.basis} 实测达到 ${restDayFtpBreakthrough.rawWatts}W，推算 eFTP 约 ${restDayFtpBreakthrough.suggestedFtp}W（当前设置 ${profile.ftp}W），帮我核对数据并把 FTP 更新上去`,
     });
   }
 

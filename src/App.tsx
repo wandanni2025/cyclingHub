@@ -15,7 +15,11 @@ import { lazyWithRetry } from './utils/lazyWithRetry';
 import {
   checkForAppUpdate,
   consumePendingAppUpdateNavigation,
+  dismissAppUpdateBanner,
+  subscribeAppUpdateAvailable,
+  triggerImmediateAppRefresh,
 } from './utils/appVersionGuard';
+import { dispatchExternalCoachPrompt } from './utils/coachExternalDispatch';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useIntervalsOAuth } from './hooks/useIntervalsOAuth';
 import { useFavorites } from './hooks/useFavorites';
@@ -264,6 +268,8 @@ function App() {
   const [route, setRoute] = useState<AppRoute>(() => pathToRoute(window.location.pathname));
   const [authLoading, setAuthLoading] = useState(!initialShell);
   const [isOfflineMode, setIsOfflineMode] = useState(false);
+  const [appUpdateVisible, setAppUpdateVisible] = useState(false);
+  useEffect(() => subscribeAppUpdateAvailable(setAppUpdateVisible), []);
   const [authUser, setAuthUser] = useState<AuthUserInfo | null>(() => initialShell?.user || null);
   const [appState, setAppState] = useState<ClientAppState | null>(() => initialShell?.state || null);
 
@@ -1684,6 +1690,42 @@ function App() {
         </div>
       )}
 
+      {appUpdateVisible && (
+        <div className="bg-[#FFF4F0] border-b border-[#F5DDD4]">
+          <div className="max-w-7xl mx-auto px-4 sm:px-5 py-1.5 flex items-center justify-between gap-3 text-xs text-[#18181B]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+              <span className="truncate font-medium">
+                {pick('界面已更新新功能', 'New interface update available')}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('app_update_banner_refresh_click');
+                  triggerImmediateAppRefresh();
+                }}
+                className="h-6 px-2.5 rounded-md bg-[#D94E1F] hover:bg-[#C24118] text-white text-[11px] font-medium transition-colors"
+              >
+                {pick('立即刷新', 'Refresh')}
+              </button>
+              <button
+                type="button"
+                aria-label={pick('关闭', 'Dismiss')}
+                onClick={() => {
+                  analytics.track('app_update_banner_dismiss');
+                  dismissAppUpdateBanner();
+                }}
+                className="w-6 h-6 rounded-md inline-flex items-center justify-center text-[#71717A] hover:text-[#18181B] transition-colors"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {isAuthenticated && isBackgroundSyncing && (
         <div className="bg-[#FAF9F6] border-b border-[#E5E4DF]">
           <div className="max-w-7xl mx-auto px-4 sm:px-5 py-1.5 flex items-center gap-2 text-[11px] text-[#111214]">
@@ -2254,6 +2296,26 @@ function App() {
               isFavorite={isFavorite(selectedWorkout.id)}
               onToggleFavorite={(id) => handleToggleFavoriteTracked(id, 'workout_modal')}
               onCopyAndEdit={handleCopyAndEdit}
+              onAdaptWithCoach={(w, targetDate) => {
+                if (!isAuthenticated) {
+                  openAuthModal('workout_modal_adapt');
+                  return;
+                }
+                setSelectedWorkout(null);
+                setSelectedWorkoutDate(undefined);
+                navigate('dashboard', 'workout_modal');
+                const durMin = Math.max(15, Math.round((w.duration_seconds || 3600) / 60));
+                const npPct = Math.round((w.normalized_power_pct || 0.7) * 100);
+                const datePartZh = targetDate ? `（计划排在 ${targetDate}）` : '';
+                const datePartEn = targetDate ? ` (for ${targetDate})` : '';
+                const prompt = isEn
+                  ? `I picked "${w.name}"${datePartEn} (${durMin}m, NP ${npPct}% FTP). Based on my current readiness, recent load, and calendar, tell me if I should ride it as-is or adapt its duration/intensity into a custom workout card for me.`
+                  : `我看中了「${w.name}」${datePartZh}（原课 ${durMin} 分钟 · NP ${npPct}% FTP），请结合我当前的恢复状态、近期负荷和日历安排，评估今天直接练还是按我的状态微调时长/强度并生成新课表卡片给我`;
+                dispatchExternalCoachPrompt({
+                  prompt,
+                  chipId: 'adapt_library_workout',
+                });
+              }}
               onGoConnect={() => (isAuthenticated ? navigate('connections', 'workout_modal') : openAuthModal('workout_modal'))}
               onGoCalendar={() => navigate('calendar', 'workout_modal')}
               onCustomizeGelMix={handleCustomizeGelMix}

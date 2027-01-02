@@ -29,7 +29,10 @@ import {
 } from '../../../src/utils/coachScheduleArbitrator.ts';
 import {
   buildConsultativeAbProposalLoop,
+  detectRecentFtpBreakthroughSignal,
+  detectTomorrowKeySessionPreloadSignal,
   findCompletedAgreedWorkoutLoop,
+  findYesterdayMissedWorkout,
   isConsultativeSingleDayAdjustQuery,
 } from '../../../src/utils/coachingLoopMatcher.ts';
 import {
@@ -311,12 +314,60 @@ export function compileCoachContext(params: {
     activities: safeActivities,
     todayYmd: params.todayYmd,
   });
+  const yesterdayMissed =
+    params.surface === 'daily_chat'
+      ? findYesterdayMissedWorkout({
+          todayYmd: params.todayYmd,
+          activities: safeActivities,
+          scheduledWorkouts: params.scheduledWorkouts,
+          brain,
+        })
+      : null;
+  const tomorrowPreload =
+    params.surface === 'daily_chat'
+      ? detectTomorrowKeySessionPreloadSignal({
+          todayYmd: params.todayYmd,
+          scheduledWorkouts: params.scheduledWorkouts,
+          activePlan: params.activePlan,
+          ftp: params.ftp,
+        })
+      : null;
+  const ftpBreakthrough =
+    params.surface === 'daily_chat'
+      ? detectRecentFtpBreakthroughSignal({
+          activities: safeActivities,
+          currentFtp: params.ftp,
+          todayYmd: params.todayYmd,
+        })
+      : null;
+
   if (completedLoop && params.surface === 'daily_chat') {
     const r = completedLoop.matchedRide;
     zhLines.push(
       `【待回访挂念验收（建立深度教练信任关键点）】：之前与车手敲定的 ${completedLoop.loop.targetDate.slice(5)}「${
         completedLoop.loop.workoutTitle || r.name
       }」已实测完成（${Math.round((r.movingSec || 0) / 60)}分钟 · NP ${Math.round(r.npWatts || r.avgWatts)}W · ${Math.round(r.tss || 0)} TSS）！若本轮聊训练或问候，请顺嘴第一句回访验收这堂约定课的执行成果并给足肯定。`
+    );
+  }
+  if (yesterdayMissed) {
+    zhLines.push(
+      `【昨日排课未骑温和顺延提示】：昨天（${yesterdayMissed.date.slice(5)}）原定「${yesterdayMissed.title}」未骑行。若本轮聊到今天/本周安排，严禁说教或制造愧疚感，顺着车手节奏主动用 structuredCard.options 给出 A（顺延到本周合适空档日）与 B（直接跳过、平滑并入周末/后续容量）两个清爽方案供选择。`
+    );
+  }
+  if (tomorrowPreload && (params.localHour === undefined || params.localHour >= 14)) {
+    const loggedCarbG = params.todayDashboard?.consumed?.carbG ?? 0;
+    const targetCarbG = params.todayDashboard?.budget?.carbTargetG ?? 0;
+    const carbGapHint =
+      loggedCarbG > 0 && targetCarbG > loggedCarbG
+        ? `（今日已记碳水 ${loggedCarbG}g，距目标还差约 ${Math.round(targetCarbG - loggedCarbG)}g）`
+        : '';
+    zhLines.push(
+      `【明日重课糖原预充与备料窗口】：明天（${tomorrowPreload.date.slice(5)}）已排重点大课「${tomorrowPreload.title}」（${tomorrowPreload.durationMin} 分钟 · 约 ${tomorrowPreload.estTss} TSS / ~${tomorrowPreload.estKj} kJ）${carbGapHint}。若本轮聊今日晚餐、恢复或明日准备，请顺手叮嘱今晚主食碳水预充并主动调 plan_on_bike_fueling 配好明天车上胶壶清单。`
+    );
+  }
+  if (ftpBreakthrough) {
+    zhLines.push(
+      `【实测阈值晋级信号】：近期（${ftpBreakthrough.rideDate.slice(5)}）非第三方隔离实测 ${ftpBreakthrough.basis} 达到 ${ftpBreakthrough.rawWatts}W，推算 eFTP 约 ${ftpBreakthrough.suggestedFtp}W（高于当前设置 ${dossier.physiology.settingFtp}W +${ftpBreakthrough.deltaWatts}W）。若本轮聊体能、阈值或升级 FTP，拿实测数据肯定进步，车手同意即可调 update_athlete_metrics 直接更新 FTP。`
     );
   }
   const activeAbLoop = (brain.pendingLoops || []).find(
@@ -495,6 +546,21 @@ export function compileCoachContext(params: {
   if (fp.workoutPreferenceEn) enLines.push(`- ${fp.workoutPreferenceEn}`);
   if (includeWeeklyBudgetInPrompt) {
     enLines.push(formatWeeklyBudgetForPrompt(weeklyBudget, 'en'));
+  }
+  if (yesterdayMissed) {
+    enLines.push(
+      `[Missed Yesterday Session — Zero Guilt]: Yesterday's (${yesterdayMissed.date.slice(5)}) "${yesterdayMissed.title}" wasn't ridden. When discussing upcoming training, stay warm and relaxed — offer A/B structuredCard options to either slide it to an open day or absorb it cleanly into the week.`
+    );
+  }
+  if (tomorrowPreload && (params.localHour === undefined || params.localHour >= 14)) {
+    enLines.push(
+      `[Tomorrow Key Session Glycogen & Fuel Prep]: Tomorrow (${tomorrowPreload.date.slice(5)}) has "${tomorrowPreload.title}" (${tomorrowPreload.durationMin}m, ~${tomorrowPreload.estTss} TSS / ~${tomorrowPreload.estKj} kJ). When discussing dinner or tomorrow's ride, align tonight's carb preload and call plan_on_bike_fueling to prep bottles/gels from the cabinet.`
+    );
+  }
+  if (ftpBreakthrough) {
+    enLines.push(
+      `[FTP Breakthrough Signal]: Recent (${ftpBreakthrough.rideDate.slice(5)}) ${ftpBreakthrough.basis} effort hit ${ftpBreakthrough.rawWatts}W -> eFTP ~${ftpBreakthrough.suggestedFtp}W (+${ftpBreakthrough.deltaWatts}W over current ${dossier.physiology.settingFtp}W). Highlight this evidence when relevant and use update_athlete_metrics if the rider confirms updating FTP.`
+    );
   }
   if (activeCorrections.length > 0) {
     enLines.push('[Active Retraction Ledger — strictly obey]');

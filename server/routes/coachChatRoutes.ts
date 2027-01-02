@@ -6,6 +6,23 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { extractEntryScriptFromHtml } from '../../src/utils/appVersionGuard.ts';
+
+let cachedDistEntryMtime = -1;
+let cachedDistEntryScript: string | null = null;
+function readCompiledDistEntryScript(): string | null {
+  try {
+    const htmlPath = path.resolve(process.cwd(), 'dist', 'index.html');
+    const st = fs.statSync(htmlPath);
+    if (st.mtimeMs !== cachedDistEntryMtime) {
+      cachedDistEntryMtime = st.mtimeMs;
+      cachedDistEntryScript = extractEntryScriptFromHtml(fs.readFileSync(htmlPath, 'utf-8'));
+    }
+    return cachedDistEntryScript;
+  } catch {
+    return null;
+  }
+}
 import { getServerConfig } from '../config/env.ts';
 import {
   buildClearSessionCookie,
@@ -652,10 +669,18 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         st.coachBrain || st.coachMemory
           ? ensureCoachBrain(st.coachBrain, st.coachMemory, dateYmd)
           : undefined;
+      const appEntry = readCompiledDistEntryScript();
       return sendJson(
         res,
         200,
-        { ok: true, date: dateYmd, messages, quota, ...(coachBrainSnap ? { coachBrain: coachBrainSnap } : {}) },
+        {
+          ok: true,
+          date: dateYmd,
+          messages,
+          quota,
+          ...(coachBrainSnap ? { coachBrain: coachBrainSnap } : {}),
+          ...(appEntry ? { appEntry } : {}),
+        },
         allowOrigin
       );
     }
@@ -686,8 +711,47 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
       const dateYmd = resolveSafeCoachDate(body.date);
       const quotaBefore = resolveCoachChatQuota(st.coachChat, dateYmd, isPro);
+      const dayHistoryForQuota = getActiveDayCoachMessages(st.coachChat, dateYmd);
 
-      if (quotaBefore.remaining <= 0) {
+      // Quota-free actions for Free users (strictly server-validated against state to prevent abuse):
+      // 1) Confirming an already-offered A/B option card on today's thread (`choice_option_A/B/C`)
+      // 2) First deterministic 6-axis `guide_boost_ftp` diagnosis of the day ($0 LLM)
+      // 3) First deterministic 0-data 30s quick-start Week 1 plan (`icebreaker_zero_data_*`, $0 LLM)
+      const rawChipId = typeof body.chipId === 'string' ? body.chipId.trim() : '';
+      let isQuotaFreeAction = false;
+      if (!isPro && quotaBefore.used < 12) {
+        if (rawChipId.startsWith('choice_option_')) {
+          const optId = rawChipId.slice('choice_option_'.length).toUpperCase();
+          for (let i = dayHistoryForQuota.length - 1; i >= 0; i--) {
+            const m = dayHistoryForQuota[i];
+            if (m.role === 'assistant' && m.structuredCard?.options?.some((o) => o.id === optId)) {
+              const hasLaterConfirm = dayHistoryForQuota
+                .slice(i + 1)
+                .some(
+                  (u) =>
+                    u.role === 'user' &&
+                    m.structuredCard!.options!.some((o) => u.content.trim() === o.sendText.trim())
+                );
+              if (!hasLaterConfirm) {
+                isQuotaFreeAction = true;
+              }
+              break;
+            }
+          }
+        } else if (rawChipId === 'guide_boost_ftp') {
+          const alreadyDiagnosedToday = dayHistoryForQuota.some(
+            (m) =>
+              m.role === 'assistant' &&
+              m.structuredCard?.options?.some((o) => o.actionKind === 'plan_generate')
+          );
+          if (!alreadyDiagnosedToday) isQuotaFreeAction = true;
+        } else if (rawChipId.startsWith('icebreaker_zero_data_')) {
+          const alreadyBuiltPlanToday = dayHistoryForQuota.some((m) => Boolean(m.generatedPlanPreview));
+          if (!alreadyBuiltPlanToday) isQuotaFreeAction = true;
+        }
+      }
+
+      if (quotaBefore.remaining <= 0 && !isQuotaFreeAction) {
         trackServerEvent('server_coach_chat_pro_lock', {
           userId: uid,
           path: pathname,
@@ -918,7 +982,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         for (const d of keepDates) prunedHistoryByDate[d] = nextHistoryByDate[d];
         st.coachChat = {
           date: dateYmd,
-          turnsUsedToday: quotaBefore.used + 1,
+          turnsUsedToday: isQuotaFreeAction ? quotaBefore.used : quotaBefore.used + 1,
           messages: nextMessages,
           historyByDate: prunedHistoryByDate,
         };
@@ -931,6 +995,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
             intent: 'plan_adjust',
             isPro,
             live: true,
+            quotaFree: isQuotaFreeAction,
             source: body.source || 'chip',
             chipId: body.chipId,
           },
@@ -943,6 +1008,163 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
             message: assistantEntry,
             messages: nextMessages,
             quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+          },
+          allowOrigin
+        );
+      }
+
+      // Fast deterministic <300ms path for 0-data / Strava-stub-blocked new users ("30秒无历史破冰排课卡"):
+      // Generates a real playable Week 1 schedule + 4-week draft plan ($0 LLM) that pushes straight to ICU / head units.
+      if (rawChipId.startsWith('icebreaker_zero_data_')) {
+        const parts = rawChipId.slice('icebreaker_zero_data_'.length).split('_');
+        const parsedFtp = Math.max(100, Math.min(450, Math.round(Number(parts[0]) || st.profile.ftp || 200)));
+        const parsedHours = Math.max(3, Math.min(18, Number(parts[1]) || 6.5));
+        const goalKey = parts.slice(2).join('_') || 'ftp';
+        const beforeFtp = st.profile.ftp;
+        const beforeNutGoal = (st.nutritionGoal || nutritionBefore.budget.goal) as import('../../src/types.ts').NutritionGoal;
+        const changes: import('../../src/types.ts').CoachChatProfileUpdateReceipt['changes'] = [];
+        if (parsedFtp !== beforeFtp) {
+          st.profile.ftp = parsedFtp;
+          changes.push({
+            field: 'ftp',
+            labelZh: 'FTP',
+            labelEn: 'FTP',
+            fromText: `${beforeFtp}W`,
+            toText: `${parsedFtp}W`,
+          });
+        }
+        const nextNutGoal: import('../../src/types.ts').NutritionGoal =
+          goalKey === 'fat_loss' ? 'fat_loss' : beforeNutGoal;
+        if (nextNutGoal !== beforeNutGoal) {
+          st.nutritionGoal = nextNutGoal;
+          changes.push({
+            field: 'nutritionGoal',
+            labelZh: '营养目标',
+            labelEn: 'Nutrition Goal',
+            fromText: beforeNutGoal === 'fat_loss' ? '减脂' : beforeNutGoal === 'surplus' ? '高负荷冲刺' : '维持',
+            toText: '减脂保功率',
+          });
+        }
+        const profileUpdatedIcebreaker: import('../../src/types.ts').CoachChatProfileUpdateReceipt | null =
+          changes.length > 0
+            ? {
+                changes,
+                before: {
+                  ftp: beforeFtp,
+                  weightKg: st.profile.weightKg,
+                  nutritionGoal: beforeNutGoal,
+                  customDeficitKcal: st.customDeficitKcal ?? null,
+                },
+                after: {
+                  ftp: st.profile.ftp,
+                  weightKg: st.profile.weightKg,
+                  nutritionGoal: nextNutGoal,
+                  customDeficitKcal: st.customDeficitKcal ?? null,
+                },
+              }
+            : null;
+
+        const targetLimiter = goalKey === 'endurance' ? 'durability' : 'threshold';
+        const planTitle =
+          goalKey === 'endurance'
+            ? isEn
+              ? '4-Week Aerobic Durability Kickstart'
+              : '4 周长距离耐力破冰计划'
+            : goalKey === 'fat_loss'
+              ? isEn
+                ? '4-Week Lean Watts Protection Plan'
+                : '4 周减脂保功率破冰计划'
+              : isEn
+                ? '4-Week FTP Progression Kickstart'
+                : '4 周 FTP 提瓦破冰计划';
+        const availableDays = parsedHours >= 9.5 ? [2, 3, 4, 6, 7] : parsedHours <= 5.5 ? [2, 4, 6] : [2, 4, 6, 7];
+        const planInput: RacePlanInput = {
+          goalMode: 'improvement',
+          durationWeeks: 4,
+          targetLimiter,
+          stimulusEmphasis: goalKey === 'endurance' ? 'durability' : 'sweetspot',
+          raceName: planTitle,
+          raceDate: addDaysYmd(dateYmd, 27),
+          raceType: 'climb',
+          distanceKm: 40,
+          elevationM: 800,
+          weeklyHours: parsedHours,
+          availableDays,
+          strengthDays: st.coachMemory?.strengthDays || [],
+          weekendHardRide: false,
+          weightKg: st.profile.weightKg,
+          ftp: st.profile.ftp,
+          startDate: dateYmd,
+        };
+        let plan = generateRacePlan({
+          input: planInput,
+          catalog,
+          recentActivities: [],
+          gender: st.profile.gender,
+          coachMemory: st.coachMemory,
+        });
+        plan.days = plan.days.map((d) =>
+          d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
+        );
+        plan = enrichPlanWithCoachNotes(plan, {
+          ftp: st.profile.ftp,
+          coachMemory: st.coachMemory,
+          locale,
+        });
+        plan.appliedToCalendar = false;
+        plan.appliedAt = null;
+        st.activePlan = plan;
+        const preview = buildPlanPreviewCardData({ plan, locale });
+        const nowIso = new Date().toISOString();
+        const userEntry: CoachChatMessage = {
+          id: `cc_u_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'user',
+          content: userMessage,
+          createdAt: nowIso,
+          coachReaction: '🚴',
+        };
+        const assistantEntry: CoachChatMessage = {
+          id: `cc_a_${Date.now() + 1}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'assistant',
+          content: isEn
+            ? `Built your Week 1 kickoff schedule at ${st.profile.ftp}W (~${parsedHours}h/wk) 🚴 Even before historical rides are imported, tap Apply to Calendar below to push these workouts straight to Intervals.icu, Zwift, or your head unit.`
+            : `按 ${st.profile.ftp}W、每周约 ${parsedHours}h 给你排好了首周可直接开练的课表 🚴 就算历史骑行还没导进来，点下方「应用到日历」就能把新课表直接同步到 Intervals.icu、码表或骑行台开练。`,
+          createdAt: nowIso,
+          intent: 'plan_adjust',
+          ...(profileUpdatedIcebreaker ? { profileUpdated: profileUpdatedIcebreaker } : {}),
+          generatedPlanPreview: preview,
+        };
+        const nextMessages = [...history, userEntry, assistantEntry].slice(-MAX_COACH_CHAT_MESSAGES);
+        const nextHistoryByDate: Record<string, CoachChatMessage[]> = {
+          ...(st.coachChat?.historyByDate || {}),
+        };
+        nextHistoryByDate[dateYmd] = nextMessages;
+        st.coachChat = {
+          date: dateYmd,
+          turnsUsedToday: isQuotaFreeAction ? quotaBefore.used : quotaBefore.used + 1,
+          messages: nextMessages,
+          historyByDate: nextHistoryByDate,
+        };
+        saveUserState(uid, st);
+        const updatedDash = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
+        trackServerEvent('server_coach_zero_data_icebreaker', {
+          userId: uid,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: { ftp: st.profile.ftp, weeklyHours: parsedHours, goal: goalKey, isPro },
+        });
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            message: assistantEntry,
+            messages: nextMessages,
+            quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+            activePlan: st.activePlan,
+            generatedPlanPreview: preview,
+            ...(profileUpdatedIcebreaker ? { profile: st.profile, profileUpdated: profileUpdatedIcebreaker } : {}),
+            nutritionDashboard: updatedDash,
           },
           allowOrigin
         );
@@ -1588,6 +1810,12 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
             if (agreedWorkoutLoop) {
               pendingOps.push({ op: 'upsert_pending_loop', loop: agreedWorkoutLoop });
             }
+            const yesterdayYmdForLoop = addDaysYmd(dateYmd, -1);
+            for (const l of preBrain.pendingLoops || []) {
+              if (l && l.kind === 'agreed_workout' && !l.resolvedAt && l.targetDate === yesterdayYmdForLoop) {
+                pendingOps.push({ op: 'resolve_pending_loop', id: l.id });
+              }
+            }
             if (!llmOut.live && activeAbChoice) {
               replyText = isEn
                 ? `Done — applied ${activeAbChoice.chosen.labelEn} to your Training Calendar. Check how your RHR and HRV look tomorrow morning!`
@@ -2157,7 +2385,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
 
       st.coachChat = {
         date: dateYmd,
-        turnsUsedToday: quotaBefore.used + 1,
+        turnsUsedToday: isQuotaFreeAction ? quotaBefore.used : quotaBefore.used + 1,
         messages: nextMessages,
         historyByDate: prunedHistoryByDate,
       };
@@ -2191,11 +2419,13 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       );
       const brainMutated = pendingOps.length > 0;
 
+      const appEntry = readCompiledDistEntryScript();
       return sendJson(
         res,
         200,
         {
           ok: true,
+          ...(appEntry ? { appEntry } : {}),
           message: assistantEntry,
           messages: nextMessages,
           quota: quotaAfter,
@@ -2663,6 +2893,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           {
             ok: true,
             fastPath: 'workout',
+            ...(readCompiledDistEntryScript() ? { appEntry: readCompiledDistEntryScript() } : {}),
             messages: nextMessages,
             quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
             scheduledCalendar: calExec.receipt,
@@ -2760,6 +2991,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           {
             ok: true,
             fastPath: 'plan_generate',
+            ...(readCompiledDistEntryScript() ? { appEntry: readCompiledDistEntryScript() } : {}),
             messages: nextMessages,
             quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
             activePlan: st.activePlan,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
 import { offlineCache } from '../../services/offlineCache';
+import { checkForAppUpdate, notifyServerAppEntry } from '../../utils/appVersionGuard';
 import { useI18n } from '../../i18n';
 import { writeFuelPantry } from '../../utils/fuelPantryStorage';
 import type { CoachOpeningChip, CoachOpeningHook } from '../../utils/coachOpeningHook';
@@ -234,6 +235,7 @@ export function useCoachChatSession({
           );
           setQuota(res.quota);
           offlineCache.saveCoachChat(profileId, todayYmd, cleanNext, res.quota);
+          notifyServerAppEntry((res as { appEntry?: string | null }).appEntry);
         })
         .catch(() => {
           if (cancelled) return;
@@ -308,7 +310,13 @@ export function useCoachChatSession({
     if (!clean || sending || sendingRef.current) return;
     const source = opts?.source || 'input';
 
-    if (!isPro && quota.remaining <= 0) {
+    const isClientQuotaExempt = Boolean(
+      opts?.chipId &&
+        (opts.chipId.startsWith('choice_option_') ||
+          opts.chipId === 'guide_boost_ftp' ||
+          opts.chipId.startsWith('icebreaker_zero_data_'))
+    );
+    if (!isPro && quota.remaining <= 0 && !isClientQuotaExempt) {
       appendProLockCard(source, quota.used, quota.limit);
       return;
     }
@@ -436,6 +444,8 @@ export function useCoachChatSession({
       setQuota(res.quota);
       offlineCache.saveCoachChat(profileId, todayYmd, cleanReturned, res.quota);
       onCoachChatUpdated?.({ date: todayYmd, messages: cleanReturned, quota: res.quota });
+      notifyServerAppEntry((res as { appEntry?: string | null }).appEntry);
+      void checkForAppUpdate({ autoReloadIfIdle: false });
 
       if (res.loggedMeal) {
         analytics.track('coach_chat_nutrition_autolog', {
@@ -658,6 +668,8 @@ export function useCoachChatSession({
         if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
         if (res.scheduledCalendar) onCalendarChanged?.();
         if (res.activePlan) onPlanUpdated?.(res.activePlan);
+        notifyServerAppEntry((res as { appEntry?: string | null }).appEntry);
+        void checkForAppUpdate({ autoReloadIfIdle: false });
         analytics.track('coach_choice_option_fast_confirm', {
           optionId: option.id,
           fastPath: res.fastPath || 'unknown',

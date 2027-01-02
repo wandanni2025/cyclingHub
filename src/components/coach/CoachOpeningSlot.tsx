@@ -31,6 +31,12 @@ function resolveCurrentFeel(ride: ActivityRecord): LegFeel | null {
   return null;
 }
 
+export interface ZeroDataQuickStartParams {
+  ftp: number;
+  weeklyHours: number;
+  goal: 'ftp' | 'endurance' | 'fat_loss';
+}
+
 interface CoachOpeningSlotProps {
   openingHook: CoachOpeningHook;
   compact: boolean;
@@ -41,11 +47,13 @@ interface CoachOpeningSlotProps {
   activePlan?: TrainingPlan | null;
   todayYmd: string;
   isPro: boolean;
+  sending?: boolean;
   onGoConnect?: () => void;
   onActivityUpdated?: (updated: ActivityRecord) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onPostRideImpression?: (meta: PostRideHookMeta) => void;
   onAskRecoveryFuel?: (prompt: string) => void;
+  onQuickStartZeroDataPlan?: (params: ZeroDataQuickStartParams) => void;
   onError: (msg: string | null) => void;
 }
 
@@ -59,11 +67,13 @@ export function CoachOpeningSlot({
   activePlan,
   todayYmd,
   isPro,
+  sending = false,
   onGoConnect,
   onActivityUpdated,
   onBrainUpdated,
   onPostRideImpression,
   onAskRecoveryFuel,
+  onQuickStartZeroDataPlan,
   onError,
 }: CoachOpeningSlotProps) {
   const { locale, isEn, pick } = useI18n();
@@ -73,6 +83,16 @@ export function CoachOpeningSlot({
   const [optimisticRatedId, setOptimisticRatedId] = useState<string | null>(null);
   const [feelEcho, setFeelEcho] = useState<{ activityId: string; text: string } | null>(null);
   const [askedFuelIds, setAskedFuelIds] = useState<Record<string, boolean>>({});
+  const safeDefaultFtp = Math.max(100, Math.min(450, Math.round(ftp || 200)));
+  const [quickFtp, setQuickFtp] = useState<number>(safeDefaultFtp);
+  const [quickHours, setQuickHours] = useState<number>(7.5);
+  const [quickGoal, setQuickGoal] = useState<ZeroDataQuickStartParams['goal']>(
+    nutritionGoal === 'fat_loss' ? 'fat_loss' : 'ftp'
+  );
+
+  useEffect(() => {
+    setQuickFtp(Math.max(100, Math.min(450, Math.round(ftp || 200))));
+  }, [ftp]);
 
   const postRideMeta =
     !compact && openingHook.hookCase === 'recent_ride' ? openingHook.postRideMeta ?? null : null;
@@ -334,6 +354,111 @@ export function CoachOpeningSlot({
       <p className="text-[13px] sm:text-sm text-[#18181B] leading-relaxed">
         {openingHook.message}
       </p>
+
+      {openingHook.hookCase === 'not_synced' && onQuickStartZeroDataPlan && (
+        <div className="rounded-xl bg-white p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="w-12 text-[11px] font-medium text-[#71717A] shrink-0">FTP</span>
+            {Array.from(new Set([safeDefaultFtp, 150, 200, 250, 290]))
+              .slice(0, 4)
+              .map((w) => {
+                const active = quickFtp === w;
+                return (
+                  <button
+                    key={w}
+                    type="button"
+                    disabled={sending}
+                    onClick={() => setQuickFtp(w)}
+                    className={`px-2.5 py-1 rounded-lg text-[11.5px] font-medium num-tabular transition-colors ${
+                      active
+                        ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                        : 'bg-[#F7F7F5] text-[#52525B] hover:text-[#18181B]'
+                    }`}
+                  >
+                    {w}W
+                  </button>
+                );
+              })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="w-12 text-[11px] font-medium text-[#71717A] shrink-0">
+              {pick('周时长', 'Hours')}
+            </span>
+            {[
+              { value: 5, label: '4–6h' },
+              { value: 7.5, label: '7–9h' },
+              { value: 10.5, label: '10h+' },
+            ].map((h) => {
+              const active = quickHours === h.value;
+              return (
+                <button
+                  key={h.value}
+                  type="button"
+                  disabled={sending}
+                  onClick={() => setQuickHours(h.value)}
+                  className={`px-2.5 py-1 rounded-lg text-[11.5px] font-medium num-tabular transition-colors ${
+                    active
+                      ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                      : 'bg-[#F7F7F5] text-[#52525B] hover:text-[#18181B]'
+                  }`}
+                >
+                  {h.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="w-12 text-[11px] font-medium text-[#71717A] shrink-0">
+                {pick('目标', 'Goal')}
+              </span>
+              {(
+                [
+                  { id: 'ftp' as const, zh: '提升 FTP', en: 'Boost FTP' },
+                  { id: 'endurance' as const, zh: '长距离耐力', en: 'Endurance' },
+                  { id: 'fat_loss' as const, zh: '减脂保功率', en: 'Lean Watts' },
+                ] as const
+              ).map((g) => {
+                const active = quickGoal === g.id;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    disabled={sending}
+                    onClick={() => setQuickGoal(g.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11.5px] font-medium transition-colors ${
+                      active
+                        ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                        : 'bg-[#F7F7F5] text-[#52525B] hover:text-[#18181B]'
+                    }`}
+                  >
+                    {isEn ? g.en : g.zh}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() =>
+                onQuickStartZeroDataPlan({
+                  ftp: quickFtp,
+                  weeklyHours: quickHours,
+                  goal: quickGoal,
+                })
+              }
+              className="btn-primary h-8 px-3.5 rounded-[9px] text-xs font-medium shrink-0 disabled:opacity-45"
+            >
+              {sending
+                ? pick('生成中…', 'Building…')
+                : pick('生成首周课表', 'Build Week 1 Plan')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {ride && (!isAlreadyRated || activeEcho) && (
         <div className="pt-2 border-t border-[#ECECE7]">

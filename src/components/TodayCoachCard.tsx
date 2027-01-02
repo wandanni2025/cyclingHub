@@ -14,13 +14,17 @@ import {
 import { resolvePostRideNutritionGoal } from '../utils/postRideRecoveryFuel';
 import { buildFirstSyncTakeoverDiagnosis } from '../utils/coachOnboardingPayoff';
 import { buildCoachImpressionNotes } from '../utils/coachImpressionNotes';
+import { subscribeExternalCoachPrompt } from '../utils/coachExternalDispatch';
 import {
   useCoachChatSession,
   type CoachChatTodaySnapshot,
 } from './coach/useCoachChatSession';
 import { useVoiceInput } from './coach/useVoiceInput';
 import type { TakeoverConfirmState } from './coach/CoachOnboardingCard';
-import { CoachOpeningSlot } from './coach/CoachOpeningSlot';
+import {
+  CoachOpeningSlot,
+  type ZeroDataQuickStartParams,
+} from './coach/CoachOpeningSlot';
 import { CoachPreChatExtras } from './coach/CoachPreChatExtras';
 import { CoachChatThread } from './coach/CoachChatThread';
 import {
@@ -169,6 +173,7 @@ export function TodayCoachCard({
   const [showImpressions, setShowImpressions] = useState(false);
   const [guideTagsDismissed, setGuideTagsDismissed] = useState(false);
   const [takeoverConfirm, setTakeoverConfirm] = useState<TakeoverConfirmState | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
 
   // Snapshot the persisted lastImpressedRideId once per userId on mount so the post-ride
   // greeting stays visible for the entire current page visit and only disappears on re-entry/reload.
@@ -309,6 +314,40 @@ export function TodayCoachCard({
       session.sendPrompt(prompt, 'post_ride_recovery_fuel_ask');
     },
     [session]
+  );
+
+  useEffect(() => {
+    return subscribeExternalCoachPrompt(({ prompt, chipId }) => {
+      setGuideTagsDismissed(true);
+      sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      session.sendPrompt(prompt, chipId);
+    });
+  }, [session]);
+
+  const handleQuickStartZeroDataPlan = useCallback(
+    (params: ZeroDataQuickStartParams) => {
+      setGuideTagsDismissed(true);
+      analytics.track('coach_zero_data_icebreaker_submit', {
+        ftp: params.ftp,
+        weeklyHours: params.weeklyHours,
+        goal: params.goal,
+        icuConnected,
+      });
+      const goalLabel =
+        params.goal === 'endurance'
+          ? pick('长距离耐力', 'long-distance endurance')
+          : params.goal === 'fat_loss'
+            ? pick('减脂保功率', 'lean fat-loss while protecting watts')
+            : pick('提升 FTP', 'boosting FTP');
+      const prompt = isEn
+        ? `I don't have synced ride history yet — build my Week 1 training plan at ${params.ftp}W FTP, ~${params.weeklyHours}h/week, focused on ${goalLabel}.`
+        : `我目前还没有导入历史骑行记录，请按 FTP ${params.ftp}W、每周约 ${params.weeklyHours} 小时、目标「${goalLabel}」先帮我排好首周课表`;
+      session.sendPrompt(
+        prompt,
+        `icebreaker_zero_data_${params.ftp}_${params.weeklyHours}_${params.goal}`
+      );
+    },
+    [icuConnected, isEn, pick, session]
   );
 
   const handleVoiceTranscript = useCallback(
@@ -515,7 +554,7 @@ export function TodayCoachCard({
     (session.mealInputMode || session.strengthInputMode);
 
   return (
-    <section className="bg-white rounded-[20px] p-5 sm:p-6 space-y-3">
+    <section ref={sectionRef} className="bg-white rounded-[20px] p-5 sm:p-6 space-y-3">
       {/* Header Row */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
@@ -654,11 +693,13 @@ export function TodayCoachCard({
           activePlan={activePlan}
           todayYmd={todayYmd}
           isPro={isPro}
+          sending={session.sending}
           onGoConnect={onGoConnect}
           onActivityUpdated={onActivityUpdated}
           onBrainUpdated={onBrainUpdated}
           onPostRideImpression={handlePostRideImpression}
           onAskRecoveryFuel={handleAskRecoveryFuel}
+          onQuickStartZeroDataPlan={handleQuickStartZeroDataPlan}
           onError={session.setError}
         />
       )}

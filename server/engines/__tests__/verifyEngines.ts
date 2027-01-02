@@ -15092,6 +15092,136 @@ await (async () => {
   assert.ok(weekCard);
   assert.equal(weekCard!.days.length, 7, 'WeekPlanCard must always cover Mon-Sun (7 slots)');
   assert.equal(weekCard!.totalDurationMin, 150);
+
+  // Strategic upgrades: accountability missed-ride rebalance, tomorrow key-session glycogen preload,
+  // Strava-compliant FTP breakthrough promotion, and appVersionGuard update banner subscription
+  const {
+    detectRecentFtpBreakthroughSignal,
+    detectTomorrowKeySessionPreloadSignal,
+    findYesterdayMissedWorkout,
+  } = await import('../../../src/utils/coachingLoopMatcher.ts');
+
+  const missedSig = findYesterdayMissedWorkout({
+    todayYmd: '2027-01-02',
+    activities: [],
+    scheduledWorkouts: [
+      {
+        id: 'sw_yest_1',
+        date: '2027-01-01',
+        title: '甜区 3×15m · 90m',
+        source: 'coach',
+        createdAt: '2026-12-31T10:00:00Z',
+        workout: sampleWorkout,
+      },
+    ],
+    brain: null,
+  });
+  assert.ok(missedSig && missedSig.title.includes('甜区 3×15m'), 'Yesterday uncompleted scheduled workout must trigger gentle missed-ride signal');
+
+  const preloadSig = detectTomorrowKeySessionPreloadSignal({
+    todayYmd: '2027-01-02',
+    ftp: 210,
+    scheduledWorkouts: [
+      {
+        id: 'sw_tom_long',
+        date: '2027-01-03',
+        title: '户外长距离有氧 4h',
+        source: 'coach',
+        createdAt: '2027-01-01T10:00:00Z',
+        workout: {
+          ...sampleWorkout,
+          name: '户外长距离有氧 4h',
+          duration_seconds: 4 * 3600,
+          normalized_power_pct: 0.68,
+        },
+      },
+    ],
+    activePlan: null,
+  });
+  assert.ok(preloadSig && preloadSig.durationMin === 240 && preloadSig.estKj > 1000, 'Tomorrow >=150m session must trigger glycogen & fuel preload signal');
+
+  // Strava-derived ride MUST be ignored by FTP breakthrough detector; ICU/FIT ride >= +4W MUST trigger
+  const stravaBreakRide = {
+    ...icuRide,
+    id: 'strava_pr_1',
+    date: '2027-01-01',
+    isStravaDerived: true,
+    cpWindows: { '1200': { watts: 260 } },
+  };
+  assert.equal(
+    detectRecentFtpBreakthroughSignal({
+      activities: [stravaBreakRide],
+      currentFtp: 210,
+      todayYmd: '2027-01-02',
+    }),
+    null,
+    'FTP breakthrough detector must strictly ignore Strava-derived rides'
+  );
+  const icuBreakRide = {
+    ...icuRide,
+    id: 'icu_pr_1',
+    date: '2027-01-01',
+    isStravaDerived: false,
+    cpWindows: { '1200': { watts: 232 } }, // 232 * 0.95 = 220W (+10W over 210W)
+  };
+  const ftpSig = detectRecentFtpBreakthroughSignal({
+    activities: [stravaBreakRide, icuBreakRide],
+    currentFtp: 210,
+    todayYmd: '2027-01-02',
+  });
+  assert.ok(ftpSig && ftpSig.suggestedFtp === 220 && ftpSig.deltaWatts === 10);
+
+  // Opening hook surfaces missed-ride gentle rebalance, tomorrow fuel prep, and FTP upgrade chip cleanly
+  const hookStrategic = buildCoachOpeningHook({
+    activities: [
+      {
+        ...icuBreakRide,
+        date: '2026-12-28',
+      },
+    ],
+    scheduledWorkouts: [
+      {
+        id: 'sw_yest_1',
+        date: '2027-01-01',
+        title: '甜区 3×15m',
+        source: 'coach',
+        createdAt: '2026-12-31T10:00:00Z',
+        workout: sampleWorkout,
+      },
+      {
+        id: 'sw_tom_long',
+        date: '2027-01-03',
+        title: '长距离有氧 4h',
+        source: 'coach',
+        createdAt: '2027-01-01T10:00:00Z',
+        workout: {
+          ...sampleWorkout,
+          name: '长距离有氧 4h',
+          duration_seconds: 4 * 3600,
+          normalized_power_pct: 0.68,
+        },
+      },
+    ],
+    profile: {
+      id: 'u_strat',
+      nickname: 'Rider',
+      gender: 'M',
+      ageGroup: '30-39',
+      weightKg: 65,
+      province: '上海',
+      ftp: 210,
+      membership: 'free',
+    },
+    icuConnected: true,
+    stravaConnected: false,
+    todayYmd: '2027-01-02',
+    locale: 'zh',
+    lastImpressedRideId: 'icu_pr_1',
+  });
+  assert.ok(hookStrategic.message.includes('没骑上没事'));
+  assert.ok(hookStrategic.chips.some((c) => c.label === '顺延/重排昨天的课'));
+  assert.ok(hookStrategic.chips.some((c) => c.label === '备好明日大课碳水与补给'));
+  assert.ok(hookStrategic.chips.some((c) => c.id === 'ftp_breakthrough_upgrade' && c.label.includes('220W')));
 }
 
 resetMultiUserDbCache();

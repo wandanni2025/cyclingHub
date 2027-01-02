@@ -48,6 +48,7 @@ interface WorkoutModalProps {
   isFavorite: boolean;
   onToggleFavorite: (id: string) => void;
   onCopyAndEdit?: (workout: Workout) => void;
+  onAdaptWithCoach?: (workout: Workout, targetDate: string) => void;
   onGoConnect?: () => void;
   onGoCalendar?: () => void;
   onCustomizeGelMix?: (workout: Workout) => void;
@@ -69,6 +70,7 @@ export function WorkoutModal({
   isFavorite,
   onToggleFavorite,
   onCopyAndEdit,
+  onAdaptWithCoach,
   onGoCalendar,
   onCustomizeGelMix,
   onRequireAuth,
@@ -938,6 +940,24 @@ export function WorkoutModal({
                 {hydrated.source === 'custom'
                   ? pick('编辑', 'Edit')
                   : pick('创建副本编辑', 'Duplicate & Edit')}
+              </button>
+            )}
+            {onAdaptWithCoach && (
+              <button
+                type="button"
+                disabled={loadingDetail}
+                onClick={() => {
+                  analytics.track('workout_adapt_with_coach_click', {
+                    workoutId: hydrated.id,
+                    durationSec: hydrated.duration_seconds,
+                    category: hydrated.category,
+                    syncDate,
+                  });
+                  onAdaptWithCoach(hydrated, syncDate);
+                }}
+                className="h-8.5 px-3 rounded-[9px] bg-[#FFF4F0] hover:bg-[#FFEAE2] text-[#D94E1F] text-xs font-medium transition-colors disabled:opacity-50"
+              >
+                {pick('按今日状态微调', 'Adapt with Coach')}
               </button>
             )}
           </div>
