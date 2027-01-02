@@ -15747,6 +15747,100 @@ await (async () => {
   assert.equal(swimHook.message.includes('42 分钟游泳'), true, 'Real swim session should surface in rest-day greeting');
 })();
 
+// 103. Hypothetical Meal Guard (`alreadyConsumedByRider: false`) & Quality Workout Pick Card Binding
+await (async () => {
+  // 103a. Hypothetical / coach-recommended meals (`alreadyConsumedByRider: false`) must NEVER create a meal proposal
+  const actionRt = createCoachActionToolRuntime({
+    todayYmd: '2027-01-02',
+    defaultSlot: 'snack',
+    defaultRawText: '帮我算一下这场骑后的恢复餐碳蛋比例怎么吃',
+    weightKg: 75,
+    locale: 'zh',
+  });
+  const hypoRes = actionRt.execute('log_meal_entry', {
+    alreadyConsumedByRider: false,
+    slot: 'snack',
+    rawText: '骑后恢复餐：米饭200g、鸡胸肉150g',
+    items: [
+      { name: '米饭', portion: '200g', kcal: 232, carbG: 52, proteinG: 5, fatG: 1 },
+      { name: '鸡胸肉', portion: '150g', kcal: 248, carbG: 0, proteinG: 47, fatG: 5 },
+    ],
+  });
+  assert.equal(hypoRes.ok, false, 'Hypothetical recommended meal must be rejected by log_meal_entry');
+  assert.equal(actionRt.getMealLog(), null, 'Rejected hypothetical meal must leave mealProposal null');
+
+  const realRes = actionRt.execute('log_meal_entry', {
+    alreadyConsumedByRider: true,
+    slot: 'lunch',
+    rawText: '400g馒头和2块大排',
+    items: [
+      { name: '馒头', portion: '400g', kcal: 892, carbG: 176, proteinG: 29, fatG: 2 },
+      { name: '大排', portion: '2块', kcal: 450, carbG: 0, proteinG: 30, fatG: 35 },
+    ],
+  });
+  assert.equal(realRes.ok, true);
+  assert.equal(realRes.totalKcal, 1342);
+  assert.ok(actionRt.getMealLog());
+
+  // 103b. Quality `pick_workout_for_date` candidate still binds `recommendedWorkoutId` even when JSON omits it
+  const sstWorkout: any = {
+    id: 'sst_60_galena_mini',
+    name: '甜区强化 60m · Galena Mini',
+    description: '3x12m Sweet Spot',
+    category: 'sweetspot',
+    source: 'CyclingHub',
+    sportType: 'bike',
+    tags: ['sweetspot'],
+    duration_seconds: 3600,
+    normalized_power_pct: 0.86,
+    tss: 74,
+    blocks: [
+      { type: 'Warmup', duration: 600, powerLow: 0.5, powerHigh: 0.7 },
+      { type: 'SteadyState', duration: 2400, power: 0.88 },
+      { type: 'Cooldown', duration: 600, powerLow: 0.6, powerHigh: 0.45 },
+    ],
+    raw_zwo_file: '',
+  };
+  const chatOut = await generateDailyCoachChatReply({
+    message: '今天状态满血，推荐一节 60 分钟甜区课',
+    todayYmd: '2027-01-02',
+    localHour: 15,
+    ftp: 260,
+    weightKg: 70,
+    isPro: true,
+    recentActivities: [],
+    scheduledWorkouts: [],
+    history: [],
+    candidateWorkouts: [sstWorkout],
+    catalogWorkouts: [sstWorkout],
+    locale: 'zh',
+    llmCaller: async (req) => {
+      req.onToolCall?.('pick_workout_for_date', {
+        date: '2027-01-02',
+        durationMin: 60,
+        focus: 'sweetspot',
+      });
+      return {
+        live: true,
+        text: JSON.stringify({
+          intent: 'workout_recommend',
+          reply: '今天状态很新鲜，推荐上 60 分钟的甜区强化 60m · Galena Mini（约 224W）🎯',
+          userReaction: '🚴',
+          structuredCard: null,
+          recommendedWorkoutId: null,
+          recommendedTargetDate: null,
+          consultativeOnly: true,
+        }),
+      };
+    },
+  });
+  assert.equal(
+    chatOut.recommendedWorkoutId,
+    'sst_60_galena_mini',
+    'Non-aerobic safe pick from pick_workout_for_date must bind to recommendedWorkoutId when omitted in JSON'
+  );
+})();
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log('✅ ALL 100 TRAINING SCIENCE, GEMINI COACH GATEWAY + STEPFUN AUTO-FALLBACK + Z2 INTENSITY ANCHOR + ZERO-😊 EXEMPLARS, ZWIFT DIRECTORY IMPORT + ICU STUB RESCUE + WELLNESS CTL/ATL/TSB BACKFILL, 7-CLASS FUEL TAXONOMY (0G COFFEE LIQUID / CHEW / OAT BAR / MANTOU) + EVENING CAF LOCK + 1:1 TIMELINE PARITY, SEMANTIC REAL-FOOD FUELING TIMING (ZERO-根 + LONG-Z2 + LLM DRINK-MIX DEDUP), THIN-BRAIN FUNCTION ACTION TOOLS + 1S THUMBS FEEDBACK FLYWHEEL (STEP 3/3), WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

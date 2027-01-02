@@ -2354,7 +2354,11 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       const wasDuplicateMealSuppressed = Boolean(
         shouldAutoLogMeal && !didAmendLastMeal && !loggedMealPayload && detectDuplicateActionRefusal(replyText)
       );
-      const resolvedCoachReaction = wasDuplicateMealSuppressed
+      const prevUserCoachReaction =
+        [...history]
+          .reverse()
+          .find((m) => m && m.role === 'user' && typeof m.coachReaction === 'string')?.coachReaction || null;
+      const rawCoachReaction = wasDuplicateMealSuppressed
         ? null
         : sanitizeCoachReactionEmoji(llmOut.userReaction) ||
           inferDeterministicCoachReaction({
@@ -2365,6 +2369,19 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
             hasScheduledCalendar: Boolean(scheduledCalendarPayload),
             isDuplicateRetry: wasDuplicateMealSuppressed,
           });
+      const resolvedCoachReaction = (() => {
+        if (!rawCoachReaction || rawCoachReaction !== prevUserCoachReaction) {
+          return rawCoachReaction;
+        }
+        const rotationPool = loggedMealPayload
+          ? ['😋', '🍲', '🍌', '✨']
+          : loggedStrengthPayload || loggedCrossSportPayload
+            ? ['💪', '🔥', '👏']
+            : scheduledCalendarPayload || recommendedWorkout || llmOut.structuredCard
+              ? ['🚴', '🎯', '⚡', '🤝']
+              : ['🤝', '⚡', '✨', '🚴'];
+        return rotationPool.find((e) => e !== prevUserCoachReaction) || rawCoachReaction;
+      })();
 
       const nowIso = new Date().toISOString();
       const userEntry = {
@@ -2485,7 +2502,10 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           isPro,
           live: llmOut.live,
           autoLoggedMeal: Boolean(loggedMealPayload),
-          hasWorkoutRec: Boolean(recommendedWorkout),
+          hasWorkoutRec: Boolean(
+            recommendedWorkout ||
+              hydratedStructuredCard?.options?.some((opt) => Boolean(opt.workout))
+          ),
           scheduledCalendarCount: scheduledCalendarPayload?.addedItems.length || 0,
           memoryUpdated,
           source: body.source || 'input',

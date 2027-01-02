@@ -116,10 +116,15 @@ export const TOOL_LOG_MEAL_ENTRY: StepFunToolDef = {
   function: {
     name: 'log_meal_entry',
     description:
-      'Record caloric food, drinks, or caloric supplements (e.g. meals, shakes, energy gels, fish oil ~20 kcal) that the rider ALREADY ate/drank, OR amend a meal just logged in Recent chat in-place (`amendLastMeal: true`). Returns deterministic summed totals (totalKcal, totalCarbG, totalProteinG, totalFatG) so you never need mental addition. Do NOT call for questions, reminder requests, zero-kcal micronutrients, or accidental duplicate resends of an already-logged meal unless the rider explicitly says they had another/more. When the rider logs an energy gel, drink mix, or bar that matches an item in their Fuel Pantry (【车上补给柜】), ALWAYS use that pantry item’s exact carb grams (and kcal ≈ carbG×4) rather than generic 22g estimates. When amending a just-logged meal (e.g. correcting carb grams, weight, or portion), pass `amendLastMeal: true` with the COMPLETE revised `items` list (unchanged items + updated item). When referencing a Saved Custom Food / Combo or an earlier logged meal ("same as lunch + 20g cookies"), copy its exact macros into `items` (and call `log_micronutrients` for linked micronutrients).',
+      'Record caloric food, drinks, or caloric supplements (e.g. meals, shakes, energy gels, fish oil ~20 kcal) that the rider ALREADY ate/drank, OR amend a meal just logged in Recent chat in-place (`amendLastMeal: true`). Returns deterministic summed totals (totalKcal, totalCarbG, totalProteinG, totalFatG) so you never need mental addition. NEVER call this tool when the rider is asking what/how to eat (e.g. post-ride recovery meal carb:protein ratio, dinner ideas, pre-ride meal suggestions) or for hypothetical example menus that YOU are recommending to the rider! Also do NOT call for reminder requests, zero-kcal micronutrients, or accidental duplicate resends of an already-logged meal unless the rider explicitly says they had another/more. When the rider logs an energy gel, drink mix, or bar that matches an item in their Fuel Pantry (【车上补给柜】), ALWAYS use that pantry item’s exact carb grams (and kcal ≈ carbG×4) rather than generic 22g estimates. When amending a just-logged meal (e.g. correcting carb grams, weight, or portion), pass `amendLastMeal: true` with the COMPLETE revised `items` list (unchanged items + updated item). When referencing a Saved Custom Food / Combo or an earlier logged meal ("same as lunch + 20g cookies"), copy its exact macros into `items` (and call `log_micronutrients` for linked micronutrients).',
     parameters: {
       type: 'object',
       properties: {
+        alreadyConsumedByRider: {
+          type: 'boolean',
+          description:
+            'Must be true ONLY when the rider explicitly reported food/drink they ALREADY ate or drank (or is amending an already-logged meal). If the food items are your own recommendation or a hypothetical meal plan ("how/what should I eat"), set false and do NOT call this tool.',
+        },
         slot: {
           type: 'string',
           enum: ['breakfast', 'lunch', 'dinner', 'ride_fuel', 'snack'],
@@ -461,6 +466,15 @@ export function createCoachActionToolRuntime(params: {
     invocations.push({ name, args });
 
     if (name === 'log_meal_entry') {
+      if (args.alreadyConsumedByRider === false) {
+        return {
+          ok: false,
+          logged: false,
+          error: isEn
+            ? 'Do not log hypothetical or recommended meals — only call log_meal_entry when the rider reports food/drink they already consumed.'
+            : '未实际进食的推荐食谱不可入账——仅当车手明确汇报已吃/已喝时才可记录。',
+        };
+      }
       const items = sanitizeMealItems(args.items, locale, 'ai');
       if (items.length === 0) {
         return {
