@@ -15439,7 +15439,7 @@ await (async () => {
 
   // 101f. Daily Nutrition Dashboard auto-adds today's swim/run expenditure & carbs + store CRUD
   const triUser = createUserAccount({
-    account: 'triathlete_0574@test.local',
+    account: `triathlete_0574_${Date.now()}_${Math.random().toString(36).slice(2, 6)}@test.local`,
     accountKind: 'email',
     passwordHash: 'h',
     nickname: '0574YuRen',
