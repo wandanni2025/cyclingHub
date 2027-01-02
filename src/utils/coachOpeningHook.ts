@@ -1307,24 +1307,24 @@ export function buildCoachOpeningHook(params: {
             label: isEn ? 'Easy recovery plan' : '今天怎么恢复',
             action: 'send',
             prompt: isEn
-              ? 'Based on my current fatigue and habitual weekly schedule, should I rest today or do a low-intensity Z2 spin?'
-              : '结合我当前疲劳状态和平时每周骑行习惯，今天该彻底休息还是安排低强度有氧恢复？',
+              ? 'Based on my current fatigue and recovery signals, should I rest today or do a low-intensity Z2 spin?'
+              : '结合我当前的疲劳和恢复体征，今天该彻底休息还是安排低强度有氧恢复？',
           }
         : {
             id: 'recommend_today',
             label: isEn ? "Today's best ride" : '今天怎么练',
             action: 'send',
             prompt: isEn
-              ? 'Based on my current fitness state and habitual weekday duration, what workout fits best today?'
-              : '结合我当前状态和平时这个星期几的骑行习惯时长，推荐今天最合适的一节训练课',
+              ? 'Based on my current readiness and this week’s training schedule, what workout fits best today?'
+              : '结合我当前的体能恢复状态和本周日历安排，推荐今天最合适的一节训练课',
           },
     {
       id: 'adjust_week_plan',
       label: isEn ? "Adjust week's plan" : '调整接下来安排',
       action: 'send',
       prompt: isEn
-        ? 'Check my recent multi-day load and habitual ride/rest weekdays, and arrange or adjust my upcoming workouts in the calendar.'
-        : '结合我最近几天的连续训练负荷与平时固定骑行/休息日习惯，帮我调整排好接下来几天的日历课表',
+        ? 'Check my current recovery, weekly load, and calendar, and help adjust my upcoming workouts.'
+        : '结合我当前的恢复状态、本周负荷和已排课表，帮我调整安排好接下来几天的训练',
     },
   ];
   if (shouldShowMealChip) {

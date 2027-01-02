@@ -463,16 +463,16 @@ export function formatPersonalHabitBlueprintForPrompt(params: {
     if (isEn) {
       return [
         `Rider Weekly Habit Data Coverage (Insufficient Sample — DO NOT invent weekday habits from defaults!):`,
-        `- Only ${sampleRideCount} qualifying ride(s) synced in the past 90 days (below the ${MIN_PROMPT_HABIT_SAMPLE_RIDES}-ride threshold), so there is NOT enough history to infer per-weekday habitual ride durations or rest days.`,
-        `- NEVER claim a default fallback (e.g. "~60m on Fridays") as the rider's real habit; base your coaching strictly on real CTL/TSB, current workout structure, and what the rider tells you.`,
+        `- Only ${sampleRideCount} qualifying ride(s) synced in the past 90 days (below the ${MIN_PROMPT_HABIT_SAMPLE_RIDES}-ride threshold), so do NOT infer per-weekday habitual durations.`,
+        `- Do NOT tell the rider "you only have X rides in 90 days / insufficient sample" (other rides may be on external sources); simply evaluate holistically from real CTL/TSB, wellness trends, weekly budget, and calendar without fabricating weekday habits.`,
         ...(confirmedEn.length > 0 ? [`- Rider-confirmed preferences only: ${confirmedEn.join('; ')}.`] : []),
       ].join('\n');
     }
 
     return [
-      `【用户周骑行习惯样本说明（历史样本不足，严禁把系统默认占位时长说成车手真实习惯！）】：`,
-      `- 近期（近 90 天）已同步的有效历史骑行仅 ${sampleRideCount} 场（不足 ${MIN_PROMPT_HABIT_SAMPLE_RIDES} 场门槛），尚不足以可靠推断车手每周各天的真实骑行习惯时长或固定休息日。`,
-      `- 严禁拿系统默认占位时长编造“你平时周X习惯骑 ~60 分钟”或拿它对比当前课表；请直接聚焦当下真实的 CTL/TSB、课表结构与车手本人描述。`,
+      `【用户周骑行习惯说明（暂不按星期几习惯套模板）】：`,
+      `- 近期可统计历史仅 ${sampleRideCount} 场（不足 ${MIN_PROMPT_HABIT_SAMPLE_RIDES} 场门槛），无需按“平时周几骑多久”硬套。`,
+      `- 切勿对车手念叨“你近 90 天只有几场/样本不够”（部分骑行可能来自第三方未计入），也绝不拿默认占位值编造习惯；直接结合整体 CTL/TSB、恢复体征、本周配额与前后日历做整体评估。`,
       ...(confirmedZh.length > 0 ? [`- 仅以下车手已明确确认的作息/力量偏好可直接参考：${confirmedZh.join('；')}。`] : []),
     ].join('\n');
   }
