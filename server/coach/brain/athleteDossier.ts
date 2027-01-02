@@ -357,10 +357,16 @@ export function buildAthleteDossier(params: {
   const wellnessTrajectoryZh = trajPartsZh.length > 0 ? `近几日恢复轨迹：${trajPartsZh.join(' · ')}` : null;
   const wellnessTrajectoryEn = trajPartsEn.length > 0 ? `Recent wellness trend: ${trajPartsEn.join(' | ')}` : null;
 
-  const recCap = computeRecoveryCapacityProfile(acts, todayYmd);
+  const recCap = computeRecoveryCapacityProfile(acts, todayYmd, safeFtp, params.wellnessRecent);
   // Prefer true ICU wellness CTL/ATL when available (fixes truncated-history CTL 66 vs real 90 and TSB +5 vs -5!)
-  const ctl = typeof latestW?.ctl === 'number' && latestW.ctl > 0 ? Math.round(latestW.ctl) : recCap.ctl;
-  const atl = typeof latestW?.atl === 'number' && latestW.atl > 0 ? Math.round(latestW.atl) : recCap.atl;
+  const ctl =
+    typeof latestW?.ctl === 'number' && latestW.ctl > 0
+      ? Math.round(latestW.ctl)
+      : Math.round(recCap.load.ctl || 0);
+  const atl =
+    typeof latestW?.atl === 'number' && latestW.atl > 0
+      ? Math.round(latestW.atl)
+      : Math.round(recCap.load.atl || 0);
   const tsb = Math.round(ctl - atl);
   const recoveryTier: AthleteDossier['baselines']['recoveryTier'] =
     ctl >= 60 ? 'high_volume' : ctl >= 35 ? 'trained' : 'building';
@@ -585,13 +591,14 @@ export function buildAthleteDossier(params: {
           ? 'mild_debt'
           : 'significant_debt';
 
-  const hasHrvDip = hrvDropPct !== null && hrvDropPct <= -6;
+  // hrvDropPct = (baseline - latest) / baseline * 100, so POSITIVE means HRV dropped below norm!
+  const hasHrvDip = hrvDropPct !== null && hrvDropPct >= 6;
   const sleepSummaryZh =
     lastNightSleepHours !== null
       ? sleepRecoveryVerdict === 'green_personal_norm'
         ? hasHrvDip
-          ? `个人常态睡眠基线 ${habitualSleepHours}h，昨晚 ${lastNightSleepHours}h 睡眠时长已达标（非睡眠不足），但今早 HRV(${hrvLatest}ms) 较常态(${hrvBaseline}ms) 有下移`
-          : `个人常态睡眠基线 ${habitualSleepHours}h，昨晚 ${lastNightSleepHours}h 达标（满血绿灯，绝不按 8h 教条判睡眠不足）`
+          ? `个人常态睡眠基线 ${habitualSleepHours}h，昨晚 ${lastNightSleepHours}h 睡眠达标，但今早 HRV(${hrvLatest}ms) 较常态(${hrvBaseline}ms) 偏低 ${hrvDropPct}%`
+          : `个人常态睡眠基线 ${habitualSleepHours}h，昨晚 ${lastNightSleepHours}h 达标（恢复绿灯）`
         : `个人常态睡眠基线 ${habitualSleepHours}h，昨晚仅 ${lastNightSleepHours}h（欠账 ${sleepDebtHours}h）`
       : `个人习惯睡眠基线约 ${habitualSleepHours}h`;
   const sleepSummaryEn =
@@ -659,8 +666,8 @@ export function buildAthleteDossier(params: {
       chronicHrShiftBpm,
       z2EfBaseline,
       z2EfRecent,
-      recent3dTss: recCap.recent3dTss,
-      recent7dTss: recCap.recent7dTss,
+      recent3dTss: Math.round(recCap.load.tss3d || 0),
+      recent7dTss: Math.round(recCap.load.tss7d || 0),
     },
     biomechanics: {
       naturalThresholdCadence,

@@ -352,6 +352,24 @@ export function computeWeeklyTrainingBudget(params: {
       if (isCompletedRideQuality(r)) dayCompQuality = true;
       if (!dayCompTitle && r.name) dayCompTitle = r.name;
     }
+    // When no eligible activity record exists on this date (e.g. Strava-derived activity filtered
+    // for compliance), honor completed non-Strava CyclingHub/ICU calendar workouts so weekly TSS
+    // and quality quota stay accurate without leaking any external ride bytes.
+    if (dayCompMin === 0 && date <= todayYmd) {
+      const completedScheduled = scheduledWorkouts.filter(
+        (s) => s && s.date === date && s.status === 'completed' && s.workout
+      );
+      for (const sw of completedScheduled) {
+        const swMin = sw.workout?.duration_seconds
+          ? Math.round(sw.workout.duration_seconds / 60)
+          : 60;
+        if (swMin < 15) continue;
+        dayCompTss += estimatePlannedWorkoutTss(sw.workout);
+        dayCompMin += swMin;
+        if (isStructuredPlannedQuality(sw.workout)) dayCompQuality = true;
+        if (!dayCompTitle) dayCompTitle = sw.title || sw.workout?.name || null;
+      }
+    }
     if (dayCompMin > 0) {
       completedTss += dayCompTss;
       completedDurationMin += dayCompMin;

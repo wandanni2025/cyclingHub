@@ -14665,6 +14665,77 @@ await (async () => {
     assert.equal(fallbackCalled, true, 'Must silently fall back to StepFun when Gemini is unavailable');
     assert.equal(routedFallback.model, 'step-5');
     assert.equal(routedFallback.live, true);
+
+    // (e) Physiology context integrity: zero "undefined TSS", no inverted HRV dip when HRV > norm,
+    // and completed non-Strava calendar workouts counted into weekly TSS budget
+    const physioCtx = compileCoachContext({
+      surface: 'daily_chat',
+      todayYmd: '2027-01-02',
+      ftp: 210,
+      weightKg: 50,
+      gender: 'F',
+      activities: [],
+      wellnessRecent: [
+        { date: '2026-12-30', hrv: 51, restingHr: 49, sleepHours: 7.7, ctl: 98.6, atl: 97 },
+        { date: '2026-12-31', hrv: 58, restingHr: 49, sleepHours: 7.9, ctl: 99.3, atl: 101.1 },
+        { date: '2027-01-01', hrv: 47, restingHr: 47, sleepHours: 7.7, ctl: 96.9, atl: 87.6 },
+        { date: '2027-01-02', hrv: 59, restingHr: 47, sleepHours: 8.6, ctl: 94.7, atl: 76.0 },
+      ],
+      scheduledWorkouts: [
+        {
+          id: 'sw_done_1',
+          date: '2026-12-30',
+          source: 'icu_import',
+          status: 'completed',
+          workoutId: 'w_thr',
+          title: '持续阈值 3×15分｜2小时',
+          workout: {
+            id: 'w_thr',
+            name: '持续阈值 3×15分｜2小时',
+            description: '',
+            category: 'threshold',
+            source: 'icu_calendar',
+            sportType: 'bike',
+            tags: ['threshold'],
+            author: 'Intervals.icu',
+            duration_seconds: 7200,
+            normalized_power_pct: 0.81,
+            blocks: [],
+            raw_zwo_file: '',
+          },
+          createdAt: '2026-12-29T00:00:00Z',
+        },
+        {
+          id: 'sw_done_2',
+          date: '2026-12-31',
+          source: 'icu_import',
+          status: 'completed',
+          workoutId: 'w_z2',
+          title: '长距离有氧耐力｜3小时',
+          workout: {
+            id: 'w_z2',
+            name: '长距离有氧耐力｜3小时',
+            description: '',
+            category: 'endurance',
+            source: 'icu_calendar',
+            sportType: 'bike',
+            tags: ['endurance'],
+            author: 'Intervals.icu',
+            duration_seconds: 10800,
+            normalized_power_pct: 0.65,
+            blocks: [],
+            raw_zwo_file: '',
+          },
+          createdAt: '2026-12-29T00:00:00Z',
+        },
+      ],
+      userText: '推荐今天最合适的一节训练课',
+      locale: 'zh',
+    });
+    assert.ok(!physioCtx.promptBriefZh.includes('undefined'), 'Coach brief must NEVER leak literal undefined');
+    assert.ok(!physioCtx.promptBriefZh.includes('有下移') && !physioCtx.promptBriefZh.includes('偏低'), 'HRV 59ms > 52ms norm must NOT be flagged as HRV dip');
+    assert.ok(physioCtx.weeklyBudget.completedTss >= 200, `Completed ICU calendar workouts must count into weekly completedTss (got ${physioCtx.weeklyBudget.completedTss})`);
+    assert.equal(physioCtx.weeklyBudget.qualityQuota.completedQualityCount, 1, 'Completed threshold calendar workout must count toward quality quota');
   } finally {
     if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemKey;

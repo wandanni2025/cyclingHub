@@ -234,15 +234,36 @@ export function compileCoachContext(params: {
     5
   );
 
+  const z2LowW = Math.round(dossier.physiology.settingFtp * 0.63);
+  const z2HighW = Math.round(dossier.physiology.settingFtp * 0.68);
+  const latestWellness =
+    Array.isArray(params.wellnessRecent) && params.wellnessRecent.length > 0
+      ? [...params.wellnessRecent].sort((a, b) => a.date.localeCompare(b.date)).slice(-1)[0]
+      : null;
+  const extraPhysioZh: string[] = [];
+  if (latestWellness?.menstrualPhase) extraPhysioZh.push(`生理期：${latestWellness.menstrualPhase}`);
+  if (typeof latestWellness?.soreness === 'number') extraPhysioZh.push(`酸痛感 ${latestWellness.soreness}/5`);
+  if (typeof latestWellness?.fatigue === 'number') extraPhysioZh.push(`主观疲劳 ${latestWellness.fatigue}/5`);
+
+  const showShortWindowTss =
+    dossier.baselines.recent7dTss > 0 || weeklyBudget.completedTss === 0;
   // Assemble compact, zero-conflict Chinese coach brief (Training & Physiology primary; Nutrition logged-only!)
   const zhLines: string[] = [
-    `【主私教大脑 · 活体画像与实时基线】`,
-    `- 体能与真实负荷：FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg) · 真实 CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}（恢复分档：${dossier.baselines.recoveryTier}）· 近3天 ${dossier.baselines.recent3dTss} TSS / 近7天 ${dossier.baselines.recent7dTss} TSS`,
-    `- 90天结构诊断：${dossier.structure.bottleneckHeadlineZh}${dossier.structure.isCantRestPersona ? '；执行脾气：恢复日爱加戏（能练不会停）' : ''}`,
-    `- 三维时间生物钟：① 周节律：${dossier.chrono.weeklyRhythmSummaryZh}；② 时段锚点：${dossier.chrono.dailyWindowSummaryZh}；③ 睡眠标尺：${dossier.chrono.sleepSummaryZh}`,
+    `【体能与生理基线】`,
+    `- 功率与负荷：FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg，常规 Z2 约 ${z2LowW}–${z2HighW}W) · CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}（${dossier.baselines.recoveryTier}）${showShortWindowTss ? `· 近3天 ${dossier.baselines.recent3dTss} TSS / 近7天 ${dossier.baselines.recent7dTss} TSS` : ''}`,
+    `- 睡眠与节律：${dossier.chrono.sleepSummaryZh}${dossier.chrono.weeklyRhythmSummaryZh !== '暂未固化固定周节律' ? ` ｜ ${dossier.chrono.weeklyRhythmSummaryZh}` : ''}${dossier.chrono.dailyWindowSummaryZh !== '训练时段弹性' ? ` ｜ ${dossier.chrono.dailyWindowSummaryZh}` : ''}`,
   ];
+  if (dossier.structure.bottleneckHeadlineZh !== '有氧与强度结构整体均衡' || dossier.structure.isCantRestPersona) {
+    zhLines.push(
+      `- 90天结构诊断：${dossier.structure.bottleneckHeadlineZh}${dossier.structure.isCantRestPersona ? '；恢复日爱加戏' : ''}`
+    );
+  }
   if (dossier.baselines.wellnessTrajectoryZh) {
-    zhLines.push(`- ${dossier.baselines.wellnessTrajectoryZh}`);
+    zhLines.push(
+      `- ${dossier.baselines.wellnessTrajectoryZh}${extraPhysioZh.length > 0 ? ` · ${extraPhysioZh.join(' · ')}` : ''}`
+    );
+  } else if (extraPhysioZh.length > 0) {
+    zhLines.push(`- 主观体征：${extraPhysioZh.join(' · ')}`);
   }
   if (dossier.baselines.z2EfRecent !== null) {
     zhLines.push(
@@ -372,23 +393,32 @@ export function compileCoachContext(params: {
     );
   }
   if (effectivePantry.length > 0) {
+    const stockedNames = effectivePantry
+      .filter((p) => p.inStock !== false)
+      .slice(0, 6)
+      .map((p) => p.name)
+      .join('、');
     zhLines.push(
-      `【车上补给柜（已接入 get_fuel_pantry / plan_on_bike_fueling 工具，涉及具体骑行/比赛/长课吃胶补水时请优先调工具精确排布，严禁凭空编造根数或突破 200mg 咖啡因上限）】：${formatFuelPantryBriefLine(effectivePantry, 'zh')}`
+      `【车上补给柜】：在用 ${stockedNames || effectivePantry.map((p) => p.name).slice(0, 4).join('、')}（需算具体根数/水壶/吃胶时间时调 plan_on_bike_fueling 工具）`
     );
   }
   if (dietaryAndGoalFacts.length > 0) {
     zhLines.push(
-      `【用户饮食禁忌、偏好与个性化营养诉求（必须严格遵守，严禁推荐忌口/过敏食材）】：${dietaryAndGoalFacts
+      `【用户饮食禁忌、偏好与个性化营养诉求】：${dietaryAndGoalFacts
         .slice(0, 8)
         .map((f) => f.summaryZh)
         .join('；')}`
     );
   }
 
-  // 4-Tier Arbitrated Constraints (P0 > P1 > P2 > P3) with explicit HARD_VETO vs SOFT_CAUTION tiers
-  if (constraints.length > 0) {
-    zhLines.push('【最高优先级仲裁指令与诊断结论（严格区分 HARD_VETO 硬拦截 vs SOFT_CAUTION 软警示，禁止违背或自相矛盾）】');
-    for (const c of constraints) {
+  // 4-Tier Arbitrated Constraints (P0 > P1 > P2 > P3): omit redundant green-sleep ADVISORY on daily_chat since sleep line already states it
+  const promptConstraints =
+    params.surface === 'daily_chat'
+      ? constraints.filter((c) => c.code !== 'PERSONAL_SLEEP_NORM_GREEN')
+      : constraints;
+  if (promptConstraints.length > 0) {
+    zhLines.push('【仲裁指令（HARD_VETO 硬拦截 / SOFT_CAUTION 软警示）】');
+    for (const c of promptConstraints) {
       zhLines.push(`- (${c.priority} · ${c.enforcementLevel}) ${c.directiveZh}`);
     }
   }
@@ -406,8 +436,9 @@ export function compileCoachContext(params: {
     zhLines.push(`- ${nutrSignals.creatineWaterNoteZh}`);
   }
 
-  if (triggeredKnowledgeZh.length > 0) {
-    zhLines.push('【命中骑行运动科学图谱节点】');
+  // Only emit triggered science knowledge nodes when an actual physiological alert or non-trivial diagnostic fired
+  if (triggeredKnowledgeZh.length > 0 && (params.surface !== 'daily_chat' || promptConstraints.length > 0)) {
+    zhLines.push('【命中运动科学要点】');
     for (const k of triggeredKnowledgeZh) {
       zhLines.push(`- ${k}`);
     }
