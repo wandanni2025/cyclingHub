@@ -1907,13 +1907,39 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         createdAt: nowIso,
         ...(resolvedCoachReaction ? { coachReaction: resolvedCoachReaction } : {}),
       };
+      let hydratedStructuredCard = llmOut.structuredCard
+        ? {
+            ...llmOut.structuredCard,
+            ...(llmOut.structuredCard.options
+              ? {
+                  options: llmOut.structuredCard.options.map((opt) => {
+                    if (!opt.workoutId) return opt;
+                    const pool = catalog.length > 0 ? catalog : getSafeCandidatePack().candidates;
+                    const picked =
+                      pool.find((w) => w.id === opt.workoutId) ||
+                      candidateWorkouts.find((w) => w.id === opt.workoutId) ||
+                      null;
+                    return picked
+                      ? { ...opt, workout: hydrateWorkoutServerSide(picked) }
+                      : opt;
+                  }),
+                }
+              : {}),
+          }
+        : null;
+      if (hydratedStructuredCard?.options?.some((opt) => Boolean(opt.workout))) {
+        // Side-by-side option cards already embed each option's own workout chart; avoid showing a duplicate solo card below.
+        recommendedWorkout = null;
+        recommendedTargetDate = null;
+      }
+
       const assistantEntry = {
         id: `cc_a_${Date.now() + 1}_${Math.random().toString(36).slice(2, 5)}`,
         role: 'assistant' as const,
         content: replyText,
         createdAt: nowIso,
         intent: resolvedIntent,
-        ...(llmOut.structuredCard ? { structuredCard: llmOut.structuredCard } : {}),
+        ...(hydratedStructuredCard ? { structuredCard: hydratedStructuredCard } : {}),
         loggedMeal: loggedMealPayload,
         loggedStrength: loggedStrengthPayload,
         loggedMicronutrients: loggedMicronutrientsPayload,

@@ -1362,6 +1362,12 @@ export interface CoachReplyChoiceOption {
   detail: string;
   recommended?: boolean;
   sendText: string;
+  /** Optional catalog workout ID bound to this option so the card can preview its power profile */
+  workoutId?: string | null;
+  /** Server-hydrated Workout preview payload for side-by-side comparison */
+  workout?: Workout | null;
+  /** Target YYYY-MM-DD when previewing/scheduling this option's workout */
+  targetDate?: string | null;
 }
 
 export interface CoachStructuredCard {

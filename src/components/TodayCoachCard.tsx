@@ -409,6 +409,28 @@ export function TodayCoachCard({
     [session]
   );
 
+  const handlePrefillChoiceOption = useCallback(
+    (option: CoachReplyChoiceOption, messageId: string) => {
+      analytics.track('coach_choice_option_prefill', {
+        optionId: option.id,
+        messageId,
+      });
+      session.setInputText(option.sendText);
+      window.setTimeout(() => {
+        const el = session.inputRef.current;
+        if (!el) return;
+        el.focus();
+        const len = option.sendText.length;
+        try {
+          el.setSelectionRange(len, len);
+        } catch {
+          // ignore
+        }
+      }, 20);
+    },
+    [session]
+  );
+
   const handleGuideTagClick = useCallback(
     (tag: (typeof activeGuideTags)[number]) => {
       analytics.track('coach_guide_tag_click', { tagId: tag.id, slotMode });
@@ -638,6 +660,7 @@ export function TodayCoachCard({
           onCalendarChanged={onCalendarChanged}
           onSelectWorkout={onSelectWorkout}
           onSelectChoiceOption={handleSelectChoiceOption}
+          onPrefillChoiceOption={handlePrefillChoiceOption}
           onNutritionUpdated={onNutritionUpdated}
           onSessionUpdated={session.replaceSessionState}
           onError={session.setError}

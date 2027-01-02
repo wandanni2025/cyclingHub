@@ -14808,6 +14808,8 @@ await (async () => {
           title: '45 分钟排酸轻踩',
           detail: '105–115W · 90–95rpm 轻齿比促进循环',
           recommended: true,
+          workoutId: 'w_altair_60m',
+          targetDate: '2027-01-02',
           sendText: '我选方案A，今天改成 45 分钟排酸轻踩，帮我排进日历',
         },
         {
@@ -14825,6 +14827,8 @@ await (async () => {
     assert.equal(cleanedCard!.options?.length, 2);
     assert.equal(cleanedCard!.options?.[0]?.id, 'A');
     assert.equal(cleanedCard!.options?.[0]?.recommended, true);
+    assert.equal(cleanedCard!.options?.[0]?.workoutId, 'w_altair_60m');
+    assert.equal(cleanedCard!.options?.[0]?.targetDate, '2027-01-02');
     assert.equal(cleanedCard!.options?.[1]?.sendText, '今天彻底休息', 'Missing sendText must fall back to title');
     assert.equal(
       cleanedCard!.bailoutRule,

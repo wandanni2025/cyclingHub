@@ -3,6 +3,7 @@ import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
 import { useI18n } from '../../i18n';
 import { getMicroReminderMeta } from '../../utils/supplementReminders';
+import { WorkoutBarChart } from '../WorkoutBarChart';
 import {
   CalendarScheduleReceiptCard,
   InlineWorkoutCard,
@@ -10,14 +11,15 @@ import {
   MicronutrientReceiptCard,
   StrengthReceiptCard,
 } from './CoachReceiptCards';
-import type {
-  CoachChatMessage,
-  CoachChatQuota,
-  CoachReplyChoiceOption,
-  CoachReplyFeedbackReason,
-  CoachReplyStatusChip,
-  DailyNutritionDashboard,
-  Workout,
+import {
+  formatDuration,
+  type CoachChatMessage,
+  type CoachChatQuota,
+  type CoachReplyChoiceOption,
+  type CoachReplyFeedbackReason,
+  type CoachReplyStatusChip,
+  type DailyNutritionDashboard,
+  type Workout,
 } from '../../types';
 
 const STATUS_TONE_DOT: Record<NonNullable<CoachReplyStatusChip['tone']>, string> = {
@@ -53,6 +55,7 @@ interface CoachChatThreadProps {
   onCalendarChanged?: () => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onSelectChoiceOption?: (option: CoachReplyChoiceOption, messageId: string) => void;
+  onPrefillChoiceOption?: (option: CoachReplyChoiceOption, messageId: string) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onSessionUpdated: (messages: CoachChatMessage[], quota: CoachChatQuota) => void;
   onError: (msg: string | null) => void;
@@ -74,13 +77,15 @@ export function CoachChatThread({
   onCalendarChanged,
   onSelectWorkout,
   onSelectChoiceOption,
+  onPrefillChoiceOption,
   onNutritionUpdated,
   onSessionUpdated,
   onError,
 }: CoachChatThreadProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const threadRef = useRef<HTMLDivElement>(null);
   const [openDownReasonMsgId, setOpenDownReasonMsgId] = useState<string | null>(null);
+  const [pendingOptionByMsg, setPendingOptionByMsg] = useState<Record<string, string>>({});
   const [chosenOptionByMsg, setChosenOptionByMsg] = useState<Record<string, string>>({});
 
   const handleSubmitReplyFeedback = useCallback(
@@ -273,69 +278,170 @@ export function CoachChatThread({
                   .replace(/\n{3,}/g, '\n\n')}
               </p>
 
-              {choiceOptions.length >= 2 && (
-                <div className="space-y-1.5">
-                  {choiceOptions.map((opt) => {
-                    const isChosen = inferredChosenOptionId === opt.id;
-                    const isDisabled = sending || Boolean(inferredChosenOptionId) || !onSelectChoiceOption;
-                    return (
-                      <button
-                        key={`${msg.id}_${opt.id}`}
-                        type="button"
-                        disabled={isDisabled}
-                        onClick={() => {
-                          if (isDisabled || !onSelectChoiceOption) return;
-                          setChosenOptionByMsg((prev) => ({ ...prev, [msg.id]: opt.id }));
-                          onSelectChoiceOption(opt, msg.id);
-                        }}
-                        className={`group w-full text-left rounded-xl px-3 py-2.5 transition-colors ${
-                          isChosen
-                            ? 'bg-[#FFF4F0]'
-                            : inferredChosenOptionId
-                              ? 'bg-white/70 opacity-60'
-                              : 'bg-white hover:bg-[#FFF8F5] active:scale-[0.995]'
-                        } disabled:cursor-default`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                            <span
-                              className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] font-semibold shrink-0 ${
-                                isChosen || opt.recommended
-                                  ? 'bg-[#D94E1F] text-white'
-                                  : 'bg-[#F4F4F0] text-[#52525B]'
-                              }`}
-                            >
-                              {opt.id}
-                            </span>
-                            <span className="text-[13px] font-semibold text-[#18181B] leading-snug">
-                              {opt.title}
-                            </span>
-                            {opt.recommended && !isChosen && (
-                              <span className="text-[10.5px] font-medium text-[#D94E1F]">
-                                {pick('推荐', 'Best')}
-                              </span>
+              {choiceOptions.length >= 2 && (() => {
+                const pendingOptId = !inferredChosenOptionId
+                  ? pendingOptionByMsg[msg.id] || null
+                  : null;
+                const pendingOpt = pendingOptId
+                  ? choiceOptions.find((o) => o.id === pendingOptId) || null
+                  : null;
+                const gridColsCls =
+                  choiceOptions.length >= 3
+                    ? 'grid grid-cols-1 sm:grid-cols-3 gap-2'
+                    : 'grid grid-cols-1 sm:grid-cols-2 gap-2';
+                return (
+                  <div className="space-y-2">
+                    <div className={gridColsCls}>
+                      {choiceOptions.map((opt) => {
+                        const isChosen = inferredChosenOptionId === opt.id;
+                        const isPreviewSelected = !inferredChosenOptionId && pendingOptId === opt.id;
+                        const isDisabled = sending || Boolean(inferredChosenOptionId) || !onSelectChoiceOption;
+                        const toggleSelect = () => {
+                          if (isDisabled) return;
+                          setPendingOptionByMsg((prev) => ({
+                            ...prev,
+                            [msg.id]: prev[msg.id] === opt.id ? '' : opt.id,
+                          }));
+                        };
+                        return (
+                          <div
+                            key={`${msg.id}_${opt.id}`}
+                            role="button"
+                            tabIndex={isDisabled ? -1 : 0}
+                            aria-disabled={isDisabled}
+                            aria-pressed={isChosen || isPreviewSelected}
+                            onClick={toggleSelect}
+                            onKeyDown={(e) => {
+                              if (isDisabled) return;
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                toggleSelect();
+                              }
+                            }}
+                            className={`group flex flex-col justify-between text-left rounded-xl p-3 transition-colors select-none ${
+                              isChosen
+                                ? 'bg-[#FFF4F0]'
+                                : isPreviewSelected
+                                  ? 'bg-[#FFF6F2] ring-1 ring-[#D94E1F]/35 cursor-pointer'
+                                  : inferredChosenOptionId
+                                    ? 'bg-white/70 opacity-55'
+                                    : isDisabled
+                                      ? 'bg-white'
+                                      : 'bg-white hover:bg-[#FFF9F6] cursor-pointer'
+                            }`}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                                  <span
+                                    className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] font-semibold shrink-0 transition-colors ${
+                                      isChosen || isPreviewSelected
+                                        ? 'bg-[#D94E1F] text-white'
+                                        : opt.recommended
+                                          ? 'bg-[#FFF4F0] text-[#D94E1F]'
+                                          : 'bg-[#F4F4F0] text-[#52525B]'
+                                    }`}
+                                  >
+                                    {opt.id}
+                                  </span>
+                                  {opt.recommended && !isChosen && (
+                                    <span className="text-[10.5px] font-medium text-[#D94E1F]">
+                                      {pick('推荐', 'Best')}
+                                    </span>
+                                  )}
+                                </div>
+                                {isChosen ? (
+                                  <span className="text-[11px] font-medium text-[#D94E1F] shrink-0">
+                                    {pick('✓ 已选', '✓ Chosen')}
+                                  </span>
+                                ) : !inferredChosenOptionId && onSelectChoiceOption ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className={`mt-0.5 w-4 h-4 rounded-full border shrink-0 flex items-center justify-center transition-colors ${
+                                      isPreviewSelected
+                                        ? 'border-[#D94E1F] bg-[#D94E1F]'
+                                        : 'border-[#D4D4D8] group-hover:border-[#D94E1F]/60'
+                                    }`}
+                                  >
+                                    {isPreviewSelected && (
+                                      <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                                    )}
+                                  </span>
+                                ) : null}
+                              </div>
+
+                              <div className="text-[13px] font-semibold text-[#18181B] leading-snug">
+                                {opt.title}
+                              </div>
+
+                              {opt.detail && (
+                                <p className="text-[12px] leading-snug text-[#52525B]">
+                                  {opt.detail}
+                                </p>
+                              )}
+                            </div>
+
+                            {opt.workout && (
+                              <div className="mt-2.5 pt-2 border-t border-[#F2F2EE] space-y-1.5">
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-[#71717A] num-tabular">
+                                    {formatDuration(opt.workout.duration_seconds, locale)} ·{' '}
+                                    {Math.round(opt.workout.normalized_power_pct * 100)}%
+                                  </span>
+                                  {onSelectWorkout && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onSelectWorkout(opt.workout!, opt.targetDate || todayYmd);
+                                      }}
+                                      className="text-[#52525B] hover:text-[#D94E1F] font-medium transition-colors"
+                                    >
+                                      {pick('看课表 →', 'Details →')}
+                                    </button>
+                                  )}
+                                </div>
+                                <WorkoutBarChart workout={opt.workout} compact height={40} ftp={ftp} />
+                              </div>
                             )}
                           </div>
-                          {isChosen ? (
-                            <span className="text-[11px] font-medium text-[#D94E1F] shrink-0 pt-0.5">
-                              {pick('✓ 已选', '✓ Chosen')}
-                            </span>
-                          ) : !inferredChosenOptionId && onSelectChoiceOption ? (
-                            <span className="text-xs text-[#A1A1AA] group-hover:text-[#D94E1F] transition-colors shrink-0 pt-0.5">
-                              →
-                            </span>
-                          ) : null}
-                        </div>
-                        {opt.detail && (
-                          <p className="mt-1 pl-7 text-[12px] leading-snug text-[#52525B]">
-                            {opt.detail}
-                          </p>
+                        );
+                      })}
+                    </div>
+
+                    {pendingOpt && !inferredChosenOptionId && onSelectChoiceOption && (
+                      <div className="flex items-center justify-end gap-2">
+                        {onPrefillChoiceOption && (
+                          <button
+                            type="button"
+                            disabled={sending}
+                            onClick={() => {
+                              setPendingOptionByMsg((prev) => ({ ...prev, [msg.id]: '' }));
+                              onPrefillChoiceOption(pendingOpt, msg.id);
+                            }}
+                            className="h-8 px-2.5 rounded-lg bg-white hover:bg-[#EFEFEA] text-[12px] font-medium text-[#52525B] hover:text-[#18181B] transition-colors disabled:opacity-45"
+                          >
+                            {pick('填入微调', 'Edit first')}
+                          </button>
                         )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                        <button
+                          type="button"
+                          disabled={sending}
+                          onClick={() => {
+                            if (sending) return;
+                            setChosenOptionByMsg((prev) => ({ ...prev, [msg.id]: pendingOpt.id }));
+                            setPendingOptionByMsg((prev) => ({ ...prev, [msg.id]: '' }));
+                            onSelectChoiceOption(pendingOpt, msg.id);
+                          }}
+                          className="h-8 px-3.5 rounded-lg bg-[#D94E1F] hover:bg-[#C24118] text-[12px] font-medium text-white transition-colors disabled:opacity-45"
+                        >
+                          {pick(`确认方案 ${pendingOpt.id}`, `Confirm Option ${pendingOpt.id}`)}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {bailoutRule && (
                 <div className="rounded-xl bg-white/85 px-3 py-2 flex items-start gap-2 text-[12px] leading-snug text-[#52525B]">
@@ -445,7 +551,7 @@ export function CoachChatThread({
                   />
                 )}
 
-              {msg.recommendedWorkout && (
+              {msg.recommendedWorkout && !choiceOptions.some((opt) => Boolean(opt.workout)) && (
                 <InlineWorkoutCard
                   workout={msg.recommendedWorkout}
                   targetDate={msg.recommendedTargetDate}
