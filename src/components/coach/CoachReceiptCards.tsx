@@ -13,6 +13,7 @@ import { WorkoutBarChart } from '../WorkoutBarChart';
 import { WeekPlanCard } from './CoachStructuredCards';
 import {
   formatDuration,
+  type CoachChatLoggedCrossSport,
   type CoachChatLoggedMeal,
   type CoachChatLoggedMicronutrients,
   type CoachChatLoggedStrength,
@@ -412,6 +413,111 @@ export function StrengthReceiptCard({
                 className="text-[#18181B] hover:text-[#D94E1F] font-medium transition-colors"
               >
                 {pick('日历 →', 'Calendar →')}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={undoing}
+              onClick={handleUndo}
+              className="text-[#71717A] hover:text-[#B42318] transition-colors disabled:opacity-50"
+            >
+              {undoing ? pick('撤销中…', 'Undoing…') : pick('撤销', 'Undo')}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+interface CrossSportReceiptCardProps {
+  messageId: string;
+  crossSport: CoachChatLoggedCrossSport;
+  todayYmd: string;
+  onGoNutrition?: () => void;
+  onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
+  onCrossSportActivitiesUpdated?: (items: import('../../types').CrossSportActivityRecord[]) => void;
+  onSessionUpdated: (messages: CoachChatMessage[], quota: CoachChatQuota) => void;
+  onError: (msg: string | null) => void;
+}
+
+export function CrossSportReceiptCard({
+  messageId,
+  crossSport,
+  todayYmd,
+  onGoNutrition,
+  onNutritionUpdated,
+  onCrossSportActivitiesUpdated,
+  onSessionUpdated,
+  onError,
+}: CrossSportReceiptCardProps) {
+  const { isEn, pick } = useI18n();
+  const [undoing, setUndoing] = useState(false);
+
+  const handleUndo = async () => {
+    setUndoing(true);
+    onError(null);
+    try {
+      const res = await apiClient.undoCoachChatCrossSport({
+        messageId,
+        crossId: crossSport.crossId,
+        date: todayYmd,
+      });
+      analytics.track('coach_chat_cross_sport_autolog', {
+        sport: crossSport.sport,
+        durationMin: crossSport.durationMin,
+        action: 'undo',
+      });
+      onSessionUpdated(res.messages, res.quota);
+      if (res.nutritionDashboard) {
+        onNutritionUpdated?.(res.nutritionDashboard);
+      }
+      if (res.crossSportActivities) {
+        onCrossSportActivitiesUpdated?.(res.crossSportActivities);
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : undefined;
+      onError(message || pick('撤销失败，请稍后重试', 'Could not undo — please try again.'));
+    } finally {
+      setUndoing(false);
+    }
+  };
+
+  const sportLabelZh =
+    crossSport.sport === 'run' ? '跑步' : crossSport.sport === 'swim' ? '游泳' : '跨项有氧';
+  const sportLabelEn =
+    crossSport.sport === 'run' ? 'Run' : crossSport.sport === 'swim' ? 'Swim' : 'Cross-training';
+  const distTag =
+    crossSport.distanceKm && crossSport.distanceKm > 0
+      ? crossSport.sport === 'swim'
+        ? ` · ${Math.round(crossSport.distanceKm * 1000)}m`
+        : ` · ${crossSport.distanceKm}km`
+      : '';
+
+  return (
+    <div className="rounded-xl bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+      {crossSport.undone ? (
+        <span className="text-[#A1A1AA]">
+          {pick('已撤销该跨项训练记录', 'Cross-sport entry undone')}
+        </span>
+      ) : (
+        <>
+          <div className="flex items-center gap-2 min-w-0 flex-wrap num-tabular">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+            <span className="font-medium text-[#18181B]">
+              {isEn
+                ? `Logged ${crossSport.date === todayYmd ? 'today' : crossSport.date.slice(5)} ${sportLabelEn} · ${crossSport.name} (${crossSport.durationMin}m${distTag}) · ~${crossSport.tss} TSS · +${crossSport.estKcal} kcal`
+                : `已记入${crossSport.date === todayYmd ? '今日' : crossSport.date.slice(5)}${sportLabelZh} · ${crossSport.name} ${crossSport.durationMin}m${distTag} · ~${crossSport.tss} TSS · 热量+${crossSport.estKcal} kcal`}
+            </span>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            {onGoNutrition && (
+              <button
+                type="button"
+                onClick={onGoNutrition}
+                className="text-[#18181B] hover:text-[#D94E1F] font-medium transition-colors"
+              >
+                {pick('营养 →', 'Nutrition →')}
               </button>
             )}
             <button

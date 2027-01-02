@@ -1519,6 +1519,7 @@ export interface CoachChatMessage {
   generatedPlanPreview?: CoachChatPlanPreviewCardData | null;
   loggedMeal?: CoachChatLoggedMeal | null;
   loggedStrength?: CoachChatLoggedStrength | null;
+  loggedCrossSport?: CoachChatLoggedCrossSport | null;
   loggedMicronutrients?: CoachChatLoggedMicronutrients | null;
   savedCustomFood?: CoachChatSavedCustomFood | null;
   scheduledCalendar?: CoachChatScheduledCalendar | null;
@@ -1564,6 +1565,40 @@ export interface StrengthActivityRecord {
   rpe?: number | null;
   feel?: 'easy' | 'normal' | 'sore' | null;
   source: 'icu' | 'strava' | 'chat' | 'manual';
+}
+
+export type CrossSportKind = 'run' | 'swim' | 'other_endurance';
+
+export interface CrossSportActivityRecord {
+  id: string;
+  date: string; // YYYY-MM-DD
+  startEpochSec?: number;
+  sport: CrossSportKind;
+  rawSportType?: string;
+  name: string;
+  durationMin: number;
+  distanceKm?: number | null;
+  tss: number;
+  estKcal: number;
+  avgHr?: number | null;
+  rpe?: number | null;
+  isQuality?: boolean;
+  isStravaDerived?: boolean;
+  source: 'icu' | 'strava' | 'chat' | 'manual';
+}
+
+export interface CoachChatLoggedCrossSport {
+  crossId: string;
+  date: string;
+  sport: CrossSportKind;
+  name: string;
+  durationMin: number;
+  distanceKm?: number | null;
+  tss: number;
+  estKcal: number;
+  rpe?: number | null;
+  isQuality?: boolean;
+  undone?: boolean;
 }
 
 export type CoachFactCategory =

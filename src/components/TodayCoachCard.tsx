@@ -51,6 +51,7 @@ import type {
   CoachChatQuota,
   CoachMemoryProfile,
   CoachReplyChoiceOption,
+  CrossSportActivityRecord,
   DailyNutritionDashboard,
   FatigueDowngradeRecord,
   ScheduledWorkoutItem,
@@ -63,6 +64,7 @@ import type {
 export interface TodayCoachCardProps {
   profile: AthleteProfile;
   activities: ActivityRecord[];
+  crossSportActivities?: CrossSportActivityRecord[];
   strengthActivities?: StrengthActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
@@ -87,6 +89,7 @@ export interface TodayCoachCardProps {
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onActivityUpdated?: (updated: ActivityRecord) => void;
   onStrengthActivitiesUpdated?: (items: StrengthActivityRecord[]) => void;
+  onCrossSportActivitiesUpdated?: (items: CrossSportActivityRecord[]) => void;
   onFatigueDowngradeUpdated?: (payload: FatigueDowngradeUpdatePayload) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onCoachChatUpdated?: (snapshot: CoachChatTodaySnapshot) => void;
@@ -135,6 +138,7 @@ const STRENGTH_SAMPLES_EN = [
 export function TodayCoachCard({
   profile,
   activities,
+  crossSportActivities = [],
   strengthActivities = [],
   scheduledWorkouts = [],
   activePlan = null,
@@ -155,6 +159,7 @@ export function TodayCoachCard({
   onBrainUpdated,
   onActivityUpdated,
   onStrengthActivitiesUpdated,
+  onCrossSportActivitiesUpdated,
   onFatigueDowngradeUpdated,
   onNutritionUpdated,
   onCoachChatUpdated,
@@ -227,6 +232,7 @@ export function TodayCoachCard({
     () =>
       buildCoachOpeningHook({
         activities,
+        crossSportActivities,
         strengthActivities,
         scheduledWorkouts,
         activePlan,
@@ -242,6 +248,7 @@ export function TodayCoachCard({
       }),
     [
       activities,
+      crossSportActivities,
       strengthActivities,
       scheduledWorkouts,
       activePlan,
@@ -256,6 +263,30 @@ export function TodayCoachCard({
       lastImpressedOnMount,
     ]
   );
+
+  const crossSport7dSummary = useMemo(() => {
+    if (!Array.isArray(crossSportActivities) || crossSportActivities.length === 0) return null;
+    const todayMs = Date.parse(`${todayYmd.slice(0, 10)}T00:00:00Z`);
+    if (!Number.isFinite(todayMs)) return null;
+    let tss = 0;
+    let hasRun = false;
+    let hasSwim = false;
+    for (const c of crossSportActivities) {
+      if (!c || !c.date) continue;
+      const ms = Date.parse(`${c.date.slice(0, 10)}T00:00:00Z`);
+      if (!Number.isFinite(ms)) continue;
+      const age = Math.round((todayMs - ms) / 86_400_000);
+      if (age >= 0 && age < 7) {
+        tss += Math.round(c.tss || 0);
+        if (c.sport === 'run') hasRun = true;
+        if (c.sport === 'swim') hasSwim = true;
+      }
+    }
+    if (tss <= 0) return null;
+    const prefixZh = hasRun && hasSwim ? '游/跑' : hasRun ? '跑步' : hasSwim ? '游泳' : '跨项';
+    const prefixEn = hasRun && hasSwim ? 'Swim/Run' : hasRun ? 'Run' : hasSwim ? 'Swim' : 'Cross';
+    return { tss, prefixZh, prefixEn };
+  }, [crossSportActivities, todayYmd]);
 
   const impressionNotes = useMemo(
     () =>
@@ -280,6 +311,7 @@ export function TodayCoachCard({
     onCoachChatUpdated,
     onCalendarChanged,
     onStrengthActivitiesUpdated,
+    onCrossSportActivitiesUpdated,
     onBrainUpdated,
     onMemoryUpdated,
     onProfileUpdated,
@@ -587,6 +619,13 @@ export function TodayCoachCard({
               {openingHook.load.tsb >= 0 ? `+${openingHook.load.tsb}` : openingHook.load.tsb}
             </span>
           )}
+          {crossSport7dSummary && (
+            <span className="px-2 py-0.5 rounded-md bg-[#F4F4F0] text-[#52525B] text-[10.5px] font-medium num-tabular">
+              {isEn
+                ? `${crossSport7dSummary.prefixEn} 7d +${crossSport7dSummary.tss} TSS`
+                : `${crossSport7dSummary.prefixZh} 7d +${crossSport7dSummary.tss} TSS`}
+            </span>
+          )}
           {slotMode === 'active_chat' &&
             nutritionToday?.weeklyPayoff &&
             nutritionToday.weeklyPayoff.activeRecordDays7d >= 1 && (
@@ -750,6 +789,7 @@ export function TodayCoachCard({
           onPrefillChoiceOption={handlePrefillChoiceOption}
           onAskRecoveryMeal={handleAskRecoveryFuel}
           onNutritionUpdated={onNutritionUpdated}
+          onCrossSportActivitiesUpdated={onCrossSportActivitiesUpdated}
           onSessionUpdated={session.replaceSessionState}
           onError={session.setError}
         />

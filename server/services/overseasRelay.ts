@@ -20,6 +20,7 @@ import {
   upsertImportedIcuScheduledWorkouts,
   upsertRealActivities,
   upsertStrengthActivities,
+  upsertCrossSportActivities,
 } from './store.ts';
 import {
   buildIcuWorkoutPayload,
@@ -43,6 +44,8 @@ import { commitGlobalMemoryOps, ensureCoachBrain } from '../coach/brain/memoryBu
 import { buildStrengthSyncPluginMemoryOps } from '../coach/plugins/index.ts';
 import type {
   ActivityRecord,
+  CrossSportActivityRecord,
+  CrossSportKind,
   NutritionDayPlan,
   OriginProvider,
   StravaWritebackSettings,
@@ -58,6 +61,139 @@ const ICU_BASE = 'https://intervals.icu/api/v1';
 const STRAVA_BASE = 'https://www.strava.com/api/v3';
 
 const EXPLICIT_TZ_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+const RUN_SPORT_TYPES = new Set([
+  'Run',
+  'VirtualRun',
+  'TrailRun',
+  'Treadmill',
+  'TrackRun',
+]);
+
+const SWIM_SPORT_TYPES = new Set([
+  'Swim',
+  'OpenWaterSwim',
+  'LapSwim',
+]);
+
+const OTHER_ENDURANCE_SPORT_TYPES = new Set([
+  'Rowing',
+  'VirtualRow',
+  'NordicSki',
+  'BackcountrySki',
+  'RollerSki',
+  'Elliptical',
+  'StairStepper',
+  'Hike',
+  'Kayaking',
+  'StandUpPaddling',
+]);
+
+export function classifyCrossSportType(rawType: string): CrossSportKind | null {
+  const t = String(rawType || '').trim();
+  if (!t) return null;
+  if (RUN_SPORT_TYPES.has(t)) return 'run';
+  if (SWIM_SPORT_TYPES.has(t)) return 'swim';
+  if (OTHER_ENDURANCE_SPORT_TYPES.has(t)) return 'other_endurance';
+  return null;
+}
+
+export function estimateCrossSportLoadAndKcal(params: {
+  sport: CrossSportKind;
+  durationMin: number;
+  distanceKm?: number | null;
+  rawTss?: number | null;
+  rawKcal?: number | null;
+  avgHr?: number | null;
+  rpe?: number | null;
+  weightKg?: number;
+  name?: string;
+}): { tss: number; estKcal: number; isQuality: boolean } {
+  const durMin = Math.max(10, Math.min(720, Math.round(Number(params.durationMin) || 0)));
+  const safeWeight = Math.max(40, Math.min(120, Number(params.weightKg) || 65));
+  const distKm =
+    typeof params.distanceKm === 'number' && Number.isFinite(params.distanceKm) && params.distanceKm > 0
+      ? params.distanceKm
+      : null;
+  const rawTss =
+    typeof params.rawTss === 'number' && Number.isFinite(params.rawTss) && params.rawTss > 0
+      ? Math.round(params.rawTss)
+      : null;
+  const rawKcal =
+    typeof params.rawKcal === 'number' && Number.isFinite(params.rawKcal) && params.rawKcal >= 40
+      ? Math.round(params.rawKcal)
+      : null;
+  const avgHr =
+    typeof params.avgHr === 'number' && Number.isFinite(params.avgHr) && params.avgHr >= 70
+      ? Math.round(params.avgHr)
+      : null;
+  const rpe =
+    typeof params.rpe === 'number' && Number.isFinite(params.rpe) && params.rpe > 0
+      ? params.rpe
+      : null;
+  const titleLower = String(params.name || '').toLowerCase();
+  const titleIndicatesQuality =
+    titleLower.includes('间歇') ||
+    titleLower.includes('阈值') ||
+    titleLower.includes('节奏') ||
+    titleLower.includes('乳酸') ||
+    titleLower.includes('砖式') ||
+    titleLower.includes('比赛') ||
+    titleLower.includes('tempo') ||
+    titleLower.includes('threshold') ||
+    titleLower.includes('interval') ||
+    titleLower.includes('track') ||
+    titleLower.includes('brick') ||
+    titleLower.includes('race');
+
+  const tssPerHour = rawTss !== null ? rawTss / (durMin / 60) : 0;
+  const isQuality = Boolean(
+    titleIndicatesQuality ||
+      (rpe !== null && rpe >= 7) ||
+      (avgHr !== null && avgHr >= (params.sport === 'swim' ? 152 : 162)) ||
+      tssPerHour >= (params.sport === 'run' ? 76 : 66)
+  );
+
+  const tss =
+    rawTss !== null
+      ? rawTss
+      : Math.max(
+          8,
+          Math.round(
+            (durMin / 60) *
+              (params.sport === 'run'
+                ? isQuality
+                  ? 82
+                  : 62
+                : params.sport === 'swim'
+                  ? isQuality
+                    ? 68
+                    : 52
+                  : isQuality
+                    ? 60
+                    : 46)
+          )
+        );
+
+  let estKcal = rawKcal ?? 0;
+  if (!estKcal) {
+    if (params.sport === 'run' && distKm !== null && distKm >= 0.8) {
+      estKcal = Math.round(distKm * safeWeight * 1.02);
+    } else if (params.sport === 'run') {
+      estKcal = Math.round(durMin * (isQuality ? 12.2 : 9.8) * (safeWeight / 65));
+    } else if (params.sport === 'swim') {
+      estKcal = Math.round(durMin * (isQuality ? 9.8 : 7.8) * (safeWeight / 65));
+    } else {
+      estKcal = Math.round(durMin * (isQuality ? 8.8 : 7.0) * (safeWeight / 65));
+    }
+  }
+
+  return {
+    tss,
+    estKcal: Math.max(40, Math.min(6000, estKcal)),
+    isQuality,
+  };
+}
 
 function parseUtcIsoEpochSec(raw: unknown): number | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -996,7 +1132,9 @@ export async function syncRealIcuActivities(
   let httpStatus: number | undefined;
   const stInit = getUserState(userId);
   const prevTodayRideKeys = getTodayRideKeySet(stInit.activities);
-  const days = resolveIncrementalSyncDays(stInit, 'icu', requestedDays);
+  const needsCrossSportBackfill = !Array.isArray(stInit.crossSportActivities);
+  const baseDays = resolveIncrementalSyncDays(stInit, 'icu', requestedDays);
+  const days = needsCrossSportBackfill ? Math.max(baseDays, 42) : baseDays;
   markSyncState(
     userId,
     'icu',
@@ -1141,6 +1279,71 @@ export async function syncRealIcuActivities(
         stStr.coachBrain = committed.brain;
         saveUserState(userId, stStr);
       }
+    }
+
+    // Capture triathlon / multi-sport endurance activities (Run, Swim, Rowing, Ski, etc.)
+    // into `crossSportActivities` so pure cycling 6-axis power radar stays 100% uncorrupted
+    // while Coach Brain, 48h/3d fatigue guard, and Daily Nutrition budget see full systemic load!
+    const currentWeightKg = getUserState(userId).profile.weightKg || 65;
+    const icuCrossSportRecords: CrossSportActivityRecord[] = rawList
+      .map((a): CrossSportActivityRecord | null => {
+        const rawType = String(a.type || '');
+        const sport = classifyCrossSportType(rawType);
+        if (!sport || Boolean(a._note)) return null;
+        const durSec = Number(a.moving_time || a.elapsed_time || 0);
+        if (!Number.isFinite(durSec) || durSec < 600) return null;
+        const durationMin = Math.round(durSec / 60);
+        const rawDistM = Number(a.distance || 0);
+        const distanceKm =
+          Number.isFinite(rawDistM) && rawDistM > 50
+            ? Math.round((rawDistM / 1000) * 100) / 100
+            : null;
+        const avgHr =
+          Number(a.average_heartrate || 0) >= 60 ? Math.round(Number(a.average_heartrate)) : null;
+        const rpe =
+          Number.isFinite(Number(a.icu_rpe)) && Number(a.icu_rpe) > 0 ? Number(a.icu_rpe) : null;
+        const defaultName =
+          sport === 'run' ? '跑步' : sport === 'swim' ? '游泳' : '跨项有氧';
+        const name = String(a.name || defaultName).slice(0, 80);
+        const { isStrava } = mapIcuOrigin(a.source);
+        const rawKcal =
+          Number(a.calories || 0) >= 40
+            ? Number(a.calories)
+            : Number(a.icu_joules || 0) >= 150_000
+              ? Math.round(Number(a.icu_joules) / 1000)
+              : null;
+        const est = estimateCrossSportLoadAndKcal({
+          sport,
+          durationMin,
+          distanceKm,
+          rawTss: Number(a.icu_training_load || 0) || null,
+          rawKcal,
+          avgHr,
+          rpe,
+          weightKg: currentWeightKg,
+          name,
+        });
+        return {
+          id: `icu_xs_${a.id}`,
+          date: String(a.start_date_local || '').slice(0, 10) || newest,
+          startEpochSec: parseIcuStartEpochSec(a),
+          sport,
+          rawSportType: rawType,
+          name,
+          durationMin,
+          ...(distanceKm !== null ? { distanceKm } : {}),
+          tss: est.tss,
+          estKcal: est.estKcal,
+          ...(avgHr !== null ? { avgHr } : {}),
+          ...(rpe !== null ? { rpe } : {}),
+          isQuality: est.isQuality,
+          isStravaDerived: isStrava,
+          source: 'icu',
+        };
+      })
+      .filter((x): x is CrossSportActivityRecord => x !== null);
+    if (icuCrossSportRecords.length > 0 || needsCrossSportBackfill) {
+      upsertCrossSportActivities(userId, icuCrossSportRecords, needsCrossSportBackfill);
     }
 
     const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));
@@ -1638,6 +1841,57 @@ export async function syncRealStravaActivities(
         stStr.coachBrain = committed.brain;
         saveUserState(userId, stStr);
       }
+    }
+
+    const stravaWeightKg = getUserState(userId).profile.weightKg || 65;
+    const stravaCrossSportRecords: CrossSportActivityRecord[] = rawList
+      .map((a): CrossSportActivityRecord | null => {
+        const rawSport = String(a.sport_type || a.type || '');
+        const sport = classifyCrossSportType(rawSport);
+        const dateYmd = String(a.start_date_local || '').slice(0, 10);
+        const durSec = Number(a.moving_time || a.elapsed_time || 0);
+        if (!sport || durSec < 600 || (dateYmd && dateYmd < cutoffYmd)) return null;
+        const durationMin = Math.round(durSec / 60);
+        const rawDistM = Number(a.distance || 0);
+        const distanceKm =
+          Number.isFinite(rawDistM) && rawDistM > 50
+            ? Math.round((rawDistM / 1000) * 100) / 100
+            : null;
+        const avgHr =
+          Number(a.average_heartrate || 0) >= 60 ? Math.round(Number(a.average_heartrate)) : null;
+        const defaultName =
+          sport === 'run' ? '跑步' : sport === 'swim' ? '游泳' : '跨项有氧';
+        const name = String(a.name || defaultName).slice(0, 80);
+        const est = estimateCrossSportLoadAndKcal({
+          sport,
+          durationMin,
+          distanceKm,
+          rawTss: Number(a.suffer_score || 0) > 0 ? Math.round(Number(a.suffer_score) * 0.85) : null,
+          rawKcal: Number(a.kilojoules || 0) >= 50 ? Math.round(Number(a.kilojoules)) : null,
+          avgHr,
+          weightKg: stravaWeightKg,
+          name,
+        });
+        return {
+          id: `strava_xs_${a.id}`,
+          date: dateYmd,
+          startEpochSec: parseStravaStartEpochSec(a),
+          sport,
+          rawSportType: rawSport,
+          name,
+          durationMin,
+          ...(distanceKm !== null ? { distanceKm } : {}),
+          tss: est.tss,
+          estKcal: est.estKcal,
+          ...(avgHr !== null ? { avgHr } : {}),
+          isQuality: est.isQuality,
+          isStravaDerived: true,
+          source: 'strava',
+        };
+      })
+      .filter((x): x is CrossSportActivityRecord => x !== null);
+    if (stravaCrossSportRecords.length > 0) {
+      upsertCrossSportActivities(userId, stravaCrossSportRecords);
     }
 
     const existingById = new Map(getUserState(userId).activities.map((x) => [x.id, x]));

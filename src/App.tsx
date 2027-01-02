@@ -1111,6 +1111,10 @@ function App() {
     setAppState((prev) => (prev ? { ...prev, strengthActivities } : prev));
   }, []);
 
+  const handleCrossSportActivitiesUpdated = useCallback((crossSportActivities: import('./types').CrossSportActivityRecord[]) => {
+    setAppState((prev) => (prev ? { ...prev, crossSportActivities } : prev));
+  }, []);
+
   const handleFatigueDowngradeUpdated = useCallback(
     (payload: import('./components/coach/CoachFatigueDowngradeBar').FatigueDowngradeUpdatePayload) => {
       setAppState((prev) => {
@@ -1781,6 +1785,7 @@ function App() {
                   );
                 }}
                 activities={appState?.activities || []}
+                crossSportActivities={appState?.crossSportActivities || []}
                 strengthActivities={appState?.strengthActivities || []}
                 scheduledWorkouts={appState?.scheduledWorkouts || []}
                 activePlan={appState?.activePlan || null}
@@ -1864,6 +1869,7 @@ function App() {
                 onSelectActivity={openActivity}
                 onActivityUpdated={handleActivityUpdated}
                 onStrengthActivitiesUpdated={handleStrengthActivitiesUpdated}
+                onCrossSportActivitiesUpdated={handleCrossSportActivitiesUpdated}
                 onFatigueDowngradeUpdated={handleFatigueDowngradeUpdated}
                 featuredWorkout={featuredWorkout}
                 totalCatalogCount={catalogWorkouts.length || 956}

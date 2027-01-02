@@ -8,6 +8,7 @@ import type {
   AthleteProfile,
   CoachBrainState,
   CoachPendingFollowUp,
+  CrossSportActivityRecord,
   DailyNutritionDashboard,
   ScheduledWorkoutItem,
   StrengthActivityRecord,
@@ -804,6 +805,7 @@ function buildStrengthHint(locale: 'zh' | 'en'): string {
 
 export function buildCoachOpeningHook(params: {
   activities: ActivityRecord[];
+  crossSportActivities?: CrossSportActivityRecord[];
   strengthActivities?: StrengthActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
@@ -824,6 +826,7 @@ export function buildCoachOpeningHook(params: {
 }): CoachOpeningHook {
   const {
     activities,
+    crossSportActivities,
     strengthActivities,
     scheduledWorkouts,
     activePlan,
@@ -844,6 +847,20 @@ export function buildCoachOpeningHook(params: {
   const safeActs = Array.isArray(activities)
     ? activities.filter((a) => !isEmptyStubActivity(a) && a.originProvider !== 'demo_seed')
     : [];
+  const safeCross = Array.isArray(crossSportActivities)
+    ? crossSportActivities.filter((c) => Boolean(c) && (c.durationMin || 0) >= 10)
+    : [];
+  const crossRecent7d = safeCross.filter((c) => {
+    const age = diffDaysYmd(todayYmd, String(c.date || '').slice(0, 10));
+    return age >= 0 && age < 7;
+  });
+  const cross7dTss = crossRecent7d.reduce((s, c) => s + Math.round(c.tss || 0), 0);
+  const recentCross48h = [...safeCross]
+    .filter((c) => {
+      const age = diffDaysYmd(todayYmd, String(c.date || '').slice(0, 10));
+      return age >= 0 && age <= 1;
+    })
+    .sort((a, b) => b.date.localeCompare(a.date))[0] || null;
   const recovery = computeRecoveryCapacityProfile(safeActs, todayYmd, profile.ftp, wellnessRecent);
   // Prefer official ICU wellness CTL/ATL when available so displayed Fitness/Form matches ICU exactly
   const latestWellness = Array.isArray(wellnessRecent)
@@ -978,8 +995,8 @@ export function buildCoachOpeningHook(params: {
     }
   }
 
-  // ── Case C: Not yet synced ──────────────────────────────
-  if (safeActs.length === 0) {
+  // ── Case C: Not yet synced (and zero cross-sport sessions) ──────────────────────────────
+  if (safeActs.length === 0 && safeCross.length === 0) {
     const mealHint = buildAdaptiveMealHint(locale, nowMs, false);
     return {
       hookCase: 'not_synced',
@@ -1333,6 +1350,23 @@ export function buildCoachOpeningHook(params: {
       ? `, with "${tomorrowPreload.title.slice(0, 26)}" (${tomorrowPreload.durationMin}m) coming up tomorrow`
       : '';
 
+  const crossClauseZh = recentCross48h
+    ? `，${recentCross48h.date.slice(0, 10) === todayYmd ? '今天' : '昨天'}还完成了 ${recentCross48h.durationMin} 分钟${
+        recentCross48h.sport === 'run' ? '跑步' : recentCross48h.sport === 'swim' ? '游泳' : '跨项'
+      }（${Math.round(recentCross48h.tss)} TSS）`
+    : cross7dTss > 0
+      ? `，近 7 天跑/游累计 +${cross7dTss} TSS 已一并算入全身负荷`
+      : '';
+  const crossClauseEn = recentCross48h
+    ? `, plus ${recentCross48h.durationMin}m of ${
+        recentCross48h.sport === 'run' ? 'running' : recentCross48h.sport === 'swim' ? 'swimming' : 'cross-training'
+      } (${Math.round(recentCross48h.tss)} TSS) ${
+        recentCross48h.date.slice(0, 10) === todayYmd ? 'today' : 'yesterday'
+      }`
+    : cross7dTss > 0
+      ? `, with +${cross7dTss} TSS of 7d swim/run load factored in`
+      : '';
+
   const missedClauseZh = yesterdayMissed
     ? `昨天原定的「${yesterdayMissed.title.slice(0, 22)}」没骑上没事，顺着生活节奏来就好——`
     : '';
@@ -1341,14 +1375,14 @@ export function buildCoachOpeningHook(params: {
     : '';
 
   const message = isEn
-    ? `${missedClauseEn}${formTagEn}${planClauseEn}${kcalClauseEn}. ${
+    ? `${missedClauseEn}${formTagEn}${crossClauseEn}${planClauseEn}${kcalClauseEn}. ${
         yesterdayMissed
           ? 'Want to slide yesterday’s ride forward or rebalance the week?'
           : tomorrowPreload
             ? 'Want to prep tonight’s carbs and tomorrow’s bottles/gels?'
             : 'Want to talk through today’s training?'
       }`
-    : `${missedClauseZh}${formTagZh}${planClauseZh}${kcalClauseZh}。${
+    : `${missedClauseZh}${formTagZh}${crossClauseZh}${planClauseZh}${kcalClauseZh}。${
         yesterdayMissed
           ? '要把昨天的课顺延补上，还是按今天状态重新排？'
           : tomorrowPreload
@@ -1361,6 +1395,9 @@ export function buildCoachOpeningHook(params: {
     eyebrowParts.push(`CTL ${load.ctl}`, `TSB ${tsbStr}`);
   } else if (load.tss7d > 0) {
     eyebrowParts.push(isEn ? `7d ${load.tss7d} TSS` : `近7天 ${load.tss7d} TSS`);
+  }
+  if (cross7dTss > 0) {
+    eyebrowParts.push(isEn ? `Swim/Run 7d +${cross7dTss} TSS` : `游/跑7天 +${cross7dTss} TSS`);
   }
 
   const mealHint = buildAdaptiveMealHint(locale, nowMs, false);

@@ -19,11 +19,13 @@
 import type {
   CoachChatProfileUpdateReceipt,
   CoachChatProfileUpdateSnapshot,
+  CrossSportKind,
   FoodItemEstimate,
   MealSlot,
   MicronutrientKey,
   NutritionGoal,
 } from '../../../src/types.ts';
+import { estimateCrossSportLoadAndKcal } from '../../services/overseasRelay.ts';
 import { sanitizeMealItems } from '../../engines/coachChat.ts';
 import {
   resolveStrengthLogDateYmd,
@@ -51,6 +53,25 @@ const VALID_NUTRITION_GOALS = new Set<NutritionGoal>([
   'maintain',
   'performance',
 ]);
+
+const VALID_CROSS_SPORTS = new Set<CrossSportKind>([
+  'run',
+  'swim',
+  'other_endurance',
+]);
+
+export interface LlmCrossSportLog {
+  sport: CrossSportKind;
+  durationMin: number;
+  distanceKm: number | null;
+  tss: number;
+  estKcal: number;
+  rpe: number | null;
+  isQuality: boolean;
+  name: string;
+  day: string;
+  date: string;
+}
 
 const GOAL_LABEL_ZH: Record<NutritionGoal, string> = {
   fat_loss: '减脂',
@@ -82,6 +103,7 @@ export interface CoachActionToolRuntime {
   getMealLog: () => CoachActionMealProposal | null;
   getAmendLastMeal: () => boolean;
   getStrengthLog: () => LlmStrengthLog | null;
+  getCrossSportLog: () => LlmCrossSportLog | null;
   getMicronutrientLogs: () => LlmMicronutrientLog[];
   getSaveCustomFood: () => LlmSaveCustomFood | null;
   getReminderOps: () => LlmReminderOp[];
@@ -334,9 +356,59 @@ export const TOOL_UPDATE_ATHLETE_METRICS: StepFunToolDef = {
   },
 };
 
+export const TOOL_LOG_CROSS_SPORT_SESSION: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'log_cross_sport_session',
+    description:
+      'Record a completed triathlon / cross-sport endurance session (running, swimming, rowing, ski, hike) that the athlete ALREADY did today, yesterday, or on a specific date when not yet synced from Intervals.icu. Updates systemic training load, lower-limb eccentric run recovery guards, and daily calorie & carb targets automatically.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sport: {
+          type: 'string',
+          enum: ['run', 'swim', 'other_endurance'],
+          description: 'Cross-sport discipline: run (road/trail/treadmill/track), swim (pool/open-water), or other_endurance.',
+        },
+        durationMin: {
+          type: 'number',
+          description: 'Completed moving duration in minutes (10–600).',
+        },
+        distanceKm: {
+          type: 'number',
+          description: 'Optional completed distance in km (e.g. 10 for 10km run, 2.0 for 2000m swim).',
+        },
+        tss: {
+          type: 'number',
+          description: 'Optional explicit TSS / training load if stated by the athlete (8–500).',
+        },
+        rpe: {
+          type: 'number',
+          description: 'Optional session RPE 1–10.',
+        },
+        isQuality: {
+          type: 'boolean',
+          description: 'True when the session included threshold/tempo/track intervals or brick race pace.',
+        },
+        name: {
+          type: 'string',
+          description: 'Concise session title (<=48 chars), e.g. "晨跑 10km" or "泳池有氧 2000m".',
+        },
+        day: {
+          type: 'string',
+          description: '"today", "yesterday", or exact "YYYY-MM-DD".',
+        },
+      },
+      required: ['sport', 'durationMin'],
+      additionalProperties: false,
+    },
+  },
+};
+
 export const COACH_ACTION_TOOLS: StepFunToolDef[] = [
   TOOL_LOG_MEAL_ENTRY,
   TOOL_LOG_STRENGTH_SESSION,
+  TOOL_LOG_CROSS_SPORT_SESSION,
   TOOL_LOG_MICRONUTRIENTS,
   TOOL_SAVE_CUSTOM_FOOD_COMBO,
   TOOL_MANAGE_SUPPLEMENT_REMINDER,
@@ -372,6 +444,7 @@ export function createCoachActionToolRuntime(params: {
   let mealProposal: CoachActionMealProposal | null = null;
   let amendLastMealFlag = false;
   let strengthProposal: LlmStrengthLog | null = null;
+  let crossSportProposal: LlmCrossSportLog | null = null;
   const microByKey = new Map<MicronutrientKey, LlmMicronutrientLog>();
   let saveCustomFoodProposal: LlmSaveCustomFood | null = null;
   const reminderByKey = new Map<MicronutrientKey, LlmReminderOp>();
@@ -477,6 +550,103 @@ export function createCoachActionToolRuntime(params: {
         session: sanitized,
         estimatedBonusKcal,
         estimatedBonusProteinG,
+      };
+    }
+
+    if (name === 'log_cross_sport_session') {
+      const rawSport = String(args.sport || '').trim().toLowerCase() as CrossSportKind;
+      if (!VALID_CROSS_SPORTS.has(rawSport)) {
+        return {
+          ok: false,
+          error: isEn
+            ? 'sport must be one of: run, swim, other_endurance.'
+            : 'sport 必须为 run、swim 或 other_endurance。',
+        };
+      }
+      const rawMin = Number(args.durationMin);
+      if (!Number.isFinite(rawMin) || rawMin < 10 || rawMin > 600) {
+        return {
+          ok: false,
+          error: isEn
+            ? 'durationMin must be between 10 and 600 minutes.'
+            : '跨项训练时长需在 10–600 分钟之间。',
+        };
+      }
+      const durationMin = Math.round(rawMin);
+      const rawDist = args.distanceKm !== undefined && args.distanceKm !== null ? Number(args.distanceKm) : NaN;
+      const distanceKm =
+        Number.isFinite(rawDist) && rawDist > 0 && rawDist <= 250
+          ? Math.round(rawDist * 100) / 100
+          : null;
+      const rawTss = args.tss !== undefined && args.tss !== null ? Number(args.tss) : NaN;
+      const explicitTss =
+        Number.isFinite(rawTss) && rawTss >= 5 && rawTss <= 600 ? Math.round(rawTss) : null;
+      const rawRpe = args.rpe !== undefined && args.rpe !== null ? Number(args.rpe) : NaN;
+      const rpe =
+        Number.isFinite(rawRpe) && rawRpe >= 1 && rawRpe <= 10
+          ? Math.round(rawRpe * 2) / 2
+          : null;
+      const defaultName =
+        rawSport === 'run'
+          ? isEn
+            ? distanceKm
+              ? `Run ${distanceKm}km`
+              : 'Running'
+            : distanceKm
+              ? `跑步 ${distanceKm}km`
+              : '跑步训练'
+          : rawSport === 'swim'
+            ? isEn
+              ? distanceKm
+                ? `Swim ${Math.round(distanceKm * 1000)}m`
+                : 'Swimming'
+              : distanceKm
+                ? `游泳 ${Math.round(distanceKm * 1000)}m`
+                : '游泳训练'
+            : isEn
+              ? 'Cross-Training'
+              : '跨项有氧';
+      const sessionName = String(args.name || defaultName).trim().slice(0, 48) || defaultName;
+      const rawDay = String(args.day || 'today').trim();
+      const lowerDay = rawDay.toLowerCase();
+      const candidateYmd = rawDay.slice(0, 10);
+      const isValidYmd =
+        candidateYmd.length === 10 &&
+        candidateYmd[4] === '-' &&
+        candidateYmd[7] === '-' &&
+        Number.isFinite(Date.parse(`${candidateYmd}T00:00:00Z`));
+      const dayToken = lowerDay === 'yesterday' ? 'yesterday' : isValidYmd ? candidateYmd : 'today';
+      const resolvedDate = resolveStrengthLogDateYmd(dayToken, safeTodayYmd);
+      const est = estimateCrossSportLoadAndKcal({
+        sport: rawSport,
+        durationMin,
+        distanceKm,
+        rawTss: explicitTss,
+        rpe,
+        weightKg: safeWeightKg,
+        name: sessionName,
+      });
+      const isQuality = args.isQuality === true ? true : args.isQuality === false ? false : est.isQuality;
+      crossSportProposal = {
+        sport: rawSport,
+        durationMin,
+        distanceKm,
+        tss: est.tss,
+        estKcal: est.estKcal,
+        rpe,
+        isQuality,
+        name: sessionName,
+        day: dayToken,
+        date: resolvedDate,
+      };
+      return {
+        ok: true,
+        action: 'log_cross_sport_session',
+        date: resolvedDate,
+        session: crossSportProposal,
+        receiptNote: isEn
+          ? `Logged ${sessionName} (${durationMin}m, ~${est.tss} TSS, ~${est.estKcal} kcal) — UI renders an undoable receipt card and adds calories to daily nutrition.`
+          : `已记录跨项训练「${sessionName}」（${durationMin} 分钟 · 约 ${est.tss} TSS · 约 ${est.estKcal} kcal），界面会显示可撤销回执卡并自动计入当日热量与碳水预算。`,
       };
     }
 
@@ -698,6 +868,7 @@ export function createCoachActionToolRuntime(params: {
         : null,
     getAmendLastMeal: () => amendLastMealFlag,
     getStrengthLog: () => (strengthProposal ? { ...strengthProposal } : null),
+    getCrossSportLog: () => (crossSportProposal ? { ...crossSportProposal } : null),
     getMicronutrientLogs: () => Array.from(microByKey.values()).map((e) => ({ ...e })),
     getSaveCustomFood: () =>
       saveCustomFoodProposal

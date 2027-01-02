@@ -288,13 +288,16 @@ import {
 } from '../../coach/brain/weeklyBudget.ts';
 import { parseAndStripNutritionMemoryTrailer } from '../../services/stepfunClient.ts';
 import {
+  deleteCrossSportActivity,
   deleteMicronutrientEntries,
   deleteStrengthActivity,
   toggleMicronutrientEntry,
   updateNutritionMealLog,
+  upsertCrossSportActivities,
   upsertMicronutrientEntries,
   upsertStrengthActivities,
 } from '../../services/store.ts';
+import { filterLlmEligibleCrossSport } from '../../services/stravaCompliance.ts';
 import { buildProgressCompareReport } from '../progressCompare.ts';
 import {
   MEMBERSHIP_SKUS,
@@ -375,6 +378,8 @@ import {
 } from '../../../src/utils/scheduledWorkoutDedup.ts';
 import { sanitizeClientActivities, sanitizeClientAppState } from '../../../src/services/offlineCache.ts';
 import {
+  classifyCrossSportType,
+  estimateCrossSportLoadAndKcal,
   extractIcuProfileFtp,
   extractIcuUpstreamSyncFlags,
   parseIcuStartEpochSec,
@@ -13775,9 +13780,10 @@ await (async () => {
 // =========================================================================
 {
   // 96a. Tool schema completeness & zero-regex guarantee
-  assert.equal(COACH_ACTION_TOOLS.length, 6);
+  assert.equal(COACH_ACTION_TOOLS.length, 7);
   const actionToolNames = COACH_ACTION_TOOLS.map((t) => t.function.name).sort();
   assert.deepEqual(actionToolNames, [
+    'log_cross_sport_session',
     'log_meal_entry',
     'log_micronutrients',
     'log_strength_session',
@@ -15222,6 +15228,246 @@ await (async () => {
   assert.ok(hookStrategic.chips.some((c) => c.label === '顺延/重排昨天的课'));
   assert.ok(hookStrategic.chips.some((c) => c.label === '备好明日大课碳水与补给'));
   assert.ok(hookStrategic.chips.some((c) => c.id === 'ftp_breakthrough_upgrade' && c.label.includes('220W')));
+}
+
+// =========================================================================
+// 101. Triathlon & Multi-Sport Optimization (Swim / Run / Cross-Sport Load,
+//      Eccentric Run vs Upper-Body Swim Fatigue Arbitration, Daily Nutrition
+//      Calorie/Carb Auto-Scaling & Strava Isolation)
+// =========================================================================
+{
+  // 101a. Activity sport classification keeps pure cycling isolated from crossSportActivities
+  assert.equal(classifyCrossSportType('Run'), 'run');
+  assert.equal(classifyCrossSportType('VirtualRun'), 'run');
+  assert.equal(classifyCrossSportType('TrailRun'), 'run');
+  assert.equal(classifyCrossSportType('Swim'), 'swim');
+  assert.equal(classifyCrossSportType('OpenWaterSwim'), 'swim');
+  assert.equal(classifyCrossSportType('Rowing'), 'other_endurance');
+  assert.equal(classifyCrossSportType('Ride'), null);
+  assert.equal(classifyCrossSportType('VirtualRide'), null);
+
+  const runEst = estimateCrossSportLoadAndKcal({
+    sport: 'run',
+    durationMin: 50,
+    distanceKm: 10,
+    weightKg: 70,
+    name: '晨跑 10km 阈值节奏',
+  });
+  assert.equal(runEst.isQuality, true);
+  assert.ok(runEst.estKcal >= 680 && runEst.estKcal <= 760, `Expected ~714 kcal for 10km@70kg, got ${runEst.estKcal}`);
+  assert.ok(runEst.tss >= 60);
+
+  // 101b. Strava isolation on cross-sport activities
+  const filteredXs = filterLlmEligibleCrossSport([
+    {
+      id: 'icu_xs_1',
+      date: '2027-01-01',
+      sport: 'run',
+      name: 'Garmin Run 12km',
+      durationMin: 56,
+      distanceKm: 12,
+      tss: 78,
+      estKcal: 840,
+      isStravaDerived: false,
+      source: 'icu',
+    },
+    {
+      id: 'icu_xs_strava',
+      date: '2027-01-01',
+      sport: 'swim',
+      name: 'Strava Synced Swim',
+      durationMin: 40,
+      tss: 45,
+      estKcal: 360,
+      isStravaDerived: true,
+      source: 'icu',
+    },
+    {
+      id: 'strava_xs_2',
+      date: '2027-01-02',
+      sport: 'run',
+      name: 'Direct Strava Run',
+      durationMin: 30,
+      tss: 35,
+      estKcal: 350,
+      isStravaDerived: true,
+      source: 'strava',
+    },
+  ]);
+  assert.equal(filteredXs.length, 1);
+  assert.equal(filteredXs[0].id, 'icu_xs_1');
+
+  // 101c. Zero-regex log_cross_sport_session tool execution
+  const xsToolRt = createCoachActionToolRuntime({
+    defaultSlot: 'breakfast',
+    weightKg: 68,
+    todayYmd: '2027-01-02',
+    locale: 'zh',
+  });
+  const swimToolRes: any = xsToolRt.execute('log_cross_sport_session', {
+    sport: 'swim',
+    durationMin: 45,
+    distanceKm: 2.2,
+    name: '泳池有氧 2200m',
+    day: 'today',
+  });
+  assert.equal(swimToolRes.ok, true);
+  assert.equal(swimToolRes.date, '2027-01-02');
+  const xsProp = xsToolRt.getCrossSportLog();
+  assert.ok(xsProp && xsProp.sport === 'swim' && xsProp.durationMin === 45 && xsProp.estKcal >= 320);
+
+  // 101d. Triathlon exercise physiology: Upper-body swim vs Eccentric run in 48h/3d arbitration
+  const eligAfterSwim = evaluateDayIntensityEligibility({
+    targetDateYmd: '2027-01-02',
+    todayYmd: '2027-01-02',
+    activities: [],
+    crossSportActivities: [
+      {
+        id: 'xs_swim_yest',
+        date: '2027-01-01',
+        sport: 'swim',
+        name: '泳池间歇 2500m',
+        durationMin: 55,
+        distanceKm: 2.5,
+        tss: 72,
+        estKcal: 520,
+        isQuality: true,
+        source: 'icu',
+      },
+    ],
+  });
+  assert.equal(
+    eligAfterSwim.allowHighIntensity,
+    true,
+    'Upper-body swimming must NOT block lower-body cycling intervals'
+  );
+  assert.equal(eligAfterSwim.eligibilityTier, 'ALLOW');
+  assert.equal(eligAfterSwim.sum3dTss, Math.round(72 * 0.85));
+
+  const eligAfterModerateRun = evaluateDayIntensityEligibility({
+    targetDateYmd: '2027-01-02',
+    todayYmd: '2027-01-02',
+    activities: [],
+    crossSportActivities: [
+      {
+        id: 'xs_run_mod',
+        date: '2027-01-01',
+        sport: 'run',
+        name: '12km 节奏跑',
+        durationMin: 58,
+        distanceKm: 12,
+        tss: 76,
+        estKcal: 810,
+        isQuality: true,
+        source: 'icu',
+      },
+    ],
+  });
+  assert.equal(eligAfterModerateRun.allowHighIntensity, true);
+  assert.equal(eligAfterModerateRun.eligibilityTier, 'SOFT_CAUTION');
+  assert.equal(eligAfterModerateRun.reason, 'eccentric_run_soft_caution');
+  assert.ok(eligAfterModerateRun.softCautionGuidanceZh?.includes('90rpm'));
+
+  const eligAfterHeavyLongRun = evaluateDayIntensityEligibility({
+    targetDateYmd: '2027-01-02',
+    todayYmd: '2027-01-02',
+    activities: [],
+    crossSportActivities: [
+      {
+        id: 'xs_run_heavy',
+        date: '2027-01-01',
+        sport: 'run',
+        name: '半马长距离拉练 21km',
+        durationMin: 105,
+        distanceKm: 21.1,
+        tss: 124,
+        estKcal: 1450,
+        isQuality: false,
+        source: 'icu',
+      },
+    ],
+  });
+  assert.equal(eligAfterHeavyLongRun.allowHighIntensity, false);
+  assert.equal(eligAfterHeavyLongRun.eligibilityTier, 'HARD_VETO');
+  assert.equal(eligAfterHeavyLongRun.reason, 'prev_day_eccentric_run');
+
+  // 101e. Coach Brain Context Compiler injects Triathlon multi-sport block ONLY when cross-sport exists
+  const pureBikeCtx = compileCoachContext({
+    surface: 'daily_chat',
+    todayYmd: '2027-01-02',
+    ftp: 280,
+    weightKg: 70,
+    activities: [],
+    crossSportActivities: [],
+  });
+  assert.equal(pureBikeCtx.promptBriefZh.includes('铁三 / 跨项训练负荷'), false);
+
+  const triCtx = compileCoachContext({
+    surface: 'daily_chat',
+    todayYmd: '2027-01-02',
+    ftp: 280,
+    weightKg: 70,
+    activities: [],
+    crossSportActivities: [
+      {
+        id: 'xs_tri_run',
+        date: '2027-01-01',
+        sport: 'run',
+        name: '10km 有氧跑',
+        durationMin: 48,
+        distanceKm: 10,
+        tss: 66,
+        estKcal: 714,
+        source: 'icu',
+      },
+      {
+        id: 'xs_tri_swim',
+        date: '2027-01-02',
+        sport: 'swim',
+        name: '早课游泳 2000m',
+        durationMin: 42,
+        distanceKm: 2.0,
+        tss: 50,
+        estKcal: 390,
+        source: 'icu',
+      },
+    ],
+  });
+  assert.equal(triCtx.promptBriefZh.includes('【铁三 / 跨项训练负荷（游·骑·跑全身统筹）】'), true);
+  assert.equal(triCtx.promptBriefZh.includes('骑+跨项合计：近3天 116 TSS / 近7天 116 TSS'), true);
+  assert.equal(triCtx.promptBriefEn.includes('[Triathlon / Multi-Sport Systemic Load (Swim · Bike · Run)]'), true);
+
+  // 101f. Daily Nutrition Dashboard auto-adds today's swim/run expenditure & carbs + store CRUD
+  const triUser = createUserAccount({
+    account: 'triathlete_0574@test.local',
+    accountKind: 'email',
+    passwordHash: 'h',
+    nickname: '0574YuRen',
+  });
+  const baseDash = buildNutritionDashboardForUser(triUser.id, '2027-01-02', 0, 0, true);
+  upsertCrossSportActivities(triUser.id, [
+    {
+      id: 'xs_today_run',
+      date: '2027-01-02',
+      sport: 'run',
+      name: '晨跑 12km',
+      durationMin: 56,
+      distanceKm: 12,
+      tss: 78,
+      estKcal: 800,
+      isQuality: true,
+      source: 'icu',
+    },
+  ]);
+  const triDash = buildNutritionDashboardForUser(triUser.id, '2027-01-02', 0, 0, true);
+  assert.ok(
+    triDash.budget.targetKcal >= baseDash.budget.targetKcal + 700,
+    `Expected daily targetKcal to rise by ~800 kcal after 12km run (${baseDash.budget.targetKcal} -> ${triDash.budget.targetKcal})`
+  );
+  assert.ok(triDash.budget.workSource.includes('跑步「晨跑 12km」'));
+  assert.equal(getSafeClientState(triUser.id).crossSportActivities?.length, 1);
+  assert.equal(deleteCrossSportActivity(triUser.id, 'xs_today_run'), true);
+  assert.equal(getUserState(triUser.id).crossSportActivities?.length, 0);
 }
 
 resetMultiUserDbCache();

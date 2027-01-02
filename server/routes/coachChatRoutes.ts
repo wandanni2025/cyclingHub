@@ -54,6 +54,7 @@ import {
   deleteScheduledWorkout,
   deleteSessionByToken,
   deleteStrengthActivity,
+  deleteCrossSportActivity,
   disconnectProvider,
   findUserByAccount,
   findUserById,
@@ -63,6 +64,7 @@ import {
   getSafeAuthUser,
   getSafeClientState,
   getUserState,
+  upsertCrossSportActivities,
   upsertScheduledWorkout,
   issueSmsOtp,
   loadMultiUserDb,
@@ -1180,6 +1182,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         gender: st.profile.gender,
         isPro,
         recentActivities: st.activities || [],
+        crossSportActivities: st.crossSportActivities || [],
         wellnessRecent: st.wellnessRecent,
         strengthActivities: st.strengthActivities,
         nutritionLogs: st.nutritionLogs,
@@ -1579,6 +1582,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
 
       // Global Unified Coach Brain write-back (LLM structured actions + deterministic guardrails & plugins)
       let loggedStrengthPayload: CoachChatLoggedStrength | null = null;
+      let loggedCrossSportPayload: import('../../src/types.ts').CoachChatLoggedCrossSport | null = null;
       let loggedMicronutrientsPayload: CoachChatLoggedMicronutrients | null = null;
       const pendingOps: CoachMemoryOp[] = [...(llmOut.memoryOps || [])];
 
@@ -2140,6 +2144,54 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           },
         });
       }
+
+      if (llmOut.crossSportLog && !isDuplicateTurnRefusal) {
+        const xs = llmOut.crossSportLog;
+        const crossRecord: import('../../src/types.ts').CrossSportActivityRecord = {
+          id: `chat_xs_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          date: xs.date,
+          startEpochSec: Math.floor(Date.now() / 1000),
+          sport: xs.sport,
+          name: xs.name,
+          durationMin: xs.durationMin,
+          ...(xs.distanceKm !== null ? { distanceKm: xs.distanceKm } : {}),
+          tss: xs.tss,
+          estKcal: xs.estKcal,
+          ...(xs.rpe !== null ? { rpe: xs.rpe } : {}),
+          isQuality: xs.isQuality,
+          isStravaDerived: false,
+          source: 'chat',
+        };
+        upsertCrossSportActivities(uid, [crossRecord]);
+        const freshXsSt = getUserState(uid);
+        st.crossSportActivities = freshXsSt.crossSportActivities;
+        if (crossRecord.date === dateYmd) {
+          updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
+        }
+        loggedCrossSportPayload = {
+          crossId: crossRecord.id,
+          date: crossRecord.date,
+          sport: crossRecord.sport,
+          name: crossRecord.name,
+          durationMin: crossRecord.durationMin,
+          ...(crossRecord.distanceKm !== undefined ? { distanceKm: crossRecord.distanceKm } : {}),
+          tss: crossRecord.tss,
+          estKcal: crossRecord.estKcal,
+          ...(crossRecord.rpe !== undefined ? { rpe: crossRecord.rpe } : {}),
+          isQuality: crossRecord.isQuality,
+        };
+        trackServerEvent('server_coach_chat_cross_sport_autolog', {
+          userId: uid,
+          path: pathname,
+          props: {
+            sport: crossRecord.sport,
+            durationMin: crossRecord.durationMin,
+            tss: crossRecord.tss,
+            estKcal: crossRecord.estKcal,
+            date: crossRecord.date,
+          },
+        });
+      }
       if (isPro && llmOut.memoryNoteToAppend) {
         const noteOp = buildMemoryOpFromCoachNote({
           note: llmOut.memoryNoteToAppend,
@@ -2357,6 +2409,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         ...(generatedPlanPreviewPayload ? { generatedPlanPreview: generatedPlanPreviewPayload } : {}),
         loggedMeal: loggedMealPayload,
         loggedStrength: loggedStrengthPayload,
+        ...(loggedCrossSportPayload ? { loggedCrossSport: loggedCrossSportPayload } : {}),
         loggedMicronutrients: loggedMicronutrientsPayload,
         ...(savedCustomFoodPayload ? { savedCustomFood: savedCustomFoodPayload } : {}),
         ...(scheduledCalendarPayload ? { scheduledCalendar: scheduledCalendarPayload } : {}),
@@ -2412,6 +2465,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       const nutritionMutated = Boolean(
         loggedMealPayload ||
           loggedStrengthPayload ||
+          loggedCrossSportPayload ||
           loggedMicronutrientsPayload ||
           savedCustomFoodPayload ||
           scheduledCalendarPayload ||
@@ -2438,6 +2492,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
             : {}),
           loggedMeal: loggedMealPayload,
           loggedStrength: loggedStrengthPayload,
+          ...(loggedCrossSportPayload ? { loggedCrossSport: loggedCrossSportPayload } : {}),
           loggedMicronutrients: loggedMicronutrientsPayload,
           savedCustomFood: savedCustomFoodPayload,
           scheduledCalendar: scheduledCalendarPayload,
@@ -2448,6 +2503,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           ...(brainMutated ? { coachBrain: st.coachBrain } : {}),
           ...(llmOut.updatedFuelPantry ? { customFuelPantry: st.customFuelPantry } : {}),
           ...(loggedStrengthPayload ? { strengthActivities: st.strengthActivities || [] } : {}),
+          ...(loggedCrossSportPayload ? { crossSportActivities: st.crossSportActivities || [] } : {}),
           ...(updatedMemory ? { coachMemory: updatedMemory } : {}),
         },
         allowOrigin
@@ -2583,6 +2639,50 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
           nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
           strengthActivities: st.strengthActivities || [],
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat/undo-cross-sport') {
+      const body = await readJsonBody<{
+        messageId?: string;
+        crossId?: string;
+        date?: string;
+      }>(req);
+      const dateYmd = resolveSafeCoachDate(body.date);
+      if (body.crossId) {
+        deleteCrossSportActivity(uid, body.crossId);
+      }
+      const st = getUserState(uid);
+      if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
+        st.coachChat.messages = st.coachChat.messages.map((m) => {
+          if (
+            m.loggedCrossSport &&
+            ((body.messageId && m.id === body.messageId) ||
+              (body.crossId && m.loggedCrossSport.crossId === body.crossId))
+          ) {
+            return { ...m, loggedCrossSport: { ...m.loggedCrossSport, undone: true } };
+          }
+          return m;
+        });
+      }
+      saveUserState(uid, st);
+      trackServerEvent('server_coach_chat_undo', {
+        userId: uid,
+        path: pathname,
+        props: { kind: 'cross_sport' },
+      });
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
+          quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
+          crossSportActivities: st.crossSportActivities || [],
         },
         allowOrigin
       );

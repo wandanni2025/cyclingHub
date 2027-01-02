@@ -7,6 +7,7 @@ import type {
   CoachChatLoggedMeal,
   CoachChatLoggedMicronutrients,
   CoachChatLoggedStrength,
+  CoachChatLoggedCrossSport,
   CoachChatMessage,
   CoachChatPlanPreviewCardData,
   CoachChatProfileUpdateReceipt,
@@ -18,6 +19,7 @@ import type {
   CoachReplyFeedback,
   CoachReplyFeedbackReason,
   CoachStructuredCard,
+  CrossSportActivityRecord,
   CustomFoodItem,
   CustomFuelProduct,
   DailyNutritionDashboard,
@@ -151,6 +153,7 @@ export interface ClientAppState {
   dismissedDailyReportSigs?: string[];
   dailyReportEmailOptOut?: boolean;
   strengthActivities?: StrengthActivityRecord[];
+  crossSportActivities?: CrossSportActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   riderPersona?: import('../types').RiderPersonaPreview | null;
   annualVolume?: { count: number; hours: number; distKm: number; elevM: number } | null;
@@ -412,6 +415,7 @@ export const apiClient = {
       quota: CoachChatQuota;
       loggedMeal?: CoachChatLoggedMeal | null;
       loggedStrength?: CoachChatLoggedStrength | null;
+      loggedCrossSport?: CoachChatLoggedCrossSport | null;
       loggedMicronutrients?: CoachChatLoggedMicronutrients | null;
       scheduledCalendar?: CoachChatScheduledCalendar | null;
       scheduledWorkouts?: ScheduledWorkoutItem[];
@@ -421,6 +425,7 @@ export const apiClient = {
       customDailySupplements?: import('../types').CustomDailySupplement[];
       coachMemory?: CoachMemoryProfile;
       strengthActivities?: StrengthActivityRecord[];
+      crossSportActivities?: CrossSportActivityRecord[];
       fuelingPlan?: CoachChatFuelingCardData | null;
       weekPlan?: CoachChatWeekPlanCardData | null;
       rideReview?: CoachChatRideReviewCardData | null;
@@ -524,6 +529,18 @@ export const apiClient = {
       nutritionDashboard?: DailyNutritionDashboard | null;
       strengthActivities?: StrengthActivityRecord[];
     }>('/api/coach/chat/undo-strength', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  undoCoachChatCrossSport: (payload: { messageId: string; crossId: string; date: string }) =>
+    apiFetch<{
+      ok: boolean;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+      nutritionDashboard?: DailyNutritionDashboard | null;
+      crossSportActivities?: CrossSportActivityRecord[];
+    }>('/api/coach/chat/undo-cross-sport', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

@@ -14,6 +14,7 @@ import type {
   ActivityRecord,
   CoachBrainState,
   CoachMemoryProfile,
+  CrossSportActivityRecord,
   PreviewBarTuple,
   ScheduledWorkoutItem,
   StrengthActivityRecord,
@@ -81,9 +82,11 @@ export interface DayIntensityEligibilityResult {
     | 'prev_day_ultra_long'
     | 'hard_safety_veto'
     | 'severe_sleep_or_wellness_redline'
+    | 'prev_day_eccentric_run'
     | 'moderate_load_soft_caution'
     | 'veteran_accumulation_soft_caution'
-    | 'physiology_soft_caution';
+    | 'physiology_soft_caution'
+    | 'eccentric_run_soft_caution';
   cautionNoteZh?: string | null;
   cautionNoteEn?: string | null;
   softCautionGuidanceZh?: string | null;
@@ -886,6 +889,7 @@ export function evaluateDayIntensityEligibility(params: {
   targetDateYmd: string;
   todayYmd: string;
   activities?: ActivityRecord[];
+  crossSportActivities?: CrossSportActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
   blueprint?: PersonalWeekHabitBlueprint | null;
@@ -901,6 +905,7 @@ export function evaluateDayIntensityEligibility(params: {
     targetDateYmd,
     todayYmd,
     activities,
+    crossSportActivities = [],
     scheduledWorkouts,
     activePlan,
     blueprint,
@@ -927,8 +932,43 @@ export function evaluateDayIntensityEligibility(params: {
   const dMinus1 = loadAt(-1);
   const dMinus2 = loadAt(-2);
   const dMinus3 = loadAt(-3);
-  const sum3dMin = dMinus1.min + dMinus2.min + dMinus3.min;
-  const sum3dTss = dMinus1.tss + dMinus2.tss + dMinus3.tss;
+
+  const safeCross = Array.isArray(crossSportActivities) ? crossSportActivities : [];
+  const crossAtDate = (ymd: string) =>
+    safeCross.filter((c) => Boolean(c) && typeof c.date === 'string' && c.date.slice(0, 10) === ymd);
+  const crossSystemicLoad = (ymd: string): { systemicTss: number; legEquivMin: number } => {
+    const items = crossAtDate(ymd);
+    let systemicTss = 0;
+    let legEquivMin = 0;
+    for (const item of items) {
+      const weight = item.sport === 'run' ? 1.0 : 0.85;
+      const legWeight = item.sport === 'run' ? 1.0 : 0.35;
+      systemicTss += Math.round((item.tss || 0) * weight);
+      legEquivMin += Math.round((item.durationMin || 0) * legWeight);
+    }
+    return { systemicTss, legEquivMin };
+  };
+  const xs1 = crossSystemicLoad(dMinus1.dateYmd);
+  const xs2 = crossSystemicLoad(dMinus2.dateYmd);
+  const xs3 = crossSystemicLoad(dMinus3.dateYmd);
+  const recentRuns48h = [
+    ...crossAtDate(targetDateYmd),
+    ...crossAtDate(dMinus1.dateYmd),
+  ].filter((c) => c.sport === 'run');
+  const severeEccentricRun = recentRuns48h.find(
+    (r) =>
+      (r.tss || 0) >= 110 ||
+      (r.durationMin || 0) >= 100 ||
+      (Boolean(r.isQuality) && ((r.tss || 0) >= 85 || (r.durationMin || 0) >= 65))
+  );
+  const moderateEccentricRun = !severeEccentricRun
+    ? recentRuns48h.find(
+        (r) => Boolean(r.isQuality) || (r.tss || 0) >= 68 || (r.durationMin || 0) >= 55
+      )
+    : undefined;
+
+  const sum3dMin = dMinus1.min + dMinus2.min + dMinus3.min + xs1.legEquivMin + xs2.legEquivMin + xs3.legEquivMin;
+  const sum3dTss = dMinus1.tss + dMinus2.tss + dMinus3.tss + xs1.systemicTss + xs2.systemicTss + xs3.systemicTss;
   const isHabitRest = Boolean(blueprint?.days[getIsoWeekday(targetDateYmd)]?.isHabitualRest);
   const isToday = targetDateYmd === todayYmd;
 
@@ -1012,6 +1052,25 @@ export function evaluateDayIntensityEligibility(params: {
       reason: 'prev_day_quality',
       cautionNoteZh: null,
       cautionNoteEn: null,
+      softCautionGuidanceZh: null,
+      softCautionGuidanceEn: null,
+      dMinus1,
+      dMinus2,
+      dMinus3,
+      sum3dMin,
+      sum3dTss,
+    };
+  }
+
+  if (severeEccentricRun) {
+    return {
+      allowHighIntensity: false,
+      eligibilityTier: 'HARD_VETO',
+      enforcementLevel: 'HARD_VETO',
+      recommendRest: isHabitRest,
+      reason: 'prev_day_eccentric_run',
+      cautionNoteZh: `铁三跑步高离心保护：${severeEccentricRun.date.slice(5)} 完成了高冲击跑步「${severeEccentricRun.name}」（${severeEccentricRun.durationMin}m · ${Math.round(severeEccentricRun.tss)} TSS），股四头肌与跟腱处于离心恢复窗，禁止叠加高强度骑行间歇，建议改排 ≥90rpm 轻齿比 Z1/Z2 顺畅有氧或休整。`,
+      cautionNoteEn: `Triathlon eccentric-run guard: heavy run "${severeEccentricRun.name}" on ${severeEccentricRun.date.slice(5)} (${severeEccentricRun.durationMin}m, ${Math.round(severeEccentricRun.tss)} TSS) leaves high lower-limb eccentric load — skip cycling intervals and use a smooth >=90rpm Z1/Z2 spin or recovery.`,
       softCautionGuidanceZh: null,
       softCautionGuidanceEn: null,
       dMinus1,
@@ -1109,6 +1168,27 @@ export function evaluateDayIntensityEligibility(params: {
       cautionNoteEn: `Soft physiological caution active (${softCautionReasons.join(', ')}), no hard safety veto — scheduling allowed with step-down & bailout guidance.`,
       softCautionGuidanceZh: defaultGuidanceZh,
       softCautionGuidanceEn: defaultGuidanceEn,
+      dMinus1,
+      dMinus2,
+      dMinus3,
+      sum3dMin,
+      sum3dTss,
+    };
+  }
+
+  if (moderateEccentricRun) {
+    return {
+      allowHighIntensity: true,
+      eligibilityTier: 'SOFT_CAUTION',
+      enforcementLevel: 'SOFT_CAUTION',
+      recommendRest: false,
+      reason: 'eccentric_run_soft_caution',
+      cautionNoteZh: `铁三跨项软警示：${moderateEccentricRun.date.slice(5)} 有跑步负荷「${moderateEccentricRun.name}」（${moderateEccentricRun.durationMin}m · ${Math.round(moderateEccentricRun.tss)} TSS），下肢带一定离心余震，允许排课但建议高踏频轻齿比并留好降档空间。`,
+      cautionNoteEn: `Triathlon eccentric-run caution: recent run "${moderateEccentricRun.name}" (${moderateEccentricRun.durationMin}m, ${Math.round(moderateEccentricRun.tss)} TSS) adds lower-limb eccentric fatigue — allowed with >=90rpm smooth cadence and Bailout Rule.`,
+      softCautionGuidanceZh:
+        '建议延长热身至 15–20 分钟并保持 ≥90rpm 轻齿比高踏频，减少股四头肌与小腿离心压力；若间歇段掉瓦 >5% 或小腿/跟腱发紧，立刻转 62–66% FTP 稳态 Z2 顺畅转完。',
+      softCautionGuidanceEn:
+        'Extend warmup to 15–20 min at >=90rpm light gearing to spare eccentric calf/quad load; Bailout Rule: if watts drop >5% or calves/Achilles feel tight, switch smoothly to 62–66% Z2.',
       dMinus1,
       dMinus2,
       dMinus3,

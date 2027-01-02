@@ -12,6 +12,7 @@
 import type {
   ActivityRecord,
   CoachBrainState,
+  CrossSportActivityRecord,
   DailyNutritionDashboard,
   OutdoorWorkBlock,
 } from '../../src/types.ts';
@@ -35,6 +36,17 @@ export function filterLlmEligibleActivities(
 ): ActivityRecord[] {
   if (!Array.isArray(activities)) return [];
   return activities.filter((a) => Boolean(a) && !a.isStravaDerived);
+}
+
+/**
+ * Strips all Strava-derived multi-sport (run/swim/other) records before any LLM prompt or tool context
+ * serialization, while retaining native Intervals.icu, Garmin/COROS, and rider-logged chat sessions.
+ */
+export function filterLlmEligibleCrossSport(
+  items: CrossSportActivityRecord[] | null | undefined
+): CrossSportActivityRecord[] {
+  if (!Array.isArray(items)) return [];
+  return items.filter((item) => Boolean(item) && !item.isStravaDerived && item.source !== 'strava');
 }
 
 /**

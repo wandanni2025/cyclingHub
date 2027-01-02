@@ -7,6 +7,7 @@ import type {
   CoachChatMessage,
   CoachChatQuota,
   CoachMemoryProfile,
+  CrossSportActivityRecord,
   DailyNutritionDashboard,
   DailyReportBannerInfo,
   FatigueDowngradeRecord,
@@ -81,6 +82,7 @@ interface DashboardViewProps {
   annualVolume?: { count: number; hours: number; distKm: number; elevM: number } | null;
   onWellnessUpdated?: (items: WellnessSnapshot[]) => void;
   activities: ActivityRecord[];
+  crossSportActivities?: CrossSportActivityRecord[];
   strengthActivities?: StrengthActivityRecord[];
   scheduledWorkouts?: ScheduledWorkoutItem[];
   activePlan?: TrainingPlan | null;
@@ -120,6 +122,7 @@ interface DashboardViewProps {
   onSelectActivity?: (a: ActivityRecord) => void;
   onActivityUpdated?: (updated: ActivityRecord) => void;
   onStrengthActivitiesUpdated?: (items: StrengthActivityRecord[]) => void;
+  onCrossSportActivitiesUpdated?: (items: CrossSportActivityRecord[]) => void;
   onFatigueDowngradeUpdated?: (payload: FatigueDowngradeUpdatePayload) => void;
   onQuickSyncConnected?: () => Promise<void>;
   onQuickSyncLocalDev?: () => Promise<void>;
@@ -274,6 +277,7 @@ export function DashboardView({
   annualVolume = null,
   onWellnessUpdated,
   activities,
+  crossSportActivities = [],
   strengthActivities = [],
   scheduledWorkouts = [],
   activePlan = null,
@@ -309,6 +313,7 @@ export function DashboardView({
   onSelectActivity,
   onActivityUpdated,
   onStrengthActivitiesUpdated,
+  onCrossSportActivitiesUpdated,
   onFatigueDowngradeUpdated,
   onQuickSyncConnected,
   onQuickSyncLocalDev,
@@ -1411,6 +1416,7 @@ export function DashboardView({
       <TodayCoachCard
         profile={profile}
         activities={safeActivities}
+        crossSportActivities={crossSportActivities}
         strengthActivities={strengthActivities}
         scheduledWorkouts={scheduledWorkouts}
         activePlan={activePlan}
@@ -1431,6 +1437,7 @@ export function DashboardView({
         onBrainUpdated={onBrainUpdated}
         onActivityUpdated={onActivityUpdated}
         onStrengthActivitiesUpdated={onStrengthActivitiesUpdated}
+        onCrossSportActivitiesUpdated={onCrossSportActivitiesUpdated}
         onFatigueDowngradeUpdated={onFatigueDowngradeUpdated}
         onNutritionUpdated={(dash) => {
           const dashSig = `${dash.date || todayYmd}:${dash.consumed?.kcal ?? 0}:${(dash.meals || []).map((m) => m.id).join(',')}:${dash.budget?.targetKcal ?? 0}`;

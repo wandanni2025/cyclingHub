@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n';
 import { getMicroReminderMeta } from '../../utils/supplementReminders';
 import {
   CalendarScheduleReceiptCard,
+  CrossSportReceiptCard,
   InlineWorkoutCard,
   MealReceiptCard,
   MicronutrientReceiptCard,
@@ -26,6 +27,7 @@ import type {
   CoachChatQuota,
   CoachReplyChoiceOption,
   CoachReplyFeedbackReason,
+  CrossSportActivityRecord,
   DailyNutritionDashboard,
   TrainingPlan,
   Workout,
@@ -64,6 +66,7 @@ interface CoachChatThreadProps {
   onPrefillChoiceOption?: (option: CoachReplyChoiceOption, messageId: string) => void;
   onAskRecoveryMeal?: (prompt: string) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
+  onCrossSportActivitiesUpdated?: (items: CrossSportActivityRecord[]) => void;
   onSessionUpdated: (messages: CoachChatMessage[], quota: CoachChatQuota) => void;
   onError: (msg: string | null) => void;
 }
@@ -91,6 +94,7 @@ export function CoachChatThread({
   onPrefillChoiceOption,
   onAskRecoveryMeal,
   onNutritionUpdated,
+  onCrossSportActivitiesUpdated,
   onSessionUpdated,
   onError,
 }: CoachChatThreadProps) {
@@ -388,6 +392,19 @@ export function CoachChatThread({
                   onGoCalendar={onGoCalendar}
                   onCalendarChanged={onCalendarChanged}
                   onNutritionUpdated={onNutritionUpdated}
+                  onSessionUpdated={onSessionUpdated}
+                  onError={onError}
+                />
+              )}
+
+              {msg.loggedCrossSport && (
+                <CrossSportReceiptCard
+                  messageId={msg.id}
+                  crossSport={msg.loggedCrossSport}
+                  todayYmd={todayYmd}
+                  onGoNutrition={onGoNutrition}
+                  onNutritionUpdated={onNutritionUpdated}
+                  onCrossSportActivitiesUpdated={onCrossSportActivitiesUpdated}
                   onSessionUpdated={onSessionUpdated}
                   onError={onError}
                 />

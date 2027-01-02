@@ -764,11 +764,52 @@ export function buildNutritionDashboardForUser(
   );
   const safeExtraKj = Math.max(0, Number(extraKj) || 0);
   const safeExtraMin = safeExtraKj > 0 ? Math.max(0, Number(extraMin) || 0) : 0;
+  const todayCrossSport = (st.crossSportActivities || []).filter(
+    (c) => c && typeof c.date === 'string' && c.date.slice(0, 10) === dateYmd
+  );
+  const crossSportKcal = todayCrossSport.reduce(
+    (sum, c) => sum + Math.max(0, Math.round(Number(c.estKcal) || 0)),
+    0
+  );
+  const crossSportMin = todayCrossSport.reduce(
+    (sum, c) => sum + Math.max(0, Math.round(Number(c.durationMin) || 0)),
+    0
+  );
+  const crossSportIsQuality = todayCrossSport.some((c) => Boolean(c.isQuality));
+  const crossSportLabel =
+    todayCrossSport.length === 1
+      ? `${
+          todayCrossSport[0].sport === 'run'
+            ? '跑步'
+            : todayCrossSport[0].sport === 'swim'
+              ? '游泳'
+              : '跨项'
+        }「${todayCrossSport[0].name}」`
+      : todayCrossSport.length > 1
+        ? `当日 ${todayCrossSport.length} 场跑/游跨项`
+        : '';
+
   const effectiveExtraKj =
-    useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.kj + safeExtraKj : safeExtraKj;
+    (useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.kj : 0) +
+    safeExtraKj +
+    crossSportKcal;
   const effectiveExtraMin =
-    useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.durationMin + safeExtraMin : safeExtraMin;
-  const effectiveExtraIsQuality = Boolean(useScheduledEstimate && scheduledIsQuality);
+    (useScheduledEstimate && plannedRideEstimate ? plannedRideEstimate.durationMin : 0) +
+    safeExtraMin +
+    crossSportMin;
+  const effectiveExtraIsQuality = Boolean(
+    (useScheduledEstimate && scheduledIsQuality) || crossSportIsQuality
+  );
+  const extraWorkLabelParts: string[] = [];
+  if (useScheduledEstimate && plannedRideEstimate) {
+    extraWorkLabelParts.push(`今日课表「${plannedRideEstimate.title}」`);
+  }
+  if (crossSportLabel) {
+    extraWorkLabelParts.push(crossSportLabel);
+  }
+  if (safeExtraKj > 0 && extraWorkLabelParts.length === 0) {
+    extraWorkLabelParts.push('手动补充消耗');
+  }
 
   const prevDateYmd = addDaysYmd(dateYmd, -1);
   const nextDateYmd = addDaysYmd(dateYmd, 1);
@@ -799,8 +840,7 @@ export function buildNutritionDashboardForUser(
     extraRideKj: effectiveExtraKj,
     extraRideMin: effectiveExtraMin,
     extraIsQuality: effectiveExtraIsQuality,
-    extraWorkLabel:
-      useScheduledEstimate && plannedRideEstimate ? `今日课表「${plannedRideEstimate.title}」` : undefined,
+    extraWorkLabel: extraWorkLabelParts.length > 0 ? extraWorkLabelParts.join(' + ') : undefined,
   });
   const meals = st.nutritionLogs?.[dateYmd] || [];
   const consumed = {

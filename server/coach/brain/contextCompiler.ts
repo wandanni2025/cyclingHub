@@ -14,6 +14,7 @@ import type {
   ActivityRecord,
   CoachBrainState,
   CoachMemoryProfile,
+  CrossSportActivityRecord,
   CustomFuelProduct,
   DailyNutritionDashboard,
   MealLogEntry,
@@ -95,6 +96,7 @@ export function compileCoachContext(params: {
   weightKg: number;
   gender?: 'M' | 'F';
   activities: ActivityRecord[];
+  crossSportActivities?: CrossSportActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   strengthActivities?: StrengthActivityRecord[];
   nutritionLogs?: Record<string, MealLogEntry[]>;
@@ -117,6 +119,25 @@ export function compileCoachContext(params: {
   locale?: 'zh' | 'en';
 }): CompiledCoachContext {
   const safeActivities = Array.isArray(params.activities) ? params.activities : [];
+  const safeCrossSport = Array.isArray(params.crossSportActivities)
+    ? params.crossSportActivities.filter(
+        (c) => Boolean(c) && !c.isStravaDerived && c.source !== 'strava' && (c.durationMin || 0) >= 10
+      )
+    : [];
+  const parseYmdMs = (ymd: string): number => Date.parse(`${String(ymd || '').slice(0, 10)}T00:00:00Z`);
+  const todayMs = parseYmdMs(params.todayYmd);
+  const crossRecent7d = safeCrossSport.filter((c) => {
+    const ms = parseYmdMs(c.date);
+    if (!Number.isFinite(ms) || !Number.isFinite(todayMs)) return false;
+    const diff = Math.round((todayMs - ms) / 86_400_000);
+    return diff >= 0 && diff < 7;
+  });
+  const crossRecent3d = crossRecent7d.filter((c) => {
+    const diff = Math.round((todayMs - parseYmdMs(c.date)) / 86_400_000);
+    return diff >= 0 && diff < 3;
+  });
+  const cross3dTss = crossRecent3d.reduce((s, c) => s + Math.round(c.tss || 0), 0);
+  const cross7dTss = crossRecent7d.reduce((s, c) => s + Math.round(c.tss || 0), 0);
   const brain = ensureCoachBrain(params.coachBrain, params.coachMemory);
   const dossier = buildAthleteDossier({
     activities: safeActivities,
@@ -306,6 +327,57 @@ export function compileCoachContext(params: {
   if (fp.workoutPreferenceZh) zhLines.push(`- ${fp.workoutPreferenceZh}`);
   if (includeWeeklyBudgetInPrompt) {
     zhLines.push(formatWeeklyBudgetForPrompt(weeklyBudget, 'zh'));
+  }
+
+  if (safeCrossSport.length > 0) {
+    const runs7d = crossRecent7d.filter((c) => c.sport === 'run');
+    const swims7d = crossRecent7d.filter((c) => c.sport === 'swim');
+    const others7d = crossRecent7d.filter((c) => c.sport === 'other_endurance');
+    const run7dMin = runs7d.reduce((s, c) => s + (c.durationMin || 0), 0);
+    const run7dKm = Math.round(runs7d.reduce((s, c) => s + (c.distanceKm || 0), 0) * 10) / 10;
+    const run7dTss = runs7d.reduce((s, c) => s + Math.round(c.tss || 0), 0);
+    const swim7dMin = swims7d.reduce((s, c) => s + (c.durationMin || 0), 0);
+    const swim7dKm = Math.round(swims7d.reduce((s, c) => s + (c.distanceKm || 0), 0) * 100) / 100;
+    const swim7dTss = swims7d.reduce((s, c) => s + Math.round(c.tss || 0), 0);
+    const other7dTss = others7d.reduce((s, c) => s + Math.round(c.tss || 0), 0);
+    const combined3dTss = dossier.baselines.recent3dTss + cross3dTss;
+    const combined7dTss = dossier.baselines.recent7dTss + cross7dTss;
+    const breakdownPartsZh: string[] = [];
+    if (runs7d.length > 0) {
+      breakdownPartsZh.push(
+        `跑步 ${runs7d.length} 场（${run7dMin}m${run7dKm > 0 ? ` · ${run7dKm}km` : ''} · ${run7dTss} TSS）`
+      );
+    }
+    if (swims7d.length > 0) {
+      breakdownPartsZh.push(
+        `游泳 ${swims7d.length} 场（${swim7dMin}m${swim7dKm > 0 ? ` · ${Math.round(swim7dKm * 1000)}m` : ''} · ${swim7dTss} TSS）`
+      );
+    }
+    if (others7d.length > 0) {
+      breakdownPartsZh.push(`其他有氧 ${others7d.length} 场（${other7dTss} TSS）`);
+    }
+    zhLines.push('【铁三 / 跨项训练负荷（游·骑·跑全身统筹）】');
+    zhLines.push(
+      `- 近7天跨项明细：${breakdownPartsZh.length > 0 ? breakdownPartsZh.join(' ｜ ') : '近7天暂无游/跑记录（历史已识别铁三跨项特征）'} · 骑+跨项合计：近3天 ${combined3dTss} TSS / 近7天 ${combined7dTss} TSS`
+    );
+    const latestCross5 = [...safeCrossSport]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 5);
+    for (const c of latestCross5) {
+      const sportTag = c.sport === 'run' ? '跑步' : c.sport === 'swim' ? '游泳' : '跨项';
+      const distPart =
+        c.distanceKm && c.distanceKm > 0
+          ? c.sport === 'swim'
+            ? ` · ${Math.round(c.distanceKm * 1000)}m`
+            : ` · ${c.distanceKm}km`
+          : '';
+      zhLines.push(
+        `- ${c.date} [${sportTag}]「${c.name}」${c.durationMin}m${distPart} · ${Math.round(c.tss)} TSS · ~${Math.round(c.estKcal)} kcal${c.isQuality ? '（质量/强度）' : ''}`
+      );
+    }
+    zhLines.push(
+      `- 铁三统筹准则：严禁只看骑行 TSS 误判运动员清闲或恢复过剩！跑步属高离心下肢冲击（长跑/间歇跑同日或次日排骑行优先 ≥90rpm 轻齿比顺畅踩踏或 Z2 有氧，避开低踏频大扭矩硬顶）；游泳以上肢/核心为主（计入全身心肺与糖原消耗，但不误锁下肢功率课）；同日两项（早游晚骑/骑跑砖式）须把跨项热量与碳水一并算足。`
+    );
   }
 
   // Continuity Follow-Through: check if rider just completed a previously agreed workout loop!
@@ -546,6 +618,30 @@ export function compileCoachContext(params: {
   if (fp.workoutPreferenceEn) enLines.push(`- ${fp.workoutPreferenceEn}`);
   if (includeWeeklyBudgetInPrompt) {
     enLines.push(formatWeeklyBudgetForPrompt(weeklyBudget, 'en'));
+  }
+  if (safeCrossSport.length > 0) {
+    const runs7d = crossRecent7d.filter((c) => c.sport === 'run');
+    const swims7d = crossRecent7d.filter((c) => c.sport === 'swim');
+    const combined3dTss = dossier.baselines.recent3dTss + cross3dTss;
+    const combined7dTss = dossier.baselines.recent7dTss + cross7dTss;
+    enLines.push('[Triathlon / Multi-Sport Systemic Load (Swim · Bike · Run)]');
+    enLines.push(
+      `- 7d cross-sport: Run ${runs7d.length}x (${runs7d.reduce((s, c) => s + c.durationMin, 0)}m, ${runs7d.reduce((s, c) => s + c.tss, 0)} TSS) | Swim ${swims7d.length}x (${swims7d.reduce((s, c) => s + c.durationMin, 0)}m, ${swims7d.reduce((s, c) => s + c.tss, 0)} TSS) · Combined Bike+Cross: 3d ${combined3dTss} TSS / 7d ${combined7dTss} TSS`
+    );
+    for (const c of [...safeCrossSport].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5)) {
+      const distPart =
+        c.distanceKm && c.distanceKm > 0
+          ? c.sport === 'swim'
+            ? `, ${Math.round(c.distanceKm * 1000)}m`
+            : `, ${c.distanceKm}km`
+          : '';
+      enLines.push(
+        `- ${c.date} [${c.sport.toUpperCase()}] "${c.name}" (${c.durationMin}m${distPart}, ${Math.round(c.tss)} TSS, ~${Math.round(c.estKcal)} kcal${c.isQuality ? ', quality' : ''})`
+      );
+    }
+    enLines.push(
+      `- Triathlon rule: NEVER judge load from cycling TSS alone. Running carries heavy eccentric leg load (after hard/long runs, favor smooth >=90rpm cadence or Z2 spin and avoid low-cadence grinding); swimming adds central aerobic & glycogen load without blocking lower-body watts; account for combined swim/run kcal & carbs on double/brick days.`
+    );
   }
   if (yesterdayMissed) {
     enLines.push(

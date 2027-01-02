@@ -3,6 +3,7 @@
  */
 import {
   filterLlmEligibleActivities,
+  filterLlmEligibleCrossSport,
   hasOnlyStravaActivities,
   sanitizeCoachBrainForLlm,
   sanitizeDashboardForLlm,
@@ -48,6 +49,7 @@ import type {
   CoachReplyChoiceOption,
   CoachReplyStatusChip,
   CoachStructuredCard,
+  CrossSportActivityRecord,
   CustomFoodItem,
   CustomFuelProduct,
   DailyNutritionDashboard,
@@ -98,6 +100,7 @@ import {
   createCoachActionToolRuntime,
   mergeCoachActionOutputs,
   type CoachActionToolInvocation,
+  type LlmCrossSportLog,
 } from '../tools/coachActionTools.ts';
 import { createPeriodizationToolRuntime } from '../tools/periodizationTools.ts';
 import {
@@ -153,6 +156,7 @@ export interface DailyCoachChatLlmOutput {
   reminderOps: LlmReminderOp[];
   dietaryAvoidances: string[];
   strengthLog: LlmStrengthLog | null;
+  crossSportLog?: LlmCrossSportLog | null;
   calendarOps: LlmCalendarOp[];
   /** True when calendarOps came from explicit `schedule_workout` / `clear_calendar_day` tool calls. */
   calendarOpsFromTools?: boolean;
@@ -702,6 +706,7 @@ export async function generateDailyCoachChatReply(params: {
   gender?: 'M' | 'F';
   isPro: boolean;
   recentActivities: ActivityRecord[];
+  crossSportActivities?: CrossSportActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   strengthActivities?: StrengthActivityRecord[];
   nutritionLogs?: Record<string, MealLogEntry[]>;
@@ -745,6 +750,7 @@ export async function generateDailyCoachChatReply(params: {
     gender,
     isPro,
     recentActivities,
+    crossSportActivities,
     wellnessRecent,
     strengthActivities,
     nutritionLogs,
@@ -780,6 +786,7 @@ export async function generateDailyCoachChatReply(params: {
   // (FTP/weight), CyclingHub calendar, meal/strength logs, and supplement cabinet.
   const pureStravaUser = hasOnlyStravaActivities(recentActivities);
   const llmActivities = filterLlmEligibleActivities(recentActivities);
+  const llmCrossSport = filterLlmEligibleCrossSport(crossSportActivities);
   const dashboard = rawDashboard ? sanitizeDashboardForLlm(rawDashboard) : rawDashboard;
   const safeCoachBrain = sanitizeCoachBrainForLlm(coachBrain, pureStravaUser) ?? null;
 
@@ -816,6 +823,7 @@ export async function generateDailyCoachChatReply(params: {
     weightKg,
     gender,
     activities: llmActivities,
+    crossSportActivities: llmCrossSport,
     wellnessRecent,
     strengthActivities,
     nutritionLogs,
@@ -985,6 +993,11 @@ export async function generateDailyCoachChatReply(params: {
             .join(', ')}]`
         );
       }
+      if (m.loggedCrossSport && !m.loggedCrossSport.undone) {
+        tags.push(
+          `[Logged cross-sport: ${m.loggedCrossSport.date} ${m.loggedCrossSport.sport} "${m.loggedCrossSport.name}" (${m.loggedCrossSport.durationMin}m, ${m.loggedCrossSport.tss} TSS, ~${m.loggedCrossSport.estKcal} kcal)]`
+        );
+      }
       if (m.savedCustomFood) {
         tags.push(`[Saved custom food: "${m.savedCustomFood.name}"]`);
       }
@@ -1076,6 +1089,7 @@ export async function generateDailyCoachChatReply(params: {
     scheduledWorkouts,
     activePlan,
     recentActivities: llmActivities,
+    crossSportActivities: llmCrossSport,
     strengthActivities,
     wellnessRecent,
     blueprint: personalHabitBlueprint,
@@ -1229,7 +1243,7 @@ export async function generateDailyCoachChatReply(params: {
         '1. **Calibrate holistically to THIS rider**: Anchor every training/recovery call to their overall CTL/ATL/TSB, multi-day HRV/RHR/sleep trends, personal Z2 watts (~63–68% FTP), weekly TSS & quality quota, and surrounding calendar. Never judge a high-CTL veteran with beginner thresholds, never fixate on "what you usually ride on Saturdays", never fabricate weekday habits from defaults, and never tell the rider "you only have X rides in 90 days".',
         '2. **Two-tier risk control (`HARD_VETO` vs `SOFT_CAUTION`)**: Obey tool/brain `HARD_VETO` stops firmly (injury/DOMS redlines, <48h back-to-back quality, 3-day load cap, severe glycogen depletion, sleep crash <4.5h, illness). On `SOFT_CAUTION` (moderate negative TSB / veteran accumulation with normal HRV & sleep), respect the rider’s agency, state the load tightness transparently, and relay `softCautionGuidance` + a crisp Bailout Rule (>5% watt drop -> finish smoothly in Z2).',
         '3. **Existing Calendar First & Logged-Only Nutrition**: Before advising on a specific day, check the calendar (`get_calendar_day`). Coach an already-scheduled safe workout as-is (`recommendedWorkoutId: null`) unless modifying/swapping it. Training & physiology lead; only reference meals actually logged ("unlogged ≠ unfed") and never nag about calories on non-food turns. For dining out/cravings, check logged macros/remaining room and respond warmly with practical cuisine realism, never preachy diet-cop lecturing.',
-        '4. **Exact Math & Action Tools**: `FTP ≈ 20m max × 0.95` (always LOWER than 20m power — cite pre-computed FTP numbers verbatim). Use Function Tools for logging meals (`log_meal_entry`, `amendLastMeal: true` for in-place fixes), strength, micronutrients, custom foods, reminders, profile/goal updates (`update_athlete_metrics` when rider states a new FTP, weight, or nutrition goal), on-bike fueling (`plan_on_bike_fueling` — keep reply to 1–2 sentences since UI renders the timeline card!), periodization (`diagnose_ftp_and_limiters` & `generate_training_plan_preview` for 4-week FTP/limiter plans), and calendar ops (`pick_workout_for_date`, `build_custom_workout_preview`, `schedule_workout`, `clear_calendar_day`). Never claim "Logged", "Updated", or "Scheduled" unless you actually called the tool.',
+        '4. **Exact Math & Action Tools**: `FTP ≈ 20m max × 0.95` (always LOWER than 20m power — cite pre-computed FTP numbers verbatim). Use Function Tools for logging meals (`log_meal_entry`, `amendLastMeal: true` for in-place fixes), strength (`log_strength_session`), triathlon / multi-sport run or swim sessions (`log_cross_sport_session` whenever the athlete reports a completed run/swim not yet synced), micronutrients, custom foods, reminders, profile/goal updates (`update_athlete_metrics` when rider states a new FTP, weight, or nutrition goal), on-bike fueling (`plan_on_bike_fueling` — keep reply to 1–2 sentences since UI renders the timeline card!), periodization (`diagnose_ftp_and_limiters` & `generate_training_plan_preview` for 4-week FTP/limiter plans), and calendar ops (`pick_workout_for_date`, `build_custom_workout_preview`, `schedule_workout`, `clear_calendar_day`). Never claim "Logged", "Updated", or "Scheduled" unless you actually called the tool.',
         '5. **Calendar Card & Execution Rules**:',
         '   - Convert relative days using the calendar dates below. Open-ended consulting -> `consultativeOnly: true`, do NOT mutate calendar; explicit commands ("schedule / adjust / move / re-plan" + confirmed date) -> call `schedule_workout` directly even if memory has a passive "don’t auto-edit" note, passing structured `sets` (or `sets: []` + exact `basePctFtp`, e.g. `66–67` for standard Z2) and matching the tool receipt 100% verbatim in your reply.',
         '   - Whenever recommending one specific session without scheduling it, call `pick_workout_for_date` (passing `targetPctFtp` when the rider specifies wattage/intensity) and set `recommendedWorkoutId` + `recommendedTargetDate` matching the exact duration & watts in your prose. Whenever comparing two custom workout options (A vs B), call `build_custom_workout_preview` TWICE (once per option) and put each returned `workoutId` into `options[0].workoutId` and `options[1].workoutId` so both render side-by-side power bar charts! When designing a single custom workout without a date or on a HARD_VETO date, call `build_custom_workout_preview` once and match `compiledReceipt` verbatim.',
@@ -1249,7 +1263,7 @@ export async function generateDailyCoachChatReply(params: {
         '1. **严格按这位车手的整体体能与生理状态评估**：围绕下方的 CTL/ATL/TSB、多日 HRV/静息心率/睡眠走势、个人常规 Z2 瓦数（63–68% FTP）、本周训练配额以及前后日历整体评估；高 CTL 老鸟不套新手阈值，不死抠“以前周几骑多久”，也绝不对车手念叨“你近 90 天只有几场/样本不够”或拿默认值编造习惯；严禁把正值 TSB 写反，提历史趋势带清时间范围（如近 7/90 天）。',
         '2. **两级风控（`HARD_VETO` 硬红线 vs `SOFT_CAUTION` 软警示）**：服从大脑与工具返回的 `HARD_VETO` 硬拦截（伤痛/DOMS 红线、48h 背靠背高强度、连续 3 天高负荷帽、严重糖原枯竭、极度缺觉 <4.5h、生病）；遇到 `SOFT_CAUTION`（无硬红线、只是 TSB 偏负或常规蓄积期）时尊重老鸟自主权，透明说明负荷偏紧并给清热身微调与掉瓦 >5% 转 Z2 的场中调整信号。',
         '3. **已排日历优先 & 营养“只取记了的”**：回答某天怎么练或注意事项前，先查日历（`get_calendar_day`）。日历已有安全排课时直接教练该节课（`recommendedWorkoutId` 填 `null`），不另推无关课；只有背靠背强度冲突或车手要求改课时才给替换方案。训练与生理体征优先，未记餐绝不等于没吃饭，非饮食轮不扯热量缺口、不催记餐；聊外食嘴馋时结合已记餐食与真实菜系常识松弛支持，不当说教式减肥警察。',
-        '4. **零心算误差 & 动作走工具**：`FTP ≈ 20m 全力功率 × 0.95`（FTP 永远小于 20m 输出，绝不 `÷ 0.95`，涉及 FTP/功体比直接引用下方预计算数据）。记餐/原地修正上一顿（`log_meal_entry`，修正设 `amendLastMeal: true`）、力量打卡、微量元素、存常用食物、补剂提醒、**档案与目标直改（`update_athlete_metrics`：车手明确报新 FTP/体重/营养热量目标切换时直接调它落库并弹可撤销回执卡）**、长课/比赛车上补给（≥60m 调 `plan_on_bike_fueling` —— **界面会自动渲染分时补给时间轴卡片，正文只需 1–2 句精简核心判断，严禁把 300 字清单贴进正文！**）、**周期化提瓦诊断与生成（`diagnose_ftp_and_limiters` 与 `generate_training_plan_preview`）**、以及查/选/排/清日历均通过 Function Tools 完成；没调工具绝不在回复里说“已记录/已更新/已排好”。',
+        '4. **零心算误差 & 动作走工具**：`FTP ≈ 20m 全力功率 × 0.95`（FTP 永远小于 20m 输出，绝不 `÷ 0.95`，涉及 FTP/功体比直接引用下方预计算数据）。记餐/原地修正上一顿（`log_meal_entry`，修正设 `amendLastMeal: true`）、力量打卡（`log_strength_session`）、**铁三/跑步/游泳跨项打卡（车手提及刚完成但尚未从 ICU 同步的跑步或游泳时，调 `log_cross_sport_session` 自动计入全身负荷与今日热量碳水预算）**、微量元素、存常用食物、补剂提醒、**档案与目标直改（`update_athlete_metrics`：车手明确报新 FTP/体重/营养热量目标切换时直接调它落库并弹可撤销回执卡）**、长课/比赛车上补给（≥60m 调 `plan_on_bike_fueling` —— **界面会自动渲染分时补给时间轴卡片，正文只需 1–2 句精简核心判断，严禁把 300 字清单贴进正文！**）、**周期化提瓦诊断与生成（`diagnose_ftp_and_limiters` 与 `generate_training_plan_preview`）**、以及查/选/排/清日历均通过 Function Tools 完成；没调工具绝不在回复里说“已记录/已更新/已排好”。',
         '5. **排课、挂卡与坦诚认账**：',
         '   - 相对日期对照下方日历换算。开放式商量时设 `consultativeOnly: true` 不改日历；车手给出明确排课/改课/顺延/重新排课指令并明确日期时，即使平时记忆写着“不擅自改课”也立刻调 `schedule_workout` 写进日历（间歇课只在 `sets` 放主课间歇段，纯有氧/排酸课传 `sets: []` + 精确 `basePctFtp`，如常规 Z2 传 `66–67`、主动恢复传 `52`），拿到工具回执后回复里的时长、瓦数、NP% 与时间轴必须 100% 对齐回执（此时 `recommendedWorkoutId` 填 `null`）。',
         '   - 仅提议某天某节具体课（未写日历）时，调 `pick_workout_for_date`（车手提了目标瓦数/强度时传 `targetPctFtp`）并将匹配瓦数与时长的课 id 填入 `recommendedWorkoutId`、`recommendedTargetDate` 填该日期——严禁文不对卡。**当车手让你“编一节/定制一节”结构化间歇或有氧课，但没给排课日期、或当天撞了背靠背强度不能直接排进日历时，必须调 `build_custom_workout_preview` 生成交互波形卡；若提供 A/B 两套完全定制的方案对比，则分别调用两次 `build_custom_workout_preview` 并把两个 `workoutId` 各自填进 `options[0].workoutId` 与 `options[1].workoutId`（含 `targetDate`），界面会左右并排渲染两张可点击看详情的定制波形图！**',
@@ -1746,6 +1760,7 @@ export async function generateDailyCoachChatReply(params: {
           const compiledPreviewWorkouts = builtPreviews.map((bp) => bp.workout);
           const fuelingPlanOut = chatPantryRuntime.getLastFuelingPlan();
           const profileUpdateOut = coachActionRuntime.getProfileUpdateProposal();
+          const crossSportLogOut = coachActionRuntime.getCrossSportLog();
           const generatedPlanOut = periodizationRuntime.getGeneratedPlan();
 
           return {
@@ -1763,6 +1778,7 @@ export async function generateDailyCoachChatReply(params: {
             reminderOps: reminderOpsOut,
             dietaryAvoidances: dietaryAvoidancesOut,
             strengthLog: strengthLogOut,
+            ...(crossSportLogOut ? { crossSportLog: crossSportLogOut } : {}),
             calendarOps: calendarOpsOut,
             ...(calendarOpsFromTools ? { calendarOpsFromTools: true } : {}),
             consultativeOnly: consultativeOnlyTurn,

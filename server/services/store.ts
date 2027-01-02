@@ -31,6 +31,7 @@ import type {
   StravaWritebackSettings,
   StravaWritebackTemplate,
   StrengthActivityRecord,
+  CrossSportActivityRecord,
   TrainingPlan,
   WellnessSnapshot,
   Workout,
@@ -190,6 +191,7 @@ export interface UserTenantState {
   lastSentDailyReportSig?: string;
   dailyReportEmailOptOut?: boolean;
   strengthActivities?: StrengthActivityRecord[];
+  crossSportActivities?: CrossSportActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   coachChat?: {
     date: string;
@@ -2023,6 +2025,7 @@ export function getSafeClientState(userId: string) {
         ? st.dailyReportEmailOptOut
         : Boolean(st.weeklyReportEmailOptOut),
     strengthActivities: (st.strengthActivities || []).slice(0, 20),
+    crossSportActivities: (st.crossSportActivities || []).slice(0, 60),
     wellnessRecent: (st.wellnessRecent || []).slice(-14),
     riderPersona,
     annualVolume,
@@ -2059,6 +2062,39 @@ export function deleteStrengthActivity(userId: string, strengthId: string): bool
   const prevLen = (st.strengthActivities || []).length;
   st.strengthActivities = (st.strengthActivities || []).filter((s) => s && s.id !== strengthId);
   if (st.strengthActivities.length === prevLen) return false;
+  saveUserState(userId, st);
+  return true;
+}
+
+export function upsertCrossSportActivities(
+  userId: string,
+  incoming: CrossSportActivityRecord[],
+  markBackfilled = false
+): void {
+  const st = getUserState(userId);
+  if ((!incoming || incoming.length === 0) && !markBackfilled) return;
+  const byId = new Map<string, CrossSportActivityRecord>();
+  for (const prev of st.crossSportActivities || []) {
+    if (prev && prev.id) byId.set(prev.id, prev);
+  }
+  for (const rec of incoming || []) {
+    if (rec && rec.id && rec.date) byId.set(rec.id, rec);
+  }
+  st.crossSportActivities = Array.from(byId.values())
+    .sort((a, b) => {
+      const dc = b.date.localeCompare(a.date);
+      if (dc !== 0) return dc;
+      return (b.startEpochSec || 0) - (a.startEpochSec || 0);
+    })
+    .slice(0, 120);
+  saveUserState(userId, st);
+}
+
+export function deleteCrossSportActivity(userId: string, crossId: string): boolean {
+  const st = getUserState(userId);
+  const prevLen = (st.crossSportActivities || []).length;
+  st.crossSportActivities = (st.crossSportActivities || []).filter((c) => c && c.id !== crossId);
+  if (st.crossSportActivities.length === prevLen) return false;
   saveUserState(userId, st);
   return true;
 }

@@ -13,6 +13,7 @@ import type {
   CoachChatQuota,
   CoachMemoryProfile,
   CoachReplyChoiceOption,
+  CrossSportActivityRecord,
   DailyNutritionDashboard,
   StrengthActivityRecord,
   TrainingPlan,
@@ -37,6 +38,8 @@ function buildChatSnapshotSignature(date: string, messages: CoachChatMessage[]):
         }_${m.userFeedback?.reason || ''}_${
           m.loggedMeal?.undone ? 1 : 0
         }_${m.scheduledCalendar?.undone ? 1 : 0}_${m.loggedStrength?.undone ? 1 : 0}_${
+          m.loggedCrossSport?.undone ? 1 : 0
+        }_${
           m.loggedMicronutrients?.undone ? 1 : 0
         }_${m.savedCustomFood ? 1 : 0}`
     )
@@ -59,6 +62,7 @@ export interface UseCoachChatSessionParams {
   onCoachChatUpdated?: (snapshot: CoachChatTodaySnapshot) => void;
   onCalendarChanged?: () => void;
   onStrengthActivitiesUpdated?: (items: StrengthActivityRecord[]) => void;
+  onCrossSportActivitiesUpdated?: (items: CrossSportActivityRecord[]) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
   onProfileUpdated?: (profile: AthleteProfile) => void;
@@ -77,6 +81,7 @@ export function useCoachChatSession({
   onCoachChatUpdated,
   onCalendarChanged,
   onStrengthActivitiesUpdated,
+  onCrossSportActivitiesUpdated,
   onBrainUpdated,
   onMemoryUpdated,
   onProfileUpdated,
@@ -471,6 +476,17 @@ export function useCoachChatSession({
           onStrengthActivitiesUpdated?.(res.strengthActivities);
         }
         onCalendarChanged?.();
+      }
+      if (res.loggedCrossSport) {
+        analytics.track('coach_chat_cross_sport_autolog', {
+          sport: res.loggedCrossSport.sport,
+          durationMin: res.loggedCrossSport.durationMin,
+          tss: res.loggedCrossSport.tss,
+          action: 'log',
+        });
+        if (res.crossSportActivities) {
+          onCrossSportActivitiesUpdated?.(res.crossSportActivities);
+        }
       }
       if (res.loggedMicronutrients?.entries?.length) {
         analytics.track('coach_chat_micronutrient_autolog', {

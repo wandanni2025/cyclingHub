@@ -15,6 +15,7 @@
  */
 import type {
   ActivityRecord,
+  CrossSportActivityRecord,
   ScheduledWorkoutItem,
   StrengthActivityRecord,
   TrainingPlan,
@@ -326,6 +327,7 @@ export function createCalendarToolRuntime(params: {
   scheduledWorkouts?: ScheduledWorkoutItem[] | null;
   activePlan?: TrainingPlan | null;
   recentActivities?: ActivityRecord[];
+  crossSportActivities?: CrossSportActivityRecord[];
   strengthActivities?: StrengthActivityRecord[];
   wellnessRecent?: WellnessSnapshot[];
   blueprint?: PersonalWeekHabitBlueprint | null;
@@ -349,6 +351,7 @@ export function createCalendarToolRuntime(params: {
   const scheduledWorkouts = params.scheduledWorkouts || [];
   const activePlan = params.activePlan || null;
   const recentActivities = params.recentActivities || [];
+  const crossSportActivities = params.crossSportActivities || [];
   const strengthActivities = params.strengthActivities || [];
   const wellnessRecent = params.wellnessRecent || [];
   const blueprint = params.blueprint || null;
@@ -405,6 +408,7 @@ export function createCalendarToolRuntime(params: {
       targetDateYmd: date,
       todayYmd,
       activities: recentActivities,
+      crossSportActivities,
       scheduledWorkouts,
       activePlan,
       blueprint,
@@ -559,6 +563,17 @@ export function createCalendarToolRuntime(params: {
             notes: cal.notes || null,
           }
         : null;
+    const dayCrossSport = crossSportActivities
+      .filter((c) => c && typeof c.date === 'string' && c.date.slice(0, 10) === date)
+      .map((c) => ({
+        sport: c.sport,
+        name: c.name,
+        durationMin: c.durationMin,
+        ...(c.distanceKm ? { distanceKm: c.distanceKm } : {}),
+        tss: c.tss,
+        estKcal: c.estKcal,
+        isQuality: Boolean(c.isQuality),
+      }));
     return {
       date,
       weekday: weekdayLabel(date),
@@ -566,6 +581,7 @@ export function createCalendarToolRuntime(params: {
       onCalendar,
       isRestDay,
       planned,
+      ...(dayCrossSport.length > 0 ? { crossSportCompleted: dayCrossSport } : {}),
       allowHighIntensity: elig.allowHighIntensity,
       eligibilityTier: elig.eligibilityTier,
       enforcementLevel: elig.enforcementLevel,
