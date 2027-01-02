@@ -46,6 +46,7 @@ import type {
   CoachChatMessage,
   CoachChatQuota,
   CoachMemoryProfile,
+  CoachReplyChoiceOption,
   DailyNutritionDashboard,
   FatigueDowngradeRecord,
   ScheduledWorkoutItem,
@@ -395,6 +396,19 @@ export function TodayCoachCard({
     [isEn]
   );
 
+  const handleSelectChoiceOption = useCallback(
+    (option: CoachReplyChoiceOption, messageId: string) => {
+      setGuideTagsDismissed(true);
+      analytics.track('coach_choice_option_click', {
+        optionId: option.id,
+        recommended: Boolean(option.recommended),
+        messageId,
+      });
+      session.sendPrompt(option.sendText, `choice_option_${option.id}`);
+    },
+    [session]
+  );
+
   const handleGuideTagClick = useCallback(
     (tag: (typeof activeGuideTags)[number]) => {
       analytics.track('coach_guide_tag_click', { tagId: tag.id, slotMode });
@@ -620,6 +634,7 @@ export function TodayCoachCard({
           onGoCalendar={onGoCalendar}
           onCalendarChanged={onCalendarChanged}
           onSelectWorkout={onSelectWorkout}
+          onSelectChoiceOption={handleSelectChoiceOption}
           onNutritionUpdated={onNutritionUpdated}
           onSessionUpdated={session.replaceSessionState}
           onError={session.setError}

@@ -1350,6 +1350,26 @@ export interface CoachReplyFeedback {
   at: string;
 }
 
+export interface CoachReplyStatusChip {
+  label: string;
+  value: string;
+  tone?: 'good' | 'caution' | 'alert' | 'neutral';
+}
+
+export interface CoachReplyChoiceOption {
+  id: 'A' | 'B' | 'C';
+  title: string;
+  detail: string;
+  recommended?: boolean;
+  sendText: string;
+}
+
+export interface CoachStructuredCard {
+  statusChips?: CoachReplyStatusChip[];
+  options?: CoachReplyChoiceOption[];
+  bailoutRule?: string | null;
+}
+
 export interface CoachChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -1362,6 +1382,8 @@ export interface CoachChatMessage {
   /** Optional 1-second 👍 / 👎 rider quality feedback on an assistant reply */
   userFeedback?: CoachReplyFeedback | null;
   intent?: 'meal_log' | 'ride_review' | 'workout_recommend' | 'plan_adjust' | 'general_coach';
+  /** Optional scannable status chips, interactive A/B options, and adjustment cue */
+  structuredCard?: CoachStructuredCard | null;
   loggedMeal?: CoachChatLoggedMeal | null;
   loggedStrength?: CoachChatLoggedStrength | null;
   loggedMicronutrients?: CoachChatLoggedMicronutrients | null;

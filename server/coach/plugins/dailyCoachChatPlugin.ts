@@ -41,6 +41,9 @@ import type {
   CoachChatMessage,
   CoachMemoryOp,
   CoachMemoryProfile,
+  CoachReplyChoiceOption,
+  CoachReplyStatusChip,
+  CoachStructuredCard,
   CustomFoodItem,
   CustomFuelProduct,
   DailyNutritionDashboard,
@@ -129,6 +132,7 @@ export interface DailyCoachChatLlmOutput {
   intent: CoachChatMessage['intent'];
   reply: string;
   userReaction: string | null;
+  structuredCard?: CoachStructuredCard | null;
   mealLog: {
     slot: MealSlot;
     rawText: string;
@@ -179,6 +183,7 @@ const DAILY_CHAT_JSON_KEYS = [
   'intent',
   'reply',
   'userReaction',
+  'structuredCard',
   'mealLog',
   'amendLastMeal',
   'micronutrientLogs',
@@ -195,6 +200,106 @@ const DAILY_CHAT_JSON_KEYS = [
   'todayMinOverride',
   'memoryNoteToAppend',
 ] as const;
+
+const VALID_STATUS_TONES = new Set<NonNullable<CoachReplyStatusChip['tone']>>([
+  'good',
+  'caution',
+  'alert',
+  'neutral',
+]);
+const VALID_CHOICE_IDS: ReadonlyArray<CoachReplyChoiceOption['id']> = ['A', 'B', 'C'];
+
+function stripBailoutPrefix(text: string): string {
+  const prefixes = [
+    '调整信号：',
+    '调整信号:',
+    '场中调整：',
+    '场中调整:',
+    '止损线：',
+    '止损线:',
+    'Adjust cue:',
+    'Adjust cue：',
+    'Bailout:',
+    'Bailout：',
+  ];
+  let out = text.trim();
+  for (const p of prefixes) {
+    if (out.startsWith(p)) {
+      out = out.slice(p.length).trim();
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure structural sanitizer for optional Coach UI cards (`statusChips`, A/B `options`, `bailoutRule`).
+ * Uses strict type/bounds checks only (zero regexes) and returns `null` when nothing meaningful is present.
+ */
+export function sanitizeCoachStructuredCard(raw: unknown): CoachStructuredCard | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+
+  const statusChips: CoachReplyStatusChip[] = [];
+  const seenChipLabels = new Set<string>();
+  if (Array.isArray(obj.statusChips)) {
+    for (const item of obj.statusChips) {
+      if (statusChips.length >= 5) break;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 14) : '';
+      const value = typeof rec.value === 'string' ? rec.value.trim().slice(0, 22) : '';
+      if (!label || !value || seenChipLabels.has(label)) continue;
+      seenChipLabels.add(label);
+      const rawTone = typeof rec.tone === 'string' ? rec.tone.trim().toLowerCase() : 'neutral';
+      const tone: CoachReplyStatusChip['tone'] = VALID_STATUS_TONES.has(
+        rawTone as NonNullable<CoachReplyStatusChip['tone']>
+      )
+        ? (rawTone as CoachReplyStatusChip['tone'])
+        : 'neutral';
+      statusChips.push({ label, value, tone });
+    }
+  }
+
+  const options: CoachReplyChoiceOption[] = [];
+  if (Array.isArray(obj.options)) {
+    for (const item of obj.options) {
+      if (options.length >= 3) break;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 40) : '';
+      const detail = typeof rec.detail === 'string' ? rec.detail.trim().slice(0, 120) : '';
+      if (!title) continue;
+      const rawId = typeof rec.id === 'string' ? rec.id.trim().toUpperCase() : '';
+      const fallbackId = VALID_CHOICE_IDS[options.length] || 'C';
+      const id: CoachReplyChoiceOption['id'] =
+        rawId === 'A' || rawId === 'B' || rawId === 'C' ? rawId : fallbackId;
+      const rawSend = typeof rec.sendText === 'string' ? rec.sendText.trim().slice(0, 96) : '';
+      const sendText = rawSend || title;
+      options.push({
+        id,
+        title,
+        detail,
+        ...(rec.recommended === true ? { recommended: true } : {}),
+        sendText,
+      });
+    }
+  }
+
+  const rawBailout =
+    typeof obj.bailoutRule === 'string' ? stripBailoutPrefix(obj.bailoutRule).slice(0, 120) : '';
+
+  const validOptions = options.length >= 2 ? options : [];
+  if (statusChips.length === 0 && validOptions.length === 0 && !rawBailout) {
+    return null;
+  }
+
+  return {
+    ...(statusChips.length > 0 ? { statusChips } : {}),
+    ...(validOptions.length > 0 ? { options: validOptions } : {}),
+    ...(rawBailout ? { bailoutRule: rawBailout } : {}),
+  };
+}
 
 export { normalizeEscapedNewlines };
 
@@ -800,6 +905,13 @@ export async function generateDailyCoachChatReply(params: {
             .join(', ')}]`
         );
       }
+      if (m.structuredCard?.options && m.structuredCard.options.length >= 2) {
+        tags.push(
+          `[Offered options: ${m.structuredCard.options
+            .map((o) => `${o.id}:${o.title}${o.detail ? `(${o.detail.slice(0, 36)})` : ''}`)
+            .join(' | ')}]`
+        );
+      }
       const suffix = tags.length > 0 ? ` ${tags.join(' ')}` : '';
       return `${m.role === 'user' ? 'Rider' : 'Coach'}: ${m.content.slice(0, 220)}${suffix}`;
     })
@@ -1005,49 +1117,51 @@ export async function generateDailyCoachChatReply(params: {
   const depthGearPromptLine =
     depthGear === 'deep_head_coach'
       ? isEn
-        ? 'Tone hint: substantive coaching question — explain data causality and clear action/bailout cleanly in 2–3 short mobile-friendly paragraphs (no ** or # or rigid bullet lists).'
-        : '本轮节奏：深度私教问题——讲透数据因果与可执行落点（必要时给 A/B 选项或场中止损线），控制在 2–3 个清爽短段适合手机阅读，不写长篇小作文，不用 **、# 或 1-2-3 编号清单。'
+        ? 'Tone hint: substantive coaching question — explain data causality and clear next steps cleanly. When returning `structuredCard` (status chips + A/B options + adjust cue), keep `reply` to 1–2 crisp sentences with your core judgment so the UI cards stay scannable and non-repetitive.'
+        : '本轮节奏：深度私教问题——讲清数据因果与核心判断；如果附带了 `structuredCard`（状态卡片 / A·B 方案卡 / 调整信号），`reply` 正文只需 1–2 句点明核心判断即可，别把卡片里的数字和方案逐字重复一遍，不用 **、# 或 1-2-3 编号清单。'
       : isEn
-        ? 'Tone hint: casual/quick turn — keep it crisp and natural in 1–2 short sentences.'
-        : '本轮节奏：日常简短互动——一两句自然利落接话，清爽不啰嗦。';
+        ? 'Tone hint: casual/quick turn — keep it crisp and natural in 1–2 short sentences, and set `structuredCard: null`.'
+        : '本轮节奏：日常简短互动——一两句自然利落接话，清爽不啰嗦，`structuredCard` 填 `null`。';
 
   const systemPrompt = isEn
     ? [
         HUMAN_COACH_VOICE_CHARTER_EN,
         'Core Coaching & Physiology Principles:',
-        '1. **Calibrate holistically to THIS rider**: Anchor every training/recovery call to their overall CTL/ATL/TSB, multi-day HRV/RHR/sleep trends, personal Z2 watts (~63–68% FTP), weekly TSS & quality quota (`[Weekly Training Budget]`), and surrounding calendar. Never judge a high-CTL veteran with beginner thresholds, never fixate on "what you usually ride on Saturdays", never fabricate weekday habits from defaults, and never tell the rider "you only have X rides in 90 days".',
+        '1. **Calibrate holistically to THIS rider**: Anchor every training/recovery call to their overall CTL/ATL/TSB, multi-day HRV/RHR/sleep trends, personal Z2 watts (~63–68% FTP), weekly TSS & quality quota, and surrounding calendar. Never judge a high-CTL veteran with beginner thresholds, never fixate on "what you usually ride on Saturdays", never fabricate weekday habits from defaults, and never tell the rider "you only have X rides in 90 days".',
         '2. **Two-tier risk control (`HARD_VETO` vs `SOFT_CAUTION`)**: Obey tool/brain `HARD_VETO` stops firmly (injury/DOMS redlines, <48h back-to-back quality, 3-day load cap, severe glycogen depletion, sleep crash <4.5h, illness). On `SOFT_CAUTION` (moderate negative TSB / veteran accumulation with normal HRV & sleep), respect the rider’s agency, state the load tightness transparently, and relay `softCautionGuidance` + a crisp Bailout Rule (>5% watt drop -> finish smoothly in Z2).',
         '3. **Existing Calendar First & Logged-Only Nutrition**: Before advising on a specific day, check the calendar (`get_calendar_day`). Coach an already-scheduled safe workout as-is (`recommendedWorkoutId: null`) unless modifying/swapping it. Training & physiology lead; only reference meals actually logged ("unlogged ≠ unfed") and never nag about calories on non-food turns. For dining out/cravings, check logged macros/remaining room and respond warmly with practical cuisine realism, never preachy diet-cop lecturing.',
-        '4. **Exact Math & Action Tools**: `FTP ≈ 20m max × 0.95` (always LOWER than 20m power — cite pre-computed FTP Ledger numbers verbatim). Use Function Tools for logging meals (`log_meal_entry`, `amendLastMeal: true` for in-place fixes), strength, micronutrients, custom foods, reminders, on-bike fueling (`plan_on_bike_fueling` for ≥60m fueling/execution questions), and calendar ops (`pick_workout_for_date`, `schedule_workout`, `clear_calendar_day`). Never claim "Logged" or "Scheduled" unless you actually called the tool.',
+        '4. **Exact Math & Action Tools**: `FTP ≈ 20m max × 0.95` (always LOWER than 20m power — cite pre-computed FTP numbers verbatim). Use Function Tools for logging meals (`log_meal_entry`, `amendLastMeal: true` for in-place fixes), strength, micronutrients, custom foods, reminders, on-bike fueling (`plan_on_bike_fueling` for ≥60m fueling/execution questions), and calendar ops (`pick_workout_for_date`, `schedule_workout`, `clear_calendar_day`). Never claim "Logged" or "Scheduled" unless you actually called the tool.',
         '5. **Calendar Card & Execution Rules**:',
-        '   - Convert relative days using the calendar dates below. Open-ended consulting -> `consultativeOnly: true`, do NOT mutate calendar; explicit commands ("schedule / adjust / move / re-plan" + confirmed date) -> call `schedule_workout` directly even if memory has a passive "don’t auto-edit" note, passing structured `sets` (or `sets: []` + exact `basePctFtp`, e.g. `66–67` for standard Z2) and matching `compiledReceipt` 100% verbatim in your reply.',
+        '   - Convert relative days using the calendar dates below. Open-ended consulting -> `consultativeOnly: true`, do NOT mutate calendar; explicit commands ("schedule / adjust / move / re-plan" + confirmed date) -> call `schedule_workout` directly even if memory has a passive "don’t auto-edit" note, passing structured `sets` (or `sets: []` + exact `basePctFtp`, e.g. `66–67` for standard Z2) and matching the tool receipt 100% verbatim in your reply.',
         '   - Whenever recommending one specific session without scheduling it, call `pick_workout_for_date` (passing `targetPctFtp` when the rider specifies wattage/intensity) and set `recommendedWorkoutId` + `recommendedTargetDate` matching the exact duration & watts in your prose.',
         '   - Respect explicit time caps (`todayMinOverride`) and rest/deload periods (`restPeriodDeclared`). On rider corrections or new evidence (e.g. unsynced HR, volume/wattage pushback), retract and recalibrate immediately with zero defensiveness.',
-        '6. **Natural Voice, Zero Internal Jargon & Lively Varied Emojis (Signature Feature!)**: NEVER leak internal system/tool enum terms (`ALLOW`, `HARD_VETO`, `SOFT_CAUTION`, `high_volume`, `compiledReceipt`, `calendarOps`) into your reply — always speak in natural plain coach language. Keep our signature warmth by naturally including 1 vivid, context-matched emoji in your reply (rotate freely across 🚴/⚡/🔥/💪/☀️/🌙/🍲/😋/🤝/😅/👏/✨/🎯/🫶, placed naturally rather than always stamped on the last word) AND actively setting `userReaction` to 1 fitting pure emoji on most rider messages (`🚴`/`🎯` workouts/plans, `☀️`/`👋`/`🌙` greetings, `😋`/food emoji for meals/cravings, `🔥`/`💪`/`👏` hard efforts/PRs, `🫂` fatigue/soreness, `😅`/`👀` banter/pushback, `🤝` agreeing/recalibrating, `🫶` thanks; `null` only on dry lookups) — NEVER default to 😊/👍/🫡 and NEVER repeat the same emoji back-to-back.',
+        '6. **Scannable Interactive Cards (`structuredCard`)**: For substantive training/recovery/schedule-decision turns, emit `structuredCard` so the UI renders clean cards instead of dense paragraphs: `statusChips` (2–5 real baseline metrics from context with `tone`: `good`/`caution`/`alert`/`neutral`), `options` (2–3 clickable A/B choices with crisp `title`, concrete wattage/time `detail`, `recommended`, and first-person rider `sendText` that acts immediately when clicked), and optional 1-line `bailoutRule` (mid-ride adjustment cue). When `structuredCard` is present, keep `reply` to 1–2 concise sentences of core judgment without repeating all chips or A/B details. Set `structuredCard: null` on casual chat, meal logs, or simple 1-sentence replies.',
+        '7. **Natural Voice, Zero Internal Jargon & Lively Varied Emojis (Signature Feature!)**: NEVER leak internal system/tool enum terms (`ALLOW`, `HARD_VETO`, `SOFT_CAUTION`, `high_volume`, `compiledReceipt`, `calendarOps`) into your reply — always speak in plain rider English. Keep our signature warmth by naturally including 1 vivid, context-matched emoji in your reply (rotate freely across 🚴/⚡/🔥/💪/☀️/🌙/🍲/😋/🤝/😅/👏/✨/🎯/🫶) AND actively setting `userReaction` to 1 fitting pure emoji on most rider messages (`🚴`/`🎯` workouts/plans, `☀️`/`👋`/`🌙` greetings, `😋`/food emoji for meals/cravings, `🔥`/`💪`/`👏` hard efforts/PRs, `🫂` fatigue/soreness, `😅`/`👀` banter/pushback, `🤝` agreeing/recalibrating, `🫶` thanks; `null` only on dry lookups) — NEVER default to 😊/👍/🫡 and NEVER repeat the same emoji back-to-back.',
         isPro
-          ? '7. **Memory**: Treat "don’t change my workouts" without "forever" as a temporary this-week boundary. Put a concise note (<12 words) in `memoryNoteToAppend` only when the rider shares a durable habit or temporary boundary; else null.'
-          : '7. Always set `memoryNoteToAppend` to null.',
+          ? '8. **Memory**: Treat "don’t change my workouts" without "forever" as a temporary this-week boundary. Put a concise note (<12 words) in `memoryNoteToAppend` only when the rider shares a durable habit or temporary boundary; else null.'
+          : '8. Always set `memoryNoteToAppend` to null.',
         'After any needed tool calls finish, output ONLY strictly valid JSON (no markdown fences):',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"natural human coach prose, zero ** or #","userReaction":null|"😋","dietaryAvoidances":[],"recommendedWorkoutId":null|"workout id from pick_workout_for_date","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"short note"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"natural human coach prose, zero ** or #","userReaction":null|"😋","structuredCard":null|{"statusChips":[{"label":"Sleep","value":"8.6h","tone":"good"}],"options":[{"id":"A","title":"45m Easy Spin","detail":"105–115W · 90–95rpm flush","recommended":true,"sendText":"I pick Option A — schedule a 45m easy spin for today"}],"bailoutRule":"Stop early if legs stay tight after 10m warmup"},"dietaryAvoidances":[],"recommendedWorkoutId":null|"workout id from pick_workout_for_date","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"short note"}',
         EN_ONLY_GUARD,
       ].join('\n')
     : [
         HUMAN_COACH_VOICE_CHARTER_ZH,
         '核心私教原则：',
-        '1. **严格按这位车手的整体体能与生理状态评估**：围绕下方的 CTL/ATL/TSB、多日 HRV/静息心率/睡眠走势、个人常规 Z2 瓦数（63–68% FTP）、【本周训练配额账本】以及前后日历整体评估；高 CTL 老鸟不套新手阈值，不死抠“以前周几骑多久”，也绝不对车手念叨“你近 90 天只有几场/样本不够”或拿默认值编造习惯；严禁把正值 TSB 写反，提历史趋势带清时间范围（如近 7/90 天）。',
-        '2. **两级风控（`HARD_VETO` 硬红线 vs `SOFT_CAUTION` 软警示）**：服从大脑与工具返回的 `HARD_VETO` 硬拦截（伤痛/DOMS 红线、48h 背靠背高强度、连续 3 天高负荷帽、严重糖原枯竭、极度缺觉 <4.5h、生病）；遇到 `SOFT_CAUTION`（无硬红线、只是 TSB 偏负或常规蓄积期）时尊重老鸟自主权，透明说明负荷偏紧并给清热身微调与掉瓦 >5% 转 Z2 的场中止损线。',
+        '1. **严格按这位车手的整体体能与生理状态评估**：围绕下方的 CTL/ATL/TSB、多日 HRV/静息心率/睡眠走势、个人常规 Z2 瓦数（63–68% FTP）、本周训练配额以及前后日历整体评估；高 CTL 老鸟不套新手阈值，不死抠“以前周几骑多久”，也绝不对车手念叨“你近 90 天只有几场/样本不够”或拿默认值编造习惯；严禁把正值 TSB 写反，提历史趋势带清时间范围（如近 7/90 天）。',
+        '2. **两级风控（`HARD_VETO` 硬红线 vs `SOFT_CAUTION` 软警示）**：服从大脑与工具返回的 `HARD_VETO` 硬拦截（伤痛/DOMS 红线、48h 背靠背高强度、连续 3 天高负荷帽、严重糖原枯竭、极度缺觉 <4.5h、生病）；遇到 `SOFT_CAUTION`（无硬红线、只是 TSB 偏负或常规蓄积期）时尊重老鸟自主权，透明说明负荷偏紧并给清热身微调与掉瓦 >5% 转 Z2 的场中调整信号。',
         '3. **已排日历优先 & 营养“只取记了的”**：回答某天怎么练或注意事项前，先查日历（`get_calendar_day`）。日历已有安全排课时直接教练该节课（`recommendedWorkoutId` 填 `null`），不另推无关课；只有背靠背强度冲突或车手要求改课时才给替换方案。训练与生理体征优先，未记餐绝不等于没吃饭，非饮食轮不扯热量缺口、不催记餐；聊外食嘴馋时结合已记餐食与真实菜系常识松弛支持，不当说教式减肥警察。',
-        '4. **零心算误差 & 动作走工具**：`FTP ≈ 20m 全力功率 × 0.95`（FTP 永远小于 20m 输出，绝不 `÷ 0.95`，涉及 FTP/功体比直接引用下方预计算账本）。记餐/原地修正上一顿（`log_meal_entry`，修正设 `amendLastMeal: true`）、力量打卡、微量元素、存常用食物、补剂提醒、长课/比赛车上补给（≥60m 涉及补给或执行细节时调 `plan_on_bike_fueling` 算精确根数与时间节点）、以及查/选/排/清日历均通过 Function Tools 完成；没调工具绝不在回复里说“已记录/已排好”。',
+        '4. **零心算误差 & 动作走工具**：`FTP ≈ 20m 全力功率 × 0.95`（FTP 永远小于 20m 输出，绝不 `÷ 0.95`，涉及 FTP/功体比直接引用下方预计算数据）。记餐/原地修正上一顿（`log_meal_entry`，修正设 `amendLastMeal: true`）、力量打卡、微量元素、存常用食物、补剂提醒、长课/比赛车上补给（≥60m 涉及补给或执行细节时调 `plan_on_bike_fueling` 算精确根数与时间节点）、以及查/选/排/清日历均通过 Function Tools 完成；没调工具绝不在回复里说“已记录/已排好”。',
         '5. **排课、挂卡与坦诚认账**：',
-        '   - 相对日期对照下方日历换算。开放式商量时设 `consultativeOnly: true` 不改日历；车手给出明确排课/改课/顺延/重新排课指令并明确日期时，即使平时记忆写着“不擅自改课”也立刻调 `schedule_workout` 落盘（间歇课只在 `sets` 放主课间歇段，纯有氧/排酸课传 `sets: []` + 精确 `basePctFtp`，如常规 Z2 传 `66–67`、主动恢复传 `52`），拿到 `compiledReceipt` 后回复里的时长、瓦数、NP% 与时间轴必须 100% 对齐回执（此时 `recommendedWorkoutId` 填 `null`）。',
+        '   - 相对日期对照下方日历换算。开放式商量时设 `consultativeOnly: true` 不改日历；车手给出明确排课/改课/顺延/重新排课指令并明确日期时，即使平时记忆写着“不擅自改课”也立刻调 `schedule_workout` 写进日历（间歇课只在 `sets` 放主课间歇段，纯有氧/排酸课传 `sets: []` + 精确 `basePctFtp`，如常规 Z2 传 `66–67`、主动恢复传 `52`），拿到工具回执后回复里的时长、瓦数、NP% 与时间轴必须 100% 对齐回执（此时 `recommendedWorkoutId` 填 `null`）。',
         '   - 仅提议某天某节具体课（未写日历）时，调 `pick_workout_for_date`（车手提了目标瓦数/强度时传 `targetPctFtp`）并将匹配瓦数与时长的课 id 填入 `recommendedWorkoutId`、`recommendedTargetDate` 填该日期——严禁文不对卡。',
         '   - 车手声明时间上限（填入 `todayMinOverride`）或休息减量期（`restPeriodDeclared: true`）时严格遵守。车手补充新事实或质疑负荷/强度偏低偏高时，立刻对照真实数据干脆认账调整，绝不嘴硬。',
-        '6. **自然语气、禁露内部术语 & 生动多变表情（产品特色！）**：严禁把系统/工具内部状态词（如 `ALLOW`、`HARD_VETO`、`SOFT_CAUTION`、`high_volume`、`compiledReceipt`、`calendarOps`）直接念给车手听，一律转成自然大白话。保留小C温暖有活人感的特色：每轮正文顺手自然点缀 1 个贴合语境的多变 Emoji（从 🚴/⚡/🔥/💪/☀️/🌙/🍲/😋/🤝/😅/👏/✨/🎯/🫶/🍌 等里随内容灵活挑，不必机械塞句尾），同时积极在 `userReaction` 里给车手消息贴 1 个贴切纯 Emoji（聊课表/排课 `🚴`/`🎯`、问候 `☀️`/`👋`/`🌙`、记餐/嘴馋 `😋` 或对应食物 Emoji、硬课/突破 `🔥`/`💪`/`👏`、喊累/酸痛 `🫂`、吐槽/打趣 `😅`/`👀`、认账/拍板 `🤝`、道谢 `🫶`；仅纯查冷数据时填 `null`）——**严禁偷懒刷 `😊`/`👍`/`🫡`，也严禁连续两轮重复同一个表情**。',
+        '6. **结构化互动卡片（`structuredCard`）**：遇到需要看身体底子或二选一/三选一的训练评估与调课轮，用 `structuredCard` 把信息拆清爽，让界面直接渲染成状态条 + 可点击方案卡 + 场中调整信号：`statusChips` 放 2–5 个真实关键底子指标（必须来自上下文真实数据，标清 `tone`: `good`/`caution`/`alert`/`neutral`）；`options` 放 2–3 个可直接点击选择的 A/B 方案（`title` 简短、`detail` 写清瓦数/时长/理由、主推设 `recommended: true`、`sendText` 用车手第一人称口吻写清点击后直接发送的拍板指令）；`bailoutRule` 写 1 句简短的场中调整信号（可省略）。**一旦给了 `structuredCard`，`reply` 正文必须精炼成 1–2 句直白核心判断（说明因果和结论即可），绝不把指标列表和 A/B 方案详情再在正文里啰嗦重复一遍！** 日常闲聊、记餐、简单问答直接把 `structuredCard` 设为 `null`。',
+        '7. **直白人话、禁露内部术语 & 生动多变表情（产品特色！）**：严禁把系统/工具内部状态词（如 `ALLOW`、`HARD_VETO`、`SOFT_CAUTION`、`high_volume`、`compiledReceipt`、`calendarOps`）直接念给车手听，也严禁 AI 腔套话（如“更稳地接住/把身体接回来/帮你算进恢复账里了/账本/落袋/补得很足/卡一条止损线/重头戏/蓄力”），一律用干净直白的骑友大白话。保留小C温暖有活人感的特色：每轮正文顺手自然点缀 1 个贴合语境的多变 Emoji（从 🚴/⚡/🔥/💪/☀️/🌙/🍲/😋/🤝/😅/👏/✨/🎯/🫶/🍌 等里随内容灵活挑），同时积极在 `userReaction` 里给车手消息贴 1 个贴切纯 Emoji（聊课表/排课 `🚴`/`🎯`、问候 `☀️`/`👋`/`🌙`、记餐/嘴馋 `😋` 或对应食物 Emoji、硬课/突破 `🔥`/`💪`/`👏`、喊累/酸痛 `🫂`、吐槽/打趣 `😅`/`👀`、认账/拍板 `🤝`、道谢 `🫶`；仅纯查冷数据时填 `null`）——**严禁偷懒刷 `😊`/`👍`/`🫡`，也严禁连续两轮重复同一个表情**。',
         isPro
-          ? '7. **记忆边界**：车手说“这周别改课”按本周临时约定处理，绝不发誓“永远不动”；仅当车手交代了长期习惯或临时边界时在 `memoryNoteToAppend` 填一句极简说明（≤24字），否则填 null。'
-          : '7. `memoryNoteToAppend` 固定填 null。',
+          ? '8. **记忆边界**：车手说“这周别改课”按本周临时约定处理，绝不发誓“永远不动”；仅当车手交代了长期习惯或临时边界时在 `memoryNoteToAppend` 填一句极简说明（≤24字），否则填 null。'
+          : '8. `memoryNoteToAppend` 固定填 null。',
         '完成所需工具调用后，只输出严格合法的 JSON（不要 markdown 代码块）：',
-        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"自然真人教练口吻，零**、零#、零编号清单","userReaction":null|"😋","dietaryAvoidances":[],"recommendedWorkoutId":null|"pick_workout_for_date 返回的匹配课 id","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"偏好短句"}',
+        '{"intent":"meal_log|ride_review|workout_recommend|plan_adjust|general_coach","reply":"直白真人教练口吻，零**、零#、零AI套话","userReaction":null|"😋","structuredCard":null|{"statusChips":[{"label":"睡眠","value":"8.6h","tone":"good"}],"options":[{"id":"A","title":"45 分钟排酸轻踩","detail":"105–115W · 90–95rpm 轻齿比促进循环","recommended":true,"sendText":"我选方案A，今天改成 45 分钟排酸轻踩，帮我排进日历"},{"id":"B","title":"今天彻底休息","detail":"拉伸放松，留体力给明天 4h 长骑","recommended":false,"sendText":"我选方案B，今天彻底休息不骑了"}],"bailoutRule":"热身 10 分钟后股四头肌还是发紧或刺痛，立刻下台休息"},"dietaryAvoidances":[],"recommendedWorkoutId":null|"pick_workout_for_date 返回的匹配课 id","recommendedTargetDate":null|"YYYY-MM-DD","consultativeOnly":false|true,"restPeriodDeclared":false|true,"todayMinOverride":null|35,"memoryNoteToAppend":null|"偏好短句"}',
       ].join('\n');
 
   const systemPromptWithTools = systemPrompt;
@@ -1242,6 +1356,7 @@ export async function generateDailyCoachChatReply(params: {
             })
           : '';
         const userReaction = sanitizeCoachReactionEmoji(parsed.userReaction);
+        const structuredCard = sanitizeCoachStructuredCard(parsed.structuredCard);
         if (reply) {
           // The model owns the calendar decision: it queried the day with the calendar tools, resolved
           // the relative date itself ("后天", "周六"), and picked a session the tool said was safe.
@@ -1395,6 +1510,7 @@ export async function generateDailyCoachChatReply(params: {
             intent,
             reply,
             userReaction,
+            ...(structuredCard ? { structuredCard } : {}),
             mealLog,
             ...(amendLastMeal ? { amendLastMeal: true } : {}),
             micronutrientLogs: micronutrientLogsOut,

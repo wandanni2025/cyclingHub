@@ -1913,6 +1913,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         content: replyText,
         createdAt: nowIso,
         intent: resolvedIntent,
+        ...(llmOut.structuredCard ? { structuredCard: llmOut.structuredCard } : {}),
         loggedMeal: loggedMealPayload,
         loggedStrength: loggedStrengthPayload,
         loggedMicronutrients: loggedMicronutrientsPayload,

@@ -13,10 +13,19 @@ import {
 import type {
   CoachChatMessage,
   CoachChatQuota,
+  CoachReplyChoiceOption,
   CoachReplyFeedbackReason,
+  CoachReplyStatusChip,
   DailyNutritionDashboard,
   Workout,
 } from '../../types';
+
+const STATUS_TONE_DOT: Record<NonNullable<CoachReplyStatusChip['tone']>, string> = {
+  good: 'bg-[#16A34A]',
+  caution: 'bg-[#D97706]',
+  alert: 'bg-[#DC2626]',
+  neutral: 'bg-[#A1A1AA]',
+};
 
 const DOWN_FEEDBACK_REASONS: ReadonlyArray<{
   key: CoachReplyFeedbackReason;
@@ -43,6 +52,7 @@ interface CoachChatThreadProps {
   onGoCalendar?: (focusDate?: string) => void;
   onCalendarChanged?: () => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
+  onSelectChoiceOption?: (option: CoachReplyChoiceOption, messageId: string) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onSessionUpdated: (messages: CoachChatMessage[], quota: CoachChatQuota) => void;
   onError: (msg: string | null) => void;
@@ -63,6 +73,7 @@ export function CoachChatThread({
   onGoCalendar,
   onCalendarChanged,
   onSelectWorkout,
+  onSelectChoiceOption,
   onNutritionUpdated,
   onSessionUpdated,
   onError,
@@ -70,6 +81,7 @@ export function CoachChatThread({
   const { pick } = useI18n();
   const threadRef = useRef<HTMLDivElement>(null);
   const [openDownReasonMsgId, setOpenDownReasonMsgId] = useState<string | null>(null);
+  const [chosenOptionByMsg, setChosenOptionByMsg] = useState<Record<string, string>>({});
 
   const handleSubmitReplyFeedback = useCallback(
     (messageId: string, rating: 'up' | 'down', reason?: CoachReplyFeedbackReason) => {
@@ -217,14 +229,125 @@ export function CoachChatThread({
           );
         }
 
+        const structuredCard = msg.structuredCard;
+        const statusChips = structuredCard?.statusChips || [];
+        const choiceOptions = structuredCard?.options || [];
+        const bailoutRule = structuredCard?.bailoutRule || null;
+        const nextUserMessage = messages
+          .slice(idx + 1)
+          .find((m) => m.role === 'user');
+        const inferredChosenOptionId =
+          chosenOptionByMsg[msg.id] ||
+          (nextUserMessage && choiceOptions.length >= 2
+            ? choiceOptions.find(
+                (opt) =>
+                  nextUserMessage.content.trim() === opt.sendText.trim() ||
+                  nextUserMessage.content.trim().startsWith(`我选方案${opt.id}`) ||
+                  nextUserMessage.content.trim().startsWith(`I pick Option ${opt.id}`)
+              )?.id || null
+            : null);
+
         return (
           <div key={msg.id} className="flex justify-start">
             <div className="max-w-[95%] sm:max-w-[88%] rounded-2xl rounded-tl-md bg-[#F7F7F5] text-[#18181B] px-4 py-3 space-y-2.5">
+              {statusChips.length > 0 && (
+                <div className="rounded-xl bg-white px-3 py-2 flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                  {statusChips.map((chip) => {
+                    const dotCls = STATUS_TONE_DOT[chip.tone || 'neutral'] || STATUS_TONE_DOT.neutral;
+                    return (
+                      <div key={`${chip.label}:${chip.value}`} className="inline-flex items-center gap-1.5 min-w-0">
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} aria-hidden="true" />
+                        <span className="text-[11px] text-[#71717A] shrink-0">{chip.label}</span>
+                        <span className="text-[12px] font-semibold text-[#18181B] num-tabular">
+                          {chip.value}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               <p className="text-[13px] leading-relaxed text-[#27272A] whitespace-pre-line">
                 {String(msg.content || '')
                   .replace(/\\r\\n|\\n/g, '\n')
                   .replace(/\n{3,}/g, '\n\n')}
               </p>
+
+              {choiceOptions.length >= 2 && (
+                <div className="space-y-1.5">
+                  {choiceOptions.map((opt) => {
+                    const isChosen = inferredChosenOptionId === opt.id;
+                    const isDisabled = sending || Boolean(inferredChosenOptionId) || !onSelectChoiceOption;
+                    return (
+                      <button
+                        key={`${msg.id}_${opt.id}`}
+                        type="button"
+                        disabled={isDisabled}
+                        onClick={() => {
+                          if (isDisabled || !onSelectChoiceOption) return;
+                          setChosenOptionByMsg((prev) => ({ ...prev, [msg.id]: opt.id }));
+                          onSelectChoiceOption(opt, msg.id);
+                        }}
+                        className={`group w-full text-left rounded-xl px-3 py-2.5 transition-colors ${
+                          isChosen
+                            ? 'bg-[#FFF4F0]'
+                            : inferredChosenOptionId
+                              ? 'bg-white/70 opacity-60'
+                              : 'bg-white hover:bg-[#FFF8F5] active:scale-[0.995]'
+                        } disabled:cursor-default`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <span
+                              className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] font-semibold shrink-0 ${
+                                isChosen || opt.recommended
+                                  ? 'bg-[#D94E1F] text-white'
+                                  : 'bg-[#F4F4F0] text-[#52525B]'
+                              }`}
+                            >
+                              {opt.id}
+                            </span>
+                            <span className="text-[13px] font-semibold text-[#18181B] leading-snug">
+                              {opt.title}
+                            </span>
+                            {opt.recommended && !isChosen && (
+                              <span className="text-[10.5px] font-medium text-[#D94E1F]">
+                                {pick('推荐', 'Best')}
+                              </span>
+                            )}
+                          </div>
+                          {isChosen ? (
+                            <span className="text-[11px] font-medium text-[#D94E1F] shrink-0 pt-0.5">
+                              {pick('✓ 已选', '✓ Chosen')}
+                            </span>
+                          ) : !inferredChosenOptionId && onSelectChoiceOption ? (
+                            <span className="text-xs text-[#A1A1AA] group-hover:text-[#D94E1F] transition-colors shrink-0 pt-0.5">
+                              →
+                            </span>
+                          ) : null}
+                        </div>
+                        {opt.detail && (
+                          <p className="mt-1 pl-7 text-[12px] leading-snug text-[#52525B]">
+                            {opt.detail}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {bailoutRule && (
+                <div className="rounded-xl bg-white/85 px-3 py-2 flex items-start gap-2 text-[12px] leading-snug text-[#52525B]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 shrink-0" aria-hidden="true" />
+                  <p className="min-w-0">
+                    <span className="font-medium text-[#18181B]">
+                      {pick('调整信号：', 'Adjust cue: ')}
+                    </span>
+                    {bailoutRule}
+                  </p>
+                </div>
+              )}
 
               {msg.loggedMeal && (
                 <MealReceiptCard

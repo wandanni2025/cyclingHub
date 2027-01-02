@@ -14780,6 +14780,57 @@ await (async () => {
       locale: 'zh',
     });
     assert.ok(pantryCtx100.promptBriefZh.includes('等渗胶(50g碳)'), 'Prompt must include compact pantry carb spec for meal logging');
+
+    // (g) Structured coach reply card sanitizer + anti-AI-cliche voice charter
+    const { sanitizeCoachStructuredCard } = await import('../../coach/plugins/dailyCoachChatPlugin.ts');
+    const { HUMAN_COACH_VOICE_CHARTER_ZH } = await import('../../services/stepfunGateway.ts');
+    assert.ok(
+      HUMAN_COACH_VOICE_CHARTER_ZH.includes('更稳地接住') &&
+        HUMAN_COACH_VOICE_CHARTER_ZH.includes('恢复账') &&
+        HUMAN_COACH_VOICE_CHARTER_ZH.includes('补得很足'),
+      'Voice charter must explicitly ban AI-ish phrases flagged by riders'
+    );
+    assert.equal(sanitizeCoachStructuredCard(null), null);
+    assert.equal(sanitizeCoachStructuredCard({ statusChips: [], options: [{ id: 'A', title: 'Only one', detail: '', sendText: 'A' }] }), null);
+    const cleanedCard = sanitizeCoachStructuredCard({
+      statusChips: [
+        { label: '睡眠', value: '8.6h', tone: 'good' },
+        { label: '睡眠', value: 'duplicate', tone: 'bad' },
+        { label: 'HRV', value: '59ms', tone: 'good' },
+        { label: 'TSB', value: '+19', tone: 'unknown_tone' },
+        { label: '静息心率', value: '47bpm', tone: 'good' },
+        { label: '体感', value: '股四头肌酸痛', tone: 'caution' },
+        { label: '溢出第6项', value: 'ignored', tone: 'neutral' },
+      ],
+      options: [
+        {
+          id: 'a',
+          title: '45 分钟排酸轻踩',
+          detail: '105–115W · 90–95rpm 轻齿比促进循环',
+          recommended: true,
+          sendText: '我选方案A，今天改成 45 分钟排酸轻踩，帮我排进日历',
+        },
+        {
+          id: 'B',
+          title: '今天彻底休息',
+          detail: '拉伸放松，留体力给明天 4h 大课',
+          recommended: false,
+        },
+      ],
+      bailoutRule: '止损线：热身 10 分钟后大腿仍发紧或刺痛，立刻下台休息',
+    });
+    assert.ok(cleanedCard);
+    assert.equal(cleanedCard!.statusChips?.length, 5, 'statusChips must deduplicate and cap at 5');
+    assert.equal(cleanedCard!.statusChips?.[2]?.tone, 'neutral', 'Invalid tone must normalize to neutral');
+    assert.equal(cleanedCard!.options?.length, 2);
+    assert.equal(cleanedCard!.options?.[0]?.id, 'A');
+    assert.equal(cleanedCard!.options?.[0]?.recommended, true);
+    assert.equal(cleanedCard!.options?.[1]?.sendText, '今天彻底休息', 'Missing sendText must fall back to title');
+    assert.equal(
+      cleanedCard!.bailoutRule,
+      '热身 10 分钟后大腿仍发紧或刺痛，立刻下台休息',
+      'bailoutRule must strip duplicate prefix cleanly'
+    );
   } finally {
     if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemKey;
