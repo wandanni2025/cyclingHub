@@ -1847,6 +1847,12 @@ function App() {
                 }}
                 onNutritionChanged={() => setNutritionRefreshKey((k) => k + 1)}
                 onNutritionTodayUpdated={handleNutritionTodayUpdated}
+                onProfileUpdated={handleProfileUpdated}
+                onPlanUpdated={handlePlanUpdated}
+                onOpenFuelCabinet={() => {
+                  setGelPlannerFocusNonce((n) => n + 1);
+                  navigate('nutrition', 'coach_fueling_card');
+                }}
                 onCoachChatUpdated={handleCoachChatUpdated}
                 syncingReal={syncingReal || isBackgroundSyncing}
                 syncFeedback={quickSyncFeedback?.surface === 'dashboard' ? quickSyncFeedback : null}

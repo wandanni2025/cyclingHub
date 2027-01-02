@@ -132,6 +132,9 @@ interface DashboardViewProps {
   onCalendarChanged?: () => void;
   onNutritionChanged?: () => void;
   onNutritionTodayUpdated?: (dashboard: DailyNutritionDashboard) => void;
+  onProfileUpdated?: (profile: AthleteProfile) => void;
+  onPlanUpdated?: (plan: TrainingPlan) => void;
+  onOpenFuelCabinet?: () => void;
   onCoachChatUpdated?: (snapshot: {
     date: string;
     messages: CoachChatMessage[];
@@ -315,6 +318,9 @@ export function DashboardView({
   onCalendarChanged,
   onNutritionChanged,
   onNutritionTodayUpdated,
+  onProfileUpdated,
+  onPlanUpdated,
+  onOpenFuelCabinet,
   onCoachChatUpdated,
   syncingReal = false,
   syncFeedback = null,
@@ -1440,8 +1446,11 @@ export function DashboardView({
           onOpenCalendarDate ? onOpenCalendarDate(focusDate) : onNavigate('calendar')
         }
         onGoNutrition={() => onNavigate('nutrition')}
+        onOpenFuelCabinet={onOpenFuelCabinet || (() => onNavigate('nutrition'))}
         onGoPlan={() => onNavigate('plan')}
         onCalendarChanged={onCalendarChanged}
+        onProfileUpdated={onProfileUpdated}
+        onPlanUpdated={onPlanUpdated}
       />
 
       {/* Main 2-Column Editorial Split */}

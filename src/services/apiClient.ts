@@ -3,15 +3,21 @@ import type {
   AthleteProfile,
   CalendarRangePayload,
   CoachBrainState,
+  CoachChatFuelingCardData,
   CoachChatLoggedMeal,
   CoachChatLoggedMicronutrients,
   CoachChatLoggedStrength,
   CoachChatMessage,
+  CoachChatPlanPreviewCardData,
+  CoachChatProfileUpdateReceipt,
   CoachChatQuota,
+  CoachChatRideReviewCardData,
   CoachChatScheduledCalendar,
+  CoachChatWeekPlanCardData,
   CoachMemoryProfile,
   CoachReplyFeedback,
   CoachReplyFeedbackReason,
+  CoachStructuredCard,
   CustomFoodItem,
   CustomFuelProduct,
   DailyNutritionDashboard,
@@ -412,13 +418,64 @@ export const apiClient = {
       nutritionDashboard?: DailyNutritionDashboard | null;
       coachBrain?: CoachBrainState;
       customFuelPantry?: CustomFuelProduct[];
-  customDailySupplements?: import('../types').CustomDailySupplement[];
+      customDailySupplements?: import('../types').CustomDailySupplement[];
       coachMemory?: CoachMemoryProfile;
       strengthActivities?: StrengthActivityRecord[];
+      fuelingPlan?: CoachChatFuelingCardData | null;
+      weekPlan?: CoachChatWeekPlanCardData | null;
+      rideReview?: CoachChatRideReviewCardData | null;
+      profileUpdated?: CoachChatProfileUpdateReceipt | null;
+      profile?: AthleteProfile;
+      generatedPlanPreview?: CoachChatPlanPreviewCardData | null;
+      activePlan?: TrainingPlan | null;
     }>('/api/coach/chat', {
       method: 'POST',
       body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
       ...(opts?.signal ? { signal: opts.signal } : {}),
+    }),
+
+  confirmCoachChatOption: (payload: {
+    messageId: string;
+    optionId: 'A' | 'B' | 'C';
+    date: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      fastPath?: 'workout' | 'plan_generate';
+      fallbackToChat?: boolean;
+      messages?: CoachChatMessage[];
+      quota?: CoachChatQuota;
+      scheduledCalendar?: CoachChatScheduledCalendar | null;
+      scheduledWorkouts?: ScheduledWorkoutItem[];
+      nutritionDashboard?: DailyNutritionDashboard | null;
+      coachBrain?: CoachBrainState;
+      activePlan?: TrainingPlan | null;
+      generatedPlanPreview?: CoachChatPlanPreviewCardData | null;
+    }>('/api/coach/chat/confirm-option', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),
+    }),
+
+  undoCoachChatProfile: (payload: { messageId: string; date: string }) =>
+    apiFetch<{
+      ok: boolean;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+      profile: AthleteProfile;
+      nutritionDashboard?: DailyNutritionDashboard | null;
+    }>('/api/coach/chat/undo-profile', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  markFuelingPlanLogged: (payload: { messageId: string; date: string }) =>
+    apiFetch<{
+      ok: boolean;
+      messages: CoachChatMessage[];
+      quota: CoachChatQuota;
+    }>('/api/coach/chat/mark-fueling-logged', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   undoCoachChatMeal: (payload: { messageId: string; mealId: string; date: string }) =>
@@ -893,6 +950,7 @@ export const apiClient = {
       stage?: 'diagnose_and_align' | 'blueprint_ready';
       readyToGenerate: boolean;
       recommendGpxUpload?: boolean;
+      structuredCard?: CoachStructuredCard | null;
     }>('/api/plan/chat', {
       method: 'POST',
       body: JSON.stringify({ ...payload, locale: getCurrentLocale() }),

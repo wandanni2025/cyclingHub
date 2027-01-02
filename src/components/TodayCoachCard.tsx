@@ -89,8 +89,11 @@ export interface TodayCoachCardProps {
   onGoConnect?: () => void;
   onGoCalendar?: (focusDate?: string) => void;
   onGoNutrition?: () => void;
+  onOpenFuelCabinet?: () => void;
   onGoPlan?: () => void;
   onCalendarChanged?: () => void;
+  onProfileUpdated?: (profile: AthleteProfile) => void;
+  onPlanUpdated?: (plan: TrainingPlan) => void;
 }
 
 type CoachSlotMode = 'onboarding' | 'active_chat' | 'pre_chat';
@@ -154,8 +157,11 @@ export function TodayCoachCard({
   onGoConnect,
   onGoCalendar,
   onGoNutrition,
+  onOpenFuelCabinet,
   onGoPlan,
   onCalendarChanged,
+  onProfileUpdated,
+  onPlanUpdated,
 }: TodayCoachCardProps) {
   const { locale, isEn, pick } = useI18n();
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
@@ -271,6 +277,8 @@ export function TodayCoachCard({
     onStrengthActivitiesUpdated,
     onBrainUpdated,
     onMemoryUpdated,
+    onProfileUpdated,
+    onPlanUpdated,
   });
 
   // Explicit 3-state slot machine — prevents multiple vertical cards from stacking simultaneously
@@ -343,6 +351,12 @@ export function TodayCoachCard({
       isEn
         ? [
             {
+              id: 'guide_boost_ftp',
+              label: 'Boost FTP',
+              mode: 'send' as const,
+              text: 'I want to boost my FTP — diagnose my 6-axis limiter, 90d power curve, and CTL/TSB, then give me A/B 4-week strategies.',
+            },
+            {
               id: 'guide_fueling',
               label: 'On-bike fueling',
               mode: 'send' as const,
@@ -368,6 +382,12 @@ export function TodayCoachCard({
             },
           ]
         : [
+            {
+              id: 'guide_boost_ftp',
+              label: '希望提升 FTP',
+              mode: 'send' as const,
+              text: '我希望提升 FTP，请结合 6 维短板、近 90 天功率分布和 CTL/TSB 先做诊断，再给我两套 4 周提瓦策略让我选',
+            },
             {
               id: 'guide_fueling',
               label: '算车上补给',
@@ -404,7 +424,7 @@ export function TodayCoachCard({
         recommended: Boolean(option.recommended),
         messageId,
       });
-      session.sendPrompt(option.sendText, `choice_option_${option.id}`);
+      void session.confirmChoiceOption(option, messageId);
     },
     [session]
   );
@@ -460,6 +480,25 @@ export function TodayCoachCard({
     },
     [session, slotMode]
   );
+
+  const preChatFtpChip: CoachOpeningChip = useMemo(
+    () => ({
+      id: 'guide_boost_ftp',
+      label: pick('希望提升 FTP', 'Boost FTP'),
+      action: 'send',
+      prompt: pick(
+        '我希望提升 FTP，请结合 6 维短板、近 90 天功率分布和 CTL/TSB 先做诊断，再给我两套 4 周提瓦策略让我选',
+        'I want to boost my FTP — diagnose my 6-axis limiter, 90d power curve, and CTL/TSB, then give me A/B 4-week strategies.'
+      ),
+    }),
+    [pick]
+  );
+
+  const preChatChips = useMemo(() => {
+    const base = openingHook.chips || [];
+    if (guideTagsDismissed || base.some((c) => c.id === 'guide_boost_ftp')) return base;
+    return [preChatFtpChip, ...base];
+  }, [openingHook.chips, guideTagsDismissed, preChatFtpChip]);
 
   const showActiveGuideTags =
     slotMode === 'active_chat' &&
@@ -627,11 +666,14 @@ export function TodayCoachCard({
       {/* Pre-Chat Only Extras (Starter Chips + Supplement Nudge + 7-Day Payoff) */}
       {slotMode === 'pre_chat' && (
         <CoachPreChatExtras
-          chips={openingHook.chips}
+          chips={preChatChips}
           inputFocusMode={session.inputFocusMode}
           dimChips={session.inputFocusMode === 'none' && session.inputText.trim().length > 0}
           sending={session.sending}
-          onChipClick={handleChipClick}
+          onChipClick={(chip) => {
+            if (chip.id === 'guide_boost_ftp') setGuideTagsDismissed(true);
+            handleChipClick(chip);
+          }}
           coachBrain={coachBrain}
           nutritionToday={nutritionToday}
           activities={activities}
@@ -656,11 +698,16 @@ export function TodayCoachCard({
           nutritionToday={nutritionToday}
           onOpenPro={onOpenPro}
           onGoNutrition={onGoNutrition}
+          onOpenFuelCabinet={onOpenFuelCabinet || onGoNutrition}
           onGoCalendar={onGoCalendar}
+          onGoPlan={onGoPlan}
           onCalendarChanged={onCalendarChanged}
+          onPlanUpdated={onPlanUpdated}
+          onProfileUpdated={onProfileUpdated}
           onSelectWorkout={onSelectWorkout}
           onSelectChoiceOption={handleSelectChoiceOption}
           onPrefillChoiceOption={handlePrefillChoiceOption}
+          onAskRecoveryMeal={handleAskRecoveryFuel}
           onNutritionUpdated={onNutritionUpdated}
           onSessionUpdated={session.replaceSessionState}
           onError={session.setError}

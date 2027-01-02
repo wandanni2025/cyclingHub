@@ -17,9 +17,12 @@
  * - 100% backward-compatible with legacy JSON fields via `mergeCoachActionOutputs` (tool-first + dedup).
  */
 import type {
+  CoachChatProfileUpdateReceipt,
+  CoachChatProfileUpdateSnapshot,
   FoodItemEstimate,
   MealSlot,
   MicronutrientKey,
+  NutritionGoal,
 } from '../../../src/types.ts';
 import { sanitizeMealItems } from '../../engines/coachChat.ts';
 import {
@@ -43,6 +46,24 @@ const VALID_MEAL_SLOTS = new Set<MealSlot>([
   'snack',
 ]);
 
+const VALID_NUTRITION_GOALS = new Set<NutritionGoal>([
+  'fat_loss',
+  'maintain',
+  'performance',
+]);
+
+const GOAL_LABEL_ZH: Record<NutritionGoal, string> = {
+  fat_loss: '减脂',
+  maintain: '维持',
+  performance: '强化/增碳',
+};
+
+const GOAL_LABEL_EN: Record<NutritionGoal, string> = {
+  fat_loss: 'Fat Loss',
+  maintain: 'Maintain',
+  performance: 'Performance',
+};
+
 export interface CoachActionMealProposal {
   slot: MealSlot;
   rawText: string;
@@ -64,6 +85,7 @@ export interface CoachActionToolRuntime {
   getMicronutrientLogs: () => LlmMicronutrientLog[];
   getSaveCustomFood: () => LlmSaveCustomFood | null;
   getReminderOps: () => LlmReminderOp[];
+  getProfileUpdateProposal: () => CoachChatProfileUpdateReceipt | null;
   getInvocations: () => CoachActionToolInvocation[];
 }
 
@@ -279,12 +301,46 @@ export const TOOL_MANAGE_SUPPLEMENT_REMINDER: StepFunToolDef = {
   },
 };
 
+export const TOOL_UPDATE_ATHLETE_METRICS: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'update_athlete_metrics',
+    description:
+      'Update the rider’s saved FTP (watts), body weight (kg), nutrition goal (`fat_loss` / `maintain` / `performance`), or custom daily calorie deficit when the rider explicitly states a new value or asks to switch goals (e.g. "FTP 涨到 225W", "体重降到 48.5kg", "下周切回维持热量"). Do NOT call for hypothetical questions or estimates — only explicit updates. Returns an exact before/after receipt so the UI renders an undoable receipt card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ftp: {
+          type: 'number',
+          description: 'New FTP in watts (80–600). Omit if unchanged.',
+        },
+        weightKg: {
+          type: 'number',
+          description: 'New body weight in kg (35–160). Omit if unchanged.',
+        },
+        nutritionGoal: {
+          type: 'string',
+          enum: ['fat_loss', 'maintain', 'performance'],
+          description: 'New nutrition goal. Omit if unchanged.',
+        },
+        customDeficitKcal: {
+          type: ['number', 'null'],
+          description:
+            'Optional custom daily kcal delta (e.g. -350 for fat loss, or null to reset to default). Omit if unchanged.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
 export const COACH_ACTION_TOOLS: StepFunToolDef[] = [
   TOOL_LOG_MEAL_ENTRY,
   TOOL_LOG_STRENGTH_SESSION,
   TOOL_LOG_MICRONUTRIENTS,
   TOOL_SAVE_CUSTOM_FOOD_COMBO,
   TOOL_MANAGE_SUPPLEMENT_REMINDER,
+  TOOL_UPDATE_ATHLETE_METRICS,
 ];
 
 function mealItemDedupKey(item: FoodItemEstimate): string {
@@ -296,6 +352,7 @@ export function createCoachActionToolRuntime(params: {
   defaultRawText?: string;
   weightKg?: number;
   todayYmd?: string;
+  currentMetrics?: CoachChatProfileUpdateSnapshot;
   locale?: 'zh' | 'en';
 }): CoachActionToolRuntime {
   const locale = params.locale === 'en' ? 'en' : 'zh';
@@ -318,7 +375,14 @@ export function createCoachActionToolRuntime(params: {
   const microByKey = new Map<MicronutrientKey, LlmMicronutrientLog>();
   let saveCustomFoodProposal: LlmSaveCustomFood | null = null;
   const reminderByKey = new Map<MicronutrientKey, LlmReminderOp>();
+  let profileUpdateProposal: CoachChatProfileUpdateReceipt | null = null;
   const invocations: CoachActionToolInvocation[] = [];
+  const baselineMetrics: CoachChatProfileUpdateSnapshot = params.currentMetrics || {
+    ftp: 200,
+    weightKg: safeWeightKg,
+    nutritionGoal: 'maintain',
+    customDeficitKcal: null,
+  };
 
   const execute = (name: string, args: Record<string, unknown>): Record<string, unknown> => {
     invocations.push({ name, args });
@@ -478,6 +542,147 @@ export function createCoachActionToolRuntime(params: {
       };
     }
 
+    if (name === 'update_athlete_metrics') {
+      const before = profileUpdateProposal ? profileUpdateProposal.before : { ...baselineMetrics };
+      const after = profileUpdateProposal ? { ...profileUpdateProposal.after } : { ...baselineMetrics };
+      let changedAny = false;
+
+      if (args.ftp !== undefined && args.ftp !== null) {
+        const nextFtp = Math.round(Number(args.ftp));
+        if (!Number.isFinite(nextFtp) || nextFtp < 80 || nextFtp > 600) {
+          return {
+            ok: false,
+            error: isEn ? 'FTP must be between 80 and 600 W.' : 'FTP 需在 80–600W 之间。',
+          };
+        }
+        if (nextFtp !== after.ftp) {
+          after.ftp = nextFtp;
+          changedAny = true;
+        }
+      }
+
+      if (args.weightKg !== undefined && args.weightKg !== null) {
+        const nextWeight = Math.round(Number(args.weightKg) * 10) / 10;
+        if (!Number.isFinite(nextWeight) || nextWeight < 35 || nextWeight > 160) {
+          return {
+            ok: false,
+            error: isEn ? 'Weight must be between 35 and 160 kg.' : '体重需在 35–160kg 之间。',
+          };
+        }
+        if (Math.abs(nextWeight - after.weightKg) >= 0.05) {
+          after.weightKg = nextWeight;
+          changedAny = true;
+        }
+      }
+
+      if (typeof args.nutritionGoal === 'string' && args.nutritionGoal.trim()) {
+        const rawGoal = args.nutritionGoal.trim() as NutritionGoal;
+        if (!VALID_NUTRITION_GOALS.has(rawGoal)) {
+          return {
+            ok: false,
+            error: isEn
+              ? 'nutritionGoal must be fat_loss, maintain, or performance.'
+              : 'nutritionGoal 必须是 fat_loss / maintain / performance。',
+          };
+        }
+        if (rawGoal !== after.nutritionGoal) {
+          after.nutritionGoal = rawGoal;
+          if (rawGoal !== 'fat_loss' && args.customDeficitKcal === undefined) {
+            after.customDeficitKcal = null;
+          }
+          changedAny = true;
+        }
+      }
+
+      if (args.customDeficitKcal !== undefined) {
+        if (args.customDeficitKcal === null) {
+          if (after.customDeficitKcal !== null) {
+            after.customDeficitKcal = null;
+            changedAny = true;
+          }
+        } else {
+          const parsedDef = Number(args.customDeficitKcal);
+          if (!Number.isFinite(parsedDef) || parsedDef < -800 || parsedDef > 600) {
+            return {
+              ok: false,
+              error: isEn
+                ? 'customDeficitKcal must be between -800 and 600.'
+                : '自定义热量缺口需在 -800 至 +600 kcal 之间。',
+            };
+          }
+          const normalized =
+            after.nutritionGoal === 'fat_loss' && parsedDef > 0
+              ? -Math.min(600, Math.round(parsedDef / 50) * 50)
+              : Math.round(parsedDef / 50) * 50;
+          if (normalized !== after.customDeficitKcal) {
+            after.customDeficitKcal = normalized;
+            changedAny = true;
+          }
+        }
+      }
+
+      const changes: CoachChatProfileUpdateReceipt['changes'] = [];
+      if (after.ftp !== before.ftp) {
+        changes.push({
+          field: 'ftp',
+          labelZh: 'FTP',
+          labelEn: 'FTP',
+          fromText: `${before.ftp}W`,
+          toText: `${after.ftp}W`,
+        });
+      }
+      if (Math.abs(after.weightKg - before.weightKg) >= 0.05) {
+        changes.push({
+          field: 'weightKg',
+          labelZh: '体重',
+          labelEn: 'Weight',
+          fromText: `${before.weightKg}kg`,
+          toText: `${after.weightKg}kg`,
+        });
+      }
+      if (after.nutritionGoal !== before.nutritionGoal) {
+        changes.push({
+          field: 'nutritionGoal',
+          labelZh: '营养目标',
+          labelEn: 'Nutrition Goal',
+          fromText: isEn ? GOAL_LABEL_EN[before.nutritionGoal] : GOAL_LABEL_ZH[before.nutritionGoal],
+          toText: isEn ? GOAL_LABEL_EN[after.nutritionGoal] : GOAL_LABEL_ZH[after.nutritionGoal],
+        });
+      }
+      if (after.customDeficitKcal !== before.customDeficitKcal) {
+        changes.push({
+          field: 'customDeficitKcal',
+          labelZh: '热量调整',
+          labelEn: 'Calorie Delta',
+          fromText: before.customDeficitKcal === null ? (isEn ? 'Default' : '默认') : `${before.customDeficitKcal} kcal`,
+          toText: after.customDeficitKcal === null ? (isEn ? 'Default' : '默认') : `${after.customDeficitKcal} kcal`,
+        });
+      }
+
+      if (changes.length === 0 && !changedAny) {
+        return {
+          ok: true,
+          action: 'update_athlete_metrics',
+          changed: false,
+          current: before,
+          note: isEn ? 'Values already match current profile.' : '当前数值已是最新，无需重复修改。',
+        };
+      }
+
+      profileUpdateProposal = { before, after, changes };
+      return {
+        ok: true,
+        action: 'update_athlete_metrics',
+        changed: true,
+        before,
+        after,
+        changes,
+        receiptNote: isEn
+          ? 'Profile & goal update queued — UI shows an undoable receipt card and refreshes KPIs immediately.'
+          : '档案/目标更新已入队，界面会显示可撤销回执卡并即时刷新首页与营养仪表盘。',
+      };
+    }
+
     return { ok: false, error: `Unknown coach action tool: ${name}` };
   };
 
@@ -502,6 +707,14 @@ export function createCoachActionToolRuntime(params: {
           }
         : null,
     getReminderOps: () => Array.from(reminderByKey.values()).map((o) => ({ ...o })),
+    getProfileUpdateProposal: () =>
+      profileUpdateProposal
+        ? {
+            before: { ...profileUpdateProposal.before },
+            after: { ...profileUpdateProposal.after },
+            changes: profileUpdateProposal.changes.map((c) => ({ ...c })),
+          }
+        : null,
     getInvocations: () => invocations.slice(),
   };
 }

@@ -236,6 +236,16 @@ import {
   extractDeterministicMemoryOps,
 } from '../coach/brain/memoryBus.ts';
 import {
+  buildBoostFtpDiagnosisCard,
+  buildPlanPreviewCardData,
+  buildRideReviewCardData,
+  buildWeekPlanCardFromScheduledEntries,
+} from '../coach/tools/periodizationTools.ts';
+import {
+  filterLlmEligibleActivities,
+  hasOnlyStravaActivities,
+} from '../services/stravaCompliance.ts';
+import {
   buildAgreedWorkoutLoopFromReceipt,
   buildConsultativeAbProposalLoop,
   findCompletedAgreedWorkoutLoop,
@@ -844,6 +854,100 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         st.profile?.nickname,
         st.connections?.icu?.athleteName || st.connections?.strava?.athleteName
       );
+
+      // Fast deterministic path for the「希望提升 FTP」shortcut chip:
+      // Always computes 6-dim limiter + 90d power + CTL/TSB (Strava-isolated safe) and emits
+      // authoritative statusChips + A/B 4-week planPreset strategy cards immediately.
+      if (body.chipId === 'guide_boost_ftp') {
+        const pureStrava = hasOnlyStravaActivities(st.activities || []);
+        const eligibleForDiag = filterLlmEligibleActivities(st.activities || []);
+        const diagDossier = buildAthleteDossier({
+          activities: eligibleForDiag,
+          wellnessRecent: st.wellnessRecent,
+          strengthActivities: st.strengthActivities,
+          nutritionLogs: st.nutritionLogs,
+          scheduledWorkouts: st.scheduledWorkouts,
+          ftp: st.profile.ftp,
+          weightKg: st.profile.weightKg,
+          todayYmd: dateYmd,
+          coachMemory: st.coachMemory,
+          coachBrain: preBrain,
+        });
+        const boostDiag = buildBoostFtpDiagnosisCard({
+          activities: eligibleForDiag,
+          ftp: st.profile.ftp,
+          weightKg: st.profile.weightKg,
+          gender: st.profile.gender,
+          todayYmd: dateYmd,
+          ctl: diagDossier.baselines.ctl,
+          tsb: diagDossier.baselines.tsb,
+          loadHistoryUnavailable: pureStrava && eligibleForDiag.length === 0,
+          locale,
+        });
+        const nowIso = new Date().toISOString();
+        const userEntry: CoachChatMessage = {
+          id: `cc_u_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'user',
+          content: userMessage,
+          createdAt: nowIso,
+          coachReaction: '🎯',
+        };
+        const assistantEntry: CoachChatMessage = {
+          id: `cc_a_${Date.now() + 1}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'assistant',
+          content: boostDiag.reply,
+          createdAt: nowIso,
+          intent: 'plan_adjust',
+          structuredCard: boostDiag.structuredCard,
+        };
+        const nextMessages = [...history, userEntry, assistantEntry].slice(-MAX_COACH_CHAT_MESSAGES);
+        const nextHistoryByDate: Record<string, CoachChatMessage[]> = {
+          ...(st.coachChat?.historyByDate || {}),
+        };
+        if (
+          st.coachChat?.date &&
+          st.coachChat.date !== dateYmd &&
+          Array.isArray(st.coachChat.messages) &&
+          st.coachChat.messages.length > 0
+        ) {
+          nextHistoryByDate[st.coachChat.date] = st.coachChat.messages;
+        }
+        nextHistoryByDate[dateYmd] = nextMessages;
+        const keepDates = Object.keys(nextHistoryByDate).sort().slice(-14);
+        const prunedHistoryByDate: Record<string, CoachChatMessage[]> = {};
+        for (const d of keepDates) prunedHistoryByDate[d] = nextHistoryByDate[d];
+        st.coachChat = {
+          date: dateYmd,
+          turnsUsedToday: quotaBefore.used + 1,
+          messages: nextMessages,
+          historyByDate: prunedHistoryByDate,
+        };
+        saveUserState(uid, st);
+        trackServerEvent('server_coach_chat', {
+          userId: uid,
+          path: pathname,
+          durationMs: Date.now() - startedAt,
+          props: {
+            intent: 'plan_adjust',
+            isPro,
+            live: true,
+            source: body.source || 'chip',
+            chipId: body.chipId,
+          },
+        });
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            message: assistantEntry,
+            messages: nextMessages,
+            quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+          },
+          allowOrigin
+        );
+      }
+
       const llmOut = await generateDailyCoachChatReply({
         message: userMessage,
         todayYmd: dateYmd,
@@ -874,6 +978,15 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         history,
         candidateWorkouts,
         catalogWorkouts: catalog,
+        currentNutritionGoal: st.nutritionGoal || nutritionBefore.budget.goal,
+        currentCustomDeficitKcal: st.customDeficitKcal ?? null,
+        hydrateWorkout: hydrateWorkoutServerSide,
+        enrichPlan: (plan) =>
+          enrichPlanWithCoachNotes(plan, {
+            ftp: st.profile.ftp,
+            coachMemory: st.coachMemory,
+            locale,
+          }),
         allowCalendarWrite: allowCalendarWriteThisTurn,
         locale,
       });
@@ -1845,6 +1958,51 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         );
       }
       let memorySavedSummaries: string[] = [];
+      let profileUpdatedPayload: import('../../src/types.ts').CoachChatProfileUpdateReceipt | null = null;
+      if (llmOut.profileUpdate && llmOut.profileUpdate.changes.length > 0) {
+        const after = llmOut.profileUpdate.after;
+        st.profile.ftp = after.ftp;
+        st.profile.weightKg = after.weightKg;
+        if (st.activePlan?.input) {
+          st.activePlan.input.ftp = after.ftp;
+          st.activePlan.input.weightKg = after.weightKg;
+        }
+        st.nutritionGoal = after.nutritionGoal;
+        st.customDeficitKcal = after.customDeficitKcal;
+        profileUpdatedPayload = llmOut.profileUpdate;
+        saveUserState(uid, st);
+        updatedDashboard = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
+        trackServerEvent('server_coach_chat_profile_update', {
+          userId: uid,
+          path: pathname,
+          props: {
+            fields: llmOut.profileUpdate.changes.map((c) => c.field),
+            ftp: after.ftp,
+            weightKg: after.weightKg,
+            nutritionGoal: after.nutritionGoal,
+          },
+        });
+      }
+
+      let generatedPlanPreviewPayload: import('../../src/types.ts').CoachChatPlanPreviewCardData | null = null;
+      if (llmOut.generatedPlan) {
+        st.activePlan = llmOut.generatedPlan;
+        generatedPlanPreviewPayload = buildPlanPreviewCardData({
+          plan: llmOut.generatedPlan,
+          locale,
+        });
+        saveUserState(uid, st);
+        trackServerEvent('server_coach_chat_plan_preview', {
+          userId: uid,
+          path: pathname,
+          props: {
+            totalWeeks: llmOut.generatedPlan.totalWeeks,
+            goalMode: llmOut.generatedPlan.input.goalMode,
+            targetLimiter: llmOut.generatedPlan.input.targetLimiter || null,
+          },
+        });
+      }
+
       if (llmOut.updatedFuelPantry) {
         st.customFuelPantry = llmOut.updatedFuelPantry;
       }
@@ -1936,6 +2094,27 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         recommendedTargetDate = null;
       }
 
+      const weekPlanCardPayload =
+        scheduledCalendarPayload && scheduledCalendarPayload.addedItems.length >= 2
+          ? buildWeekPlanCardFromScheduledEntries({
+              entries: scheduledCalendarPayload.addedItems,
+              locale,
+            })
+          : null;
+
+      const eligibleRidesForCard = filterLlmEligibleActivities(st.activities || []);
+      const latestEligibleRide = [...eligibleRidesForCard].sort((a, b) => {
+        const dc = (b.date || '').localeCompare(a.date || '');
+        if (dc !== 0) return dc;
+        return (b.startEpochSec || 0) - (a.startEpochSec || 0);
+      })[0];
+      const rideReviewCardPayload =
+        resolvedIntent === 'ride_review' && latestEligibleRide
+          ? buildRideReviewCardData(latestEligibleRide)
+          : null;
+
+      const fuelingPlanCardPayload = llmOut.fuelingPlan || null;
+
       const assistantEntry = {
         id: `cc_a_${Date.now() + 1}_${Math.random().toString(36).slice(2, 5)}`,
         role: 'assistant' as const,
@@ -1943,6 +2122,11 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         createdAt: nowIso,
         intent: resolvedIntent,
         ...(hydratedStructuredCard ? { structuredCard: hydratedStructuredCard } : {}),
+        ...(fuelingPlanCardPayload ? { fuelingPlan: fuelingPlanCardPayload } : {}),
+        ...(weekPlanCardPayload ? { weekPlan: weekPlanCardPayload } : {}),
+        ...(rideReviewCardPayload ? { rideReview: rideReviewCardPayload } : {}),
+        ...(profileUpdatedPayload ? { profileUpdated: profileUpdatedPayload } : {}),
+        ...(generatedPlanPreviewPayload ? { generatedPlanPreview: generatedPlanPreviewPayload } : {}),
         loggedMeal: loggedMealPayload,
         loggedStrength: loggedStrengthPayload,
         loggedMicronutrients: loggedMicronutrientsPayload,
@@ -2002,7 +2186,8 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           loggedStrengthPayload ||
           loggedMicronutrientsPayload ||
           savedCustomFoodPayload ||
-          scheduledCalendarPayload
+          scheduledCalendarPayload ||
+          profileUpdatedPayload
       );
       const brainMutated = pendingOps.length > 0;
 
@@ -2014,6 +2199,13 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           message: assistantEntry,
           messages: nextMessages,
           quota: quotaAfter,
+          ...(fuelingPlanCardPayload ? { fuelingPlan: fuelingPlanCardPayload } : {}),
+          ...(weekPlanCardPayload ? { weekPlan: weekPlanCardPayload } : {}),
+          ...(rideReviewCardPayload ? { rideReview: rideReviewCardPayload } : {}),
+          ...(profileUpdatedPayload ? { profileUpdated: profileUpdatedPayload, profile: st.profile } : {}),
+          ...(generatedPlanPreviewPayload
+            ? { generatedPlanPreview: generatedPlanPreviewPayload, activePlan: st.activePlan }
+            : {}),
           loggedMeal: loggedMealPayload,
           loggedStrength: loggedStrengthPayload,
           loggedMicronutrients: loggedMicronutrientsPayload,
@@ -2338,6 +2530,322 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           userFeedback: result.userFeedback,
           messages: result.messages,
           quota: result.quota,
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat/confirm-option') {
+      const body = await readJsonBody<{
+        messageId?: string;
+        optionId?: 'A' | 'B' | 'C';
+        date?: string;
+        locale?: 'zh' | 'en';
+      }>(req);
+      const locale = resolveRequestLocale(req, parsedUrl, body);
+      const isEn = locale === 'en';
+      const dateYmd = resolveSafeCoachDate(body.date);
+      const msgId = String(body.messageId || '').trim();
+      const optionId = String(body.optionId || '').trim().toUpperCase();
+      const st = getUserState(uid);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      const history = getActiveDayCoachMessages(st.coachChat, dateYmd);
+      const sourceMsg = history.find((m) => m.id === msgId && m.role === 'assistant');
+      const option = sourceMsg?.structuredCard?.options?.find((o) => o.id === optionId);
+      if (!sourceMsg || !option) {
+        return sendJson(res, 404, { ok: false, error: isEn ? 'Option not found' : '未找到该方案卡片' }, allowOrigin);
+      }
+
+      const nowIso = new Date().toISOString();
+      const persistThread = (nextMessages: CoachChatMessage[]) => {
+        const sliced = nextMessages.slice(-MAX_COACH_CHAT_MESSAGES);
+        const nextHistoryByDate: Record<string, CoachChatMessage[]> = {
+          ...(st.coachChat?.historyByDate || {}),
+        };
+        if (
+          st.coachChat?.date &&
+          st.coachChat.date !== dateYmd &&
+          Array.isArray(st.coachChat.messages) &&
+          st.coachChat.messages.length > 0
+        ) {
+          nextHistoryByDate[st.coachChat.date] = st.coachChat.messages;
+        }
+        nextHistoryByDate[dateYmd] = sliced;
+        st.coachChat = {
+          date: dateYmd,
+          turnsUsedToday: st.coachChat?.turnsUsedToday || 0,
+          messages: sliced,
+          historyByDate: nextHistoryByDate,
+        };
+        saveUserState(uid, st);
+        return sliced;
+      };
+
+      // Fast-path A: Workout + targetDate -> direct calendar execution (<200ms, zero second LLM call!)
+      if (option.workout && option.targetDate) {
+        const hydrated = hydrateWorkoutServerSide(option.workout);
+        const targetDate = option.targetDate;
+        const catalog = loadServerWorkoutCatalog();
+        const calExec = executeCoachCalendarOps({
+          ops: [
+            {
+              action: 'schedule',
+              date: targetDate,
+              focus: (hydrated.category as any) || 'endurance',
+              durationMin: Math.max(25, Math.round((hydrated.duration_seconds || 3600) / 60)),
+              title: hydrated.name,
+              compiledWorkout: hydrated,
+            },
+          ],
+          todayYmd: dateYmd,
+          scheduledWorkouts: st.scheduledWorkouts || [],
+          recentActivities: st.activities || [],
+          activePlan: st.activePlan || null,
+          catalog,
+          hydrateWorkout: hydrateWorkoutServerSide,
+          wellnessRecent: st.wellnessRecent,
+        });
+        if (!calExec.receipt) {
+          return sendJson(
+            res,
+            400,
+            { ok: false, error: isEn ? 'Could not schedule this option' : '排入日历失败，请重试' },
+            allowOrigin
+          );
+        }
+        st.scheduledWorkouts = calExec.nextScheduledWorkouts;
+        if (st.connections?.icu?.connected && Array.isArray(calExec.receipt.previousItems)) {
+          const prevWithIcu = calExec.receipt.previousItems.filter((p) => p && p.icuSyncedWorkoutId);
+          if (prevWithIcu.length > 0) {
+            await Promise.allSettled(
+              prevWithIcu.map((p) => deleteIcuPlannedEvent(uid, String(p.icuSyncedWorkoutId)))
+            );
+          }
+        }
+        const curBrain = ensureCoachBrain(st.coachBrain, st.coachMemory, dateYmd);
+        const agreedLoop = buildAgreedWorkoutLoopFromReceipt(calExec.receipt, dateYmd);
+        if (agreedLoop) {
+          const committed = commitGlobalMemoryOps({
+            brain: curBrain,
+            legacyMemory: st.coachMemory,
+            ops: [{ op: 'upsert_pending_loop', loop: agreedLoop }],
+            todayYmd: dateYmd,
+          });
+          st.coachBrain = committed.brain;
+        }
+        const userEntry: CoachChatMessage = {
+          id: `cc_u_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'user',
+          content: option.sendText,
+          createdAt: nowIso,
+          coachReaction: '🤝',
+        };
+        const assistantEntry: CoachChatMessage = {
+          id: `cc_a_${Date.now() + 1}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'assistant',
+          content: isEn
+            ? `Scheduled Option ${option.id} ("${hydrated.name}") onto ${targetDate.slice(5)} right away — matches the preview chart 100%.`
+            : `已秒排方案 ${option.id}「${hydrated.name}」到 ${targetDate.slice(5)} 日历，波形和刚才预览完全一致 🤝`,
+          createdAt: nowIso,
+          intent: 'plan_adjust',
+          scheduledCalendar: calExec.receipt,
+        };
+        const nextMessages = persistThread([...history, userEntry, assistantEntry]);
+        const updatedDash = buildNutritionDashboardForDate(dateYmd, 0, 0, true);
+        trackServerEvent('server_coach_chat_confirm_option_fast', {
+          userId: uid,
+          path: pathname,
+          props: { kind: 'workout', optionId: option.id, targetDate },
+        });
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            fastPath: 'workout',
+            messages: nextMessages,
+            quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+            scheduledCalendar: calExec.receipt,
+            scheduledWorkouts: st.scheduledWorkouts || [],
+            nutritionDashboard: updatedDash,
+            coachBrain: st.coachBrain,
+          },
+          allowOrigin
+        );
+      }
+
+      // Fast-path B: 4-week plan generation preset -> direct shared activePlan preview (<500ms!)
+      if (option.actionKind === 'plan_generate' && option.planPreset) {
+        const pp = option.planPreset;
+        const eligible = filterLlmEligibleActivities(st.activities || []);
+        const audit = buildLast30DaysAudit(eligible, st.profile.ftp, st.profile.weightKg, Date.now(), {
+          profile: st.profile,
+          empiricalPool: getEmpiricalPool(),
+        });
+        const durationWeeks =
+          pp.goalMode === 'weekly_free' ? 1 : Math.max(4, Math.min(8, pp.durationWeeks || 4));
+        const weeklyHours = pp.weeklyHours || audit.habitProfile?.typicalWeeklyHours || 6.5;
+        const availableDays =
+          pp.availableDays && pp.availableDays.length >= 2
+            ? pp.availableDays
+            : audit.habitProfile?.inferredAvailableDays && audit.habitProfile.inferredAvailableDays.length >= 2
+              ? audit.habitProfile.inferredAvailableDays
+              : [2, 4, 6, 7];
+        const planInput: RacePlanInput = {
+          goalMode: pp.goalMode || 'improvement',
+          durationWeeks,
+          targetLimiter: pp.targetLimiter || audit.abilityProfile?.limiter?.key || 'threshold',
+          ...(pp.stimulusEmphasis ? { stimulusEmphasis: pp.stimulusEmphasis } : {}),
+          raceName: pp.planName || option.title,
+          raceDate: addDaysYmd(dateYmd, durationWeeks * 7 - 1),
+          raceType: 'climb',
+          distanceKm: 40,
+          elevationM: 800,
+          weeklyHours,
+          availableDays,
+          strengthDays: st.coachMemory?.strengthDays || [],
+          weekendHardRide: false,
+          weightKg: st.profile.weightKg,
+          ftp: st.profile.ftp,
+          startDate: dateYmd,
+        };
+        const catalog = loadServerWorkoutCatalog();
+        let plan = generateRacePlan({
+          input: planInput,
+          catalog,
+          recentActivities: eligible,
+          gender: st.profile.gender,
+          audit,
+          coachMemory: st.coachMemory,
+        });
+        plan.days = plan.days.map((d) =>
+          d.workout ? { ...d, workout: hydrateWorkoutServerSide(d.workout) } : d
+        );
+        plan = enrichPlanWithCoachNotes(plan, {
+          ftp: st.profile.ftp,
+          audit,
+          coachMemory: st.coachMemory,
+          locale,
+        });
+        plan.appliedToCalendar = false;
+        plan.appliedAt = null;
+        st.activePlan = plan;
+        const preview = buildPlanPreviewCardData({ plan, locale });
+        const userEntry: CoachChatMessage = {
+          id: `cc_u_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'user',
+          content: option.sendText,
+          createdAt: nowIso,
+          coachReaction: '🔥',
+        };
+        const assistantEntry: CoachChatMessage = {
+          id: `cc_a_${Date.now() + 1}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'assistant',
+          content: isEn
+            ? `Built your ${plan.totalWeeks}-week "${plan.input.raceName}" draft. Review Week 1 below and tap Apply to Calendar when ready. ✨`
+            : `已生成「${plan.input.raceName}」${plan.totalWeeks} 周计划草稿 ✨ 先看下面第 1 周预览，确认合适直接点「应用到日历」就生效。`,
+          createdAt: nowIso,
+          intent: 'plan_adjust',
+          generatedPlanPreview: preview,
+        };
+        const nextMessages = persistThread([...history, userEntry, assistantEntry]);
+        trackServerEvent('server_coach_chat_confirm_option_fast', {
+          userId: uid,
+          path: pathname,
+          props: { kind: 'plan_generate', optionId: option.id, totalWeeks: plan.totalWeeks },
+        });
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            fastPath: 'plan_generate',
+            messages: nextMessages,
+            quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+            activePlan: st.activePlan,
+            generatedPlanPreview: preview,
+          },
+          allowOrigin
+        );
+      }
+
+      return sendJson(res, 200, { ok: false, fallbackToChat: true }, allowOrigin);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat/undo-profile') {
+      const body = await readJsonBody<{ messageId?: string; date?: string }>(req);
+      const dateYmd = resolveSafeCoachDate(body.date);
+      const msgId = String(body.messageId || '').trim();
+      const st = getUserState(uid);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      let restored = false;
+      if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
+        st.coachChat.messages = st.coachChat.messages.map((m) => {
+          if (m.id === msgId && m.profileUpdated && !m.profileUpdated.undone) {
+            const b = m.profileUpdated.before;
+            st.profile.ftp = b.ftp;
+            st.profile.weightKg = b.weightKg;
+            if (st.activePlan?.input) {
+              st.activePlan.input.ftp = b.ftp;
+              st.activePlan.input.weightKg = b.weightKg;
+            }
+            st.nutritionGoal = b.nutritionGoal;
+            st.customDeficitKcal = b.customDeficitKcal;
+            restored = true;
+            return { ...m, profileUpdated: { ...m.profileUpdated, undone: true } };
+          }
+          return m;
+        });
+        if (st.coachChat.historyByDate?.[dateYmd]) {
+          st.coachChat.historyByDate[dateYmd] = st.coachChat.messages;
+        }
+      }
+      if (restored) {
+        saveUserState(uid, st);
+        trackServerEvent('server_coach_chat_undo', {
+          userId: uid,
+          path: pathname,
+          props: { kind: 'profile' },
+        });
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
+          quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
+          profile: st.profile,
+          nutritionDashboard: buildNutritionDashboardForDate(dateYmd, 0, 0, true),
+        },
+        allowOrigin
+      );
+    }
+
+    if (req.method === 'POST' && pathname === '/api/coach/chat/mark-fueling-logged') {
+      const body = await readJsonBody<{ messageId?: string; date?: string }>(req);
+      const dateYmd = resolveSafeCoachDate(body.date);
+      const msgId = String(body.messageId || '').trim();
+      const st = getUserState(uid);
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      if (st.coachChat && st.coachChat.date === dateYmd && Array.isArray(st.coachChat.messages)) {
+        st.coachChat.messages = st.coachChat.messages.map((m) =>
+          m.id === msgId && m.fuelingPlan
+            ? { ...m, fuelingPlan: { ...m.fuelingPlan, loggedToMeal: true } }
+            : m
+        );
+        if (st.coachChat.historyByDate?.[dateYmd]) {
+          st.coachChat.historyByDate[dateYmd] = st.coachChat.messages;
+        }
+        saveUserState(uid, st);
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          messages: getActiveDayCoachMessages(st.coachChat, dateYmd),
+          quota: resolveCoachChatQuota(st.coachChat, dateYmd, isPro),
         },
         allowOrigin
       );

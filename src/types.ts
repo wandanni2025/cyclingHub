@@ -612,6 +612,7 @@ export interface PlanRevisionResponse {
   changesSummary: string[];
   mode: 'patch_days' | 'regenerate_with_patch';
   live?: boolean;
+  weekPlan?: CoachChatWeekPlanCardData | null;
 }
 
 export interface PlanChatMessage {
@@ -622,6 +623,14 @@ export interface PlanChatMessage {
   stage?: 'diagnose_and_align' | 'blueprint_ready';
   readyToGenerate?: boolean;
   recommendGpxUpload?: boolean;
+  /** Unified coach card protocol shared with Daily Coach */
+  structuredCard?: CoachStructuredCard | null;
+  recommendedWorkout?: Workout | null;
+  recommendedTargetDate?: string | null;
+  fuelingPlan?: CoachChatFuelingCardData | null;
+  weekPlan?: CoachChatWeekPlanCardData | null;
+  rideReview?: CoachChatRideReviewCardData | null;
+  generatedPlanPreview?: CoachChatPlanPreviewCardData | null;
 }
 
 export type RiderHabitArchetype =
@@ -1356,24 +1365,137 @@ export interface CoachReplyStatusChip {
   tone?: 'good' | 'caution' | 'alert' | 'neutral';
 }
 
+export interface CoachPlanPreset {
+  goalMode: CoachGoalMode;
+  targetLimiter?: HexagonDimensionKey;
+  durationWeeks?: number;
+  stimulusEmphasis?: PlanStimulusEmphasis;
+  weeklyHours?: number;
+  availableDays?: number[];
+  planName?: string;
+}
+
+export interface CoachChatFuelingCardData {
+  workoutName: string;
+  durationMin: number;
+  needsCarbs: boolean;
+  usingDefaultPantry: boolean;
+  sourceLabel: string;
+  packItems: WorkoutFuelingPackItem[];
+  packSummary: string;
+  totalCarbG: number;
+  carbGPerHour: number;
+  totalKcal?: number;
+  bottles: number;
+  fluidMl: number;
+  sodiumMg: number;
+  caffeineMg: number;
+  timeline: WorkoutFuelingTimelineStep[];
+  rationale: string;
+  caffeineSafetyNote?: string | null;
+  appliedConstraints?: string[];
+  loggedToMeal?: boolean;
+}
+
+export interface CoachChatWeekPlanDay {
+  date: string; // YYYY-MM-DD
+  weekday: number; // 1=Mon..7=Sun
+  title: string;
+  category?: string;
+  durationMin: number;
+  tss: number;
+  isRest: boolean;
+  workout?: Workout | null;
+}
+
+export interface CoachChatWeekPlanCardData {
+  weekLabel: string;
+  startDate: string; // Monday YYYY-MM-DD
+  endDate: string; // Sunday YYYY-MM-DD
+  totalTss: number;
+  totalDurationMin: number;
+  days: CoachChatWeekPlanDay[];
+  source: 'scheduled' | 'plan_preview';
+  planId?: string | null;
+  applied?: boolean;
+}
+
+export interface CoachChatRideReviewCardData {
+  activityId: string;
+  date: string;
+  name: string;
+  movingSec: number;
+  distanceKm: number;
+  elevationM: number;
+  npWatts: number;
+  intensityFactor: number;
+  tss: number;
+  workKj: number;
+  avgHr?: number | null;
+  decouplingPct?: number | null;
+  ef?: number | null;
+}
+
+export interface CoachChatProfileUpdateSnapshot {
+  ftp: number;
+  weightKg: number;
+  nutritionGoal: NutritionGoal;
+  customDeficitKcal: number | null;
+}
+
+export interface CoachChatProfileUpdateReceipt {
+  before: CoachChatProfileUpdateSnapshot;
+  after: CoachChatProfileUpdateSnapshot;
+  changes: Array<{
+    field: 'ftp' | 'weightKg' | 'nutritionGoal' | 'customDeficitKcal';
+    labelZh: string;
+    labelEn: string;
+    fromText: string;
+    toText: string;
+  }>;
+  undone?: boolean;
+}
+
+export interface CoachChatPlanPreviewCardData {
+  planId: string;
+  planName: string;
+  goalMode: CoachGoalMode;
+  targetLimiter?: HexagonDimensionKey;
+  stimulusEmphasis?: PlanStimulusEmphasis;
+  totalWeeks: number;
+  weeklyHours: number;
+  startDate: string;
+  endDate: string;
+  phases: Array<{ phase: PlanPhase; label: string; weeks: number }>;
+  applied?: boolean;
+  week1?: CoachChatWeekPlanCardData | null;
+}
+
 export interface CoachReplyChoiceOption {
   id: 'A' | 'B' | 'C';
   title: string;
   detail: string;
   recommended?: boolean;
   sendText: string;
+  /** Optional action mode so confirming A/B can hit a fast path without a second LLM call */
+  actionKind?: 'workout' | 'plan_generate' | 'custom_text';
   /** Optional catalog workout ID bound to this option so the card can preview its power profile */
   workoutId?: string | null;
   /** Server-hydrated Workout preview payload for side-by-side comparison */
   workout?: Workout | null;
   /** Target YYYY-MM-DD when previewing/scheduling this option's workout */
   targetDate?: string | null;
+  /** Optional periodization preset when actionKind === 'plan_generate' */
+  planPreset?: CoachPlanPreset | null;
 }
 
 export interface CoachStructuredCard {
   statusChips?: CoachReplyStatusChip[];
   options?: CoachReplyChoiceOption[];
   bailoutRule?: string | null;
+  fuelingPlan?: CoachChatFuelingCardData | null;
+  weekPlan?: CoachChatWeekPlanCardData | null;
+  rideReview?: CoachChatRideReviewCardData | null;
 }
 
 export interface CoachChatMessage {
@@ -1390,6 +1512,11 @@ export interface CoachChatMessage {
   intent?: 'meal_log' | 'ride_review' | 'workout_recommend' | 'plan_adjust' | 'general_coach';
   /** Optional scannable status chips, interactive A/B options, and adjustment cue */
   structuredCard?: CoachStructuredCard | null;
+  fuelingPlan?: CoachChatFuelingCardData | null;
+  weekPlan?: CoachChatWeekPlanCardData | null;
+  rideReview?: CoachChatRideReviewCardData | null;
+  profileUpdated?: CoachChatProfileUpdateReceipt | null;
+  generatedPlanPreview?: CoachChatPlanPreviewCardData | null;
   loggedMeal?: CoachChatLoggedMeal | null;
   loggedStrength?: CoachChatLoggedStrength | null;
   loggedMicronutrients?: CoachChatLoggedMicronutrients | null;

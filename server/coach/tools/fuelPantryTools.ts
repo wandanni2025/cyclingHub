@@ -10,6 +10,7 @@
  */
 import type {
   CoachBrainState,
+  CoachChatFuelingCardData,
   CoachMemoryProfile,
   CustomFuelProduct,
   CustomFuelProductKind,
@@ -156,6 +157,7 @@ export interface FuelPantryToolRuntime {
   wasMutated: () => boolean;
   getInvocations: () => FuelPantryToolInvocation[];
   getMutationSummaries: () => string[];
+  getLastFuelingPlan: () => CoachChatFuelingCardData | null;
 }
 
 export function resolveEffectiveFuelPantry(
@@ -211,6 +213,7 @@ export function createFuelPantryToolRuntime(params: {
   let mutated = false;
   const invocations: FuelPantryToolInvocation[] = [];
   const mutationSummaries: string[] = [];
+  let lastFuelingPlan: CoachChatFuelingCardData | null = null;
   const dietaryConstraints = extractFuelingDietaryConstraints({
     coachBrain: params.coachBrain,
     legacyMemory: params.legacyMemory,
@@ -271,6 +274,30 @@ export function createFuelPantryToolRuntime(params: {
         return sum + (matched ? matched.kcal * it.count : Math.round(it.carbG * 4));
       }, 0);
 
+      const actualCarbGPerHour = schedule.needsCarbs ? Math.round(schedule.totalCarbG / hours) : 0;
+      lastFuelingPlan = {
+        workoutName: workout.name,
+        durationMin,
+        needsCarbs: schedule.needsCarbs,
+        usingDefaultPantry: schedule.usingDefaultPantry,
+        sourceLabel: schedule.sourceLabel,
+        packItems: schedule.packItems,
+        packSummary: schedule.packSummary,
+        totalCarbG: schedule.totalCarbG,
+        carbGPerHour: actualCarbGPerHour,
+        totalKcal,
+        bottles: schedule.bottles,
+        fluidMl: schedule.fluidMl,
+        sodiumMg: schedule.sodiumMg,
+        caffeineMg: schedule.caffeineMg,
+        timeline: schedule.timeline,
+        rationale: schedule.rationale,
+        caffeineSafetyNote: schedule.caffeineSafetyNote,
+        ...(schedule.appliedConstraints?.length
+          ? { appliedConstraints: schedule.appliedConstraints }
+          : {}),
+      };
+
       return {
         ok: true,
         workoutName: workout.name,
@@ -281,7 +308,7 @@ export function createFuelPantryToolRuntime(params: {
         sourceLabel: schedule.sourceLabel,
         targetCarbG: schedule.totalCarbG,
         totalCarbG: schedule.totalCarbG,
-        actualCarbGPerHour: schedule.needsCarbs ? Math.round(schedule.totalCarbG / hours) : 0,
+        actualCarbGPerHour,
         totalKcal,
         totalSodiumMg: schedule.sodiumMg,
         totalCaffeineMg: schedule.caffeineMg,
@@ -298,6 +325,10 @@ export function createFuelPantryToolRuntime(params: {
         ...(schedule.appliedConstraints?.length
           ? { appliedConstraints: schedule.appliedConstraints }
           : {}),
+        cardHint:
+          locale === 'en'
+            ? 'The UI renders a full structured Fueling Timeline Card from this result — keep your reply to 1–2 crisp sentences with your core judgment (do NOT dump the whole timeline in prose).'
+            : '界面会自动渲染分时补给时间轴卡片（含总碳水、g/h、壶数、钠、咖啡因与时间轴），回复正文只需 1–2 句精简核心判断，严禁再把整份补给清单长篇复述一遍！',
       };
     }
 
@@ -408,5 +439,6 @@ export function createFuelPantryToolRuntime(params: {
     wasMutated: () => mutated,
     getInvocations: () => invocations,
     getMutationSummaries: () => mutationSummaries,
+    getLastFuelingPlan: () => (lastFuelingPlan ? { ...lastFuelingPlan } : null),
   };
 }

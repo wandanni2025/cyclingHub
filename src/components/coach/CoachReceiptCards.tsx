@@ -10,6 +10,7 @@ import { getMicroReminderMeta } from '../../utils/supplementReminders';
 import { useFuelingSpec } from '../../hooks/useFuelingSpec';
 import { calculateOnBikeFueling } from '../../utils/onBikeFueling';
 import { WorkoutBarChart } from '../WorkoutBarChart';
+import { WeekPlanCard } from './CoachStructuredCards';
 import {
   formatDuration,
   type CoachChatLoggedMeal,
@@ -19,6 +20,7 @@ import {
   type CoachChatQuota,
   type CoachChatSavedCustomFood,
   type CoachChatScheduledCalendar,
+  type CoachChatWeekPlanCardData,
   type CustomFoodLinkedMicro,
   type DailyNutritionDashboard,
   type FoodItemEstimate,
@@ -769,6 +771,7 @@ function formatScheduleDateLabel(ymd: string, isEn: boolean): string {
 interface CalendarScheduleReceiptCardProps {
   messageId: string;
   scheduled: CoachChatScheduledCalendar;
+  weekPlan?: CoachChatWeekPlanCardData | null;
   todayYmd: string;
   ftp: number;
   icuConnected: boolean;
@@ -783,6 +786,7 @@ interface CalendarScheduleReceiptCardProps {
 export function CalendarScheduleReceiptCard({
   messageId,
   scheduled,
+  weekPlan,
   todayYmd,
   ftp,
   icuConnected,
@@ -859,6 +863,36 @@ export function CalendarScheduleReceiptCard({
         : isEn
           ? `Cleared scheduled ride (${cleared.map((d) => d.slice(5)).join(', ')})`
           : `已从日历移除排课（${cleared.map((d) => d.slice(5)).join('、')}）`;
+
+  if (weekPlan && added.length >= 2 && !scheduled.undone) {
+    return (
+      <div className="space-y-1.5">
+        <WeekPlanCard
+          weekPlan={weekPlan}
+          todayYmd={todayYmd}
+          icuConnected={icuConnected}
+          onSelectWorkout={onSelectWorkout}
+          onSyncIcu={() => void handleBatchSyncIcu()}
+          syncingIcu={syncingIcu}
+          icuSyncedDone={icuSyncedDone}
+          onUndo={() => void handleUndo()}
+          undoing={undoing}
+          undone={Boolean(scheduled.undone)}
+        />
+        {onGoCalendar && (
+          <div className="flex justify-end pr-1">
+            <button
+              type="button"
+              onClick={() => onGoCalendar(firstFocusDate)}
+              className="text-[11px] font-medium text-[#D94E1F] hover:opacity-80 transition-opacity"
+            >
+              {pick('看日历 →', 'Calendar →')}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-xl bg-white px-3 py-2.5 space-y-2 text-xs">

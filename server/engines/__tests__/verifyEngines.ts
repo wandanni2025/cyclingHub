@@ -13034,8 +13034,11 @@ await (async () => {
     'Fragile needsPantryTools regex gate MUST be removed from dailyCoachChatPlugin.ts'
   );
   assert.ok(
-    dailyPluginSrc.includes('tools: [...calendarRuntime.tools, ...chatPantryRuntime.tools, ...coachActionRuntime.tools]'),
-    'Fuel pantry & recording action tools must be unconditionally open alongside calendar tools'
+    dailyPluginSrc.includes('...calendarRuntime.tools') &&
+      dailyPluginSrc.includes('...chatPantryRuntime.tools') &&
+      dailyPluginSrc.includes('...coachActionRuntime.tools') &&
+      dailyPluginSrc.includes('...periodizationRuntime.tools'),
+    'Fuel pantry, recording action, and periodization tools must be unconditionally open alongside calendar tools'
   );
   assert.equal(
     dailyPluginSrc.includes('\\\\n\\\\n'),
@@ -13772,7 +13775,7 @@ await (async () => {
 // =========================================================================
 {
   // 96a. Tool schema completeness & zero-regex guarantee
-  assert.equal(COACH_ACTION_TOOLS.length, 5);
+  assert.equal(COACH_ACTION_TOOLS.length, 6);
   const actionToolNames = COACH_ACTION_TOOLS.map((t) => t.function.name).sort();
   assert.deepEqual(actionToolNames, [
     'log_meal_entry',
@@ -13780,6 +13783,7 @@ await (async () => {
     'log_strength_session',
     'manage_supplement_reminder',
     'save_custom_food_combo',
+    'update_athlete_metrics',
   ]);
   const actionToolSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'server/coach/tools/coachActionTools.ts'),
@@ -14910,6 +14914,184 @@ await (async () => {
     if (prevProvider === undefined) delete process.env.COACH_CHAT_PROVIDER;
     else process.env.COACH_CHAT_PROVIDER = prevProvider;
   }
+}
+
+// 101. Unified Coach Card Protocol, Periodization Tools, Fueling Card, update_athlete_metrics, WeekPlanCard & RideReviewCard
+{
+  const coachActionSrc = fs.readFileSync(
+    path.join(process.cwd(), 'server/coach/tools/coachActionTools.ts'),
+    'utf8'
+  );
+  assert.equal(
+    coachActionSrc.includes('.test('),
+    false,
+    'coachActionTools.ts must remain strictly free of .test( regex checks'
+  );
+
+  // (a) update_athlete_metrics tool diff + undoable receipt + bounds guard
+  const metRt = createCoachActionToolRuntime({
+    defaultSlot: 'lunch',
+    weightKg: 50,
+    todayYmd: '2027-01-02',
+    currentMetrics: {
+      ftp: 210,
+      weightKg: 50,
+      nutritionGoal: 'fat_loss',
+      customDeficitKcal: -300,
+    },
+    locale: 'zh',
+  });
+  const badFtp = metRt.execute('update_athlete_metrics', { ftp: 999 }) as any;
+  assert.equal(badFtp.ok, false, 'Out-of-range FTP must be rejected cleanly');
+  const okUpd = metRt.execute('update_athlete_metrics', {
+    ftp: 225,
+    weightKg: 48.5,
+    nutritionGoal: 'maintain',
+  }) as any;
+  assert.equal(okUpd.ok, true);
+  assert.equal(okUpd.changed, true);
+  const prop = metRt.getProfileUpdateProposal();
+  assert.ok(prop);
+  assert.equal(prop!.before.ftp, 210);
+  assert.equal(prop!.after.ftp, 225);
+  assert.equal(prop!.after.weightKg, 48.5);
+  assert.equal(prop!.after.nutritionGoal, 'maintain');
+  assert.equal(prop!.after.customDeficitKcal, null, 'Switching off fat_loss must clear customDeficitKcal');
+  assert.equal(prop!.changes.length, 4);
+
+  // (b) plan_on_bike_fueling captures structured FuelingPlanCard data
+  const fuelRt = createFuelPantryToolRuntime({
+    pantry: getDefaultFuelPantry('zh'),
+    ftp: 210,
+    weightKg: 50,
+    locale: 'zh',
+    allowWrite: false,
+  });
+  const fuelRes = fuelRt.execute('plan_on_bike_fueling', {
+    durationMin: 180,
+    intensity: 'sweetspot_threshold',
+    workoutName: '周六 3h 甜区长骑',
+  }) as any;
+  assert.equal(fuelRes.ok, true);
+  const fuelCard = fuelRt.getLastFuelingPlan();
+  assert.ok(fuelCard, 'FuelPantryToolRuntime must expose structured fueling plan card');
+  assert.equal(fuelCard!.durationMin, 180);
+  assert.ok(fuelCard!.totalCarbG > 0 && fuelCard!.carbGPerHour > 0);
+  assert.ok(fuelCard!.bottles >= 1 && fuelCard!.timeline.length >= 2);
+  assert.ok(fuelCard!.packItems.length >= 1);
+
+  // (c) Periodization tools + Boost FTP diagnosis + Strava compliance hard isolation
+  const {
+    buildBoostFtpDiagnosisCard,
+    buildRideReviewCardData,
+    buildWeekPlanCardFromScheduledEntries,
+    createPeriodizationToolRuntime,
+  } = await import('../../coach/tools/periodizationTools.ts');
+  const { sanitizeCoachStructuredCard } = await import('../../coach/plugins/dailyCoachChatPlugin.ts');
+
+  const stravaRide = {
+    id: 'strava_1',
+    name: 'Strava Secret Ride',
+    date: '2027-01-01',
+    sportType: 'Ride' as const,
+    originProvider: 'strava' as const,
+    isStravaDerived: true,
+    movingSec: 5400,
+    distanceKm: 45,
+    elevationM: 600,
+    avgWatts: 180,
+    npWatts: 195,
+    intensityFactor: 0.93,
+    tss: 130,
+    workKj: 970,
+    avgHr: 158,
+    cpWindows: {},
+    workBlocks: [],
+    stimulusClass: 'tempo_threshold' as const,
+    countsAsQuality: true,
+  };
+  assert.equal(buildRideReviewCardData(stravaRide), null, 'Strava-derived rides must never generate RideReviewCard');
+
+  const icuRide = { ...stravaRide, id: 'icu_1', originProvider: 'icu_garmin' as const, isStravaDerived: false, decouplingPct: 3.4 };
+  const rrCard = buildRideReviewCardData(icuRide);
+  assert.ok(rrCard);
+  assert.equal(rrCard!.npWatts, 195);
+  assert.equal(rrCard!.decouplingPct, 3.4);
+  assert.equal(rrCard!.ef, 1.23);
+
+  const stravaDiag = buildBoostFtpDiagnosisCard({
+    activities: [stravaRide],
+    ftp: 220,
+    weightKg: 60,
+    todayYmd: '2027-01-02',
+    ctl: 0,
+    tsb: 0,
+    loadHistoryUnavailable: true,
+    locale: 'zh',
+  });
+  assert.equal(stravaDiag.structuredCard.options?.length, 2);
+  assert.equal(stravaDiag.structuredCard.options?.[0]?.actionKind, 'plan_generate');
+  assert.equal(stravaDiag.structuredCard.statusChips?.some((c) => c.label === 'CTL / TSB'), false);
+
+  const normalDiag = buildBoostFtpDiagnosisCard({
+    activities: [icuRide],
+    ftp: 210,
+    weightKg: 50,
+    todayYmd: '2027-01-02',
+    ctl: 52,
+    tsb: -4,
+    loadHistoryUnavailable: false,
+    locale: 'zh',
+  });
+  assert.equal(normalDiag.structuredCard.options?.length, 2);
+  assert.ok(normalDiag.structuredCard.options?.[0]?.planPreset?.durationWeeks === 4);
+
+  const sanitizedPlanCard = sanitizeCoachStructuredCard(normalDiag.structuredCard);
+  assert.ok(sanitizedPlanCard);
+  assert.equal(sanitizedPlanCard!.options?.[0]?.actionKind, 'plan_generate');
+  assert.equal(sanitizedPlanCard!.options?.[1]?.planPreset?.stimulusEmphasis, 'vo2max');
+
+  const perRt = createPeriodizationToolRuntime({
+    todayYmd: '2027-01-02',
+    ftp: 210,
+    weightKg: 50,
+    gender: 'F',
+    activities: [icuRide],
+    catalog: [],
+    ctl: 52,
+    tsb: -4,
+    locale: 'zh',
+  });
+  const diagOut = perRt.execute('diagnose_ftp_and_limiters', {}) as any;
+  assert.equal(diagOut.ok, true);
+  assert.equal(diagOut.ftp, 210);
+  const genOut = perRt.execute('generate_training_plan_preview', {
+    goalMode: 'improvement',
+    durationWeeks: 4,
+    targetLimiter: 'threshold',
+    stimulusEmphasis: 'sweetspot',
+    weeklyHours: 6,
+    availableDays: [2, 4, 6, 7],
+    planName: '4 周阈值/甜区筑基',
+  }) as any;
+  assert.equal(genOut.ok, true);
+  assert.equal(genOut.totalWeeks, 4);
+  const genPlan = perRt.getGeneratedPlan();
+  assert.ok(genPlan);
+  assert.equal(genPlan!.appliedToCalendar, false, 'Generated plan preview must remain draft until confirmed');
+  assert.ok(genOut.week1TotalTss > 0, 'Generated plan Week 1 must have positive TSS');
+
+  const sampleWorkout = genPlan!.days.find((d) => d.workout)?.workout!;
+  const weekCard = buildWeekPlanCardFromScheduledEntries({
+    entries: [
+      { date: '2027-01-05', title: '甜区 3×15m', durationMin: 90, workout: sampleWorkout },
+      { date: '2027-01-07', title: '有氧耐力', durationMin: 60, workout: sampleWorkout },
+    ],
+    locale: 'zh',
+  });
+  assert.ok(weekCard);
+  assert.equal(weekCard!.days.length, 7, 'WeekPlanCard must always cover Mon-Sun (7 slots)');
+  assert.equal(weekCard!.totalDurationMin, 150);
 }
 
 resetMultiUserDbCache();

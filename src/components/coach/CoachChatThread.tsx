@@ -3,7 +3,6 @@ import { apiClient } from '../../services/apiClient';
 import { analytics } from '../../services/analytics';
 import { useI18n } from '../../i18n';
 import { getMicroReminderMeta } from '../../utils/supplementReminders';
-import { WorkoutBarChart } from '../WorkoutBarChart';
 import {
   CalendarScheduleReceiptCard,
   InlineWorkoutCard,
@@ -12,22 +11,25 @@ import {
   StrengthReceiptCard,
 } from './CoachReceiptCards';
 import {
-  formatDuration,
-  type CoachChatMessage,
-  type CoachChatQuota,
-  type CoachReplyChoiceOption,
-  type CoachReplyFeedbackReason,
-  type CoachReplyStatusChip,
-  type DailyNutritionDashboard,
-  type Workout,
+  CoachBailoutCue,
+  CoachChoiceOptionsGrid,
+  CoachStatusChipsBar,
+  FuelingPlanCard,
+  PlanPreviewReceiptCard,
+  ProfileUpdateReceiptCard,
+  RideReviewCard,
+  WeekPlanCard,
+} from './CoachStructuredCards';
+import type {
+  AthleteProfile,
+  CoachChatMessage,
+  CoachChatQuota,
+  CoachReplyChoiceOption,
+  CoachReplyFeedbackReason,
+  DailyNutritionDashboard,
+  TrainingPlan,
+  Workout,
 } from '../../types';
-
-const STATUS_TONE_DOT: Record<NonNullable<CoachReplyStatusChip['tone']>, string> = {
-  good: 'bg-[#16A34A]',
-  caution: 'bg-[#D97706]',
-  alert: 'bg-[#DC2626]',
-  neutral: 'bg-[#A1A1AA]',
-};
 
 const DOWN_FEEDBACK_REASONS: ReadonlyArray<{
   key: CoachReplyFeedbackReason;
@@ -51,11 +53,16 @@ interface CoachChatThreadProps {
   nutritionToday: DailyNutritionDashboard | null;
   onOpenPro?: (trigger?: string) => void;
   onGoNutrition?: () => void;
+  onOpenFuelCabinet?: () => void;
   onGoCalendar?: (focusDate?: string) => void;
+  onGoPlan?: () => void;
   onCalendarChanged?: () => void;
+  onPlanUpdated?: (plan: TrainingPlan) => void;
+  onProfileUpdated?: (profile: AthleteProfile) => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onSelectChoiceOption?: (option: CoachReplyChoiceOption, messageId: string) => void;
   onPrefillChoiceOption?: (option: CoachReplyChoiceOption, messageId: string) => void;
+  onAskRecoveryMeal?: (prompt: string) => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onSessionUpdated: (messages: CoachChatMessage[], quota: CoachChatQuota) => void;
   onError: (msg: string | null) => void;
@@ -73,16 +80,21 @@ export function CoachChatThread({
   nutritionToday,
   onOpenPro,
   onGoNutrition,
+  onOpenFuelCabinet,
   onGoCalendar,
+  onGoPlan,
   onCalendarChanged,
+  onPlanUpdated,
+  onProfileUpdated,
   onSelectWorkout,
   onSelectChoiceOption,
   onPrefillChoiceOption,
+  onAskRecoveryMeal,
   onNutritionUpdated,
   onSessionUpdated,
   onError,
 }: CoachChatThreadProps) {
-  const { locale, pick } = useI18n();
+  const { pick } = useI18n();
   const threadRef = useRef<HTMLDivElement>(null);
   const [openDownReasonMsgId, setOpenDownReasonMsgId] = useState<string | null>(null);
   const [pendingOptionByMsg, setPendingOptionByMsg] = useState<Record<string, string>>({});
@@ -172,7 +184,7 @@ export function CoachChatThread({
       role="log"
       aria-live="polite"
       aria-relevant="additions text"
-      className="max-h-[300px] sm:max-h-[280px] overflow-y-auto overscroll-contain space-y-2.5 pt-0.5 pr-1"
+      className="max-h-[420px] sm:max-h-[380px] overflow-y-auto overscroll-contain space-y-2.5 pt-0.5 pr-1"
     >
       {messages.map((msg, idx) => {
         const isLatestMessage = idx === messages.length - 1;
@@ -255,22 +267,7 @@ export function CoachChatThread({
         return (
           <div key={msg.id} className="flex justify-start">
             <div className="max-w-[95%] sm:max-w-[88%] rounded-2xl rounded-tl-md bg-[#F7F7F5] text-[#18181B] px-4 py-3 space-y-2.5">
-              {statusChips.length > 0 && (
-                <div className="rounded-xl bg-white px-3 py-2 flex flex-wrap items-center gap-x-4 gap-y-1.5">
-                  {statusChips.map((chip) => {
-                    const dotCls = STATUS_TONE_DOT[chip.tone || 'neutral'] || STATUS_TONE_DOT.neutral;
-                    return (
-                      <div key={`${chip.label}:${chip.value}`} className="inline-flex items-center gap-1.5 min-w-0">
-                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} aria-hidden="true" />
-                        <span className="text-[11px] text-[#71717A] shrink-0">{chip.label}</span>
-                        <span className="text-[12px] font-semibold text-[#18181B] num-tabular">
-                          {chip.value}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              {statusChips.length > 0 && <CoachStatusChipsBar chips={statusChips} />}
 
               <p className="text-[13px] leading-relaxed text-[#27272A] whitespace-pre-line">
                 {String(msg.content || '')
@@ -278,193 +275,87 @@ export function CoachChatThread({
                   .replace(/\n{3,}/g, '\n\n')}
               </p>
 
-              {choiceOptions.length >= 2 && (() => {
-                const pendingOptId = !inferredChosenOptionId
-                  ? pendingOptionByMsg[msg.id] || null
-                  : null;
-                const pendingOpt = pendingOptId
-                  ? choiceOptions.find((o) => o.id === pendingOptId) || null
-                  : null;
-                const gridColsCls =
-                  choiceOptions.length >= 3
-                    ? 'grid grid-cols-1 sm:grid-cols-3 gap-2'
-                    : 'grid grid-cols-1 sm:grid-cols-2 gap-2';
-                return (
-                  <div className="space-y-2">
-                    <div className={gridColsCls}>
-                      {choiceOptions.map((opt) => {
-                        const isChosen = inferredChosenOptionId === opt.id;
-                        const isPreviewSelected = !inferredChosenOptionId && pendingOptId === opt.id;
-                        const isDisabled = sending || Boolean(inferredChosenOptionId) || !onSelectChoiceOption;
-                        const toggleSelect = () => {
-                          if (isDisabled) return;
-                          setPendingOptionByMsg((prev) => ({
-                            ...prev,
-                            [msg.id]: prev[msg.id] === opt.id ? '' : opt.id,
-                          }));
-                        };
-                        return (
-                          <div
-                            key={`${msg.id}_${opt.id}`}
-                            role="button"
-                            tabIndex={isDisabled ? -1 : 0}
-                            aria-disabled={isDisabled}
-                            aria-pressed={isChosen || isPreviewSelected}
-                            onClick={toggleSelect}
-                            onKeyDown={(e) => {
-                              if (isDisabled) return;
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                toggleSelect();
-                              }
-                            }}
-                            className={`group flex flex-col justify-between text-left rounded-xl p-3 transition-colors select-none ${
-                              isChosen
-                                ? 'bg-[#FFF4F0]'
-                                : isPreviewSelected
-                                  ? 'bg-[#FFF6F2] ring-1 ring-[#D94E1F]/35 cursor-pointer'
-                                  : inferredChosenOptionId
-                                    ? 'bg-white/70 opacity-55'
-                                    : isDisabled
-                                      ? 'bg-white'
-                                      : 'bg-white hover:bg-[#FFF9F6] cursor-pointer'
-                            }`}
-                          >
-                            <div className="space-y-1.5">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                                  <span
-                                    className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] font-semibold shrink-0 transition-colors ${
-                                      isChosen || isPreviewSelected
-                                        ? 'bg-[#D94E1F] text-white'
-                                        : opt.recommended
-                                          ? 'bg-[#FFF4F0] text-[#D94E1F]'
-                                          : 'bg-[#F4F4F0] text-[#52525B]'
-                                    }`}
-                                  >
-                                    {opt.id}
-                                  </span>
-                                  {opt.recommended && !isChosen && (
-                                    <span className="text-[10.5px] font-medium text-[#D94E1F]">
-                                      {pick('推荐', 'Best')}
-                                    </span>
-                                  )}
-                                </div>
-                                {isChosen ? (
-                                  <span className="text-[11px] font-medium text-[#D94E1F] shrink-0">
-                                    {pick('✓ 已选', '✓ Chosen')}
-                                  </span>
-                                ) : !inferredChosenOptionId && onSelectChoiceOption ? (
-                                  <span
-                                    aria-hidden="true"
-                                    className={`mt-0.5 w-4 h-4 rounded-full border shrink-0 flex items-center justify-center transition-colors ${
-                                      isPreviewSelected
-                                        ? 'border-[#D94E1F] bg-[#D94E1F]'
-                                        : 'border-[#D4D4D8] group-hover:border-[#D94E1F]/60'
-                                    }`}
-                                  >
-                                    {isPreviewSelected && (
-                                      <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                                    )}
-                                  </span>
-                                ) : null}
-                              </div>
+              {(msg.fuelingPlan || structuredCard?.fuelingPlan) && (
+                <FuelingPlanCard
+                  messageId={msg.id}
+                  todayYmd={todayYmd}
+                  plan={(msg.fuelingPlan || structuredCard?.fuelingPlan)!}
+                  onOpenCabinet={onOpenFuelCabinet || onGoNutrition}
+                  onNutritionUpdated={onNutritionUpdated}
+                  onSessionUpdated={onSessionUpdated}
+                  onError={onError}
+                />
+              )}
 
-                              <div className="text-[13px] font-semibold text-[#18181B] leading-snug">
-                                {opt.title}
-                              </div>
+              {(msg.rideReview || structuredCard?.rideReview) && (
+                <RideReviewCard
+                  ride={(msg.rideReview || structuredCard?.rideReview)!}
+                  onAskRecoveryMeal={onAskRecoveryMeal}
+                />
+              )}
 
-                              {opt.detail && (
-                                <p className="text-[12px] leading-snug text-[#52525B]">
-                                  {opt.detail}
-                                </p>
-                              )}
-                            </div>
+              {choiceOptions.length >= 2 && (
+                <CoachChoiceOptionsGrid
+                  messageKey={msg.id}
+                  options={choiceOptions}
+                  chosenOptionId={inferredChosenOptionId}
+                  pendingOptionId={!inferredChosenOptionId ? pendingOptionByMsg[msg.id] || null : null}
+                  sending={sending}
+                  todayYmd={todayYmd}
+                  ftp={ftp}
+                  onTogglePending={(optId) => {
+                    setPendingOptionByMsg((prev) => ({
+                      ...prev,
+                      [msg.id]: prev[msg.id] === optId ? '' : optId,
+                    }));
+                  }}
+                  onConfirmOption={
+                    onSelectChoiceOption
+                      ? (opt) => {
+                          if (sending) return;
+                          setChosenOptionByMsg((prev) => ({ ...prev, [msg.id]: opt.id }));
+                          setPendingOptionByMsg((prev) => ({ ...prev, [msg.id]: '' }));
+                          onSelectChoiceOption(opt, msg.id);
+                        }
+                      : undefined
+                  }
+                  onPrefillOption={
+                    onPrefillChoiceOption
+                      ? (opt) => {
+                          setPendingOptionByMsg((prev) => ({ ...prev, [msg.id]: '' }));
+                          onPrefillChoiceOption(opt, msg.id);
+                        }
+                      : undefined
+                  }
+                  onSelectWorkout={onSelectWorkout}
+                />
+              )}
 
-                            {opt.workout && (
-                              <div
-                                role={onSelectWorkout ? 'button' : undefined}
-                                tabIndex={onSelectWorkout ? 0 : undefined}
-                                onClick={(e) => {
-                                  if (!onSelectWorkout) return;
-                                  e.stopPropagation();
-                                  onSelectWorkout(opt.workout!, opt.targetDate || todayYmd);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (!onSelectWorkout) return;
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    onSelectWorkout(opt.workout!, opt.targetDate || todayYmd);
-                                  }
-                                }}
-                                className={`mt-2.5 pt-2 border-t border-[#F2F2EE] space-y-1.5 rounded-lg -mx-1 px-1 pb-1 transition-colors ${
-                                  onSelectWorkout ? 'cursor-pointer hover:bg-[#F7F7F5]' : ''
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-2 text-[11px]">
-                                  <span className="text-[#71717A] num-tabular">
-                                    {formatDuration(opt.workout.duration_seconds, locale)} ·{' '}
-                                    {Math.round(opt.workout.normalized_power_pct * 100)}%
-                                  </span>
-                                  {onSelectWorkout && (
-                                    <span className="text-[#52525B] hover:text-[#D94E1F] font-medium transition-colors">
-                                      {pick('详情 →', 'Details →')}
-                                    </span>
-                                  )}
-                                </div>
-                                <WorkoutBarChart workout={opt.workout} compact height={40} ftp={ftp} />
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+              {bailoutRule && <CoachBailoutCue text={bailoutRule} />}
 
-                    {pendingOpt && !inferredChosenOptionId && onSelectChoiceOption && (
-                      <div className="flex items-center justify-end gap-2">
-                        {onPrefillChoiceOption && (
-                          <button
-                            type="button"
-                            disabled={sending}
-                            onClick={() => {
-                              setPendingOptionByMsg((prev) => ({ ...prev, [msg.id]: '' }));
-                              onPrefillChoiceOption(pendingOpt, msg.id);
-                            }}
-                            className="h-8 px-2.5 rounded-lg bg-white hover:bg-[#EFEFEA] text-[12px] font-medium text-[#52525B] hover:text-[#18181B] transition-colors disabled:opacity-45"
-                          >
-                            {pick('填入微调', 'Edit first')}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={sending}
-                          onClick={() => {
-                            if (sending) return;
-                            setChosenOptionByMsg((prev) => ({ ...prev, [msg.id]: pendingOpt.id }));
-                            setPendingOptionByMsg((prev) => ({ ...prev, [msg.id]: '' }));
-                            onSelectChoiceOption(pendingOpt, msg.id);
-                          }}
-                          className="h-8 px-3.5 rounded-lg bg-[#D94E1F] hover:bg-[#C24118] text-[12px] font-medium text-white transition-colors disabled:opacity-45"
-                        >
-                          {pick(`确认方案 ${pendingOpt.id}`, `Confirm Option ${pendingOpt.id}`)}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
+              {msg.profileUpdated && msg.profileUpdated.changes.length > 0 && (
+                <ProfileUpdateReceiptCard
+                  messageId={msg.id}
+                  todayYmd={todayYmd}
+                  receipt={msg.profileUpdated}
+                  onProfileUpdated={onProfileUpdated}
+                  onNutritionUpdated={onNutritionUpdated}
+                  onSessionUpdated={onSessionUpdated}
+                  onError={onError}
+                />
+              )}
 
-              {bailoutRule && (
-                <div className="rounded-xl bg-white/85 px-3 py-2 flex items-start gap-2 text-[12px] leading-snug text-[#52525B]">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] mt-1.5 shrink-0" aria-hidden="true" />
-                  <p className="min-w-0">
-                    <span className="font-medium text-[#18181B]">
-                      {pick('调整信号：', 'Adjust cue: ')}
-                    </span>
-                    {bailoutRule}
-                  </p>
-                </div>
+              {msg.generatedPlanPreview && (
+                <PlanPreviewReceiptCard
+                  preview={msg.generatedPlanPreview}
+                  todayYmd={todayYmd}
+                  onSelectWorkout={onSelectWorkout}
+                  onPlanUpdated={onPlanUpdated}
+                  onGoPlan={onGoPlan}
+                  onGoCalendar={onGoCalendar}
+                  onCalendarChanged={onCalendarChanged}
+                  onError={onError}
+                />
               )}
 
               {msg.loggedMeal && (
@@ -551,6 +442,7 @@ export function CoachChatThread({
                   <CalendarScheduleReceiptCard
                     messageId={msg.id}
                     scheduled={msg.scheduledCalendar}
+                    weekPlan={msg.weekPlan || structuredCard?.weekPlan}
                     todayYmd={todayYmd}
                     ftp={ftp}
                     icuConnected={icuConnected}
@@ -560,6 +452,16 @@ export function CoachChatThread({
                     onNutritionUpdated={onNutritionUpdated}
                     onSessionUpdated={onSessionUpdated}
                     onError={onError}
+                  />
+                )}
+
+              {!msg.scheduledCalendar &&
+                !msg.generatedPlanPreview &&
+                (msg.weekPlan || structuredCard?.weekPlan) && (
+                  <WeekPlanCard
+                    weekPlan={(msg.weekPlan || structuredCard?.weekPlan)!}
+                    todayYmd={todayYmd}
+                    onSelectWorkout={onSelectWorkout}
                   />
                 )}
 

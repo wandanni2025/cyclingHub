@@ -6,8 +6,17 @@ import { useFuelingSpec } from '../hooks/useFuelingSpec';
 import { calculateOnBikeFueling } from '../utils/onBikeFueling';
 import { WorkoutBarChart } from './WorkoutBarChart';
 import { ConfirmDialog } from './ConfirmDialog';
+import {
+  CoachBailoutCue,
+  CoachChoiceOptionsGrid,
+  CoachStatusChipsBar,
+  FuelingPlanCard,
+  RideReviewCard,
+  WeekPlanCard,
+} from './coach/CoachStructuredCards';
 import type {
   AthleteProfile,
+  CoachChatWeekPlanCardData,
   CoachGoalMode,
   GpxRouteProfile,
   GpxSpecialtyRecommendation,
@@ -821,8 +830,11 @@ export function RacePlanView({
   const [revisionBanner, setRevisionBanner] = useState<{
     reply: string;
     changesSummary: string[];
+    weekPlan?: CoachChatWeekPlanCardData | null;
   } | null>(null);
   const [busyDayDate, setBusyDayDate] = useState<string | null>(null);
+  const [pendingPlanOptByIdx, setPendingPlanOptByIdx] = useState<Record<number, string>>({});
+  const [chosenPlanOptByIdx, setChosenPlanOptByIdx] = useState<Record<number, string>>({});
 
   // 90-day + 30-day physiological ability, volume & limiter assessment
   const [audit30d, setAudit30d] = useState<TrainingAudit30d | null>(null);
@@ -1502,6 +1514,7 @@ export function RacePlanView({
           stage: res.stage,
           readyToGenerate: res.readyToGenerate,
           recommendGpxUpload: Boolean(res.recommendGpxUpload),
+          ...(res.structuredCard ? { structuredCard: res.structuredCard } : {}),
         },
       ]);
     } catch (e: any) {
@@ -1963,6 +1976,7 @@ export function RacePlanView({
           isEn && res.changesSummary.some((item) => hasCjk(item))
             ? res.changesSummary.map((item) => (hasCjk(item) ? 'Schedule rebalanced' : item)).slice(0, 1)
             : res.changesSummary,
+        weekPlan: res.weekPlan || null,
       });
       if (!presetFeedback) setReviseInput('');
     } catch (e: any) {
@@ -2519,13 +2533,65 @@ export function RacePlanView({
               return (
                 <div key={idx} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} gap-2`}>
                   <div
-                    className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-line ${
+                    className={`max-w-[94%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-line space-y-2.5 ${
                       isUser
                         ? 'bg-[#EAEAE4] text-[#18181B] rounded-br-sm'
                         : 'bg-[#F7F7F5] text-[#3F3F46] rounded-bl-sm'
                     }`}
                   >
-                    {visibleContent}
+                    {!isUser && m.structuredCard?.statusChips && m.structuredCard.statusChips.length > 0 && (
+                      <CoachStatusChipsBar chips={m.structuredCard.statusChips} />
+                    )}
+                    <div>{visibleContent}</div>
+                    {!isUser && (m.fuelingPlan || m.structuredCard?.fuelingPlan) && (
+                      <FuelingPlanCard
+                        todayYmd={defaultFutureDate(0)}
+                        plan={(m.fuelingPlan || m.structuredCard?.fuelingPlan)!}
+                      />
+                    )}
+                    {!isUser && (m.rideReview || m.structuredCard?.rideReview) && (
+                      <RideReviewCard
+                        ride={(m.rideReview || m.structuredCard?.rideReview)!}
+                        onAskRecoveryMeal={(prompt) => void handleSendChat(prompt)}
+                      />
+                    )}
+                    {!isUser && m.structuredCard?.options && m.structuredCard.options.length >= 2 && (
+                      <CoachChoiceOptionsGrid
+                        messageKey={`plan_${idx}`}
+                        options={m.structuredCard.options}
+                        chosenOptionId={chosenPlanOptByIdx[idx] || null}
+                        pendingOptionId={!chosenPlanOptByIdx[idx] ? pendingPlanOptByIdx[idx] || null : null}
+                        sending={chatBusy}
+                        todayYmd={defaultFutureDate(0)}
+                        ftp={profile.ftp}
+                        onTogglePending={(optId) =>
+                          setPendingPlanOptByIdx((prev) => ({
+                            ...prev,
+                            [idx]: prev[idx] === optId ? '' : optId,
+                          }))
+                        }
+                        onConfirmOption={(opt) => {
+                          setChosenPlanOptByIdx((prev) => ({ ...prev, [idx]: opt.id }));
+                          setPendingPlanOptByIdx((prev) => ({ ...prev, [idx]: '' }));
+                          void handleSendChat(opt.sendText);
+                        }}
+                        onPrefillOption={(opt) => {
+                          setPendingPlanOptByIdx((prev) => ({ ...prev, [idx]: '' }));
+                          setChatInput(opt.sendText);
+                        }}
+                        onSelectWorkout={onSelectWorkout}
+                      />
+                    )}
+                    {!isUser && m.structuredCard?.bailoutRule && (
+                      <CoachBailoutCue text={m.structuredCard.bailoutRule} />
+                    )}
+                    {!isUser && (m.weekPlan || m.structuredCard?.weekPlan) && (
+                      <WeekPlanCard
+                        weekPlan={(m.weekPlan || m.structuredCard?.weekPlan)!}
+                        todayYmd={defaultFutureDate(0)}
+                        onSelectWorkout={onSelectWorkout}
+                      />
+                    )}
                   </div>
 
                   {visiblePatches.length > 0 && (
@@ -3571,6 +3637,13 @@ export function RacePlanView({
                         </span>
                       ))}
                     </div>
+                  )}
+                  {revisionBanner.weekPlan && (
+                    <WeekPlanCard
+                      weekPlan={revisionBanner.weekPlan}
+                      todayYmd={defaultFutureDate(0)}
+                      onSelectWorkout={onSelectWorkout}
+                    />
                   )}
                 </div>
               )}

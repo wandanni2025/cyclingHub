@@ -226,6 +226,7 @@ import {
   ensureCoachBrain,
   extractDeterministicMemoryOps,
 } from '../coach/brain/memoryBus.ts';
+import { buildWeekPlanCardFromPlanDays } from '../coach/tools/periodizationTools.ts';
 import { buildWeeklyEffortPayoffSummary } from '../../src/utils/coachOnboardingPayoff.ts';
 import { sanitizeFuelPantry } from '../../src/utils/multiGelPlanner.ts';
 import {
@@ -405,7 +406,38 @@ export async function handlePlanAndSyncRoutes(ctx: AuthedApiRequestContext): Pro
           hasGpx: Boolean(body.currentInput?.gpxProfile),
         },
       });
-      return sendJson(res, 200, { ok: true, audit, ...chatRes }, allowOrigin);
+      const pureStravaForCard = hasOnlyStravaActivities(st.activities);
+      const planStatusChips: import('../../src/types.ts').CoachReplyStatusChip[] = [];
+      if (audit.abilityProfile?.limiter?.shortLabel && !pureStravaForCard) {
+        planStatusChips.push({
+          label: locale === 'en' ? 'Limiter' : '短板',
+          value: locale === 'en' ? audit.abilityProfile.limiter.key.toUpperCase() : audit.abilityProfile.limiter.shortLabel,
+          tone: 'caution',
+        });
+      }
+      if (!pureStravaForCard && (audit.window90d?.avgWeeklyHours || audit.avgWeeklyHours) > 0) {
+        const wkH = audit.window90d?.avgWeeklyHours || audit.avgWeeklyHours;
+        planStatusChips.push({
+          label: locale === 'en' ? '90d Avg' : '近90天周均',
+          value: locale === 'en' ? `${wkH}h/wk` : `${wkH}h/周`,
+          tone: 'neutral',
+        });
+      }
+      planStatusChips.push({
+        label: 'FTP',
+        value: `${st.profile.ftp}W`,
+        tone: 'neutral',
+      });
+      const structuredCard =
+        planStatusChips.length >= 2 && msgs.length <= 2
+          ? { statusChips: planStatusChips.slice(0, 4) }
+          : null;
+      return sendJson(
+        res,
+        200,
+        { ok: true, audit, ...chatRes, ...(structuredCard ? { structuredCard } : {}) },
+        allowOrigin
+      );
     }
 
     if (req.method === 'POST' && pathname === '/api/plan/revise') {
@@ -623,6 +655,11 @@ export async function handlePlanAndSyncRoutes(ctx: AuthedApiRequestContext): Pro
           live: rev.live,
         },
       });
+      const weekPlan = buildWeekPlanCardFromPlanDays({
+        plan: updatedPlan,
+        weekIndex: focusWeek,
+        locale,
+      });
       return sendJson(
         res,
         200,
@@ -633,6 +670,7 @@ export async function handlePlanAndSyncRoutes(ctx: AuthedApiRequestContext): Pro
           changesSummary,
           mode: rev.mode,
           live: rev.live,
+          ...(weekPlan ? { weekPlan } : {}),
         },
         allowOrigin
       );

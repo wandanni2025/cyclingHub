@@ -6,12 +6,15 @@ import { useI18n } from '../../i18n';
 import { writeFuelPantry } from '../../utils/fuelPantryStorage';
 import type { CoachOpeningChip, CoachOpeningHook } from '../../utils/coachOpeningHook';
 import type {
+  AthleteProfile,
   CoachBrainState,
   CoachChatMessage,
   CoachChatQuota,
   CoachMemoryProfile,
+  CoachReplyChoiceOption,
   DailyNutritionDashboard,
   StrengthActivityRecord,
+  TrainingPlan,
 } from '../../types';
 
 const QUICK_MEAL_HINT_RE =
@@ -57,6 +60,8 @@ export interface UseCoachChatSessionParams {
   onStrengthActivitiesUpdated?: (items: StrengthActivityRecord[]) => void;
   onBrainUpdated?: (brain: CoachBrainState) => void;
   onMemoryUpdated?: (mem: CoachMemoryProfile) => void;
+  onProfileUpdated?: (profile: AthleteProfile) => void;
+  onPlanUpdated?: (plan: TrainingPlan) => void;
 }
 
 export function useCoachChatSession({
@@ -73,6 +78,8 @@ export function useCoachChatSession({
   onStrengthActivitiesUpdated,
   onBrainUpdated,
   onMemoryUpdated,
+  onProfileUpdated,
+  onPlanUpdated,
 }: UseCoachChatSessionParams) {
   const { pick } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -485,6 +492,12 @@ export function useCoachChatSession({
       if (res.coachMemory) {
         onMemoryUpdated?.(res.coachMemory);
       }
+      if (res.profile) {
+        onProfileUpdated?.(res.profile);
+      }
+      if (res.activePlan) {
+        onPlanUpdated?.(res.activePlan);
+      }
     } catch (err: unknown) {
       clearPollTimers();
       if (rescuedByFastPoll) return;
@@ -615,6 +628,64 @@ export function useCoachChatSession({
     [sendMessage]
   );
 
+  const confirmChoiceOption = useCallback(
+    async (option: CoachReplyChoiceOption, messageId: string) => {
+      const hasFastPath =
+        Boolean(option.workout && option.targetDate) ||
+        Boolean(option.actionKind === 'plan_generate' && option.planPreset);
+      if (!hasFastPath) {
+        void sendMessage(option.sendText, { source: 'chip', chipId: `choice_option_${option.id}` });
+        return;
+      }
+      if (sending || sendingRef.current) return;
+      sendingRef.current = true;
+      setSending(true);
+      setError(null);
+      try {
+        const res = await apiClient.confirmCoachChatOption({
+          messageId,
+          optionId: option.id,
+          date: todayYmd,
+        });
+        if (res.fallbackToChat || !res.ok || !res.messages || !res.quota) {
+          sendingRef.current = false;
+          setSending(false);
+          void sendMessage(option.sendText, { source: 'chip', chipId: `choice_option_${option.id}` });
+          return;
+        }
+        replaceSessionState(res.messages, res.quota);
+        if (res.nutritionDashboard) onNutritionUpdated?.(res.nutritionDashboard);
+        if (res.coachBrain) onBrainUpdated?.(res.coachBrain);
+        if (res.scheduledCalendar) onCalendarChanged?.();
+        if (res.activePlan) onPlanUpdated?.(res.activePlan);
+        analytics.track('coach_choice_option_fast_confirm', {
+          optionId: option.id,
+          fastPath: res.fastPath || 'unknown',
+        });
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : pick('确认方案失败，请重试', 'Could not confirm option. Please try again.')
+        );
+      } finally {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    },
+    [
+      onBrainUpdated,
+      onCalendarChanged,
+      onNutritionUpdated,
+      onPlanUpdated,
+      pick,
+      replaceSessionState,
+      sendMessage,
+      sending,
+      todayYmd,
+    ]
+  );
+
   return {
     inputRef,
     messages,
@@ -637,5 +708,6 @@ export function useCoachChatSession({
     selectMealSample,
     selectStrengthSample,
     sendPrompt,
+    confirmChoiceOption,
   };
 }

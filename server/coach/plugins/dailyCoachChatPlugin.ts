@@ -38,9 +38,13 @@ import type {
   ActivityRecord,
   AiCustomWorkoutSpec,
   CoachBrainState,
+  CoachChatFuelingCardData,
   CoachChatMessage,
+  CoachChatProfileUpdateReceipt,
+  CoachGoalMode,
   CoachMemoryOp,
   CoachMemoryProfile,
+  CoachPlanPreset,
   CoachReplyChoiceOption,
   CoachReplyStatusChip,
   CoachStructuredCard,
@@ -49,10 +53,12 @@ import type {
   DailyNutritionDashboard,
   FoodItemEstimate,
   GpxSpecialtyRecommendation,
+  HexagonDimensionKey,
   HexagonReport,
   MealLogEntry,
   MealSlot,
   MicronutrientLogEntry,
+  NutritionGoal,
   PlanChatMessage,
   PlanRevisionOp,
   PlanStimulusEmphasis,
@@ -93,6 +99,7 @@ import {
   mergeCoachActionOutputs,
   type CoachActionToolInvocation,
 } from '../tools/coachActionTools.ts';
+import { createPeriodizationToolRuntime } from '../tools/periodizationTools.ts';
 import {
   buildPersonalWeekHabitBlueprint,
   detectRestPeriodMode,
@@ -154,6 +161,12 @@ export interface DailyCoachChatLlmOutput {
   compiledPreviewWorkout?: Workout | null;
   /** All compiled custom workout previews built this turn (for hydrating structuredCard A/B option cards). */
   compiledPreviewWorkouts?: Workout[];
+  /** Structured fueling timeline card emitted by `plan_on_bike_fueling`. */
+  fuelingPlan?: CoachChatFuelingCardData | null;
+  /** Undoable profile/goal mutation proposal emitted by `update_athlete_metrics`. */
+  profileUpdate?: CoachChatProfileUpdateReceipt | null;
+  /** Generated multi-week / weekly TrainingPlan draft emitted by `generate_training_plan_preview`. */
+  generatedPlan?: TrainingPlan | null;
   recommendedTargetDay: 'today' | 'tomorrow' | null;
   /** Concrete YYYY-MM-DD chosen by the model (any date — tomorrow, day after tomorrow, next Sat...). */
   recommendedTargetDate?: string | null;
@@ -288,14 +301,51 @@ export function sanitizeCoachStructuredCard(raw: unknown): CoachStructuredCard |
         rawTargetDate.length === 10 && rawTargetDate[4] === '-' && rawTargetDate[7] === '-'
           ? rawTargetDate
           : '';
+      const rawActionKind = typeof rec.actionKind === 'string' ? rec.actionKind.trim() : '';
+      const actionKind: CoachReplyChoiceOption['actionKind'] | undefined =
+        rawActionKind === 'workout' || rawActionKind === 'plan_generate' || rawActionKind === 'custom_text'
+          ? rawActionKind
+          : undefined;
+      let planPreset: CoachPlanPreset | undefined;
+      if (rec.planPreset && typeof rec.planPreset === 'object' && !Array.isArray(rec.planPreset)) {
+        const pp = rec.planPreset as Record<string, unknown>;
+        const gm = String(pp.goalMode || 'improvement') as CoachGoalMode;
+        if (gm === 'improvement' || gm === 'weekly_free' || gm === 'race') {
+          planPreset = {
+            goalMode: gm,
+            ...(typeof pp.targetLimiter === 'string' ? { targetLimiter: pp.targetLimiter as HexagonDimensionKey } : {}),
+            ...(typeof pp.durationWeeks === 'number' && Number.isFinite(pp.durationWeeks)
+              ? { durationWeeks: Math.max(1, Math.min(8, Math.round(pp.durationWeeks))) }
+              : {}),
+            ...(typeof pp.stimulusEmphasis === 'string'
+              ? { stimulusEmphasis: pp.stimulusEmphasis as PlanStimulusEmphasis }
+              : {}),
+            ...(typeof pp.weeklyHours === 'number' && Number.isFinite(pp.weeklyHours)
+              ? { weeklyHours: Math.max(3, Math.min(25, Math.round(pp.weeklyHours * 2) / 2)) }
+              : {}),
+            ...(Array.isArray(pp.availableDays)
+              ? {
+                  availableDays: Array.from(
+                    new Set(pp.availableDays.map(Number).filter((d) => Number.isInteger(d) && d >= 1 && d <= 7))
+                  ).sort((a, b) => a - b),
+                }
+              : {}),
+            ...(typeof pp.planName === 'string' && pp.planName.trim()
+              ? { planName: pp.planName.trim().slice(0, 44) }
+              : {}),
+          };
+        }
+      }
       options.push({
         id,
         title,
         detail,
         ...(rec.recommended === true ? { recommended: true } : {}),
         sendText,
+        ...(actionKind ? { actionKind } : {}),
         ...(rawWorkoutId ? { workoutId: rawWorkoutId } : {}),
         ...(validTargetDate ? { targetDate: validTargetDate } : {}),
+        ...(planPreset ? { planPreset } : {}),
       });
     }
   }
@@ -673,6 +723,12 @@ export async function generateDailyCoachChatReply(params: {
   candidateWorkouts: Workout[];
   /** Full catalog (unfiltered) used by the calendar tools to pick a session for ANY date. */
   catalogWorkouts?: Workout[];
+  /** Current nutrition goal / custom deficit for `update_athlete_metrics` diff receipts. */
+  currentNutritionGoal?: NutritionGoal;
+  currentCustomDeficitKcal?: number | null;
+  /** Optional server-side helpers when periodization tool generates a draft plan. */
+  hydrateWorkout?: (w: Workout) => Workout;
+  enrichPlan?: (plan: TrainingPlan) => TrainingPlan;
   /** Whether calendar write tools (`schedule_workout` / `clear_calendar_day`) are allowed this turn. */
   allowCalendarWrite?: boolean;
   locale?: 'zh' | 'en';
@@ -709,6 +765,10 @@ export async function generateDailyCoachChatReply(params: {
     history,
     candidateWorkouts,
     catalogWorkouts,
+    currentNutritionGoal,
+    currentCustomDeficitKcal,
+    hydrateWorkout,
+    enrichPlan,
     allowCalendarWrite = true,
     locale = 'zh',
   } = params;
@@ -797,7 +857,30 @@ export async function generateDailyCoachChatReply(params: {
     defaultRawText: stripMealCommandWrapper(message),
     weightKg,
     todayYmd,
+    currentMetrics: {
+      ftp,
+      weightKg,
+      nutritionGoal: currentNutritionGoal || dashboard?.budget?.goal || 'maintain',
+      customDeficitKcal: currentCustomDeficitKcal ?? dashboard?.budget?.customDeficitKcal ?? null,
+    },
     locale,
+  });
+
+  const periodizationRuntime = createPeriodizationToolRuntime({
+    todayYmd,
+    ftp,
+    weightKg,
+    gender,
+    activities: llmActivities,
+    scheduledWorkouts,
+    catalog: catalogWorkouts && catalogWorkouts.length > 0 ? catalogWorkouts : candidateWorkouts,
+    coachMemory,
+    ctl: brainCtx.dossier.baselines.ctl,
+    tsb: brainCtx.dossier.baselines.tsb,
+    loadHistoryUnavailable: brainCtx.loadHistoryUnavailable,
+    locale,
+    hydrateWorkout,
+    enrichPlan,
   });
 
   const rawChatRecovery = computeRecoveryCapacityProfile(llmActivities, todayYmd, ftp, wellnessRecent);
@@ -1146,10 +1229,10 @@ export async function generateDailyCoachChatReply(params: {
         '1. **Calibrate holistically to THIS rider**: Anchor every training/recovery call to their overall CTL/ATL/TSB, multi-day HRV/RHR/sleep trends, personal Z2 watts (~63–68% FTP), weekly TSS & quality quota, and surrounding calendar. Never judge a high-CTL veteran with beginner thresholds, never fixate on "what you usually ride on Saturdays", never fabricate weekday habits from defaults, and never tell the rider "you only have X rides in 90 days".',
         '2. **Two-tier risk control (`HARD_VETO` vs `SOFT_CAUTION`)**: Obey tool/brain `HARD_VETO` stops firmly (injury/DOMS redlines, <48h back-to-back quality, 3-day load cap, severe glycogen depletion, sleep crash <4.5h, illness). On `SOFT_CAUTION` (moderate negative TSB / veteran accumulation with normal HRV & sleep), respect the rider’s agency, state the load tightness transparently, and relay `softCautionGuidance` + a crisp Bailout Rule (>5% watt drop -> finish smoothly in Z2).',
         '3. **Existing Calendar First & Logged-Only Nutrition**: Before advising on a specific day, check the calendar (`get_calendar_day`). Coach an already-scheduled safe workout as-is (`recommendedWorkoutId: null`) unless modifying/swapping it. Training & physiology lead; only reference meals actually logged ("unlogged ≠ unfed") and never nag about calories on non-food turns. For dining out/cravings, check logged macros/remaining room and respond warmly with practical cuisine realism, never preachy diet-cop lecturing.',
-        '4. **Exact Math & Action Tools**: `FTP ≈ 20m max × 0.95` (always LOWER than 20m power — cite pre-computed FTP numbers verbatim). Use Function Tools for logging meals (`log_meal_entry`, `amendLastMeal: true` for in-place fixes), strength, micronutrients, custom foods, reminders, on-bike fueling (`plan_on_bike_fueling` for ≥60m fueling/execution questions), and calendar ops (`pick_workout_for_date`, `schedule_workout`, `clear_calendar_day`). Never claim "Logged" or "Scheduled" unless you actually called the tool.',
+        '4. **Exact Math & Action Tools**: `FTP ≈ 20m max × 0.95` (always LOWER than 20m power — cite pre-computed FTP numbers verbatim). Use Function Tools for logging meals (`log_meal_entry`, `amendLastMeal: true` for in-place fixes), strength, micronutrients, custom foods, reminders, profile/goal updates (`update_athlete_metrics` when rider states a new FTP, weight, or nutrition goal), on-bike fueling (`plan_on_bike_fueling` — keep reply to 1–2 sentences since UI renders the timeline card!), periodization (`diagnose_ftp_and_limiters` & `generate_training_plan_preview` for 4-week FTP/limiter plans), and calendar ops (`pick_workout_for_date`, `build_custom_workout_preview`, `schedule_workout`, `clear_calendar_day`). Never claim "Logged", "Updated", or "Scheduled" unless you actually called the tool.',
         '5. **Calendar Card & Execution Rules**:',
         '   - Convert relative days using the calendar dates below. Open-ended consulting -> `consultativeOnly: true`, do NOT mutate calendar; explicit commands ("schedule / adjust / move / re-plan" + confirmed date) -> call `schedule_workout` directly even if memory has a passive "don’t auto-edit" note, passing structured `sets` (or `sets: []` + exact `basePctFtp`, e.g. `66–67` for standard Z2) and matching the tool receipt 100% verbatim in your reply.',
-        '   - Whenever recommending one specific session without scheduling it, call `pick_workout_for_date` (passing `targetPctFtp` when the rider specifies wattage/intensity) and set `recommendedWorkoutId` + `recommendedTargetDate` matching the exact duration & watts in your prose. Whenever the rider asks you to DESIGN/BUILD a custom structured workout (e.g. "build a 90m sweet-spot 3x15m") without giving a date — OR when today is blocked by a recovery conflict so you cannot schedule it directly — ALWAYS call `build_custom_workout_preview` so the UI pushes an interactive Workout Card with power bars (never describe a custom workout in prose only!), and match `compiledReceipt` verbatim.',
+        '   - Whenever recommending one specific session without scheduling it, call `pick_workout_for_date` (passing `targetPctFtp` when the rider specifies wattage/intensity) and set `recommendedWorkoutId` + `recommendedTargetDate` matching the exact duration & watts in your prose. Whenever comparing two custom workout options (A vs B), call `build_custom_workout_preview` TWICE (once per option) and put each returned `workoutId` into `options[0].workoutId` and `options[1].workoutId` so both render side-by-side power bar charts! When designing a single custom workout without a date or on a HARD_VETO date, call `build_custom_workout_preview` once and match `compiledReceipt` verbatim.',
         '   - Respect explicit time caps (`todayMinOverride`) and rest/deload periods (`restPeriodDeclared`). On rider corrections or new evidence (e.g. unsynced HR, volume/wattage pushback), retract and recalibrate immediately with zero defensiveness.',
         '6. **Scannable Interactive Cards (`structuredCard`)**: For substantive training/recovery/schedule-decision turns, emit `structuredCard` so the UI renders clean side-by-side cards instead of dense paragraphs: `statusChips` (2–5 real baseline metrics from context with `tone`: `good`/`caution`/`alert`/`neutral`), `options` (2–3 selectable A/B choices with crisp `title`, concrete wattage/time `detail`, `recommended`, optional `workoutId` + `targetDate` from `pick_workout_for_date` whenever an option is a concrete ride so BOTH A and B render their power bar preview side-by-side, and first-person rider `sendText`), and optional 1-line `bailoutRule`. When `structuredCard` is present, keep `reply` to 1–2 concise sentences of core judgment without repeating all chips or A/B details. Set `structuredCard: null` on casual chat, meal logs, or simple 1-sentence replies.',
         '7. **Natural Voice, Zero Internal Jargon & Lively Varied Emojis (Signature Feature!)**: NEVER leak internal system/tool enum terms (`ALLOW`, `HARD_VETO`, `SOFT_CAUTION`, `high_volume`, `compiledReceipt`, `calendarOps`) into your reply — always speak in plain rider English. Keep our signature warmth by naturally including 1 vivid, context-matched emoji in your reply (rotate freely across 🚴/⚡/🔥/💪/☀️/🌙/🍲/😋/🤝/😅/👏/✨/🎯/🫶) AND actively setting `userReaction` to 1 fitting pure emoji on most rider messages (`🚴`/`🎯` workouts/plans, `☀️`/`👋`/`🌙` greetings, `😋`/food emoji for meals/cravings, `🔥`/`💪`/`👏` hard efforts/PRs, `🫂` fatigue/soreness, `😅`/`👀` banter/pushback, `🤝` agreeing/recalibrating, `🫶` thanks; `null` only on dry lookups) — NEVER default to 😊/👍/🫡 and NEVER repeat the same emoji back-to-back.',
@@ -1166,10 +1249,10 @@ export async function generateDailyCoachChatReply(params: {
         '1. **严格按这位车手的整体体能与生理状态评估**：围绕下方的 CTL/ATL/TSB、多日 HRV/静息心率/睡眠走势、个人常规 Z2 瓦数（63–68% FTP）、本周训练配额以及前后日历整体评估；高 CTL 老鸟不套新手阈值，不死抠“以前周几骑多久”，也绝不对车手念叨“你近 90 天只有几场/样本不够”或拿默认值编造习惯；严禁把正值 TSB 写反，提历史趋势带清时间范围（如近 7/90 天）。',
         '2. **两级风控（`HARD_VETO` 硬红线 vs `SOFT_CAUTION` 软警示）**：服从大脑与工具返回的 `HARD_VETO` 硬拦截（伤痛/DOMS 红线、48h 背靠背高强度、连续 3 天高负荷帽、严重糖原枯竭、极度缺觉 <4.5h、生病）；遇到 `SOFT_CAUTION`（无硬红线、只是 TSB 偏负或常规蓄积期）时尊重老鸟自主权，透明说明负荷偏紧并给清热身微调与掉瓦 >5% 转 Z2 的场中调整信号。',
         '3. **已排日历优先 & 营养“只取记了的”**：回答某天怎么练或注意事项前，先查日历（`get_calendar_day`）。日历已有安全排课时直接教练该节课（`recommendedWorkoutId` 填 `null`），不另推无关课；只有背靠背强度冲突或车手要求改课时才给替换方案。训练与生理体征优先，未记餐绝不等于没吃饭，非饮食轮不扯热量缺口、不催记餐；聊外食嘴馋时结合已记餐食与真实菜系常识松弛支持，不当说教式减肥警察。',
-        '4. **零心算误差 & 动作走工具**：`FTP ≈ 20m 全力功率 × 0.95`（FTP 永远小于 20m 输出，绝不 `÷ 0.95`，涉及 FTP/功体比直接引用下方预计算数据）。记餐/原地修正上一顿（`log_meal_entry`，修正设 `amendLastMeal: true`）、力量打卡、微量元素、存常用食物、补剂提醒、长课/比赛车上补给（≥60m 涉及补给或执行细节时调 `plan_on_bike_fueling` 算精确根数与时间节点）、以及查/选/排/清日历均通过 Function Tools 完成；没调工具绝不在回复里说“已记录/已排好”。',
+        '4. **零心算误差 & 动作走工具**：`FTP ≈ 20m 全力功率 × 0.95`（FTP 永远小于 20m 输出，绝不 `÷ 0.95`，涉及 FTP/功体比直接引用下方预计算数据）。记餐/原地修正上一顿（`log_meal_entry`，修正设 `amendLastMeal: true`）、力量打卡、微量元素、存常用食物、补剂提醒、**档案与目标直改（`update_athlete_metrics`：车手明确报新 FTP/体重/营养热量目标切换时直接调它落库并弹可撤销回执卡）**、长课/比赛车上补给（≥60m 调 `plan_on_bike_fueling` —— **界面会自动渲染分时补给时间轴卡片，正文只需 1–2 句精简核心判断，严禁把 300 字清单贴进正文！**）、**周期化提瓦诊断与生成（`diagnose_ftp_and_limiters` 与 `generate_training_plan_preview`）**、以及查/选/排/清日历均通过 Function Tools 完成；没调工具绝不在回复里说“已记录/已更新/已排好”。',
         '5. **排课、挂卡与坦诚认账**：',
         '   - 相对日期对照下方日历换算。开放式商量时设 `consultativeOnly: true` 不改日历；车手给出明确排课/改课/顺延/重新排课指令并明确日期时，即使平时记忆写着“不擅自改课”也立刻调 `schedule_workout` 写进日历（间歇课只在 `sets` 放主课间歇段，纯有氧/排酸课传 `sets: []` + 精确 `basePctFtp`，如常规 Z2 传 `66–67`、主动恢复传 `52`），拿到工具回执后回复里的时长、瓦数、NP% 与时间轴必须 100% 对齐回执（此时 `recommendedWorkoutId` 填 `null`）。',
-        '   - 仅提议某天某节具体课（未写日历）时，调 `pick_workout_for_date`（车手提了目标瓦数/强度时传 `targetPctFtp`）并将匹配瓦数与时长的课 id 填入 `recommendedWorkoutId`、`recommendedTargetDate` 填该日期——严禁文不对卡。**当车手让你“编一节/定制一节”结构化间歇或有氧课（如“帮我编一节 90 分钟甜区 3×15 分钟的课”），但没给排课日期、或当天撞了背靠背强度不能直接排进日历时，必须调 `build_custom_workout_preview` 把课表编译成可交互卡片（绝不只靠嘴上写文字不推卡片！），并把返回的 `workoutId` 填入 `recommendedWorkoutId`、回复数字 100% 对齐 `compiledReceipt`。**',
+        '   - 仅提议某天某节具体课（未写日历）时，调 `pick_workout_for_date`（车手提了目标瓦数/强度时传 `targetPctFtp`）并将匹配瓦数与时长的课 id 填入 `recommendedWorkoutId`、`recommendedTargetDate` 填该日期——严禁文不对卡。**当车手让你“编一节/定制一节”结构化间歇或有氧课，但没给排课日期、或当天撞了背靠背强度不能直接排进日历时，必须调 `build_custom_workout_preview` 生成交互波形卡；若提供 A/B 两套完全定制的方案对比，则分别调用两次 `build_custom_workout_preview` 并把两个 `workoutId` 各自填进 `options[0].workoutId` 与 `options[1].workoutId`（含 `targetDate`），界面会左右并排渲染两张可点击看详情的定制波形图！**',
         '   - 车手声明时间上限（填入 `todayMinOverride`）或休息减量期（`restPeriodDeclared: true`）时严格遵守。车手补充新事实或质疑负荷/强度偏低偏高时，立刻对照真实数据干脆认账调整，绝不嘴硬。',
         '6. **结构化互动卡片（`structuredCard`）**：遇到需要看身体底子或二选一/三选一的训练评估与调课轮，用 `structuredCard` 把信息拆清爽，让界面直接渲染成状态条 + 左右并排对比方案卡 + 场中调整信号：`statusChips` 放 2–5 个真实关键底子指标（必须来自上下文真实数据，标清 `tone`: `good`/`caution`/`alert`/`neutral`）；`options` 放 2–3 个 A/B 方案（`title` 简短、`detail` 写清瓦数/时长/理由、主推设 `recommended: true`；**当 A 和 B 分别是不同时长或强度的骑行课时，先分别为两者调 `pick_workout_for_date` 拿到各自匹配的课 `id` 填入各自的 `workoutId` 与 `targetDate`**，这样左右两张卡片都能直接展示功率波形预览；纯休息方案则 `workoutId: null`；`sendText` 用车手第一人称口吻写清确认后的拍板指令）；`bailoutRule` 写 1 句简短的场中调整信号（可省略）。**一旦给了 `structuredCard`，`reply` 正文必须精炼成 1–2 句直白核心判断（说明因果和结论即可），绝不把指标列表和 A/B 方案详情再在正文里啰嗦重复一遍！** 日常闲聊、记餐、简单问答直接把 `structuredCard` 设为 `null`。',
         '7. **直白人话、禁露内部术语 & 生动多变表情（产品特色！）**：严禁把系统/工具内部状态词（如 `ALLOW`、`HARD_VETO`、`SOFT_CAUTION`、`high_volume`、`compiledReceipt`、`calendarOps`）直接念给车手听，也严禁 AI 腔套话（如“更稳地接住/把身体接回来/帮你算进恢复账里了/账本/落袋/补得很足/卡一条止损线/重头戏/蓄力”），一律用干净直白的骑友大白话。保留小C温暖有活人感的特色：每轮正文顺手自然点缀 1 个贴合语境的多变 Emoji（从 🚴/⚡/🔥/💪/☀️/🌙/🍲/😋/🤝/😅/👏/✨/🎯/🫶/🍌 等里随内容灵活挑），同时积极在 `userReaction` 里给车手消息贴 1 个贴切纯 Emoji（聊课表/排课 `🚴`/`🎯`、问候 `☀️`/`👋`/`🌙`、记餐/嘴馋 `😋` 或对应食物 Emoji、硬课/突破 `🔥`/`💪`/`👏`、喊累/酸痛 `🫂`、吐槽/打趣 `😅`/`👀`、认账/拍板 `🤝`、道谢 `🫶`；仅纯查冷数据时填 `null`）——**严禁偷懒刷 `😊`/`👍`/`🫡`，也严禁连续两轮重复同一个表情**。',
@@ -1263,13 +1346,21 @@ export async function generateDailyCoachChatReply(params: {
     temperature: 0.55,
     timeoutMs: 36000,
     reasoningEffort: 'low',
-    tools: [...calendarRuntime.tools, ...chatPantryRuntime.tools, ...coachActionRuntime.tools],
+    tools: [
+      ...calendarRuntime.tools,
+      ...chatPantryRuntime.tools,
+      ...coachActionRuntime.tools,
+      ...periodizationRuntime.tools,
+    ],
     onToolCall: (name: string, args: Record<string, unknown>) => {
       if (calendarRuntime.tools.some((t) => t.function?.name === name)) {
         return calendarRuntime.execute(name, args);
       }
       if (coachActionRuntime.tools.some((t) => t.function?.name === name)) {
         return coachActionRuntime.execute(name, args);
+      }
+      if (periodizationRuntime.tools.some((t) => t.function?.name === name)) {
+        return periodizationRuntime.execute(name, args);
       }
       return chatPantryRuntime.execute(name, args);
     },
@@ -1500,12 +1591,27 @@ export async function generateDailyCoachChatReply(params: {
                 ? 'tomorrow'
                 : null;
 
-          // Bind each structuredCard option to its matching catalog workoutId from `allPicks` (pure string matching, zero regex)
+          // Bind each structuredCard option to its matching workoutId from `builtPreviews` or `allPicks` (pure string matching, zero regex)
           if (structuredCard?.options && structuredCard.options.length >= 2) {
             const flatPickCandidates: Array<{
               date: string;
               cand: CalendarToolPickRecord['candidates'][number];
             }> = [];
+            for (const bp of builtPreviews) {
+              if (validIds.has(bp.workout.id)) {
+                flatPickCandidates.push({
+                  date: bp.targetDate || recommendedTargetDate || todayYmd,
+                  cand: {
+                    id: bp.workout.id,
+                    name: bp.workout.name,
+                    category: bp.workout.category || null,
+                    durationMin: Math.round((bp.workout.duration_seconds || 0) / 60),
+                    ifPct: Math.round((bp.workout.normalized_power_pct || 0) * 100),
+                    pureAerobic: isPureAerobicWorkout(bp.workout),
+                  },
+                });
+              }
+            }
             for (const p of allPicks) {
               for (const cand of p.candidates) {
                 if (validIds.has(cand.id)) {
@@ -1513,12 +1619,24 @@ export async function generateDailyCoachChatReply(params: {
                 }
               }
             }
-            structuredCard.options = structuredCard.options.map((opt) => {
+            const usedBuiltIds = new Set<string>();
+            structuredCard.options = structuredCard.options.map((opt, optIdx) => {
+              if (opt.actionKind === 'plan_generate' && opt.planPreset) {
+                return { ...opt, workoutId: undefined };
+              }
               if (opt.workoutId && validIds.has(opt.workoutId)) {
+                const builtOwner = builtPreviewById.get(opt.workoutId);
                 const ownerPick = allPicks.find((p) => p.candidateIds.includes(opt.workoutId!));
+                if (builtOwner) usedBuiltIds.add(builtOwner.workout.id);
                 return {
                   ...opt,
-                  targetDate: opt.targetDate || ownerPick?.date || recommendedTargetDate || todayYmd,
+                  actionKind: opt.actionKind || 'workout',
+                  targetDate:
+                    opt.targetDate ||
+                    builtOwner?.targetDate ||
+                    ownerPick?.date ||
+                    recommendedTargetDate ||
+                    todayYmd,
                 };
               }
               const haystack = `${opt.title} ${opt.detail} ${opt.sendText}`.toLowerCase();
@@ -1559,10 +1677,27 @@ export async function generateDailyCoachChatReply(params: {
                 }
               }
               if (bestMatch) {
+                if (builtPreviewById.has(bestMatch.id)) usedBuiltIds.add(bestMatch.id);
                 return {
                   ...opt,
+                  actionKind: opt.actionKind || 'workout',
                   workoutId: bestMatch.id,
                   targetDate: opt.targetDate || bestMatch.date,
+                };
+              }
+              // Positional fallback when the model built >= 2 custom previews specifically for A/B options
+              if (
+                builtPreviews.length >= 2 &&
+                optIdx < builtPreviews.length &&
+                !usedBuiltIds.has(builtPreviews[optIdx].workout.id)
+              ) {
+                const bp = builtPreviews[optIdx];
+                usedBuiltIds.add(bp.workout.id);
+                return {
+                  ...opt,
+                  actionKind: opt.actionKind || 'workout',
+                  workoutId: bp.workout.id,
+                  targetDate: opt.targetDate || bp.targetDate || recommendedTargetDate || todayYmd,
                 };
               }
               return { ...opt, workoutId: undefined };
@@ -1609,12 +1744,18 @@ export async function generateDailyCoachChatReply(params: {
               ? builtPreviewById.get(recommendedWorkoutId)?.workout || null
               : null;
           const compiledPreviewWorkouts = builtPreviews.map((bp) => bp.workout);
+          const fuelingPlanOut = chatPantryRuntime.getLastFuelingPlan();
+          const profileUpdateOut = coachActionRuntime.getProfileUpdateProposal();
+          const generatedPlanOut = periodizationRuntime.getGeneratedPlan();
 
           return {
             intent,
             reply,
             userReaction,
             ...(structuredCard ? { structuredCard } : {}),
+            ...(fuelingPlanOut ? { fuelingPlan: fuelingPlanOut } : {}),
+            ...(profileUpdateOut ? { profileUpdate: profileUpdateOut } : {}),
+            ...(generatedPlanOut ? { generatedPlan: generatedPlanOut } : {}),
             mealLog,
             ...(amendLastMeal ? { amendLastMeal: true } : {}),
             micronutrientLogs: micronutrientLogsOut,
