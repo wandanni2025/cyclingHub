@@ -245,12 +245,18 @@ export function compileCoachContext(params: {
   if (typeof latestWellness?.soreness === 'number') extraPhysioZh.push(`酸痛感 ${latestWellness.soreness}/5`);
   if (typeof latestWellness?.fatigue === 'number') extraPhysioZh.push(`主观疲劳 ${latestWellness.fatigue}/5`);
 
+  const recoveryTierZhMap: Record<string, string> = {
+    high_volume: '高容量耐受',
+    trained: '稳定进阶',
+    building: '基础积累',
+  };
+  const recoveryTierZh = recoveryTierZhMap[dossier.baselines.recoveryTier] || '常规耐受';
   const showShortWindowTss =
     dossier.baselines.recent7dTss > 0 || weeklyBudget.completedTss === 0;
   // Assemble compact, zero-conflict Chinese coach brief (Training & Physiology primary; Nutrition logged-only!)
   const zhLines: string[] = [
     `【体能与生理基线】`,
-    `- 功率与负荷：FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg，常规 Z2 约 ${z2LowW}–${z2HighW}W) · CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}（${dossier.baselines.recoveryTier}）${showShortWindowTss ? `· 近3天 ${dossier.baselines.recent3dTss} TSS / 近7天 ${dossier.baselines.recent7dTss} TSS` : ''}`,
+    `- 功率与负荷：FTP ${dossier.physiology.settingFtp}W (${dossier.physiology.wKg} W/kg，常规 Z2 约 ${z2LowW}–${z2HighW}W) · CTL ${dossier.baselines.ctl} / ATL ${dossier.baselines.atl} / TSB ${dossier.baselines.tsb >= 0 ? '+' : ''}${dossier.baselines.tsb}（${recoveryTierZh}）${showShortWindowTss ? `· 近3天 ${dossier.baselines.recent3dTss} TSS / 近7天 ${dossier.baselines.recent7dTss} TSS` : ''}`,
     `- 睡眠与节律：${dossier.chrono.sleepSummaryZh}${dossier.chrono.weeklyRhythmSummaryZh !== '暂未固化固定周节律' ? ` ｜ ${dossier.chrono.weeklyRhythmSummaryZh}` : ''}${dossier.chrono.dailyWindowSummaryZh !== '训练时段弹性' ? ` ｜ ${dossier.chrono.dailyWindowSummaryZh}` : ''}`,
   ];
   if (dossier.structure.bottleneckHeadlineZh !== '有氧与强度结构整体均衡' || dossier.structure.isCantRestPersona) {
