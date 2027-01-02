@@ -1306,194 +1306,79 @@ export function CalendarHubView({
 
   return (
     <div className="space-y-5">
-      {/* Fixed-Geometry Toolbar — invariant title width, gliding segmented pill switcher, locked 36px desktop row height (zero layout jump) */}
-      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 sm:min-h-9">
-        <div className="flex items-center justify-between sm:justify-start gap-3 sm:gap-4 w-full sm:w-auto">
-          <h1 className="font-editorial text-lg sm:text-2xl font-bold text-[#18181B] leading-none shrink-0">
-            {pick('训练日历', 'Calendar')}
-          </h1>
+      {/* Fixed-Geometry Toolbar — Row 1 keeps title & subtab switcher invariant; Row 2 separates calendar navigation & actions with zero overlap */}
+      <section className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap min-h-9">
+          <div className="flex items-center justify-between sm:justify-start gap-3 sm:gap-4 w-full sm:w-auto shrink-0">
+            <h1 className="font-editorial text-lg sm:text-2xl font-bold text-[#18181B] leading-none shrink-0">
+              {pick('训练日历', 'Calendar')}
+            </h1>
 
-          <div
-            role="tablist"
-            aria-label={pick('日历、4 周提瓦与周期复盘切换', 'Switch between Calendar, 4-Wk Build / Plan, and Reviews')}
-            className="segmented-track relative inline-grid grid-cols-3 p-[3px] rounded-[10px] h-10 sm:h-9 items-center text-[11.5px] sm:text-xs select-none shrink-0"
-          >
-            <span
-              aria-hidden="true"
-              style={{
-                transform:
-                  subtab === 'studio'
-                    ? 'translateX(100%)'
-                    : subtab === 'review'
-                      ? 'translateX(200%)'
-                      : 'translateX(0)',
-              }}
-              className="pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-[8px] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-            />
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subtab === 'calendar'}
-              onClick={() => switchSubtab('calendar')}
-              className={`relative z-10 h-full px-2.5 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
-                subtab === 'calendar' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
-              }`}
+            <div
+              role="tablist"
+              aria-label={pick('日历、4 周提瓦与周期复盘切换', 'Switch between Calendar, 4-Wk Build / Plan, and Reviews')}
+              className="segmented-track relative inline-grid grid-cols-3 p-[3px] rounded-[10px] h-10 sm:h-9 items-center text-[11.5px] sm:text-xs select-none shrink-0"
             >
-              {pick('周 / 月日历', 'Week / Month')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subtab === 'studio'}
-              onClick={() => switchSubtab('studio')}
-              className={`relative z-10 h-full px-2.5 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
-                subtab === 'studio' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
-              }`}
-            >
-              <span>{pick('4 周提瓦 / 备赛', '4-Wk Build / Plan')}</span>
-              {activePlan && !activePlan.appliedToCalendar && (
-                <span
-                  aria-label={pick('有待应用的训练方案', 'Draft plan ready to apply')}
-                  title={pick(
-                    '有待应用到训练日历的训练方案',
-                    'A draft training plan is ready to apply to your calendar'
-                  )}
-                  className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0"
-                />
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subtab === 'review'}
-              onClick={() => switchSubtab('review')}
-              className={`relative z-10 h-full px-2.5 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
-                subtab === 'review' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
-              }`}
-            >
-              {pick('周期复盘', 'Reviews')}
-            </button>
-          </div>
-        </div>
-
-        {subtab === 'calendar' ? (
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex items-center gap-2.5 px-3 h-9 rounded-[9px] bg-white text-[13px]">
-              <button
-                type="button"
-                onClick={() => shiftRange(-1)}
-                aria-label={pick('上一周期', 'Previous period')}
-                className="text-[#A1A1AA] hover:text-[#18181B] px-0.5"
-              >
-                ‹
-              </button>
-              <span className="font-medium text-[#18181B] num-tabular">{rangeInfo.label}</span>
-              <button
-                type="button"
-                onClick={() => shiftRange(1)}
-                aria-label={pick('下一周期', 'Next period')}
-                className="text-[#A1A1AA] hover:text-[#18181B] px-0.5"
-              >
-                ›
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                analytics.track('calendar_period_nav', { action: 'today', mode: calMode });
-                setAnchorDate(today);
-                setMobileDay(today);
-              }}
-              className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium"
-            >
-              {pick('今天', 'Today')}
-            </button>
-
-            <div className="segmented-track hidden md:inline-flex p-[3px] rounded-[9px] h-9 items-center text-xs gap-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  if (calMode !== 'week') analytics.track('calendar_mode_switch', { mode: 'week' });
-                  setCalMode('week');
+              <span
+                aria-hidden="true"
+                style={{
+                  transform:
+                    subtab === 'studio'
+                      ? 'translateX(100%)'
+                      : subtab === 'review'
+                        ? 'translateX(200%)'
+                        : 'translateX(0)',
                 }}
-                className={`px-3 h-full rounded-[7px] transition-all flex items-center ${
-                  calMode === 'week' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+                className="pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-[8px] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+              />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subtab === 'calendar'}
+                onClick={() => switchSubtab('calendar')}
+                className={`relative z-10 h-full px-2.5 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+                  subtab === 'calendar' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
-                {pick('周', 'Week')}
+                {pick('周 / 月日历', 'Week / Month')}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  if (calMode !== 'month') analytics.track('calendar_mode_switch', { mode: 'month' });
-                  setCalMode('month');
-                }}
-                className={`px-3 h-full rounded-[7px] transition-all flex items-center ${
-                  calMode === 'month' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+                role="tab"
+                aria-selected={subtab === 'studio'}
+                onClick={() => switchSubtab('studio')}
+                className={`relative z-10 h-full px-2.5 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+                  subtab === 'studio' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
                 }`}
               >
-                {pick('月', 'Month')}
+                <span>{pick('4 周提瓦 / 备赛', '4-Wk Build / Plan')}</span>
+                {activePlan && !activePlan.appliedToCalendar && (
+                  <span
+                    aria-label={pick('有待应用的训练方案', 'Draft plan ready to apply')}
+                    title={pick(
+                      '有待应用到训练日历的训练方案',
+                      'A draft training plan is ready to apply to your calendar'
+                    )}
+                    className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0"
+                  />
+                )}
               </button>
-            </div>
-
-            <button
-              type="button"
-              disabled={importingIcu}
-              onClick={handleImportIcuCalendar}
-              title={
-                icuConnected
-                  ? pick(
-                      '从 Intervals.icu 拉取计划课表与目标赛事到训练日历',
-                      'Pull planned workouts and target events from Intervals.icu'
-                    )
-                  : pick(
-                      '连接 Intervals.icu 后可一键导入日历计划',
-                      'Connect Intervals.icu to import your calendar plan'
-                    )
-              }
-              className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium disabled:opacity-50"
-            >
-              {importingIcu
-                ? pick('同步 ICU 中…', 'Syncing ICU…')
-                : icuConnected
-                  ? pick('导入 ICU 日历', 'Import ICU Calendar')
-                  : pick('连接并导入 ICU', 'Connect & Import ICU')}
-            </button>
-
-            {futurePlannedCount >= 2 && (
               <button
                 type="button"
-                disabled={clearingPlanned}
-                onClick={() => {
-                  setClearPlannedSyncIcu(true);
-                  setConfirmClearPlannedOpen(true);
-                }}
-                className="btn-surface h-9 px-3 rounded-[9px] text-xs font-medium text-[#71717A] hover:text-[#D94E1F] whitespace-nowrap disabled:opacity-50"
+                role="tab"
+                aria-selected={subtab === 'review'}
+                onClick={() => switchSubtab('review')}
+                className={`relative z-10 h-full px-2.5 sm:px-3.5 rounded-[8px] font-medium transition-colors flex items-center justify-center whitespace-nowrap touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D94E1F] ${
+                  subtab === 'review' ? 'text-[#18181B]' : 'text-[#71717A] hover:text-[#18181B]'
+                }`}
               >
-                {pick('清空待骑', 'Clear Planned')}
+                {pick('周期复盘', 'Reviews')}
               </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => openStrengthDialog(mobileDay || today, 'toolbar')}
-              className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium"
-            >
-              {pick('+ 记力量', '+ Strength')}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => openScheduleDialog(mobileDay || today, 'toolbar')}
-              className="btn-primary h-9 px-4 rounded-[9px] text-xs font-medium"
-            >
-              {pick('+ 排入课表', '+ Schedule')}
-            </button>
+            </div>
           </div>
-        ) : subtab === 'studio' ? (
-          <div className="flex items-center gap-2 sm:h-9">
-            {profile.membership === 'free' && (
+
+          {subtab === 'studio' && profile.membership === 'free' && (
+            <div className="flex items-center gap-2 sm:h-9">
               <button
                 type="button"
                 onClick={() => onOpenPro('plan_header')}
@@ -1502,9 +1387,130 @@ export function CalendarHubView({
                 {pick('第 1 周免费', 'Week 1 Free')} ·{' '}
                 <span className="text-[#D94E1F]">{pick('Pro 全周期', 'Pro Full Plan')}</span>
               </button>
-            )}
+            </div>
+          )}
+        </div>
+
+        {subtab === 'calendar' && (
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex items-center gap-2.5 px-3 h-9 rounded-[9px] bg-white text-[13px] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => shiftRange(-1)}
+                  aria-label={pick('上一周期', 'Previous period')}
+                  className="text-[#A1A1AA] hover:text-[#18181B] px-0.5"
+                >
+                  ‹
+                </button>
+                <span className="font-medium text-[#18181B] num-tabular whitespace-nowrap">{rangeInfo.label}</span>
+                <button
+                  type="button"
+                  onClick={() => shiftRange(1)}
+                  aria-label={pick('下一周期', 'Next period')}
+                  className="text-[#A1A1AA] hover:text-[#18181B] px-0.5"
+                >
+                  ›
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  analytics.track('calendar_period_nav', { action: 'today', mode: calMode });
+                  setAnchorDate(today);
+                  setMobileDay(today);
+                }}
+                className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                {pick('今天', 'Today')}
+              </button>
+
+              <div className="segmented-track hidden md:inline-flex p-[3px] rounded-[9px] h-9 items-center text-xs gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (calMode !== 'week') analytics.track('calendar_mode_switch', { mode: 'week' });
+                    setCalMode('week');
+                  }}
+                  className={`px-3 h-full rounded-[7px] transition-all flex items-center ${
+                    calMode === 'week' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+                  }`}
+                >
+                  {pick('周', 'Week')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (calMode !== 'month') analytics.track('calendar_mode_switch', { mode: 'month' });
+                    setCalMode('month');
+                  }}
+                  className={`px-3 h-full rounded-[7px] transition-all flex items-center ${
+                    calMode === 'month' ? 'segmented-btn-active' : 'text-[#71717A] hover:text-[#18181B]'
+                  }`}
+                >
+                  {pick('月', 'Month')}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                disabled={importingIcu}
+                onClick={handleImportIcuCalendar}
+                title={
+                  icuConnected
+                    ? pick(
+                        '从 Intervals.icu 拉取计划课表与目标赛事到训练日历',
+                        'Pull planned workouts and target events from Intervals.icu'
+                      )
+                    : pick(
+                        '连接 Intervals.icu 后可一键导入日历计划',
+                        'Connect Intervals.icu to import your calendar plan'
+                      )
+                }
+                className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium whitespace-nowrap disabled:opacity-50"
+              >
+                {importingIcu
+                  ? pick('同步 ICU 中…', 'Syncing ICU…')
+                  : icuConnected
+                    ? pick('导入 ICU 日历', 'Import ICU Calendar')
+                    : pick('连接并导入 ICU', 'Connect & Import ICU')}
+              </button>
+
+              {futurePlannedCount >= 2 && (
+                <button
+                  type="button"
+                  disabled={clearingPlanned}
+                  onClick={() => {
+                    setClearPlannedSyncIcu(true);
+                    setConfirmClearPlannedOpen(true);
+                  }}
+                  className="btn-surface h-9 px-3 rounded-[9px] text-xs font-medium text-[#71717A] hover:text-[#D94E1F] whitespace-nowrap disabled:opacity-50"
+                >
+                  {pick('清空待骑', 'Clear Planned')}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => openStrengthDialog(mobileDay || today, 'toolbar')}
+                className="btn-surface h-9 px-3.5 rounded-[9px] text-xs font-medium whitespace-nowrap"
+              >
+                {pick('+ 记力量', '+ Strength')}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openScheduleDialog(mobileDay || today, 'toolbar')}
+                className="btn-primary h-9 px-4 rounded-[9px] text-xs font-medium whitespace-nowrap"
+              >
+                {pick('+ 排入课表', '+ Schedule')}
+              </button>
+            </div>
           </div>
-        ) : null}
+        )}
       </section>
 
       <div>
