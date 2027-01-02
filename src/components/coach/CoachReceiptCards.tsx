@@ -620,11 +620,13 @@ export function InlineWorkoutCard({
       <div className="rounded-xl bg-white px-3 py-2 flex items-center justify-between gap-2 text-xs">
         <button
           type="button"
-          onClick={() => setCollapsed(false)}
-          className="flex items-center gap-2 min-w-0 text-left"
+          onClick={() =>
+            onSelectWorkout ? onSelectWorkout(workout, targetDate || todayYmd) : setCollapsed(false)
+          }
+          className="group flex items-center gap-2 min-w-0 text-left"
         >
           <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
-          <span className="font-medium text-[#18181B] truncate">
+          <span className="font-medium text-[#18181B] group-hover:text-[#D94E1F] transition-colors truncate">
             {localizeWorkoutName(workout.name, locale)}
           </span>
           <span className="text-[11px] text-[#71717A] num-tabular shrink-0">
@@ -646,7 +648,7 @@ export function InlineWorkoutCard({
               onClick={() => onSelectWorkout(workout, targetDate || todayYmd)}
               className="text-[#D94E1F] hover:opacity-80 font-medium transition-opacity"
             >
-              {pick('查看', 'View')}
+              {pick('详情', 'Details')}
             </button>
           )}
         </div>
@@ -654,10 +656,31 @@ export function InlineWorkoutCard({
     );
   }
 
+  const openDetailModal = () => {
+    onSelectWorkout?.(workout, targetDate || todayYmd);
+  };
+
   return (
-    <div className="rounded-xl bg-white p-3.5 space-y-2.5">
+    <div
+      role={onSelectWorkout ? 'button' : undefined}
+      tabIndex={onSelectWorkout ? 0 : undefined}
+      onClick={onSelectWorkout ? openDetailModal : undefined}
+      onKeyDown={
+        onSelectWorkout
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openDetailModal();
+              }
+            }
+          : undefined
+      }
+      className={`group rounded-xl bg-white p-3.5 space-y-2.5 transition-colors ${
+        onSelectWorkout ? 'cursor-pointer hover:bg-[#FCFBF9]' : ''
+      }`}
+    >
       <div className="flex items-start justify-between gap-2">
-        <div className="text-[13px] font-semibold text-[#18181B] leading-snug">
+        <div className="text-[13px] font-semibold text-[#18181B] group-hover:text-[#D94E1F] transition-colors leading-snug">
           {localizeWorkoutName(workout.name, locale)}
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -668,7 +691,10 @@ export function InlineWorkoutCard({
           {defaultCollapsed && (
             <button
               type="button"
-              onClick={() => setCollapsed(true)}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCollapsed(true);
+              }}
               className="text-[11px] text-[#71717A] hover:text-[#18181B]"
             >
               {pick('收起', 'Hide')}
@@ -683,7 +709,7 @@ export function InlineWorkoutCard({
           <span>{fueling.cardLabel}</span>
         </div>
       )}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
           disabled={scheduling}
@@ -719,10 +745,10 @@ export function InlineWorkoutCard({
         ) : onSelectWorkout ? (
           <button
             type="button"
-            onClick={() => onSelectWorkout(workout, targetDate || todayYmd)}
-            className="px-2.5 py-1.5 text-xs text-[#71717A] hover:text-[#18181B] shrink-0"
+            onClick={openDetailModal}
+            className="px-2.5 py-1.5 text-xs font-medium text-[#52525B] hover:text-[#D94E1F] transition-colors shrink-0"
           >
-            {pick('查看', 'View')}
+            {pick('详情 →', 'Details →')}
           </button>
         ) : null}
       </div>

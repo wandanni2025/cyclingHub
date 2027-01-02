@@ -382,23 +382,35 @@ export function CoachChatThread({
                             </div>
 
                             {opt.workout && (
-                              <div className="mt-2.5 pt-2 border-t border-[#F2F2EE] space-y-1.5">
+                              <div
+                                role={onSelectWorkout ? 'button' : undefined}
+                                tabIndex={onSelectWorkout ? 0 : undefined}
+                                onClick={(e) => {
+                                  if (!onSelectWorkout) return;
+                                  e.stopPropagation();
+                                  onSelectWorkout(opt.workout!, opt.targetDate || todayYmd);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (!onSelectWorkout) return;
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    onSelectWorkout(opt.workout!, opt.targetDate || todayYmd);
+                                  }
+                                }}
+                                className={`mt-2.5 pt-2 border-t border-[#F2F2EE] space-y-1.5 rounded-lg -mx-1 px-1 pb-1 transition-colors ${
+                                  onSelectWorkout ? 'cursor-pointer hover:bg-[#F7F7F5]' : ''
+                                }`}
+                              >
                                 <div className="flex items-center justify-between gap-2 text-[11px]">
                                   <span className="text-[#71717A] num-tabular">
                                     {formatDuration(opt.workout.duration_seconds, locale)} ·{' '}
                                     {Math.round(opt.workout.normalized_power_pct * 100)}%
                                   </span>
                                   {onSelectWorkout && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onSelectWorkout(opt.workout!, opt.targetDate || todayYmd);
-                                      }}
-                                      className="text-[#52525B] hover:text-[#D94E1F] font-medium transition-colors"
-                                    >
-                                      {pick('看课表 →', 'Details →')}
-                                    </button>
+                                    <span className="text-[#52525B] hover:text-[#D94E1F] font-medium transition-colors">
+                                      {pick('详情 →', 'Details →')}
+                                    </span>
                                   )}
                                 </div>
                                 <WorkoutBarChart workout={opt.workout} compact height={40} ftp={ftp} />
