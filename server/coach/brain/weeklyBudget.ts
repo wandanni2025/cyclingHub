@@ -57,7 +57,7 @@ export interface WeeklyTrainingBudget {
   weekEndYmd: string;
   targetWeeklyTss: number;
   typicalWeeklyTss: number | null;
-  targetSource: 'active_plan' | 'personal_history' | 'blueprint_estimate' | 'default';
+  targetSource: 'active_plan' | 'personal_history' | 'ctl_baseline' | 'blueprint_estimate' | 'default';
   isDeloadOrRestWeek: boolean;
   completedTss: number;
   completedDurationMin: number;
@@ -238,6 +238,8 @@ export function computeWeeklyTrainingBudget(params: {
   strengthActivities?: StrengthActivityRecord[];
   blueprint?: PersonalWeekHabitBlueprint | null;
   ftp?: number;
+  /** Rider's current CTL (42-day EMA daily TSS); anchors weekly baseline (~CTL×7) when ride history is partial or Strava-filtered. */
+  ctl?: number | null;
   isRestPeriod?: boolean;
   /** Allow activePlan's target TSS to anchor the budget even before appliedToCalendar (e.g. plan_revise). */
   usePlanTargetEvenIfUnapplied?: boolean;
@@ -282,12 +284,24 @@ export function computeWeeklyTrainingBudget(params: {
 
   const isDeloadOrRestWeek = Boolean(params.isRestPeriod) || planIsDeload;
 
-  // 3. Anchor targetWeeklyTss
+  // 3. Anchor targetWeeklyTss (never let Strava-filtered / partial history underestimate a high-CTL athlete's real weekly volume!)
+  const ctlWeeklyBaseline =
+    typeof params.ctl === 'number' && Number.isFinite(params.ctl) && params.ctl >= 20
+      ? Math.round(params.ctl * 7)
+      : null;
   let targetWeeklyTss = 300;
   let targetSource: WeeklyTrainingBudget['targetSource'] = 'default';
   if (planWeekTss > 0) {
     targetWeeklyTss = Math.round(planWeekTss);
     targetSource = 'active_plan';
+  } else if (
+    ctlWeeklyBaseline !== null &&
+    (typicalWeeklyTss === null || typicalWeeklyTss < ctlWeeklyBaseline * 0.8)
+  ) {
+    targetWeeklyTss = isDeloadOrRestWeek
+      ? Math.max(120, Math.round(ctlWeeklyBaseline * 0.65))
+      : ctlWeeklyBaseline;
+    targetSource = 'ctl_baseline';
   } else if (typicalWeeklyTss !== null && typicalWeeklyTss >= 80) {
     targetWeeklyTss = isDeloadOrRestWeek
       ? Math.max(80, Math.round(typicalWeeklyTss * 0.65))

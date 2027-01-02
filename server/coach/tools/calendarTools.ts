@@ -441,6 +441,7 @@ export function createCalendarToolRuntime(params: {
         strengthActivities,
         blueprint,
         ftp: athleteFtp ?? undefined,
+        ctl,
         isRestPeriod,
       });
     }
@@ -452,6 +453,7 @@ export function createCalendarToolRuntime(params: {
       strengthActivities,
       blueprint,
       ftp: athleteFtp ?? undefined,
+      ctl,
       isRestPeriod,
     });
   };

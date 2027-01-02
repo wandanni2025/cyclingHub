@@ -197,6 +197,7 @@ export function compileCoachContext(params: {
     strengthActivities: params.strengthActivities,
     blueprint: effectiveBlueprint,
     ftp: params.ftp,
+    ctl: dossier.baselines.ctl,
     isRestPeriod: params.isRestPeriod,
     usePlanTargetEvenIfUnapplied: params.surface === 'plan_revise',
   });

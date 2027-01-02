@@ -14736,6 +14736,8 @@ await (async () => {
     assert.ok(!physioCtx.promptBriefZh.includes('有下移') && !physioCtx.promptBriefZh.includes('偏低'), 'HRV 59ms > 52ms norm must NOT be flagged as HRV dip');
     assert.ok(physioCtx.weeklyBudget.completedTss >= 200, `Completed ICU calendar workouts must count into weekly completedTss (got ${physioCtx.weeklyBudget.completedTss})`);
     assert.equal(physioCtx.weeklyBudget.qualityQuota.completedQualityCount, 1, 'Completed threshold calendar workout must count toward quality quota');
+    assert.equal(physioCtx.weeklyBudget.targetSource, 'ctl_baseline', 'CTL=95 athlete with partial/Strava-filtered rides must anchor weekly target to CTL*7');
+    assert.equal(physioCtx.weeklyBudget.targetWeeklyTss, 665, 'CTL=95 must produce ~665 TSS weekly baseline, never 300/314');
   } finally {
     if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemKey;
