@@ -205,6 +205,40 @@ export const TOOL_SCHEDULE_WORKOUT: StepFunToolDef = {
   },
 };
 
+export const TOOL_BUILD_CUSTOM_WORKOUT_PREVIEW: StepFunToolDef = {
+  type: 'function',
+  function: {
+    name: 'build_custom_workout_preview',
+    description:
+      'Compile a structured custom workout into an interactive Workout Preview Card (power bar chart, exact blocks, ZWO/ICU export, 1-click Add to Calendar) WITHOUT mutating the calendar yet. ALWAYS call this whenever the rider asks you to design/compose/build a custom workout (e.g. "帮我编一节 90 分钟甜区 3×15 分钟的课") without specifying a date, OR when the requested date is blocked by a recovery conflict (HARD_VETO) so you cannot schedule it directly yet. NEVER just describe a custom workout in plain text without calling this tool!',
+    parameters: {
+      type: 'object',
+      properties: {
+        focus: {
+          type: 'string',
+          enum: ['recovery', 'endurance', 'tempo', 'sweetspot', 'threshold', 'vo2max', 'anaerobic', 'sprint'],
+          description: 'Primary session focus.',
+        },
+        durationMin: { type: 'number', description: 'Total workout duration in minutes (25–360).' },
+        title: { type: 'string', description: 'Clear session title (<=80 chars) preserving any set formulas, e.g. "甜区 3×15m · 90m".' },
+        note: { type: 'string', description: 'Optional short coach note (<=12 words).' },
+        suggestedDate: {
+          type: 'string',
+          description: 'Optional recommended YYYY-MM-DD for the 1-click Add to Calendar button on the card.',
+        },
+        basePctFtp: {
+          type: 'number',
+          description: 'Target %FTP for pure aerobic/recovery rides (when `sets` is empty) or Z2 aerobic base segments.',
+        },
+        warmupMin: { type: 'number', description: 'Optional warmup duration in minutes (3–25).' },
+        cooldownMin: { type: 'number', description: 'Optional cooldown duration in minutes (3–20).' },
+        sets: (TOOL_SCHEDULE_WORKOUT.function.parameters.properties as Record<string, unknown>).sets,
+      },
+      required: ['focus', 'durationMin'],
+    },
+  },
+};
+
 export const TOOL_CLEAR_CALENDAR_DAY: StepFunToolDef = {
   type: 'function',
   function: {
@@ -225,6 +259,7 @@ export const CALENDAR_DAILY_COACH_TOOLS: StepFunToolDef[] = [
   TOOL_GET_CALENDAR_DAY,
   TOOL_LIST_CALENDAR_DAYS,
   TOOL_PICK_WORKOUT_FOR_DATE,
+  TOOL_BUILD_CUSTOM_WORKOUT_PREVIEW,
   TOOL_SCHEDULE_WORKOUT,
   TOOL_CLEAR_CALENDAR_DAY,
 ];
@@ -252,6 +287,11 @@ export interface CalendarToolPickRecord {
   candidates: CalendarToolPickCandidate[];
 }
 
+export interface CalendarBuiltPreviewRecord {
+  workout: Workout;
+  targetDate: string | null;
+}
+
 export interface CalendarToolRuntime {
   tools: StepFunToolDef[];
   execute: (name: string, args: Record<string, unknown>) => Record<string, unknown>;
@@ -263,6 +303,8 @@ export interface CalendarToolRuntime {
   getPicks: () => CalendarToolPickRecord[];
   /** Latest `pick_workout_for_date` result — the model's own shortlist for a date. */
   getLastPick: () => { date: string; candidateIds: string[] } | null;
+  /** Compiled custom workout preview cards built this turn without mutating calendar. */
+  getBuiltPreviews: () => CalendarBuiltPreviewRecord[];
 }
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -328,6 +370,7 @@ export function createCalendarToolRuntime(params: {
   const proposedOps: LlmCalendarOp[] = [];
   const queriedDates: string[] = [];
   const picks: CalendarToolPickRecord[] = [];
+  const builtPreviews: CalendarBuiltPreviewRecord[] = [];
   let lastPick: { date: string; candidateIds: string[] } | null = null;
 
   const weekdayLabel = (date: string): string => {
@@ -719,6 +762,67 @@ export function createCalendarToolRuntime(params: {
       };
     }
 
+    if (name === 'build_custom_workout_preview') {
+      const focusRaw = String(args.focus || 'endurance').trim().toLowerCase() as CalendarOpFocus;
+      const focus: CalendarOpFocus = (
+        ['recovery', 'endurance', 'tempo', 'sweetspot', 'threshold', 'vo2max', 'anaerobic', 'sprint'] as CalendarOpFocus[]
+      ).includes(focusRaw)
+        ? focusRaw
+        : 'endurance';
+      const rawMin = Number(args.durationMin);
+      const durationMin = Number.isFinite(rawMin)
+        ? Math.max(25, Math.min(360, Math.round(rawMin / 5) * 5))
+        : 60;
+      const title = String(args.title || '').trim().slice(0, 80);
+      const note = String(args.note || '').trim().slice(0, 90);
+      const suggestedDate = safeYmd(args.suggestedDate) || null;
+      const sanitizedSets = Array.isArray(args.sets) ? sanitizeStructuredSets(args.sets, focus) : [];
+      const rawBasePct = Number(args.basePctFtp);
+      const hasBasePct =
+        args.basePctFtp !== undefined &&
+        args.basePctFtp !== null &&
+        Number.isFinite(rawBasePct) &&
+        rawBasePct > 0;
+      const rawWarmMin = Number(args.warmupMin);
+      const hasWarmMin =
+        args.warmupMin !== undefined &&
+        args.warmupMin !== null &&
+        Number.isFinite(rawWarmMin) &&
+        rawWarmMin > 0;
+      const rawCoolMin = Number(args.cooldownMin);
+      const hasCoolMin =
+        args.cooldownMin !== undefined &&
+        args.cooldownMin !== null &&
+        Number.isFinite(rawCoolMin) &&
+        rawCoolMin > 0;
+
+      const structuredSpec: StructuredWorkoutSpec = {
+        date: suggestedDate || todayYmd,
+        focus,
+        durationMin,
+        ...(title ? { title } : {}),
+        ...(note ? { note } : {}),
+        sets: sanitizedSets,
+        ...(hasBasePct ? { basePctFtp: rawBasePct } : {}),
+        ...(hasWarmMin ? { warmupMin: rawWarmMin } : {}),
+        ...(hasCoolMin ? { cooldownMin: rawCoolMin } : {}),
+        ...(athleteFtp !== null ? { athleteFtp } : {}),
+        locale,
+      };
+      const compiled = compileWorkoutFromStructuredSpec(structuredSpec);
+      builtPreviews.push({ workout: compiled.workout, targetDate: suggestedDate });
+      return {
+        ok: true,
+        workoutId: compiled.workout.id,
+        suggestedDate,
+        ...compiled.receipt,
+        compiledReceipt: compiled.receipt,
+        note: isEn
+          ? 'Compiled into an interactive Workout Preview Card (calendar untouched). Quote the exact duration, sets, %FTP/Watts, and rests from compiledReceipt in your reply, and set recommendedWorkoutId (or structuredCard option workoutId) to workoutId.'
+          : '已编译成可交互课程卡片（未改动日历）。回复正文中的总时长、组数、%FTP/瓦数与组间恢复必须严格对齐 compiledReceipt，并把 workoutId 填入 recommendedWorkoutId（或方案卡 workoutId），前端会自动展示功率波形卡片和一键排入日历按钮。',
+      };
+    }
+
     if (name === 'schedule_workout' || name === 'clear_calendar_day') {
       if (!allowWrite) {
         return {
@@ -917,5 +1021,6 @@ export function createCalendarToolRuntime(params: {
         candidates: p.candidates.map((c) => ({ ...c })),
       })),
     getLastPick: () => (lastPick ? { ...lastPick, candidateIds: lastPick.candidateIds.slice() } : null),
+    getBuiltPreviews: () => builtPreviews.map((p) => ({ workout: p.workout, targetDate: p.targetDate })),
   };
 }

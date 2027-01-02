@@ -1219,7 +1219,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         replyText = det.reply;
         recommendedWorkout = det.recommendedWorkout;
         recommendedTargetDate = det.recommendedTargetDate;
-      } else if (llmOut.recommendedWorkoutId) {
+      } else if (llmOut.compiledPreviewWorkout || llmOut.recommendedWorkoutId) {
         // The model decided the recommendation after querying the calendar tools itself — trust its
         // pick and its date (any day, not just today/tomorrow). Only skip the card on utility turns.
         const isLightUtilityTurn =
@@ -1229,6 +1229,8 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         if (!isLightUtilityTurn) {
           const pool = catalog.length > 0 ? catalog : getSafeCandidatePack().candidates;
           const picked =
+            llmOut.compiledPreviewWorkout ||
+            (llmOut.compiledPreviewWorkouts || []).find((w) => w.id === llmOut.recommendedWorkoutId) ||
             pool.find((w) => w.id === llmOut.recommendedWorkoutId) ||
             candidateWorkouts.find((w) => w.id === llmOut.recommendedWorkoutId) ||
             null;
@@ -1916,6 +1918,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
                     if (!opt.workoutId) return opt;
                     const pool = catalog.length > 0 ? catalog : getSafeCandidatePack().candidates;
                     const picked =
+                      (llmOut.compiledPreviewWorkouts || []).find((w) => w.id === opt.workoutId) ||
                       pool.find((w) => w.id === opt.workoutId) ||
                       candidateWorkouts.find((w) => w.id === opt.workoutId) ||
                       null;

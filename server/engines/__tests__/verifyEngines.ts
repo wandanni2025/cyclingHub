@@ -14873,6 +14873,33 @@ await (async () => {
     });
     const stravaCalDay = stravaCalRt.execute('get_calendar_day', { date: '2027-01-02' }) as any;
     assert.equal(stravaCalDay.weeklyBudget?.unavailable, true, 'Calendar tool must mark weeklyBudget unavailable for Strava-isolated zero-telemetry user');
+
+    // (i) build_custom_workout_preview compiles structured 90m Sweet Spot 3x15m into a real Workout card without mutating calendar
+    const previewRt = createCalendarToolRuntime({
+      todayYmd: '2027-01-02',
+      athleteFtp: 210,
+      recentActivities: [],
+      scheduledWorkouts: [],
+      activePlan: null,
+      catalog: [],
+      allowWrite: false,
+      locale: 'zh',
+    });
+    const previewRes = previewRt.execute('build_custom_workout_preview', {
+      focus: 'sweetspot',
+      durationMin: 90,
+      title: '甜区 3×15m · 90m',
+      sets: [{ reps: 3, workSec: 900, restSec: 300, targetPctFtp: 90, category: 'sweetspot', style: 'steady' }],
+      warmupMin: 12,
+      cooldownMin: 8,
+    }) as any;
+    assert.equal(previewRes.ok, true);
+    assert.ok(typeof previewRes.workoutId === 'string' && previewRes.workoutId.length > 0);
+    assert.equal(previewRt.getProposedOps().length, 0, 'build_custom_workout_preview must NEVER mutate calendar');
+    const builtList = previewRt.getBuiltPreviews();
+    assert.equal(builtList.length, 1);
+    assert.equal(builtList[0].workout.duration_seconds, 5400, 'Compiled 90m workout must be exactly 5400s');
+    assert.ok(builtList[0].workout.preview_bars.length >= 5, 'Compiled preview must include power bars for UI card');
   } finally {
     if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemKey;
