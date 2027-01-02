@@ -61,6 +61,12 @@ export interface ServerConfig {
   stepfunModel: string;
   stepfunApiKey: string;
   stepfunSource: 'env' | 'localagent_dev' | 'unconfigured';
+  coachChatProvider: 'gemini' | 'stepfun';
+  geminiApiKey: string;
+  geminiBaseUrl: string;
+  geminiProxySecret: string;
+  geminiCoachModel: string;
+  geminiCoachThinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
   icuClientId: string;
   icuClientSecret: string;
   localDevIcuApiKey: string;
@@ -117,6 +123,30 @@ export function getServerConfig(): ServerConfig {
     ? rawBase.replace(/\/+$/, '')
     : `${rawBase.replace(/\/+$/, '')}/v1`;
 
+  const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const geminiBaseUrl = (
+    process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com'
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const geminiProxySecret = (process.env.GEMINI_PROXY_SECRET || '').trim();
+  const geminiCoachModel = (process.env.GEMINI_COACH_MODEL || 'gemini-4-helium').trim();
+  const rawThinking = (process.env.GEMINI_COACH_THINKING_LEVEL || 'LOW').trim().toUpperCase();
+  const geminiCoachThinkingLevel: ServerConfig['geminiCoachThinkingLevel'] =
+    rawThinking === 'MINIMAL' ||
+    rawThinking === 'LOW' ||
+    rawThinking === 'MEDIUM' ||
+    rawThinking === 'HIGH'
+      ? rawThinking
+      : 'LOW';
+  const rawProvider = (process.env.COACH_CHAT_PROVIDER || '').trim().toLowerCase();
+  const coachChatProvider: ServerConfig['coachChatProvider'] =
+    rawProvider === 'stepfun'
+      ? 'stepfun'
+      : rawProvider === 'gemini' || Boolean(geminiApiKey)
+        ? 'gemini'
+        : 'stepfun';
+
   return {
     port: Number(process.env.API_PORT || process.env.PORT || 3001),
     allowedOrigin: process.env.ALLOWED_ORIGIN || 'http://localhost:5173',
@@ -127,6 +157,12 @@ export function getServerConfig(): ServerConfig {
     stepfunModel: process.env.STEPFUN_MODEL || 'step-5',
     stepfunApiKey,
     stepfunSource,
+    coachChatProvider,
+    geminiApiKey,
+    geminiBaseUrl,
+    geminiProxySecret,
+    geminiCoachModel,
+    geminiCoachThinkingLevel,
     icuClientId:
       process.env.INTERVALS_ICU_CLIENT_ID ||
       process.env.VITE_INTERVALS_ICU_CLIENT_ID ||

@@ -145,6 +145,10 @@ server.listen(cfg.port, () => {
   startWeeklyReportEmailScheduler();
   console.log(`[CyclingHub BFF] Multi-user API running on http://localhost:${cfg.port}`);
   console.log(
-    `[CyclingHub BFF] Region: ${cfg.deployRegion} | StepFun LLM: ${cfg.stepfunModel} (${cfg.stepfunSource})`
+    `[CyclingHub BFF] Region: ${cfg.deployRegion} | StepFun LLM: ${cfg.stepfunModel} (${cfg.stepfunSource}) | CoachChat: ${
+      cfg.coachChatProvider === 'gemini' && cfg.geminiApiKey
+        ? `gemini/${cfg.geminiCoachModel}(${cfg.geminiCoachThinkingLevel}) -> fallback stepfun`
+        : `stepfun/${cfg.stepfunModel}`
+    }`
   );
 });

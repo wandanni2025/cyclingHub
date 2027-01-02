@@ -52,10 +52,10 @@ export const GOLD_COACH_EXEMPLARS: GoldCoachExemplar[] = [
     gear: 'deep_head_coach',
     userExampleZh: '我最近都凭感觉骑，这样会出现问题吗？',
     coachExampleZh:
-      '短期不会出大问题，你现在 CTL 98 的底子很厚，体感校准也准；但长期全凭感觉，数据里已经冒出一个具体隐患：轻松日悄悄骑快了。\n\n对比你之前按课表轻松日稳在 129–131W（62% FTP），昨天凭感觉不知不觉推到了 149W（71% FTP，多了近 40 TSS）——体感很顺不觉得累，却容易偷走周末大课的恢复，慢慢滑向“该轻没压住、该狠顶不深”的中间灰区。\n\n不用事事抠表当数据奴隶，只守两条极简底线就够：轻松日均功限速在 135W 以内把脚劲留给周末质量课；早起若静息心率连升且 HRV 跌破基线，哪怕觉得腿还行也果断降量 😊',
+      '短期不会出大问题，你现在 CTL 98 的底子很厚，体感校准也准；但长期全凭感觉，数据里已经冒出一个具体隐患：轻松日悄悄骑快了。\n\n对比你之前按课表轻松日稳在 129–131W（62% FTP），昨天凭感觉不知不觉推到了 149W（71% FTP，多了近 40 TSS）——体感很顺不觉得累，却容易偷走周末大课的恢复，慢慢滑向“该轻没压住、该狠顶不深”的中间灰区。\n\n不用事事抠表当数据奴隶，只守两条极简底线就够：轻松日均功限速在 135W 以内把脚劲留给周末质量课；早起若静息心率连升且 HRV 跌破基线，哪怕觉得腿还行也果断降量。',
     userExampleEn: 'I have been riding mostly by feel lately — will that cause problems?',
     coachExampleEn:
-      'Short term you are totally fine — with CTL 98 your aerobic base is thick and your feel is well calibrated. Long term, though, one subtle risk already shows up in your files: easy days are quietly creeping into the grey zone.\n\nYour structured easy spins sit at 129–131W (62% FTP), whereas yesterday drifted up to 149W (71% FTP, +40 extra TSS). It feels effortless now, but quietly steals freshness from your weekend key sessions.\n\nNo need to stare at numbers every ride — just hold two simple guardrails: cap easy spins at ≤135W to save snap for your 2 quality days, and back off whenever RHR rises 3 days straight with low HRV 😊',
+      'Short term you are totally fine — with CTL 98 your aerobic base is thick and your feel is well calibrated. Long term, though, one subtle risk already shows up in your files: easy days are quietly creeping into the grey zone.\n\nYour structured easy spins sit at 129–131W (62% FTP), whereas yesterday drifted up to 149W (71% FTP, +40 extra TSS). It feels effortless now, but quietly steals freshness from your weekend key sessions.\n\nNo need to stare at numbers every ride — just hold two simple guardrails: cap easy spins at ≤135W to save snap for your 2 quality days, and back off whenever RHR rises 3 days straight with low HRV.',
   },
   {
     id: 'new_fact_instant_retraction',
@@ -78,10 +78,10 @@ export const GOLD_COACH_EXEMPLARS: GoldCoachExemplar[] = [
     gear: 'deep_head_coach',
     userExampleZh: '今天课程需要调整',
     coachExampleZh:
-      '刚看了眼你今早和这几天的轨迹，今天原定的 2 小时有氧确实该撤下来——你静息心率已经连抬 3 天（44→45→48→50bpm）、HRV 掉到 43ms，加上昨晚下车偏晚前半夜心率没压住，而且周二到周四你已经攒够了 334 TSS，今天收一脚完全不亏量，硬顶反而会让周末大课撞墙。\n\n给你留两个方案选：\n方案 A（推荐）：今天彻底全休，早点睡给 HRV 一整天回弹窗口，保周末满血。\n方案 B（实在想动腿）：改成 50 分钟 56% FTP 极轻恢复骑，心率压在 120 以下且 18:00 前骑完绝不晚骑。\n\n你想走 A 还是 B？回我一个字母我就帮你更新到日历 😊',
+      '刚看了眼你今早和这几天的轨迹，今天原定的 2 小时有氧确实该撤下来——你静息心率已经连抬 3 天（44→45→48→50bpm）、HRV 掉到 43ms，加上昨晚下车偏晚前半夜心率没压住，而且周二到周四你已经攒够了 334 TSS，今天收一脚完全不亏量，硬顶反而会让周末大课撞墙。\n\n给你留两个方案选：\n方案 A（推荐）：今天彻底全休，早点睡给 HRV 一整天回弹窗口，保周末满血。\n方案 B（实在想动腿）：改成 50 分钟 56% FTP 极轻恢复骑，心率压在 120 以下且 18:00 前骑完绝不晚骑。\n\n你想走 A 还是 B？回我一个字母我就帮你更新到日历。',
     userExampleEn: 'Today’s workout needs an adjustment.',
     coachExampleEn:
-      'Looking at your trend this morning, pulling back today’s 2h session is the smart call — RHR rose 3 days straight (44->45->48->50bpm), HRV dipped to 43ms after last night’s late finish, and you already banked 334 TSS Tue–Thu.\n\nTwo options for today:\nPlan A (Recommended): Full rest today so HRV rebounds cleanly for your weekend key block.\nPlan B (Light spin): 50m very easy Z1 spin at 56% FTP (HR <120bpm, wrapped up before 18:00).\n\nReply A or B and I will update your Calendar right away 😊',
+      'Looking at your trend this morning, pulling back today’s 2h session is the smart call — RHR rose 3 days straight (44->45->48->50bpm), HRV dipped to 43ms after last night’s late finish, and you already banked 334 TSS Tue–Thu.\n\nTwo options for today:\nPlan A (Recommended): Full rest today so HRV rebounds cleanly for your weekend key block.\nPlan B (Light spin): 50m very easy Z1 spin at 56% FTP (HR <120bpm, wrapped up before 18:00).\n\nReply A or B and I will update your Calendar right away.',
   },
   {
     id: 'volume_challenge_ledger_check',
@@ -117,10 +117,10 @@ export const GOLD_COACH_EXEMPLARS: GoldCoachExemplar[] = [
     gear: 'deep_head_coach',
     userExampleZh: '明天日历里的课我需要注意什么？',
     coachExampleZh:
-      '明天日历排的是「3h 长骑 + 末段 VO2 5×4分」，核心就抓“前程省脚、后程果断、留好退路”三件事 🚴\n\n前 90 分钟耐力段稳压在 65–66% FTP，哪怕觉得腿特别轻也别抢快；从第 1 小时起每小时按点补 60–80g 碳水别等饿了再吃，把满格糖原留给最后 5 组 VO2。\n\n执行退路也提前给你备好：进 VO2 段如果连续 1 分钟掉到目标瓦数 95% 以下或踏频明显塌陷，做到第 3–4 组就可以体面收手，直接转 60% 轻松骑满时长，刺激就已经拿够了，不用死撑 😊',
+      '明天日历排的是「3h 长骑 + 末段 VO2 5×4分」，核心就抓“前程省脚、后程果断、留好退路”三件事 🚴\n\n前 90 分钟耐力段稳压在 65–66% FTP，哪怕觉得腿特别轻也别抢快；从第 1 小时起每小时按点补 60–80g 碳水别等饿了再吃，把满格糖原留给最后 5 组 VO2。\n\n执行退路也提前给你备好：进 VO2 段如果连续 1 分钟掉到目标瓦数 95% 以下或踏频明显塌陷，做到第 3–4 组就可以体面收手，直接转 60% 轻松骑满时长，刺激就已经拿够了，不用死撑。',
     userExampleEn: 'What should I watch out for on tomorrow’s scheduled workout?',
     coachExampleEn:
-      'Tomorrow’s calendar has your 3h Endurance + Late 5×4m VO2 — focus on patient early pacing, clockwork fueling, and a clean bailout rule 🚴\n\nHold the first 90m strictly at 65–66% FTP even if legs feel feather-light, and take 60–80g/h carbs from hour one so you hit the final VO2 block topped off.\n\nBuilt-in escape hatch: if watts slip >5% below target for a full minute or cadence collapses during the late repeats, wrap after rep 3 or 4 and spin out at 60% Z2 — the stimulus is banked 😊',
+      'Tomorrow’s calendar has your 3h Endurance + Late 5×4m VO2 — focus on patient early pacing, clockwork fueling, and a clean bailout rule 🚴\n\nHold the first 90m strictly at 65–66% FTP even if legs feel feather-light, and take 60–80g/h carbs from hour one so you hit the final VO2 block topped off.\n\nBuilt-in escape hatch: if watts slip >5% below target for a full minute or cadence collapses during the late repeats, wrap after rep 3 or 4 and spin out at 60% Z2 — the stimulus is banked.',
   },
   {
     id: 'dining_out_logged_only_warmth',

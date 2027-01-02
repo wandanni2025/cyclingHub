@@ -109,6 +109,11 @@ export const TOOL_PICK_WORKOUT_FOR_DATE: StepFunToolDef = {
           type: 'string',
           description: 'Optional preferred session focus, e.g. recovery / endurance / sweetspot / threshold / vo2max.',
         },
+        targetPctFtp: {
+          type: 'number',
+          description:
+            'Optional target intensity as %FTP (e.g. 52–56 for active recovery spin, 65–68 for standard Z2 aerobic endurance, 88 for sweet spot). When omitted, endurance defaults to ~66% FTP instead of ultra-slow ~51% spins.',
+        },
       },
       required: ['date'],
     },
@@ -235,6 +240,7 @@ export interface CalendarToolPickCandidate {
   category: string | null;
   durationMin: number;
   ifPct: number;
+  approxWatts?: number | null;
   pureAerobic: boolean;
 }
 
@@ -594,8 +600,15 @@ export function createCalendarToolRuntime(params: {
           ? 40
           : habitMinFor(date);
 
+      const rawTargetPct = Number(args.targetPctFtp);
+      const explicitTargetPct =
+        Number.isFinite(rawTargetPct) && rawTargetPct > 0
+          ? Math.max(45, Math.min(130, Math.round(rawTargetPct <= 1.5 ? rawTargetPct * 100 : rawTargetPct)))
+          : null;
+
       let pool = catalog.filter((w) => w && w.id && (w.duration_seconds || 0) >= 900);
-      if (!elig.allowHighIntensity || wantsRecovery || wantsEndurance) {
+      const pureAerobicEnforced = !elig.allowHighIntensity || wantsRecovery || wantsEndurance;
+      if (pureAerobicEnforced) {
         const aeroPool = pool.filter((w) => isPureAerobicWorkout(w));
         if (aeroPool.length > 0) pool = aeroPool;
       }
@@ -610,22 +623,47 @@ export function createCalendarToolRuntime(params: {
       }
       if (!pool.length) pool = catalog.filter((w) => w && w.id);
 
+      // Anchor intensity scoring so standard Z2 endurance picks ~66% FTP (135–145W on 210W FTP)
+      // instead of catalog-index-order 51–55% recovery spins, while keeping recovery at ~54%.
+      const desiredIfPct: number | null =
+        explicitTargetPct !== null
+          ? explicitTargetPct
+          : wantsRecovery
+            ? 54
+            : pureAerobicEnforced
+              ? elig.recommendRest || isRestPeriod
+                ? 60
+                : 66
+              : focus === 'tempo'
+                ? 80
+                : focus === 'sweetspot'
+                  ? 86
+                  : focus === 'threshold'
+                    ? 90
+                    : focus === 'vo2max'
+                      ? 94
+                      : null;
+
       const scored = pool
         .map((w) => {
           const min = Math.round((w.duration_seconds || 0) / 60);
           const durationPenalty = Math.abs(min - targetMin) / Math.max(30, targetMin);
+          const wIfPct = Math.round((w.normalized_power_pct || 0) * 100);
+          const intensityPenalty =
+            desiredIfPct !== null && wIfPct > 0 ? Math.abs(wIfPct - desiredIfPct) / 25 : 0;
           const focusBonus = focus ? scoreForFocus(w, focus) * 0.6 : 0;
-          return { w, min, score: durationPenalty - focusBonus };
+          return { w, min, wIfPct, score: durationPenalty + intensityPenalty - focusBonus };
         })
         .sort((a, b) => a.score - b.score)
         .slice(0, 5);
 
-      const candidates: CalendarToolPickCandidate[] = scored.map(({ w, min }) => ({
+      const candidates: CalendarToolPickCandidate[] = scored.map(({ w, min, wIfPct }) => ({
         id: w.id,
         name: w.name,
         category: w.category || null,
         durationMin: min,
-        ifPct: Math.round((w.normalized_power_pct || 0) * 100),
+        ifPct: wIfPct,
+        ...(athleteFtp && wIfPct > 0 ? { approxWatts: Math.round((athleteFtp * wIfPct) / 100) } : {}),
         pureAerobic: isPureAerobicWorkout(w),
       }));
 
@@ -658,8 +696,8 @@ export function createCalendarToolRuntime(params: {
             }
           : {}),
         cardHint: isEn
-          ? `If your reply names one of these sessions, you MUST set recommendedWorkoutId to its id and recommendedTargetDate to "${date}". Leaving recommendedWorkoutId null while naming a session is a failure.`
-          : `如果你在回复里点名了下面某一节课，就必须把它的 id 填进 recommendedWorkoutId、把日期填成 "${date}"；点了课名却把 recommendedWorkoutId 留成 null ＝ 失败。`,
+          ? `Match your reply's duration & watts to the candidate you pick! If your reply names one of these sessions, set recommendedWorkoutId to its id and recommendedTargetDate to "${date}". NEVER attach a 55% FTP card while promising 67% FTP in prose — pick a matching-IF candidate or call schedule_workout with exact basePctFtp when the rider asked to schedule.`
+          : `回复里写的时长和瓦数必须与你选中的候选课完全一致！若点名下面某节课，必须把它的 id 填进 recommendedWorkoutId、日期填 "${date}"；严禁嘴上说 67% FTP/140W 却挂一张 55% FTP/115W 的错配卡片——优先挑 ifPct 匹配的候选，若用户已明确要求排课则直接调 schedule_workout 按精确 basePctFtp 编译落盘。`,
         candidates,
       };
     }

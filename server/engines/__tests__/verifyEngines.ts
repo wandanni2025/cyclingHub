@@ -126,6 +126,12 @@ import {
   mergeCoachActionOutputs,
 } from '../../coach/tools/coachActionTools.ts';
 import {
+  callDailyCoachChatLlm,
+  callGeminiChat,
+} from '../../services/geminiGateway.ts';
+import { createCalendarToolRuntime } from '../../coach/tools/calendarTools.ts';
+import { GOLD_COACH_EXEMPLARS } from '../../coach/goldExemplars.ts';
+import {
   readCapturedCoachFeedbackCases,
   summarizeCoachFeedbackFlywheel,
 } from '../../services/coachFeedbackFlywheel.ts';
@@ -14470,6 +14476,207 @@ await (async () => {
   assert.equal(normalWithW.load.tsb, normalWithoutW.load.tsb);
 }
 
+// 100. Gemini Coach Gateway + StepFun Auto-Fallback + Z2 Intensity Anchor + Zero-😊 Exemplars
+{
+  // (a) No gold exemplar may end with the robotic 😊 anchor
+  for (const ex of GOLD_COACH_EXEMPLARS) {
+    assert.ok(!ex.coachExampleZh.trim().endsWith('😊'), `ZH exemplar ${ex.id} must not end with 😊`);
+    assert.ok(!ex.coachExampleEn.trim().endsWith('😊'), `EN exemplar ${ex.id} must not end with 😊`);
+  }
+
+  // (b) pick_workout_for_date intensity anchor: 2h endurance must prefer ~66% FTP (139-141W) over 51-55% FTP
+  const syntheticCatalog: Workout[] = [
+    {
+      id: 'slow_2h_51',
+      name: '长骑耐力 2h · 51% 巡航',
+      description: 'Easy spin',
+      category: 'endurance',
+      source: 'library',
+      sportType: 'bike',
+      tags: ['endurance'],
+      author: '',
+      duration_seconds: 7200,
+      normalized_power_pct: 0.51,
+      blocks: [{ type: 'SteadyState', duration: 7200, power: 0.51 }],
+      raw_zwo_file: '',
+    },
+    {
+      id: 'gibbs_2h_55',
+      name: '有氧耐力 2h · Gibbs -1',
+      description: 'Light Z2',
+      category: 'endurance',
+      source: 'library',
+      sportType: 'bike',
+      tags: ['endurance'],
+      author: '',
+      duration_seconds: 7200,
+      normalized_power_pct: 0.55,
+      blocks: [{ type: 'SteadyState', duration: 7200, power: 0.55 }],
+      raw_zwo_file: '',
+    },
+    {
+      id: 'klahane_2h_67',
+      name: '有氧耐力 2h · Klahane Ridge',
+      description: 'Solid Z2',
+      category: 'endurance',
+      source: 'library',
+      sportType: 'bike',
+      tags: ['endurance'],
+      author: '',
+      duration_seconds: 7200,
+      normalized_power_pct: 0.67,
+      blocks: [{ type: 'SteadyState', duration: 7200, power: 0.67 }],
+      raw_zwo_file: '',
+    },
+    {
+      id: 'rec_45m_54',
+      name: '轻松恢复 45m · Port',
+      description: 'Active recovery',
+      category: 'recovery',
+      source: 'library',
+      sportType: 'bike',
+      tags: ['recovery'],
+      author: '',
+      duration_seconds: 2700,
+      normalized_power_pct: 0.54,
+      blocks: [{ type: 'SteadyState', duration: 2700, power: 0.54 }],
+      raw_zwo_file: '',
+    },
+  ];
+  const calRt100 = createCalendarToolRuntime({
+    todayYmd: '2027-01-02',
+    catalog: syntheticCatalog,
+    athleteFtp: 210,
+    locale: 'zh',
+  });
+  const enduRes = calRt100.execute('pick_workout_for_date', {
+    date: '2027-01-02',
+    durationMin: 120,
+    focus: 'endurance',
+  }) as any;
+  assert.equal(enduRes.candidates[0].id, 'klahane_2h_67', '2h endurance must rank 67% FTP ahead of 51%/55%');
+  assert.equal(enduRes.candidates[0].approxWatts, 141, 'approxWatts must anchor to athlete FTP 210W');
+
+  const recRes = calRt100.execute('pick_workout_for_date', {
+    date: '2027-01-02',
+    durationMin: 45,
+    focus: 'recovery',
+  }) as any;
+  assert.equal(recRes.candidates[0].id, 'rec_45m_54', 'Recovery focus must still rank 54% FTP first');
+
+  // (c) callGeminiChat: header-only auth, thoughtSignature preservation across tool call, and clean JSON text return
+  const prevGemKey = process.env.GEMINI_API_KEY;
+  const prevGemBase = process.env.GEMINI_BASE_URL;
+  const prevGemProxy = process.env.GEMINI_PROXY_SECRET;
+  const prevProvider = process.env.COACH_CHAT_PROVIDER;
+  try {
+    process.env.GEMINI_API_KEY = 'test-gem-key-unit';
+    process.env.GEMINI_BASE_URL = 'https://relay.example.test/internal-gemini-relay';
+    process.env.GEMINI_PROXY_SECRET = 'test-proxy-sec';
+    process.env.COACH_CHAT_PROVIDER = 'gemini';
+
+    const seenRequests: Array<{ url: string; headers: Record<string, string>; body: any }> = [];
+    let callIdx = 0;
+    const mockFetch = (async (url: any, init: any) => {
+      callIdx += 1;
+      const body = JSON.parse(String(init?.body || '{}'));
+      seenRequests.push({ url: String(url), headers: init?.headers || {}, body });
+      if (callIdx === 1) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [
+                    {
+                      functionCall: { name: 'get_calendar_day', args: { date: '2027-01-02' } },
+                      thoughtSignature: 'sig_preserve_me_100',
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  { text: 'internal reasoning', thought: true },
+                  { text: '{"intent":"general_coach","reply":"稳在141W踩顺就行。","userReaction":null}' },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const gemOut = await callGeminiChat({
+      system: 'Coach system prompt',
+      user: '今天骑什么',
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'get_calendar_day',
+            description: 'Read calendar day',
+            parameters: { type: 'object', properties: { date: { type: 'string' } }, required: ['date'] },
+          },
+        },
+      ],
+      onToolCall: (_name, args) => ({ ok: true, date: args.date, onCalendar: false }),
+      maxToolRounds: 2,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(gemOut.live, true);
+    assert.equal(gemOut.model, 'gemini-4-helium');
+    assert.ok(gemOut.text.includes('141W'));
+    assert.ok(!gemOut.text.includes('internal reasoning'), 'Thought parts must be excluded from reply text');
+    assert.equal(seenRequests.length, 2);
+    assert.ok(!seenRequests[0].url.includes('key='), 'API key must NEVER be in URL query string');
+    assert.equal(seenRequests[0].headers['x-goog-api-key'], 'test-gem-key-unit');
+    assert.equal(seenRequests[0].headers['X-Gemini-Proxy-Key'], 'test-proxy-sec');
+    assert.equal(
+      seenRequests[1].body.contents[1].parts[0].thoughtSignature,
+      'sig_preserve_me_100',
+      'thoughtSignature must be preserved verbatim into Round 2'
+    );
+
+    // (d) callDailyCoachChatLlm must silently fall back to StepFun when Gemini fails
+    let fallbackCalled = false;
+    const routedFallback = await callDailyCoachChatLlm(
+      { system: 'sys', user: 'hi' },
+      {
+        geminiCaller: async () => ({ text: '', model: 'fallback-rule', live: false }),
+        stepfunCaller: async () => {
+          fallbackCalled = true;
+          return { text: '{"intent":"general_coach","reply":"stepfun ok"}', model: 'step-5', live: true };
+        },
+      }
+    );
+    assert.equal(fallbackCalled, true, 'Must silently fall back to StepFun when Gemini is unavailable');
+    assert.equal(routedFallback.model, 'step-5');
+    assert.equal(routedFallback.live, true);
+  } finally {
+    if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemKey;
+    if (prevGemBase === undefined) delete process.env.GEMINI_BASE_URL;
+    else process.env.GEMINI_BASE_URL = prevGemBase;
+    if (prevGemProxy === undefined) delete process.env.GEMINI_PROXY_SECRET;
+    else process.env.GEMINI_PROXY_SECRET = prevGemProxy;
+    if (prevProvider === undefined) delete process.env.COACH_CHAT_PROVIDER;
+    else process.env.COACH_CHAT_PROVIDER = prevProvider;
+  }
+}
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('✅ ALL 99 TRAINING SCIENCE, ZWIFT DIRECTORY IMPORT + ICU STUB RESCUE + WELLNESS CTL/ATL/TSB BACKFILL, 7-CLASS FUEL TAXONOMY (0G COFFEE LIQUID / CHEW / OAT BAR / MANTOU) + EVENING CAF LOCK + 1:1 TIMELINE PARITY, SEMANTIC REAL-FOOD FUELING TIMING (ZERO-根 + LONG-Z2 + LLM DRINK-MIX DEDUP), THIN-BRAIN FUNCTION ACTION TOOLS + 1S THUMBS FEEDBACK FLYWHEEL (STEP 3/3), WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
+console.log('✅ ALL 100 TRAINING SCIENCE, GEMINI COACH GATEWAY + STEPFUN AUTO-FALLBACK + Z2 INTENSITY ANCHOR + ZERO-😊 EXEMPLARS, ZWIFT DIRECTORY IMPORT + ICU STUB RESCUE + WELLNESS CTL/ATL/TSB BACKFILL, 7-CLASS FUEL TAXONOMY (0G COFFEE LIQUID / CHEW / OAT BAR / MANTOU) + EVENING CAF LOCK + 1:1 TIMELINE PARITY, SEMANTIC REAL-FOOD FUELING TIMING (ZERO-根 + LONG-Z2 + LLM DRINK-MIX DEDUP), THIN-BRAIN FUNCTION ACTION TOOLS + 1S THUMBS FEEDBACK FLYWHEEL (STEP 3/3), WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');
