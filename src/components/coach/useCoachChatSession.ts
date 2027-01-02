@@ -532,6 +532,29 @@ export function useCoachChatSession({
       onGoConnect?.();
       return;
     }
+    const mealPrefill = pick('我刚吃了 ', 'I just ate ');
+    const strengthPrefill = pick('我今天做了力量训练，', 'I did strength training today, ');
+    const isStarterPrefix = (val: string) => {
+      const t = val.trim();
+      return (
+        !t ||
+        t === mealPrefill.trim() ||
+        t === strengthPrefill.trim()
+      );
+    };
+    const focusInputAtEnd = (nextText?: string) => {
+      window.setTimeout(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.focus();
+        const len = (nextText ?? el.value).length;
+        try {
+          el.setSelectionRange(len, len);
+        } catch {
+          // ignore on unsupported input types
+        }
+      }, 20);
+    };
     if (chip.action === 'focus_meal') {
       if (!isPro && quota.remaining <= 0) {
         appendProLockCard('chip', quota.used, quota.limit);
@@ -539,10 +562,10 @@ export function useCoachChatSession({
       }
       setInputFocusMode('meal');
       setInputPlaceholder(chip.mealHint || null);
+      const nextVal = isStarterPrefix(inputText) ? mealPrefill : inputText;
+      if (nextVal !== inputText) setInputText(nextVal);
       setError(null);
-      window.setTimeout(() => {
-        inputRef.current?.focus();
-      }, 20);
+      focusInputAtEnd(nextVal);
       return;
     }
     if (chip.action === 'focus_strength') {
@@ -552,10 +575,10 @@ export function useCoachChatSession({
       }
       setInputFocusMode('strength');
       setInputPlaceholder(chip.strengthHint || null);
+      const nextVal = isStarterPrefix(inputText) ? strengthPrefill : inputText;
+      if (nextVal !== inputText) setInputText(nextVal);
       setError(null);
-      window.setTimeout(() => {
-        inputRef.current?.focus();
-      }, 20);
+      focusInputAtEnd(nextVal);
       return;
     }
     if (chip.prompt) {

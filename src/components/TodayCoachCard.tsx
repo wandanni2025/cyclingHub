@@ -461,6 +461,9 @@ export function TodayCoachCard({
           <h2 className="text-base font-semibold text-[#18181B] tracking-tight">
             {pick('今日私教', 'Daily Coach')}
           </h2>
+          <span className="px-1.5 py-0.5 rounded-md bg-[#FFF4F0] text-[#D94E1F] text-[10px] font-semibold tracking-wide">
+            NEW
+          </span>
           {isPro ? (
             <span className="px-1.5 py-0.5 rounded-md bg-[#F4F4F0] text-[#52525B] text-[10px] font-semibold">
               PRO
