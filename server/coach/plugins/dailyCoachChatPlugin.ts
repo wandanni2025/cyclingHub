@@ -676,6 +676,7 @@ export async function generateDailyCoachChatReply(params: {
     defaultSlot,
     defaultRawText: stripMealCommandWrapper(message),
     weightKg,
+    todayYmd,
     locale,
   });
 

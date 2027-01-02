@@ -400,13 +400,18 @@ export function compileCoachContext(params: {
     );
   }
   if (effectivePantry.length > 0) {
-    const stockedNames = effectivePantry
-      .filter((p) => p.inStock !== false)
-      .slice(0, 6)
-      .map((p) => p.name)
+    const stockedPool = effectivePantry.filter((p) => p.inStock !== false);
+    const displayPool = (stockedPool.length > 0 ? stockedPool : effectivePantry).slice(0, 6);
+    const compactSpecs = displayPool
+      .map((p) => {
+        const parts: string[] = [];
+        if (typeof p.carbG === 'number' && p.carbG > 0) parts.push(`${Math.round(p.carbG)}g碳`);
+        if (typeof p.caffeineMg === 'number' && p.caffeineMg > 0) parts.push(`${Math.round(p.caffeineMg)}mg咖`);
+        return parts.length > 0 ? `${p.name}(${parts.join('/')})` : p.name;
+      })
       .join('、');
     zhLines.push(
-      `【车上补给柜】：在用 ${stockedNames || effectivePantry.map((p) => p.name).slice(0, 4).join('、')}（需算具体根数/水壶/吃胶时间时调 plan_on_bike_fueling 工具）`
+      `【车上补给柜】：在用 ${compactSpecs}（记餐遇到同名胶/补剂直接按此规格算；算分时吃胶调 plan_on_bike_fueling 工具）`
     );
   }
   if (dietaryAndGoalFacts.length > 0) {

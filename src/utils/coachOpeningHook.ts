@@ -1326,6 +1326,14 @@ export function buildCoachOpeningHook(params: {
         ? 'Check my current recovery, weekly load, and calendar, and help adjust my upcoming workouts.'
         : '结合我当前的恢复状态、本周负荷和已排课表，帮我调整安排好接下来几天的训练',
     },
+    {
+      id: 'plan_on_bike_fuel',
+      label: isEn ? 'On-bike fueling' : '算车上补给',
+      action: 'send',
+      prompt: isEn
+        ? 'Using my supplement cabinet, calculate my exact gels, bottles, and timed fueling schedule for my next long ride.'
+        : '按我补剂柜里的东西，帮我算一下接下来长骑怎么带胶、喝水和分时吃法',
+    },
   ];
   if (shouldShowMealChip) {
     dailyChips.push({

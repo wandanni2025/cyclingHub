@@ -4365,7 +4365,8 @@ await (async () => {
   assert.equal(hookRestZh.hookSource, 'daily_checkin');
   assert.ok(hookRestZh.message.includes('TSB'));
   assert.ok(!hookRestZh.message.includes('2150'), 'Unlogged day must not push calorie target in quiet daily check-in');
-  assert.equal(hookRestZh.chips.length, 4);
+  assert.equal(hookRestZh.chips.length, 5);
+  assert.ok(hookRestZh.chips.some((c) => c.id === 'plan_on_bike_fuel' && c.label === '算车上补给'));
   assert.ok(hookRestZh.chips.some((c) => c.id === 'log_today_meal' && c.label === '记一下刚吃的饭' && c.action === 'focus_meal'));
   assert.ok(hookRestZh.chips.some((c) => c.id === 'log_today_strength' && c.label === '记一下力量训练' && c.action === 'focus_strength'));
 
@@ -4401,7 +4402,7 @@ await (async () => {
     locale: 'zh',
     lastImpressedRideId: 'act_hist_0',
   });
-  assert.equal(hookRestWithStrength.chips.length, 3);
+  assert.equal(hookRestWithStrength.chips.length, 4);
   assert.ok(!hookRestWithStrength.chips.some((c) => c.action === 'focus_strength'));
   assert.ok(hookRestWithStrength.chips.some((c) => c.id === 'log_today_meal'));
 
@@ -4469,7 +4470,7 @@ await (async () => {
     locale: 'zh',
     lastImpressedRideId: 'act_hist_0',
   });
-  assert.equal(hookRestFourMeals.chips.length, 3);
+  assert.equal(hookRestFourMeals.chips.length, 4);
   assert.ok(!hookRestFourMeals.chips.some((c) => c.action === 'focus_meal'));
   assert.ok(hookRestFourMeals.chips.some((c) => c.id === 'log_today_strength'));
 
@@ -4525,7 +4526,7 @@ await (async () => {
     locale: 'zh',
     lastImpressedRideId: 'act_hist_0',
   });
-  assert.equal(hookRestBothDone.chips.length, 2);
+  assert.equal(hookRestBothDone.chips.length, 3);
   assert.ok(!hookRestBothDone.chips.some((c) => c.action === 'focus_meal' || c.action === 'focus_strength'));
 
   // Follow-up hook must stay pure (3 follow-up chips, no injected meal/strength chips)
@@ -14738,6 +14739,47 @@ await (async () => {
     assert.equal(physioCtx.weeklyBudget.qualityQuota.completedQualityCount, 1, 'Completed threshold calendar workout must count toward quality quota');
     assert.equal(physioCtx.weeklyBudget.targetSource, 'ctl_baseline', 'CTL=95 athlete with partial/Strava-filtered rides must anchor weekly target to CTL*7');
     assert.equal(physioCtx.weeklyBudget.targetWeeklyTss, 665, 'CTL=95 must produce ~665 TSS weekly baseline, never 300/314');
+
+    // (f) Strength logging accepts recent YYYY-MM-DD (e.g. day before yesterday) & pantry carb specs surface in prompt
+    const actRt100 = createCoachActionToolRuntime({
+      defaultSlot: 'breakfast',
+      weightKg: 50,
+      todayYmd: '2027-01-02',
+      locale: 'zh',
+    });
+    const strRes = actRt100.execute('log_strength_session', {
+      focus: 'lower_body',
+      durationMin: 40,
+      name: '下肢力量',
+      feel: 'sore',
+      rpe: 7,
+      day: '2026-12-31',
+    }) as any;
+    assert.equal(strRes.ok, true);
+    assert.equal(strRes.date, '2026-12-31', 'Strength tool must resolve recent YYYY-MM-DD accurately');
+    assert.equal(actRt100.getStrengthLog()?.day, '2026-12-31');
+
+    const pantryCtx100 = compileCoachContext({
+      surface: 'daily_chat',
+      todayYmd: '2027-01-02',
+      ftp: 210,
+      weightKg: 50,
+      activities: [],
+      customFuelPantry: [
+        {
+          id: 'g1',
+          name: '等渗胶',
+          kind: 'high_carb_gel',
+          carbG: 50,
+          kcal: 200,
+          sodiumMg: 110,
+          caffeineMg: 0,
+          inStock: true,
+        },
+      ],
+      locale: 'zh',
+    });
+    assert.ok(pantryCtx100.promptBriefZh.includes('等渗胶(50g碳)'), 'Prompt must include compact pantry carb spec for meal logging');
   } finally {
     if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemKey;

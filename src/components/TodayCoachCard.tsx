@@ -160,6 +160,7 @@ export function TodayCoachCard({
   const isPro = profile.membership === 'pro' || profile.membership === 'pro_race';
 
   const [showImpressions, setShowImpressions] = useState(false);
+  const [guideTagsDismissed, setGuideTagsDismissed] = useState(false);
   const [takeoverConfirm, setTakeoverConfirm] = useState<TakeoverConfirmState | null>(null);
 
   // Snapshot the persisted lastImpressedRideId once per userId on mount so the post-ride
@@ -326,13 +327,116 @@ export function TodayCoachCard({
     [nutritionToday?.budget?.goal, profile.id]
   );
 
+  const handleFormSubmitWithGuideDismiss = useCallback(
+    (e: React.FormEvent<HTMLFormElement>) => {
+      if (session.inputText.trim()) {
+        setGuideTagsDismissed(true);
+      }
+      session.handleFormSubmit(e);
+    },
+    [session]
+  );
+
+  const activeGuideTags = useMemo(
+    () =>
+      isEn
+        ? [
+            {
+              id: 'guide_fueling',
+              label: 'On-bike fueling',
+              mode: 'send' as const,
+              text: 'Using my supplement cabinet, calculate my exact gels, bottles, and timed fueling schedule for my next long ride.',
+            },
+            {
+              id: 'guide_custom_workout',
+              label: 'Custom workout',
+              mode: 'prefill' as const,
+              text: 'Build a 90m sweet-spot 3x15m workout and add it to my calendar',
+            },
+            {
+              id: 'guide_log_meal',
+              label: 'Log a meal',
+              mode: 'focus_meal' as const,
+              text: '',
+            },
+            {
+              id: 'guide_log_strength',
+              label: 'Log strength',
+              mode: 'focus_strength' as const,
+              text: '',
+            },
+          ]
+        : [
+            {
+              id: 'guide_fueling',
+              label: '算车上补给',
+              mode: 'send' as const,
+              text: '按我补剂柜里的东西，帮我算一下接下来长骑怎么带胶、喝水和分时吃法',
+            },
+            {
+              id: 'guide_custom_workout',
+              label: '定制间歇课',
+              mode: 'prefill' as const,
+              text: '帮我编一节 90 分钟甜区 3×15 分钟的课并排进日历',
+            },
+            {
+              id: 'guide_log_meal',
+              label: '记刚吃的饭',
+              mode: 'focus_meal' as const,
+              text: '',
+            },
+            {
+              id: 'guide_log_strength',
+              label: '补记力量训练',
+              mode: 'focus_strength' as const,
+              text: '',
+            },
+          ],
+    [isEn]
+  );
+
+  const handleGuideTagClick = useCallback(
+    (tag: (typeof activeGuideTags)[number]) => {
+      analytics.track('coach_guide_tag_click', { tagId: tag.id, slotMode });
+      if (tag.mode === 'send') {
+        setGuideTagsDismissed(true);
+        session.sendPrompt(tag.text, tag.id);
+        return;
+      }
+      if (tag.mode === 'prefill') {
+        session.setInputText(tag.text);
+        window.setTimeout(() => session.inputRef.current?.focus(), 20);
+        return;
+      }
+      if (tag.mode === 'focus_meal') {
+        session.handleChipClick({
+          id: tag.id,
+          label: tag.label,
+          action: 'focus_meal',
+        });
+        return;
+      }
+      session.handleChipClick({
+        id: tag.id,
+        label: tag.label,
+        action: 'focus_strength',
+      });
+    },
+    [session, slotMode]
+  );
+
+  const showActiveGuideTags =
+    slotMode === 'active_chat' &&
+    !guideTagsDismissed &&
+    !session.sending &&
+    !session.freeQuotaExhausted;
+
   const mealSamples = isEn ? MEAL_SAMPLES_EN : MEAL_SAMPLES_ZH;
   const strengthSamples = isEn ? STRENGTH_SAMPLES_EN : STRENGTH_SAMPLES_ZH;
   const showQuickSamples =
-    slotMode === 'pre_chat' &&
     !session.sending &&
     !session.freeQuotaExhausted &&
-    !session.hasUserMessage &&
+    (slotMode === 'pre_chat' ? !session.hasUserMessage : !guideTagsDismissed) &&
     (session.mealInputMode || session.strengthInputMode);
 
   return (
@@ -522,18 +626,42 @@ export function TodayCoachCard({
         />
       )}
 
-      {/* Optional 1-Tap Quick Examples (strictly pre-chat only; vanish immediately on send) */}
+      {/* Guided Usage Tags (vanish immediately after sending a message) */}
+      {showActiveGuideTags && !showQuickSamples && (
+        <div
+          className={`flex items-center gap-1.5 flex-wrap transition-opacity duration-150 ${
+            session.inputText.trim().length > 0 ? 'opacity-40' : 'opacity-100'
+          }`}
+        >
+          {activeGuideTags.map((tag) => (
+            <button
+              key={tag.id}
+              type="button"
+              disabled={session.sending}
+              onClick={() => handleGuideTagClick(tag)}
+              className="px-2.5 py-1 rounded-[10px] text-[11px] leading-snug chip-selectable transition-colors disabled:opacity-50"
+            >
+              {tag.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Optional 1-Tap Quick Examples (vanish immediately on send) */}
       {showQuickSamples && (
         <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-[#71717A]">
           {(session.strengthInputMode ? strengthSamples : mealSamples).map((sample) => (
             <button
               key={sample}
               type="button"
-              onClick={() =>
-                session.strengthInputMode
-                  ? session.selectStrengthSample(sample)
-                  : session.selectMealSample(sample)
-              }
+              onClick={() => {
+                setGuideTagsDismissed(true);
+                if (session.strengthInputMode) {
+                  session.selectStrengthSample(sample);
+                } else {
+                  session.selectMealSample(sample);
+                }
+              }}
               className="px-2.5 py-1 rounded-lg bg-[#F5F5F2] hover:bg-[#EAEAE4] text-[#52525B] transition-colors"
             >
               {sample}
@@ -543,7 +671,7 @@ export function TodayCoachCard({
       )}
 
       {/* Inline Chat Input + Voice Input */}
-      <form onSubmit={session.handleFormSubmit} className="flex items-center gap-1.5 sm:gap-2 min-w-0 w-full text-xs">
+      <form onSubmit={handleFormSubmitWithGuideDismiss} className="flex items-center gap-1.5 sm:gap-2 min-w-0 w-full text-xs">
         {voice.state === 'recording' ? (
           <>
             <div className="min-w-0 flex-1 h-10 px-3.5 rounded-xl bg-[#FFF4F0] flex items-center justify-between gap-3">

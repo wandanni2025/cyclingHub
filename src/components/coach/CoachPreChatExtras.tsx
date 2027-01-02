@@ -161,13 +161,13 @@ export function CoachPreChatExtras({
 
   return (
     <>
-      {/* Context-Aware 1-Tap Starter Chips (max 4) */}
+      {/* Context-Aware 1-Tap Starter Chips (max 5) */}
       <div
         className={`flex flex-wrap items-center gap-2 transition-opacity duration-150 ${
           dimChips ? 'opacity-35' : 'opacity-100'
         }`}
       >
-        {chips.slice(0, 4).map((chip) => {
+        {chips.slice(0, 5).map((chip) => {
           const isActive =
             (chip.action === 'focus_meal' && inputFocusMode === 'meal') ||
             (chip.action === 'focus_strength' && inputFocusMode === 'strength');

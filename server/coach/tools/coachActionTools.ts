@@ -23,6 +23,7 @@ import type {
 } from '../../../src/types.ts';
 import { sanitizeMealItems } from '../../engines/coachChat.ts';
 import {
+  resolveStrengthLogDateYmd,
   sanitizeLlmMicronutrientLogs,
   sanitizeLlmReminderOps,
   sanitizeLlmSaveCustomFood,
@@ -71,7 +72,7 @@ export const TOOL_LOG_MEAL_ENTRY: StepFunToolDef = {
   function: {
     name: 'log_meal_entry',
     description:
-      'Record caloric food, drinks, or caloric supplements (e.g. meals, shakes, fish oil ~20 kcal) that the rider ALREADY ate/drank, OR amend a meal just logged in Recent chat in-place (`amendLastMeal: true`). Returns deterministic summed totals (totalKcal, totalCarbG, totalProteinG, totalFatG) so you never need mental addition. Do NOT call for questions, reminder requests, zero-kcal micronutrients, or accidental duplicate resends of an already-logged meal unless the rider explicitly says they had another/more. When amending a just-logged meal (e.g. correcting carb grams, weight, or portion), pass `amendLastMeal: true` with the COMPLETE revised `items` list (unchanged items + updated item). When referencing a Saved Custom Food / Combo or an earlier logged meal ("same as lunch + 20g cookies"), copy its exact macros into `items` (and call `log_micronutrients` for linked micronutrients).',
+      'Record caloric food, drinks, or caloric supplements (e.g. meals, shakes, energy gels, fish oil ~20 kcal) that the rider ALREADY ate/drank, OR amend a meal just logged in Recent chat in-place (`amendLastMeal: true`). Returns deterministic summed totals (totalKcal, totalCarbG, totalProteinG, totalFatG) so you never need mental addition. Do NOT call for questions, reminder requests, zero-kcal micronutrients, or accidental duplicate resends of an already-logged meal unless the rider explicitly says they had another/more. When the rider logs an energy gel, drink mix, or bar that matches an item in their Fuel Pantry (【车上补给柜】), ALWAYS use that pantry item’s exact carb grams (and kcal ≈ carbG×4) rather than generic 22g estimates. When amending a just-logged meal (e.g. correcting carb grams, weight, or portion), pass `amendLastMeal: true` with the COMPLETE revised `items` list (unchanged items + updated item). When referencing a Saved Custom Food / Combo or an earlier logged meal ("same as lunch + 20g cookies"), copy its exact macros into `items` (and call `log_micronutrients` for linked micronutrients).',
     parameters: {
       type: 'object',
       properties: {
@@ -148,8 +149,8 @@ export const TOOL_LOG_STRENGTH_SESSION: StepFunToolDef = {
         },
         day: {
           type: 'string',
-          enum: ['today', 'yesterday'],
-          description: 'Whether completed today (default) or yesterday.',
+          description:
+            'Completion date: "today" (default), "yesterday", or an exact recent date "YYYY-MM-DD" within the past 14 days (e.g. for "前天" / two days ago / a specific past weekday).',
         },
       },
       required: ['focus', 'durationMin', 'name', 'feel', 'rpe'],
@@ -294,6 +295,7 @@ export function createCoachActionToolRuntime(params: {
   defaultSlot: MealSlot;
   defaultRawText?: string;
   weightKg?: number;
+  todayYmd?: string;
   locale?: 'zh' | 'en';
 }): CoachActionToolRuntime {
   const locale = params.locale === 'en' ? 'en' : 'zh';
@@ -301,6 +303,14 @@ export function createCoachActionToolRuntime(params: {
   const defaultSlot = VALID_MEAL_SLOTS.has(params.defaultSlot) ? params.defaultSlot : 'snack';
   const defaultRawText = String(params.defaultRawText || '').trim().slice(0, 140);
   const safeWeightKg = Math.max(40, Math.min(120, Number(params.weightKg) || 65));
+  const rawToday = typeof params.todayYmd === 'string' ? params.todayYmd.trim().slice(0, 10) : '';
+  const safeTodayYmd =
+    rawToday.length === 10 &&
+    rawToday[4] === '-' &&
+    rawToday[7] === '-' &&
+    Number.isFinite(Date.parse(`${rawToday}T00:00:00Z`))
+      ? rawToday
+      : new Date().toISOString().slice(0, 10);
 
   let mealProposal: CoachActionMealProposal | null = null;
   let amendLastMealFlag = false;
@@ -390,6 +400,7 @@ export function createCoachActionToolRuntime(params: {
         };
       }
       strengthProposal = sanitized;
+      const resolvedDate = resolveStrengthLogDateYmd(sanitized.day, safeTodayYmd);
       const estimatedBonusKcal = sanitized.focus === 'upper_core' ? 100 : 200;
       const estimatedBonusProteinG =
         sanitized.focus === 'upper_core'
@@ -398,6 +409,7 @@ export function createCoachActionToolRuntime(params: {
       return {
         ok: true,
         action: 'log_strength_session',
+        date: resolvedDate,
         session: sanitized,
         estimatedBonusKcal,
         estimatedBonusProteinG,

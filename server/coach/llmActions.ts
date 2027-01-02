@@ -87,7 +87,8 @@ export interface LlmStrengthLog {
   name: string;
   feel: 'easy' | 'normal' | 'sore';
   rpe: number;
-  day: 'today' | 'yesterday';
+  /** 'today', 'yesterday', or an exact recent YYYY-MM-DD date within the past 14 days. */
+  day: string;
 }
 
 function shiftYmd(ymd: string, deltaDays: number): string {
@@ -279,8 +280,14 @@ export function sanitizeLlmStrengthLog(
           ? 'Full-Body Strength'
           : '全身力量';
   const name = String(obj.name || defaultName).trim().slice(0, 48) || defaultName;
-  const day: 'today' | 'yesterday' =
-    String(obj.day || '').toLowerCase() === 'yesterday' ? 'yesterday' : 'today';
+  const rawDay = String(obj.day || '').trim();
+  const rawDayLower = rawDay.toLowerCase();
+  const day =
+    rawDayLower === 'yesterday'
+      ? 'yesterday'
+      : /^\d{4}-\d{2}-\d{2}$/.test(rawDay.slice(0, 10))
+        ? rawDay.slice(0, 10)
+        : 'today';
 
   return { focus, durationMin, name, feel, rpe, day };
 }
@@ -429,6 +436,20 @@ export function buildMemoryOpsFromLlmActions(params: {
   return ops;
 }
 
+export function resolveStrengthLogDateYmd(day: string | undefined, todayYmd: string): string {
+  const safeToday = todayYmd.slice(0, 10);
+  const raw = String(day || '').trim();
+  if (!raw || raw.toLowerCase() === 'today') return safeToday;
+  if (raw.toLowerCase() === 'yesterday') return shiftYmd(safeToday, -1);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const minYmd = shiftYmd(safeToday, -14);
+    if (raw > safeToday) return safeToday;
+    if (raw < minYmd) return minYmd;
+    return raw;
+  }
+  return safeToday;
+}
+
 export function buildStrengthRecordFromLlmLog(params: {
   log: LlmStrengthLog;
   todayYmd: string;
@@ -439,7 +460,7 @@ export function buildStrengthRecordFromLlmLog(params: {
   bonusProteinG: number;
 } {
   const { log, todayYmd, weightKg } = params;
-  const date = log.day === 'yesterday' ? shiftYmd(todayYmd, -1) : todayYmd.slice(0, 10);
+  const date = resolveStrengthLogDateYmd(log.day, todayYmd);
   const safeW = Math.max(40, Math.min(120, weightKg || 65));
   const bonusKcal = log.focus === 'upper_core' ? 100 : 200;
   const bonusProteinG =
