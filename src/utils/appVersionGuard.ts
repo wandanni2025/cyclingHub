@@ -152,6 +152,13 @@ export function initAppVersionGuard(): void {
 
   let hiddenAt: number | null = null;
 
+  // Guard against weak-network SW fallback serving a stale cached index.html on cold open
+  window.setTimeout(() => {
+    if (document.visibilityState === 'visible') {
+      void checkForAppUpdate({ force: true, autoReloadIfIdle: true });
+    }
+  }, 3500);
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       hiddenAt = Date.now();
@@ -159,18 +166,18 @@ export function initAppVersionGuard(): void {
     }
     const awayMs = hiddenAt ? Date.now() - hiddenAt : 0;
     hiddenAt = null;
-    // Reload seamlessly if user returns after stepping away (>= 30s) and isn't typing/in a modal
-    void checkForAppUpdate({ autoReloadIfIdle: awayMs >= 30_000 });
+    // Reload seamlessly if user returns after stepping away (>= 5s) and isn't typing/in a modal
+    void checkForAppUpdate({ autoReloadIfIdle: awayMs >= 5_000 });
   });
 
   window.addEventListener('online', () => {
-    void checkForAppUpdate({ autoReloadIfIdle: false });
+    void checkForAppUpdate({ autoReloadIfIdle: true });
   });
 
-  // Gentle 5-minute background heartbeat for pinned desktop tabs
+  // Gentle 3-minute background heartbeat for pinned desktop tabs
   window.setInterval(() => {
     if (document.visibilityState === 'visible') {
       void checkForAppUpdate({ autoReloadIfIdle: false });
     }
-  }, 5 * 60_000);
+  }, 3 * 60_000);
 }

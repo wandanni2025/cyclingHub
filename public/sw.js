@@ -6,7 +6,7 @@
  *   and webfont CDNs (fonts.loli.net, cdn.jsdelivr.net) -> instant offline & revisit rendering.
  * - Network-First (2.5s timeout) with cached /index.html fallback for SPA document navigations.
  */
-const STATIC_CACHE = 'chub-static-v5';
+const STATIC_CACHE = 'chub-static-v6';
 const IMMUTABLE_CACHE = 'chub-immutable-v1';
 const FONT_CACHE = 'chub-fonts-v1';
 const ACTIVE_CACHES = new Set([STATIC_CACHE, IMMUTABLE_CACHE, FONT_CACHE]);
@@ -26,7 +26,7 @@ self.addEventListener('install', (event) => {
       await Promise.allSettled(
         PRECACHE_URLS.map(async (url) => {
           try {
-            const resp = await fetch(url, { cache: 'default' });
+            const resp = await fetch(url, { cache: 'no-cache' });
             if (resp && resp.ok) {
               await cache.put(url, resp);
             }
