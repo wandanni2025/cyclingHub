@@ -399,11 +399,53 @@ export function buildBoostFtpDiagnosisCard(params: {
       ? hp.inferredAvailableDays
       : [2, 4, 6, 7];
 
+  // For boosting FTP (aerobic threshold), evaluate aerobic FTP-relevant dimensions first
+  // so 5s sprint or 1m anaerobic never contradicts VO2max / Threshold FTP prescriptions.
+  const cp5m = w90?.cpPeaks90d?.find((p) => p.key === '300');
+  const cp20m = w90?.cpPeaks90d?.find((p) => p.key === '1200');
+  const ceilingRatio =
+    cp5m && cp20m && cp20m.watts > 0 ? cp5m.watts / cp20m.watts : null;
+  const AEROBIC_FTP_KEYS = new Set<HexagonDimensionKey>([
+    'vo2max',
+    'threshold',
+    'durability',
+    'climbing',
+  ]);
+  const aerobicDims = (ab?.dimensions || [])
+    .filter((d) => d && AEROBIC_FTP_KEYS.has(d.key))
+    .sort((a, b) => a.score - b.score);
+  const rawLimiter =
+    ab?.limiter && AEROBIC_FTP_KEYS.has(ab.limiter.key)
+      ? ab.limiter
+      : ab?.secondaryLimiter && AEROBIC_FTP_KEYS.has(ab.secondaryLimiter.key)
+        ? ab.secondaryLimiter
+        : aerobicDims[0] || null;
+  const recommendVo2 =
+    rawLimiter?.key === 'vo2max' ||
+    (ceilingRatio !== null && ceilingRatio < 1.14);
+  const rawShortZh =
+    (rawLimiter as { shortLabel?: string; label?: string } | null)?.shortLabel ||
+    (rawLimiter as { label?: string } | null)?.label;
+  const ftpLimiterLabelZh = rawShortZh
+    ? rawShortZh
+    : ab?.limiter
+      ? recommendVo2
+        ? 'VO2max'
+        : '乳酸阈值'
+      : null;
+  const ftpLimiterLabelEn = rawLimiter?.key
+    ? rawLimiter.key.toUpperCase()
+    : ab?.limiter
+      ? recommendVo2
+        ? 'VO2MAX'
+        : 'THRESHOLD'
+      : null;
+
   const statusChips: CoachReplyStatusChip[] = [];
-  if (ab?.limiter?.shortLabel) {
+  if (ftpLimiterLabelZh && ftpLimiterLabelEn) {
     statusChips.push({
-      label: isEn ? 'Top limiter' : '短板',
-      value: isEn ? ab.limiter.key.toUpperCase() : ab.limiter.shortLabel,
+      label: isEn ? 'FTP limiter' : '提瓦限速',
+      value: isEn ? ftpLimiterLabelEn : ftpLimiterLabelZh,
       tone: 'caution',
     });
   }
@@ -434,15 +476,6 @@ export function buildBoostFtpDiagnosisCard(params: {
       tone: 'neutral',
     });
   }
-
-  // Decide recommended direction: if VO2max ceiling or anaerobic is the limiter and athlete has aerobic base, recommend VO2max ceiling push; otherwise Threshold/Sweet Spot base!
-  const cp5m = w90?.cpPeaks90d?.find((p) => p.key === '300');
-  const cp20m = w90?.cpPeaks90d?.find((p) => p.key === '1200');
-  const ceilingRatio =
-    cp5m && cp20m && cp20m.watts > 0 ? cp5m.watts / cp20m.watts : null;
-  const recommendVo2 =
-    ab?.limiter?.key === 'vo2max' ||
-    (ceilingRatio !== null && ceilingRatio < 1.14);
 
   const optionA: CoachReplyChoiceOption = {
     id: 'A',
@@ -488,13 +521,15 @@ export function buildBoostFtpDiagnosisCard(params: {
     },
   };
 
-  const limiterPhraseZh = ab?.limiter?.shortLabel ? `第一短板在「${ab.limiter.shortLabel}」` : '当前以 FTP 阈值推进为核心';
+  const limiterPhraseZh = ftpLimiterLabelZh
+    ? `提瓦核心限速在「${ftpLimiterLabelZh}」`
+    : '当前以 FTP 阈值推进为核心';
   const ratioNoteZh =
     ceilingRatio !== null
       ? `，近 90 天 5m/20m 比值约 ${ceilingRatio.toFixed(2)}`
       : '';
   const reply = isEn
-    ? `Looked at your baseline${ab?.limiter?.key ? ` (top limiter: ${ab.limiter.key})` : ''}. Pick A for steady Threshold/SST duration or B to raise your VO2max ceiling first — confirming builds your 4-week preview right away. 🎯`
+    ? `Looked at your baseline${ftpLimiterLabelEn ? ` (FTP limiter: ${ftpLimiterLabelEn.toLowerCase()})` : ''}. Pick A for steady Threshold/SST duration or B to raise your VO2max ceiling first — confirming builds your 4-week preview right away. 🎯`
     : loadHistoryUnavailable
       ? `结合你的 FTP ${Math.round(ftp)}W（${(ftp / Math.max(35, weightKg)).toFixed(2)} W/kg），我给你拆了两条 4 周提瓦路线 🎯 选好点确认，立刻生成可预览/一键应用日历的 4 周课表。`
       : `看了你的近 90 天底子和状态，${limiterPhraseZh}${ratioNoteZh}，${

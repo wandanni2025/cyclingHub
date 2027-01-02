@@ -272,6 +272,7 @@ import {
   markWechatPayOrderStatus,
   queryWechatPayOrderByOutTradeNo,
   resolveOrderExpireMs,
+  resolveTrialToAnnualCreditYuan,
   resolveWechatPaySkuAmount,
 } from '../services/wechatPay.ts';
 import {
@@ -564,7 +565,14 @@ export async function handleProfileAndBillingRoutes(ctx: AuthedApiRequestContext
         return sendJson(res, 400, { error: '无效会员套餐 SKU' }, allowOrigin);
       }
 
-      const pricing = resolveWechatPaySkuAmount(sku, cfg.wechatPay.promoActive);
+      const stForPay = getUserState(uid);
+      const trialCreditYuan = resolveTrialToAnnualCreditYuan({
+        membership: stForPay.profile.membership,
+        proExpiresAt: stForPay.profile.proExpiresAt,
+        orders: stForPay.orders,
+        promoActive: cfg.wechatPay.promoActive,
+      });
+      const pricing = resolveWechatPaySkuAmount(sku, cfg.wechatPay.promoActive, trialCreditYuan);
       const nowMs = Date.now();
       if (!forceNew) {
         const reusable = findReusablePendingWechatOrder({

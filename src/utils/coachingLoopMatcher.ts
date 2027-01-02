@@ -379,7 +379,7 @@ export function detectRecentFtpBreakthroughSignal(params: {
   for (const a of acts) {
     if (!a || a.isStravaDerived || typeof a.date !== 'string') continue;
     const age = diffDaysYmd(params.todayYmd, a.date.slice(0, 10));
-    if (age < 0 || age > 21) continue;
+    if (age < 0 || age > 45) continue;
     const w20 = Number(a.cpWindows?.['1200']?.watts || 0);
     const w60 = Number(a.cpWindows?.['3600']?.watts || 0);
     const est20 = w20 > 0 ? Math.round(w20 * 0.95) : 0;

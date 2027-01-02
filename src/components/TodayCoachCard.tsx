@@ -280,6 +280,7 @@ export function TodayCoachCard({
     let hasSwim = false;
     for (const c of crossSportActivities) {
       if (!c || !c.date) continue;
+      if (c.sport === 'other_endurance' && Math.round(c.tss || 0) < 25) continue;
       const ms = Date.parse(`${c.date.slice(0, 10)}T00:00:00Z`);
       if (!Number.isFinite(ms)) continue;
       const age = Math.round((todayMs - ms) / 86_400_000);
@@ -680,7 +681,30 @@ export function TodayCoachCard({
         </button>
       </div>
 
-      {/* Collapsible Coach Impressions Drawer */}
+      {/* Post-Honeymoon Coach Memory Asset Bar for Free Users */}
+      {!isPro &&
+        slotMode === 'active_chat' &&
+        session.quota.honeymoonRemaining === 0 &&
+        impressionNotes.length > 0 &&
+        !session.freeQuotaExhausted && (
+          <div className="rounded-xl bg-[#F7F7F5] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+            <span className="text-[#52525B] num-tabular truncate">
+              {pick(
+                `已积累 ${impressionNotes.length} 条专属生理指纹与作息记忆`,
+                `${impressionNotes.length} personal physiology & schedule notes saved`
+              )}
+            </span>
+            {onOpenPro && (
+              <button
+                type="button"
+                onClick={() => onOpenPro('coach_memory_lock')}
+                className="text-[#D94E1F] hover:opacity-80 font-medium shrink-0 transition-opacity"
+              >
+                {pick('升级 Pro 持续生效 →', 'Keep active with Pro →')}
+              </button>
+            )}
+          </div>
+        )}
       {showImpressions && (
         <Suspense fallback={null}>
           <CoachImpressionsDrawer
@@ -812,6 +836,7 @@ export function TodayCoachCard({
           ftp={profile.ftp}
           weightKg={profile.weightKg}
           icuConnected={icuConnected}
+          impressionCount={impressionNotes.length}
           nutritionToday={nutritionToday}
           onOpenPro={onOpenPro}
           onGoNutrition={onGoNutrition}

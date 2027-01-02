@@ -1543,7 +1543,7 @@ export function DashboardView({
           )}
 
           {safeActivities.length === 0 ? (
-            icuConnected && icuSkippedStravaStubs > 0 ? (
+            icuConnected ? (
               <div className="pt-4">
                 <Suspense fallback={null}>
                   <StravaStubNoticeCard

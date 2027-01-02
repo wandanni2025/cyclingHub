@@ -1536,6 +1536,8 @@ export interface CoachChatQuota {
   remaining: number;
   isPro: boolean;
   date: string;
+  /** Remaining cumulative honeymoon turns before Free tier tightens to 1 turn/day. */
+  honeymoonRemaining?: number;
 }
 
 export interface WellnessSnapshot {

@@ -196,7 +196,9 @@ export interface UserTenantState {
   coachChat?: {
     date: string;
     turnsUsedToday: number;
+    totalTurnsUsed?: number;
     messages: CoachChatMessage[];
+    historyByDate?: Record<string, CoachChatMessage[]>;
   };
   orders: DomesticPaymentOrder[];
   usedRedeemCodes: string[];

@@ -278,6 +278,8 @@ interface FuelingPlanCardProps {
   messageId?: string;
   todayYmd: string;
   plan: CoachChatFuelingCardData;
+  lockedTimeline?: boolean;
+  onUnlockPro?: () => void;
   onOpenCabinet?: () => void;
   onNutritionUpdated?: (dashboard: DailyNutritionDashboard) => void;
   onSessionUpdated?: (messages: CoachChatMessage[], quota: CoachChatQuota) => void;
@@ -288,6 +290,8 @@ export function FuelingPlanCard({
   messageId,
   todayYmd,
   plan,
+  lockedTimeline = false,
+  onUnlockPro,
   onOpenCabinet,
   onNutritionUpdated,
   onSessionUpdated,
@@ -402,37 +406,72 @@ export function FuelingPlanCard({
         </div>
       </div>
 
-      {plan.timeline.length > 0 && (
-        <div className="px-3.5 py-1 border-t border-[#ECECE7] divide-y divide-[#F2F2EE]">
-          {plan.timeline.map((step, idx) => {
-            const isCaf = Boolean(step.isCaffeine);
-            return (
-              <div
-                key={`${step.minuteLabel}_${idx}`}
-                className="py-1.5 flex items-start sm:items-baseline justify-between gap-2.5 text-[11.5px] num-tabular"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2.5 min-w-0 flex-1">
-                  <span
-                    className={`sm:w-[4.5rem] shrink-0 font-semibold ${
-                      isCaf ? 'text-[#D94E1F]' : 'text-[#52525B]'
-                    }`}
+      {plan.timeline.length > 0 && (() => {
+        const shouldGateTail = Boolean(lockedTimeline && onUnlockPro && plan.timeline.length > 2);
+        const visibleSteps = shouldGateTail ? plan.timeline.slice(0, 2) : plan.timeline;
+        const hiddenSteps = shouldGateTail ? plan.timeline.slice(2) : [];
+        return (
+          <div className="px-3.5 py-1 border-t border-[#ECECE7]">
+            <div className="divide-y divide-[#F2F2EE]">
+              {visibleSteps.map((step, idx) => {
+                const isCaf = Boolean(step.isCaffeine);
+                return (
+                  <div
+                    key={`${step.minuteLabel}_${idx}`}
+                    className="py-1.5 flex items-start sm:items-baseline justify-between gap-2.5 text-[11.5px] num-tabular"
                   >
-                    {step.minuteLabel}
-                  </span>
-                  <span className="text-[#71717A] min-w-0 leading-snug">{step.phaseAnchor}</span>
+                    <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2.5 min-w-0 flex-1">
+                      <span
+                        className={`sm:w-[4.5rem] shrink-0 font-semibold ${
+                          isCaf ? 'text-[#D94E1F]' : 'text-[#52525B]'
+                        }`}
+                      >
+                        {step.minuteLabel}
+                      </span>
+                      <span className="text-[#71717A] min-w-0 leading-snug">{step.phaseAnchor}</span>
+                    </div>
+                    <span
+                      className={`font-medium text-right shrink-0 ${
+                        isCaf ? 'text-[#D94E1F]' : 'text-[#18181B]'
+                      }`}
+                    >
+                      {step.itemText}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            {hiddenSteps.length > 0 && (
+              <div className="relative pt-1 pb-2 border-t border-[#F2F2EE]">
+                <div className="divide-y divide-[#F2F2EE] blur-[3.5px] opacity-55 select-none pointer-events-none" aria-hidden="true">
+                  {hiddenSteps.slice(0, 2).map((step, idx) => (
+                    <div
+                      key={`locked_${idx}`}
+                      className="py-1.5 flex items-baseline justify-between gap-2.5 text-[11.5px] num-tabular"
+                    >
+                      <span className="font-semibold text-[#52525B]">{step.minuteLabel}</span>
+                      <span className="text-[#71717A] truncate">{step.phaseAnchor}</span>
+                      <span className="font-medium text-[#18181B]">{step.itemText}</span>
+                    </div>
+                  ))}
                 </div>
-                <span
-                  className={`font-medium text-right shrink-0 ${
-                    isCaf ? 'text-[#D94E1F]' : 'text-[#18181B]'
-                  }`}
-                >
-                  {step.itemText}
-                </span>
+                <div className="inset-x-0 bottom-1.5 flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={onUnlockPro}
+                    className="h-7.5 px-3.5 rounded-lg bg-[#D94E1F] hover:bg-[#C24118] text-white text-[11.5px] font-medium shadow-2xs transition-colors num-tabular"
+                  >
+                    {pick(
+                      `解锁剩余 ${hiddenSteps.length} 个吃胶与控咖节点 · Pro`,
+                      `Unlock ${hiddenSteps.length} timed gel & caffeine cues · Pro`
+                    )}
+                  </button>
+                </div>
               </div>
-            );
-          })}
-        </div>
-      )}
+            )}
+          </div>
+        );
+      })()}
 
       <div className="px-3.5 py-2 border-t border-[#ECECE7] bg-[#FAFAF8] flex flex-wrap items-center justify-between gap-2">
         {onOpenCabinet ? (
@@ -728,6 +767,8 @@ export function ProfileUpdateReceiptCard({
 interface PlanPreviewReceiptCardProps {
   preview: CoachChatPlanPreviewCardData;
   todayYmd: string;
+  isPro?: boolean;
+  onOpenPro?: (trigger?: string) => void;
   onSelectWorkout?: (w: Workout, defaultDate?: string) => void;
   onPlanUpdated?: (plan: TrainingPlan) => void;
   onGoPlan?: () => void;
@@ -739,6 +780,8 @@ interface PlanPreviewReceiptCardProps {
 export function PlanPreviewReceiptCard({
   preview,
   todayYmd,
+  isPro = false,
+  onOpenPro,
   onSelectWorkout,
   onPlanUpdated,
   onGoPlan,
@@ -752,6 +795,14 @@ export function PlanPreviewReceiptCard({
 
   const handleApply = async () => {
     if (applying || applied) return;
+    if (!isPro && preview.totalWeeks >= 2 && onOpenPro) {
+      analytics.track('pro_gate_intercept', {
+        surface: 'coach_chat_plan_preview',
+        totalWeeks: preview.totalWeeks,
+      });
+      onOpenPro('plan_apply_4wk');
+      return;
+    }
     setApplying(true);
     onError?.(null);
     try {
@@ -764,6 +815,11 @@ export function PlanPreviewReceiptCard({
         goalMode: res.plan.input.goalMode,
       });
     } catch (err: unknown) {
+      const e = err as { code?: string; status?: number; message?: string };
+      if ((e?.code === 'pro_required' || e?.status === 403) && onOpenPro) {
+        onOpenPro('plan_apply_4wk');
+        return;
+      }
       onError?.(
         err instanceof Error ? err.message : pick('应用计划失败', 'Failed to apply plan')
       );

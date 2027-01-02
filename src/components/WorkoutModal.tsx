@@ -957,7 +957,13 @@ export function WorkoutModal({
                 }}
                 className="h-8.5 px-3 rounded-[9px] bg-[#FFF4F0] hover:bg-[#FFEAE2] text-[#D94E1F] text-xs font-medium transition-colors disabled:opacity-50"
               >
-                {pick('按今日状态微调', 'Adapt with Coach')}
+                {(() => {
+                  const now = new Date();
+                  const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                  return syncDate && syncDate > todayLocal
+                    ? pick('按排课日微调', 'Adapt with Coach')
+                    : pick('按今日状态微调', 'Adapt with Coach');
+                })()}
               </button>
             )}
           </div>

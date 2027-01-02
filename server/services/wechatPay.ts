@@ -65,18 +65,91 @@ const PROMO_PRICE_YUAN: Record<RedeemSku, number> = {
   pro_year: 89,
 };
 
+const TRIAL_CREDIT_WINDOW_MS = 7 * 86_400_000;
+
+/**
+ * Computes the 100% 7-day Trial Pass (`pro_race`) upgrade credit toward an Annual Pass (`pro_year`).
+ * Valid within 7 days of purchasing `pro_race` (or while `pro_race` membership is still active)
+ * as long as no subsequent `pro_year` order has already consumed it.
+ */
+export function resolveTrialToAnnualCreditYuan(params: {
+  membership?: string | null;
+  proExpiresAt?: string | null;
+  orders?: Array<{
+    sku: string;
+    amountYuan: number;
+    status: string;
+    createdAt: string;
+  }> | null;
+  promoActive?: boolean;
+  nowMs?: number;
+}): number {
+  const now = params.nowMs ?? Date.now();
+  const orders = Array.isArray(params.orders) ? params.orders : [];
+  let latestAnnualMs = -Infinity;
+  for (const o of orders) {
+    if (!o || o.status !== 'paid' || o.sku !== 'pro_year') continue;
+    const ms = Date.parse(o.createdAt);
+    if (Number.isFinite(ms) && ms > latestAnnualMs) {
+      latestAnnualMs = ms;
+    }
+  }
+  let bestCredit = 0;
+  let bestTrialMs = -Infinity;
+  for (const o of orders) {
+    if (!o || o.status !== 'paid' || o.sku !== 'pro_race') continue;
+    const ms = Date.parse(o.createdAt);
+    const amt = Number(o.amountYuan);
+    if (!Number.isFinite(ms) || !Number.isFinite(amt) || amt <= 0 || amt > 15) continue;
+    if (ms <= latestAnnualMs) continue;
+    if (now - ms <= TRIAL_CREDIT_WINDOW_MS && ms <= now + 60_000 && ms > bestTrialMs) {
+      bestTrialMs = ms;
+      bestCredit = Math.round(amt * 100) / 100;
+    }
+  }
+  if (bestCredit > 0) return bestCredit;
+
+  if (params.membership === 'pro_race' && params.proExpiresAt) {
+    const expMs = Date.parse(params.proExpiresAt);
+    if (Number.isFinite(expMs) && expMs > now && expMs > latestAnnualMs) {
+      return params.promoActive ? PROMO_PRICE_YUAN.pro_race : MEMBERSHIP_SKUS.pro_race.priceYuan;
+    }
+  }
+  return 0;
+}
+
 export function resolveWechatPaySkuAmount(
   sku: RedeemSku,
-  promoActive = false
-): { amountYuan: number; amountFen: number; label: string; days: number; tier: 'pro' | 'pro_race' } {
+  promoActive = false,
+  trialCreditYuan = 0
+): {
+  amountYuan: number;
+  amountFen: number;
+  baseAmountYuan: number;
+  creditAppliedYuan: number;
+  label: string;
+  days: number;
+  tier: 'pro' | 'pro_race';
+} {
   const spec = MEMBERSHIP_SKUS[sku];
   if (!spec) throw new Error(`无效会员套餐 SKU: ${sku}`);
-  const amountYuan = promoActive ? PROMO_PRICE_YUAN[sku] : spec.priceYuan;
+  const baseAmountYuan = promoActive ? PROMO_PRICE_YUAN[sku] : spec.priceYuan;
+  const creditAppliedYuan =
+    sku === 'pro_year' && trialCreditYuan > 0
+      ? Math.min(15, Math.max(0, Math.round(trialCreditYuan * 100) / 100))
+      : 0;
+  const amountYuan = Math.max(1, Math.round((baseAmountYuan - creditAppliedYuan) * 100) / 100);
   const amountFen = Math.round(amountYuan * 100);
+  const label =
+    creditAppliedYuan > 0
+      ? `${spec.label}（已抵扣体验卡 ¥${creditAppliedYuan}）`
+      : spec.label;
   return {
     amountYuan,
     amountFen,
-    label: spec.label,
+    baseAmountYuan,
+    creditAppliedYuan,
+    label,
     days: spec.days,
     tier: spec.tier,
   };

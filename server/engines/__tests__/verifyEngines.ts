@@ -15470,6 +15470,283 @@ await (async () => {
   assert.equal(getUserState(triUser.id).crossSportActivities?.length, 0);
 }
 
+// 102. Honeymoon -> Post-Honeymoon Quota, 7-Day Trial Annual Credit, Aerobic-Only FTP Limiter, 45d eFTP Window & Hike Filter
+await (async () => {
+  const {
+    HONEYMOON_TOTAL_FREE_TURNS,
+    POST_HONEYMOON_DAILY_FREE_TURNS,
+  } = await import('../coachChat.ts');
+  const {
+    resolveTrialToAnnualCreditYuan,
+  } = await import('../../services/wechatPay.ts');
+  const {
+    computeClientTrialUpgradeCreditYuan,
+  } = await import('../../../src/components/ProUpgradeDialog.tsx');
+  const {
+    detectRecentFtpBreakthroughSignal,
+  } = await import('../../../src/utils/coachingLoopMatcher.ts');
+  const {
+    buildBoostFtpDiagnosisCard,
+  } = await import('../../coach/tools/periodizationTools.ts');
+
+  // 102a. 8-Turn Honeymoon (3/day) -> Post-Honeymoon (1/day)
+  assert.equal(HONEYMOON_TOTAL_FREE_TURNS, 8);
+  assert.equal(POST_HONEYMOON_DAILY_FREE_TURNS, 1);
+  const qHoneymoonDay3 = resolveCoachChatQuota(
+    {
+      date: '2027-01-02',
+      turnsUsedToday: 1,
+      totalTurnsUsed: 7, // 6 prior + 1 today -> priorDaysTurns = 6 < 8
+      messages: [],
+    },
+    '2027-01-02',
+    false
+  );
+  assert.equal(qHoneymoonDay3.limit, 3);
+  assert.equal(qHoneymoonDay3.remaining, 2);
+  assert.equal(qHoneymoonDay3.honeymoonRemaining, 1);
+
+  const qPostHoneymoon = resolveCoachChatQuota(
+    {
+      date: '2027-01-02',
+      turnsUsedToday: 3,
+      totalTurnsUsed: 9, // 9 prior turns by tomorrow (2027-01-03)
+      messages: [],
+    },
+    '2027-01-03',
+    false
+  );
+  assert.equal(qPostHoneymoon.limit, 1);
+  assert.equal(qPostHoneymoon.remaining, 1);
+  assert.equal(qPostHoneymoon.honeymoonRemaining, 0);
+
+  const qPostHoneymoonExhausted = resolveCoachChatQuota(
+    {
+      date: '2027-01-03',
+      turnsUsedToday: 1,
+      totalTurnsUsed: 10,
+      messages: [],
+    },
+    '2027-01-03',
+    false
+  );
+  assert.equal(qPostHoneymoonExhausted.limit, 1);
+  assert.equal(qPostHoneymoonExhausted.remaining, 0);
+
+  // 102b. 7-Day Trial Pass (`pro_race`) 100% credit toward Annual (`pro_year`) + contextual SKU defaults
+  const nowMs = Date.parse('2027-01-02T10:00:00.000Z');
+  const trialOrders = [
+    {
+      sku: 'pro_race',
+      amountYuan: 8.9,
+      status: 'paid',
+      createdAt: '2027-01-01T08:00:00.000Z',
+    },
+  ];
+  const creditWithin7d = resolveTrialToAnnualCreditYuan({
+    membership: 'pro_race',
+    proExpiresAt: '2027-01-08T08:00:00.000Z',
+    orders: trialOrders,
+    promoActive: true,
+    nowMs,
+  });
+  assert.equal(creditWithin7d, 8.9);
+  assert.equal(
+    computeClientTrialUpgradeCreditYuan({
+      membership: 'pro_race',
+      proExpiresAt: '2027-01-08T08:00:00.000Z',
+      orders: trialOrders.map((o, i) => ({ ...o, orderNo: `ORD_${i}`, channel: 'wechat' })),
+      usePromoPrice: true,
+      nowMs,
+    }),
+    8.9
+  );
+  const annualPriced = resolveWechatPaySkuAmount('pro_year', true, creditWithin7d);
+  assert.equal(annualPriced.baseAmountYuan, 89);
+  assert.equal(annualPriced.creditAppliedYuan, 8.9);
+  assert.equal(annualPriced.amountYuan, 80.1);
+  assert.equal(annualPriced.amountFen, 8010);
+
+  // Once annual is already paid after the trial, credit resets to 0
+  const creditAfterAnnualConsumed = resolveTrialToAnnualCreditYuan({
+    membership: 'pro',
+    proExpiresAt: '2028-01-08T08:00:00.000Z',
+    orders: [
+      ...trialOrders,
+      {
+        sku: 'pro_year',
+        amountYuan: 80.1,
+        status: 'paid',
+        createdAt: '2027-01-02T09:00:00.000Z',
+      },
+    ],
+    promoActive: true,
+    nowMs,
+  });
+  assert.equal(creditAfterAnnualConsumed, 0);
+
+  // Expired >7d trial gets 0 credit
+  assert.equal(
+    resolveTrialToAnnualCreditYuan({
+      membership: 'free',
+      proExpiresAt: '2026-12-20T08:00:00.000Z',
+      orders: [
+        {
+          sku: 'pro_race',
+          amountYuan: 8.9,
+          status: 'paid',
+          createdAt: '2026-12-13T08:00:00.000Z',
+        },
+      ],
+      promoActive: true,
+      nowMs,
+    }),
+    0
+  );
+
+  // Contextual SKU routing: execution locks & active trial default to Annual; exploratory banners keep 7d trial
+  assert.equal(resolveDefaultProSku('free', 'plan_apply_4wk'), 'pro_year');
+  assert.equal(resolveDefaultProSku('free', 'week_plan_apply'), 'pro_year');
+  assert.equal(resolveDefaultProSku('pro_race', 'header_badge'), 'pro_year');
+  assert.equal(resolveDefaultProSku('free', 'radar_banner'), 'pro_race');
+
+  // 102c. Aerobic-Only FTP Limiter Alignment: `sprint` overall hexagon weakness never hijacks FTP diagnosis
+  const sprintWeakAudit: any = {
+    totalRides: 10,
+    totalHours: 16,
+    weeklyAvgHours: 6.5,
+    totalTss: 820,
+    ridesWithPower: 10,
+    longestRideSec: 9000,
+    longestRideKm: 75,
+    maxElevationM: 900,
+    hasOver2h30Ride: true,
+    zonePct: { endurance: 0.78, tempoThreshold: 0.17, highIntensity: 0.05 },
+    diagnosisTag: 'balanced',
+    summaryNote: '',
+    habitProfile: {
+      weekdayRideCounts: { 2: 4, 4: 4, 6: 4, 7: 4 },
+      preferredWeekdays: [2, 4, 6, 7],
+      typicalWeekdayMaxMin: 75,
+      typicalWeekendMaxMin: 150,
+    },
+    abilityProfile: {
+      dimensions: [
+        { key: 'sprint', label: '冲刺爆发', score: 28, wattsPerKg: 9.1, rawWatts: 550, note: '' },
+        { key: 'anaerobic', label: '无氧容量', score: 42, wattsPerKg: 5.5, rawWatts: 330, note: '' },
+        { key: 'vo2max', label: '最大摄氧', score: 51, wattsPerKg: 4.1, rawWatts: 246, note: '' },
+        { key: 'threshold', label: '乳酸阈值', score: 66, wattsPerKg: 3.6, rawWatts: 216, note: '' },
+        { key: 'durability', label: '有氧抗衰', score: 64, wattsPerKg: 3.1, rawWatts: 186, note: '' },
+        { key: 'climbing', label: '爬坡功重', score: 63, wattsPerKg: 3.6, rawWatts: 216, note: '' },
+      ],
+      strength: { key: 'threshold', label: '乳酸阈值', score: 66, wattsPerKg: 3.6, rawWatts: 216, note: '' },
+      limiter: { key: 'sprint', label: '冲刺爆发', score: 28, wattsPerKg: 9.1, rawWatts: 550, note: '' },
+      summaryNote: '',
+    },
+  };
+  const aerobicDiag = buildBoostFtpDiagnosisCard({
+    activities: [],
+    ftp: 216,
+    weightKg: 60,
+    todayYmd: '2027-01-02',
+    ctl: 48,
+    tsb: 2,
+    locale: 'zh',
+    audit: sprintWeakAudit,
+  });
+  const limiterChip = aerobicDiag.structuredCard.statusChips?.find((c) => c.label === '提瓦限速');
+  assert.ok(limiterChip, 'Expected aerobic FTP limiter status chip');
+  assert.equal(
+    limiterChip!.value.includes('最大摄氧') || limiterChip!.value.includes('VO2max'),
+    true,
+    `Expected VO2max aerobic limiter, got ${limiterChip!.value}`
+  );
+  assert.equal(aerobicDiag.recommendedStimulus, 'vo2max');
+  assert.equal(aerobicDiag.reply.includes('冲刺'), false, 'FTP boost diagnosis must not blame 5s sprint');
+
+  // 102d. 45-Day `.FIT` eFTP Breakthrough Window catches 32-day-old batch import while isolating Strava
+  const fit32dAgo: any = {
+    id: 'fit_32d',
+    name: 'Morning Climb FIT',
+    date: '2026-12-01',
+    sportType: 'Ride',
+    originProvider: 'fit_upload',
+    isStravaDerived: false,
+    movingSec: 3600,
+    distanceKm: 32,
+    elevationM: 520,
+    avgWatts: 215,
+    npWatts: 228,
+    intensityFactor: 1.14,
+    tss: 130,
+    workKj: 774,
+    cpWindows: { '1200': { watts: 240 } },
+    workBlocks: [],
+    stimulusClass: 'tempo_threshold',
+    countsAsQuality: true,
+  };
+  const btSig = detectRecentFtpBreakthroughSignal({
+    activities: [fit32dAgo],
+    currentFtp: 200,
+    todayYmd: '2027-01-02',
+  });
+  assert.ok(btSig, '32-day-old FIT upload should trigger 1-tap eFTP breakthrough chip within 45d window');
+  assert.equal(btSig!.suggestedFtp, 228);
+
+  // 102e. Casual `<25 TSS` `other_endurance` hike/walk does not hijack Coach opening greeting
+  const hikeHook = buildCoachOpeningHook({
+    todayYmd: '2027-01-02',
+    locale: 'zh',
+    icuConnected: true,
+    stravaConnected: false,
+    profile: { ftp: 240, weightKg: 65, membership: 'free' } as any,
+    activities: [fit32dAgo],
+    suppressPostRideGreeting: true,
+    scheduledWorkouts: [],
+    crossSportActivities: [
+      {
+        id: 'xs_lunch_hike',
+        date: '2027-01-02',
+        sport: 'other_endurance',
+        name: 'Lunch 徒步',
+        durationMin: 25,
+        distanceKm: 2.1,
+        tss: 10,
+        estKcal: 110,
+        source: 'icu',
+      },
+    ],
+  });
+  assert.equal(hikeHook.message.includes('跨项'), false, '10 TSS lunch walk must not hijack coach greeting');
+  assert.equal(hikeHook.eyebrow.includes('游/跑7天'), false, '10 TSS lunch walk must not add cross-sport eyebrow badge');
+
+  const swimHook = buildCoachOpeningHook({
+    todayYmd: '2027-01-02',
+    locale: 'zh',
+    icuConnected: true,
+    stravaConnected: false,
+    profile: { ftp: 240, weightKg: 65, membership: 'free' } as any,
+    activities: [fit32dAgo],
+    suppressPostRideGreeting: true,
+    scheduledWorkouts: [],
+    crossSportActivities: [
+      {
+        id: 'xs_morning_swim',
+        date: '2027-01-02',
+        sport: 'swim',
+        name: '早课游泳 2000m',
+        durationMin: 42,
+        distanceKm: 2.0,
+        tss: 50,
+        estKcal: 390,
+        source: 'icu',
+      },
+    ],
+  });
+  assert.equal(swimHook.eyebrow.includes('游/跑7天 +50 TSS'), true, 'Real swim session should surface in cross-sport eyebrow');
+  assert.equal(swimHook.message.includes('42 分钟游泳'), true, 'Real swim session should surface in rest-day greeting');
+})();
+
 resetMultiUserDbCache();
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log('✅ ALL 100 TRAINING SCIENCE, GEMINI COACH GATEWAY + STEPFUN AUTO-FALLBACK + Z2 INTENSITY ANCHOR + ZERO-😊 EXEMPLARS, ZWIFT DIRECTORY IMPORT + ICU STUB RESCUE + WELLNESS CTL/ATL/TSB BACKFILL, 7-CLASS FUEL TAXONOMY (0G COFFEE LIQUID / CHEW / OAT BAR / MANTOU) + EVENING CAF LOCK + 1:1 TIMELINE PARITY, SEMANTIC REAL-FOOD FUELING TIMING (ZERO-根 + LONG-Z2 + LLM DRINK-MIX DEDUP), THIN-BRAIN FUNCTION ACTION TOOLS + 1S THUMBS FEEDBACK FLYWHEEL (STEP 3/3), WEEKLY TRAINING BUDGET + HARD_VETO/SOFT_CAUTION TWO-TIER RISK CONTROL + ALL-WAVEFORM DURATION PRECISION (STEP 2/3), STRUCTURED WORKOUT PROTOCOL & RECEIPT-LOCKED COMPILER (STEP 1/3), ZERO-REGEX COACH QUALITY POLISH (VETERAN BAILOUT PERSONA + OPEN FUEL PANTRY TOOLS + SPARSE-HISTORY HABIT HONESTY + MULTI-LAYER NEWLINE NORMALIZATION), COACH ESCAPED-NEWLINE SANITIZER + ANTI-CRAWLER/BOT PROTECTION & RATE LIMITER, FTP MATH GUARD + DUAL-SOURCE DAILY REPORT DEDUP + IN-PLACE MEAL AMENDMENT, COACH TRUST & RESPONSE FINGERPRINT + PENDING LOOPS + A/B NEGOTIATION + GOLD EXEMPLARS + FEEDBACK FLYWHEEL, LOGGED-ONLY NUTRITION WEIGHTING & MULTI-DAY WELLNESS/EF TRAJECTORY, STRAVA AI/LLM HARD ISOLATION COMPLIANCE, CROSS-SOURCE DEDUP + SQLITE ORPHAN CLEANUP, 4D PERIODIC REVIEW & YEARLY EDITORIAL REPORT, PER-100G MEAL PARSER + CACHE + AUTO-HEAL, CALENDAR DELETE + ICU AUTO-SYNC + 1-CLICK UNDO, COACHBRAIN DIETARY FUELING PLUGIN & TOOL PARITY, LLM WORKOUT MULTI-GEL & SQLITE CACHE, UNIFIED SUPPLEMENT CABINET & EMPTY-PANTRY FUNNEL, MOBILE CHAT POST-SEND RETENTION & AUTO-COLLAPSE, SQLITE WAL INCREMENTAL PERSISTENCE, UNIFIED COACH-HOMEPAGE ARBITRATOR, HOMEPAGE FIRST-SCREEN ZERO-JUMP HYDRATION & CHAT RETENTION, 1:1 TITLE-BLOCK SYNTHESIS & MULTI-DAY BLOCK FATIGUE GUARD, GEL PANTRY BRAIN & UNIVERSAL AI TOOLSET, PERIODIC REVIEWS & WEEKLY PUSH/MAILER, AI COACH JSON RESCUE, CUSTOM GEL PANTRY & MULTI-GEL MIX PLANNER, 4-WEEK BLOCK CHECK-IN & WEEK 1 UNLOCK, SCHEDULED WORKOUT IDEMPOTENT DEDUP, SCHEDULED WORKOUT AUTO-RECONCILE & UNDO/ICU CLEANUP, SCHEDULED CALENDAR COURSE COACHING & 48H HABIT GUARD, SAME-MEAL CLONE & LATE-NIGHT GAP-FILL, VOICE ASR WAV ENCODER, POST-RIDE RECOVERY FUEL, FATIGUE DOWNGRADE GUARD, ON-BIKE FUELING, RECOVERY CALIBRATION, FAT-LOSS C/P/F PERIODIZATION, DIETARY PREFERENCE MEMORY, ONBOARDING TAKEOVER & 7D PAYOFF, RIDE EXECUTION WINS, QUICK SAVE TO FOOD LIBRARY, SMART SUPPLEMENT REMINDERS, COMBO FOOD + MICRONUTRIENT BINDING, LLM-FIRST STRUCTURED ACTIONS, BIDIRECTIONAL HABIT-ALIGNED COACH-CALENDAR SCHEDULING, PWA + STRAVA COACH WRITEBACK + LEG-FEEL CHECKIN, STRENGTH & MICRONUTRIENT LOGGING, FIT/FIT.GZ/NO-POWER PARSER, ICU STREAM MERGE, ZWIFT DIRECT-SYNC, DAILY COACH CHAT & E2E REGRESSION ASSERTIONS PASSED!');

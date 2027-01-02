@@ -848,7 +848,12 @@ export function buildCoachOpeningHook(params: {
     ? activities.filter((a) => !isEmptyStubActivity(a) && a.originProvider !== 'demo_seed')
     : [];
   const safeCross = Array.isArray(crossSportActivities)
-    ? crossSportActivities.filter((c) => Boolean(c) && (c.durationMin || 0) >= 10)
+    ? crossSportActivities.filter(
+        (c) =>
+          Boolean(c) &&
+          (c.durationMin || 0) >= 10 &&
+          (c.sport === 'run' || c.sport === 'swim' || Math.round(c.tss || 0) >= 25)
+      )
     : [];
   const crossRecent7d = safeCross.filter((c) => {
     const age = diffDaysYmd(todayYmd, String(c.date || '').slice(0, 10));

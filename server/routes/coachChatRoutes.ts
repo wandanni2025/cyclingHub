@@ -165,6 +165,7 @@ import {
 import {
   buildDeterministicCoachChatReply,
   buildDeterministicMealCoachReply,
+  countPriorDaysCoachTurns,
   detectDuplicateActionRefusal,
   detectFalseMealLogClaim,
   detectMealAmendmentFallback,
@@ -982,9 +983,12 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
         const keepDates = Object.keys(nextHistoryByDate).sort().slice(-14);
         const prunedHistoryByDate: Record<string, CoachChatMessage[]> = {};
         for (const d of keepDates) prunedHistoryByDate[d] = nextHistoryByDate[d];
+        const priorDaysTurns = countPriorDaysCoachTurns(st.coachChat, dateYmd);
+        const nextTurnsToday = isQuotaFreeAction ? quotaBefore.used : quotaBefore.used + 1;
         st.coachChat = {
           date: dateYmd,
-          turnsUsedToday: isQuotaFreeAction ? quotaBefore.used : quotaBefore.used + 1,
+          turnsUsedToday: nextTurnsToday,
+          totalTurnsUsed: priorDaysTurns + nextTurnsToday,
           messages: nextMessages,
           historyByDate: prunedHistoryByDate,
         };
@@ -1141,9 +1145,12 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
           ...(st.coachChat?.historyByDate || {}),
         };
         nextHistoryByDate[dateYmd] = nextMessages;
+        const priorDaysIce = countPriorDaysCoachTurns(st.coachChat, dateYmd);
+        const nextTurnsIce = isQuotaFreeAction ? quotaBefore.used : quotaBefore.used + 1;
         st.coachChat = {
           date: dateYmd,
-          turnsUsedToday: isQuotaFreeAction ? quotaBefore.used : quotaBefore.used + 1,
+          turnsUsedToday: nextTurnsIce,
+          totalTurnsUsed: priorDaysIce + nextTurnsIce,
           messages: nextMessages,
           historyByDate: nextHistoryByDate,
         };
@@ -1744,6 +1751,7 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
 
       // Plugin: Bidirectional Training Calendar Scheduler (single-day & full-week scheduling / clearing)
       let scheduledCalendarPayload: import('../../src/types.ts').CoachChatScheduledCalendar | null = null;
+      let freeGatedWeekPlanPayload: import('../../src/types.ts').CoachChatWeekPlanCardData | null = null;
       if (
         allowCalendarWriteThisTurn &&
         !isReminderOnlyTurn &&
@@ -1798,7 +1806,26 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
             explicitTodayMinOverride,
             wellnessRecent: st.wellnessRecent,
           });
-          if (calExec.receipt) {
+          if (calExec.receipt && !isPro && calExec.receipt.addedItems.length >= 3) {
+            // Free-tier "Preview Free -> Multi-Day Batch Execution Pro Gate":
+            // Render the full bespoke 7-day WeekPlanCard so the rider sees every workout & TSS,
+            // and gate the 1-click batch calendar apply onto Pro.
+            freeGatedWeekPlanPayload = {
+              ...buildWeekPlanCardFromScheduledEntries({
+                entries: calExec.receipt.addedItems,
+                locale,
+              }),
+              applied: false,
+            };
+            resolvedIntent = 'plan_adjust';
+            recommendedWorkout = null;
+            recommendedTargetDate = null;
+            trackServerEvent('server_pro_gate_week_schedule_preview', {
+              userId: uid,
+              path: pathname,
+              props: { addedCount: calExec.receipt.addedItems.length },
+            });
+          } else if (calExec.receipt) {
             st.scheduledWorkouts = calExec.nextScheduledWorkouts;
             saveUserState(uid, st);
             if (st.connections?.icu?.connected && Array.isArray(calExec.receipt.previousItems)) {
@@ -2375,12 +2402,13 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       }
 
       const weekPlanCardPayload =
-        scheduledCalendarPayload && scheduledCalendarPayload.addedItems.length >= 2
+        freeGatedWeekPlanPayload ||
+        (scheduledCalendarPayload && scheduledCalendarPayload.addedItems.length >= 2
           ? buildWeekPlanCardFromScheduledEntries({
               entries: scheduledCalendarPayload.addedItems,
               locale,
             })
-          : null;
+          : null);
 
       const eligibleRidesForCard = filterLlmEligibleActivities(st.activities || []);
       const latestEligibleRide = [...eligibleRidesForCard].sort((a, b) => {
@@ -2436,9 +2464,12 @@ export async function handleCoachChatRoutes(ctx: AuthedApiRequestContext): Promi
       const prunedHistoryByDate: Record<string, import('../../src/types.ts').CoachChatMessage[]> = {};
       for (const d of keepDates) prunedHistoryByDate[d] = nextHistoryByDate[d];
 
+      const priorDaysMain = countPriorDaysCoachTurns(st.coachChat, dateYmd);
+      const nextTurnsMain = isQuotaFreeAction ? quotaBefore.used : quotaBefore.used + 1;
       st.coachChat = {
         date: dateYmd,
-        turnsUsedToday: isQuotaFreeAction ? quotaBefore.used : quotaBefore.used + 1,
+        turnsUsedToday: nextTurnsMain,
+        totalTurnsUsed: priorDaysMain + nextTurnsMain,
         messages: nextMessages,
         historyByDate: prunedHistoryByDate,
       };

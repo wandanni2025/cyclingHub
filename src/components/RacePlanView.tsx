@@ -1821,6 +1821,11 @@ export function RacePlanView({
         ),
       });
     } catch (e: any) {
+      if (e?.code === 'pro_required' || e?.status === 403) {
+        setShowApplyDialog(false);
+        onOpenPro('plan_apply_4wk');
+        return;
+      }
       setToast({
         type: 'err',
         text: localizeErrorMsg(e?.message, 'Failed to restore original workout.', isEn),
@@ -1848,6 +1853,11 @@ export function RacePlanView({
       analytics.track('plan_dismiss_replacement', { ok: true });
       onPlanUpdated(res.plan);
     } catch (e: any) {
+      if (e?.code === 'pro_required' || e?.status === 403) {
+        setShowApplyDialog(false);
+        onOpenPro('plan_apply_4wk');
+        return;
+      }
       setToast({
         type: 'err',
         text:
@@ -1857,6 +1867,15 @@ export function RacePlanView({
   };
 
   const handleConfirmApplyToCalendar = async () => {
+    if (!isPro && activePlan && (activePlan.totalWeeks || 1) >= 2) {
+      setShowApplyDialog(false);
+      analytics.track('pro_gate_intercept', {
+        surface: 'race_plan_studio_apply',
+        totalWeeks: activePlan.totalWeeks,
+      });
+      onOpenPro('plan_apply_4wk');
+      return;
+    }
     setApplyingPlan(true);
     setToast(null);
     try {
@@ -1888,6 +1907,11 @@ export function RacePlanView({
         setToast({ type: 'ok', text: msg });
       }
     } catch (e: any) {
+      if (e?.code === 'pro_required' || e?.status === 403) {
+        setShowApplyDialog(false);
+        onOpenPro('plan_apply_4wk');
+        return;
+      }
       setToast({
         type: 'err',
         text:
@@ -1922,6 +1946,11 @@ export function RacePlanView({
               ),
       });
     } catch (e: any) {
+      if (e?.code === 'pro_required' || e?.status === 403) {
+        setShowApplyDialog(false);
+        onOpenPro('plan_apply_4wk');
+        return;
+      }
       setToast({
         type: 'err',
         text: localizeErrorMsg(e?.message, 'Failed to remove plan.', isEn) || '撤回失败',

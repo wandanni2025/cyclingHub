@@ -1027,6 +1027,28 @@ export async function handlePlanAndSyncRoutes(ctx: AuthedApiRequestContext): Pro
       if (!st.activePlan) {
         return sendJson(res, 400, { error: '请先在训练私教页生成一份备赛计划' }, allowOrigin);
       }
+      const isPro = st.profile.membership === 'pro' || st.profile.membership === 'pro_race';
+      if (!isPro && (st.activePlan.totalWeeks || 1) >= 2) {
+        trackServerEvent('server_pro_gate_plan_apply', {
+          userId: uid,
+          path: pathname,
+          props: {
+            totalWeeks: st.activePlan.totalWeeks,
+            goalMode: st.activePlan.input?.goalMode || null,
+          },
+        });
+        return sendJson(
+          res,
+          403,
+          {
+            ok: false,
+            code: 'pro_required',
+            trigger: 'plan_apply_4wk',
+            error: '升级 Pro 即可将多周定制计划写入训练日历并自动同步码表',
+          },
+          allowOrigin
+        );
+      }
       st.activePlan.appliedToCalendar = true;
       st.activePlan.appliedAt = new Date().toISOString();
 

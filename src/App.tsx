@@ -2312,11 +2312,16 @@ function App() {
                 navigate('dashboard', 'workout_modal');
                 const durMin = Math.max(15, Math.round((w.duration_seconds || 3600) / 60));
                 const npPct = Math.round((w.normalized_power_pct || 0.7) * 100);
-                const datePartZh = targetDate ? `（计划排在 ${targetDate}）` : '';
-                const datePartEn = targetDate ? ` (for ${targetDate})` : '';
-                const prompt = isEn
-                  ? `I picked "${w.name}"${datePartEn} (${durMin}m, NP ${npPct}% FTP). Based on my current readiness, recent load, and calendar, tell me if I should ride it as-is or adapt its duration/intensity into a custom workout card for me.`
-                  : `我看中了「${w.name}」${datePartZh}（原课 ${durMin} 分钟 · NP ${npPct}% FTP），请结合我当前的恢复状态、近期负荷和日历安排，评估今天直接练还是按我的状态微调时长/强度并生成新课表卡片给我`;
+                const now = new Date();
+                const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                const isFutureTarget = Boolean(targetDate && targetDate > todayLocal);
+                const prompt = isFutureTarget
+                  ? isEn
+                    ? `Review my scheduled "${w.name}" on ${targetDate} (${durMin}m, NP ${npPct}% FTP). Based on my current load trend and surrounding calendar days, should I keep it as-is on ${targetDate} or adapt its duration/intensity into an updated workout card for ${targetDate}?`
+                    : `我计划在 ${targetDate} 骑「${w.name}」（原课 ${durMin} 分钟 · NP ${npPct}% FTP），请结合我当前的负荷恢复趋势与 ${targetDate} 前后的日历安排，评估 ${targetDate} 当天按原课练是否合适，或微调时长/强度并生成适合 ${targetDate} 的新课表卡片给我`
+                  : isEn
+                    ? `I picked "${w.name}"${targetDate ? ` (for ${targetDate})` : ''} (${durMin}m, NP ${npPct}% FTP). Based on my current readiness, recent load, and calendar, tell me if I should ride it today as-is or adapt its duration/intensity into a custom workout card for me.`
+                    : `我看中了「${w.name}」${targetDate ? `（计划排在 ${targetDate}）` : ''}（原课 ${durMin} 分钟 · NP ${npPct}% FTP），请结合我当前的恢复状态、近期负荷和日历安排，评估今天直接练还是按我的状态微调时长/强度并生成新课表卡片给我`;
                 dispatchExternalCoachPrompt({
                   prompt,
                   chipId: 'adapt_library_workout',
@@ -2401,6 +2406,7 @@ function App() {
             <ProUpgradeDialog
               open={showProDialog}
               profile={profile}
+              orders={appState?.orders}
               trigger={proTrigger}
               membershipConfig={health?.membership}
               onClose={() => setShowProDialog(false)}

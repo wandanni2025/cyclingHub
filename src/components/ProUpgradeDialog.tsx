@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiClient, type MembershipRuntimeConfig } from '../services/apiClient';
 import { analytics } from '../services/analytics';
 import { useI18n } from '../i18n';
@@ -11,9 +11,19 @@ import {
 } from '../utils/dialogCompat';
 import type { AthleteProfile } from '../types';
 
+interface ProOrderSummary {
+  orderNo: string;
+  sku: string;
+  channel: string;
+  amountYuan: number;
+  status: string;
+  createdAt: string;
+}
+
 interface ProUpgradeDialogProps {
   open: boolean;
   profile: AthleteProfile;
+  orders?: ProOrderSummary[];
   trigger?: string;
   membershipConfig?: MembershipRuntimeConfig;
   onClose: () => void;
@@ -63,10 +73,10 @@ const PLANS: PlanSpec[] = [
     promoPrice: 8.9,
     unit: '/7天',
     unitEn: '/7 days',
-    badge: '限时 9 折',
-    badgeEn: '10% Off',
-    desc: '7 天完整 Pro 全部权益',
-    descEn: '7 days full Pro access',
+    badge: '7天内升年卡全额抵扣',
+    badgeEn: '100% Credit to Annual',
+    desc: '7 天内升级年卡全额抵扣本单',
+    descEn: '100% credited to Annual within 7d',
   },
   {
     sku: 'pro_month',
@@ -139,13 +149,85 @@ export function resolveDefaultProSku(
 ): PlanSku {
   const t = String(trigger || '').toLowerCase();
   if (membership === 'pro_race') {
-    return /year|annual/.test(t) ? 'pro_year' : 'pro_quarter';
+    return t.includes('quarter') ? 'pro_quarter' : 'pro_year';
   }
   if (membership === 'pro') {
     return 'pro_year';
   }
-  // Free users: default to low-threshold ¥9.9 7-day trial/single-race icebreaker
+  if (t === 'plan_apply_4wk' || t === 'week_plan_apply' || t === 'coach_memory_lock') {
+    return 'pro_year';
+  }
+  // Free users on general triggers: low-threshold 7-day trial icebreaker (100% deductible into Annual)
   return 'pro_race';
+}
+
+export function computeClientTrialUpgradeCreditYuan(params: {
+  membership?: AthleteProfile['membership'] | null;
+  proExpiresAt?: string | null;
+  orders?: ProOrderSummary[];
+  usePromoPrice: boolean;
+  nowMs?: number;
+}): number {
+  const now = params.nowMs ?? Date.now();
+  const windowMs = 7 * 86_400_000;
+  const list = Array.isArray(params.orders) ? params.orders : [];
+  let latestAnnualMs = -Infinity;
+  for (const o of list) {
+    if (!o || o.status !== 'paid' || o.sku !== 'pro_year') continue;
+    const ms = Date.parse(o.createdAt);
+    if (Number.isFinite(ms) && ms > latestAnnualMs) latestAnnualMs = ms;
+  }
+  let bestCredit = 0;
+  let bestTrialMs = -Infinity;
+  for (const o of list) {
+    if (!o || o.status !== 'paid' || o.sku !== 'pro_race') continue;
+    const ms = Date.parse(o.createdAt);
+    const amt = Number(o.amountYuan);
+    if (!Number.isFinite(ms) || !Number.isFinite(amt) || amt <= 0 || amt > 15) continue;
+    if (ms <= latestAnnualMs) continue;
+    if (now - ms <= windowMs && ms <= now + 60_000 && ms > bestTrialMs) {
+      bestTrialMs = ms;
+      bestCredit = Math.round(amt * 100) / 100;
+    }
+  }
+  if (bestCredit > 0) return bestCredit;
+  if (params.membership === 'pro_race' && params.proExpiresAt) {
+    const expMs = Date.parse(params.proExpiresAt);
+    if (Number.isFinite(expMs) && expMs > now && expMs > latestAnnualMs) {
+      return params.usePromoPrice ? 8.9 : 9.9;
+    }
+  }
+  return 0;
+}
+
+function resolveContextualGateHeadline(
+  trigger: string | undefined,
+  isEn: boolean
+): string | null {
+  switch (trigger) {
+    case 'plan_apply_4wk':
+      return isEn
+        ? 'Unlock Pro to apply your multi-week training plan to Calendar & sync straight to your head unit'
+        : '开通后立即将定制多周提瓦计划写入训练日历，并支持一键同步至码表';
+    case 'week_plan_apply':
+      return isEn
+        ? 'Unlock Pro to write your AI-planned week directly onto your Training Calendar'
+        : '开通后立即将私教排好的整周课表一键写入训练日历';
+    case 'fueling_timeline_lock':
+      return isEn
+        ? 'Unlock full minute-by-minute gel & caffeine timing plus unlimited cabinet fueling plans'
+        : '开通后立即查看完整分时吃胶与控咖时间轴，并解锁不限次补给配平';
+    case 'dashboard_coach_chat_lock':
+      return isEn
+        ? 'Unlock unlimited daily AI coaching, 1-click calendar adjustments & persistent coach memory'
+        : '开通后解锁每日无限次 AI 私教动态调课、一句话记餐与专属长期记忆';
+    case 'coach_memory_lock':
+      return isEn
+        ? 'Keep your personal physiology & schedule notes active on every workout recommendation'
+        : '让已沉淀的个人生理指纹与作息记忆在每次排课与补给中持续生效';
+    default:
+      return null;
+  }
 }
 
 export function readPendingProCheckout(nowMs = Date.now()): PendingProCheckout | null {
@@ -211,6 +293,7 @@ export function clearPendingProCheckout(): void {
 export function ProUpgradeDialog({
   open,
   profile,
+  orders,
   trigger,
   membershipConfig,
   onClose,
@@ -325,7 +408,28 @@ export function ProUpgradeDialog({
   }, [open, awaitingRedeemHint]);
 
   const activePlan = PLANS.find((p) => p.sku === selectedSku) || PLANS[0];
-  const activePrice = usePromoPrice ? activePlan.promoPrice : activePlan.price;
+  const trialCreditYuan = useMemo(
+    () =>
+      computeClientTrialUpgradeCreditYuan({
+        membership: profile.membership,
+        proExpiresAt: profile.proExpiresAt,
+        orders,
+        usePromoPrice,
+      }),
+    [orders, profile.membership, profile.proExpiresAt, usePromoPrice]
+  );
+  const getEffectiveSkuPrice = useCallback(
+    (p: PlanSpec) => {
+      const base = usePromoPrice ? p.promoPrice : p.price;
+      if (p.sku === 'pro_year' && trialCreditYuan > 0) {
+        return Math.max(1, Math.round((base - trialCreditYuan) * 100) / 100);
+      }
+      return base;
+    },
+    [trialCreditYuan, usePromoPrice]
+  );
+  const activePrice = getEffectiveSkuPrice(activePlan);
+  const contextualHeadline = resolveContextualGateHeadline(trigger, isEn);
 
   const wxQrRendered = useMemo(() => {
     if (!wxOrder?.codeUrl) return null;
@@ -683,25 +787,38 @@ export function ProUpgradeDialog({
           </span>
         </div>
 
+        {contextualHeadline && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-white flex items-center gap-2 text-xs font-medium text-[#18181B]">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
+            <span>{contextualHeadline}</span>
+          </div>
+        )}
+
         {/* 2-Column Desktop / Compact Stack Mobile — 100% Screen-1 Checkout */}
         {usePromoPrice && (
           <div className="px-3.5 py-2 rounded-xl bg-[#FFF4F0] flex items-center justify-between gap-2 flex-wrap text-xs">
             <div className="flex items-center gap-2 text-[#18181B]">
               <span className="px-1.5 py-0.5 rounded bg-[#D94E1F] text-white text-[10px] font-semibold shrink-0">
-                {pick('限时 9 折', '10% Off')}
+                {trialCreditYuan > 0
+                  ? pick(`体验卡抵扣 -¥${trialCreditYuan}`, `-¥${trialCreditYuan} Trial Credit`)
+                  : pick('创世早鸟 9 折', '10% Early Bird')}
               </span>
-              <span className="font-medium">
-                {wechatPayEnabled
+              <span className="font-medium num-tabular">
+                {trialCreditYuan > 0
                   ? isEn
-                    ? <>Launch promo: <strong className="text-[#D94E1F]">10% off all passes</strong></>
-                    : <>限时 <strong className="text-[#D94E1F]">全场 9 折</strong></>
-                  : isEn
-                    ? <>Launch promo: add us on WeChat for <strong className="text-[#D94E1F]">10% off all passes</strong></>
-                    : <>这半个月内加微信购卡享 <strong className="text-[#D94E1F]">全场 9 折</strong></>}
+                    ? <>7-Day Pass credit active: <strong className="text-[#D94E1F]">-¥{trialCreditYuan} off Annual Pass</strong></>
+                    : <>已生效 7 天体验卡全额抵扣：升级年卡直接立减 <strong className="text-[#D94E1F]">¥{trialCreditYuan}</strong></>
+                  : wechatPayEnabled
+                    ? isEn
+                      ? <>Early-bird promo: <strong className="text-[#D94E1F]">10% off · 7-Day Pass 100% credited to Annual</strong></>
+                      : <>创世早鸟 <strong className="text-[#D94E1F]">9 折 · 7 天体验卡升年卡全额抵扣</strong></>
+                    : isEn
+                      ? <>Launch promo: <strong className="text-[#D94E1F]">10% off all passes</strong></>
+                      : <>创世早鸟享 <strong className="text-[#D94E1F]">全场 9 折</strong></>}
               </span>
             </div>
             <span className="text-[11px] text-[#71717A]">
-              {pick('原价直减 · 单次买断不自动续费', 'Paid in CNY via WeChat · One-time, no auto-renew')}
+              {pick('单次买断不自动续费', 'One-time, no auto-renew')}
             </span>
           </div>
         )}
@@ -712,7 +829,15 @@ export function ProUpgradeDialog({
             <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
               {PLANS.map((p) => {
                 const active = selectedSku === p.sku;
-                const displayPrice = usePromoPrice ? p.promoPrice : p.price;
+                const displayPrice = getEffectiveSkuPrice(p);
+                const hasAnnualCredit = p.sku === 'pro_year' && trialCreditYuan > 0;
+                const badgeText = hasAnnualCredit
+                  ? isEn
+                    ? `-¥${trialCreditYuan} Applied`
+                    : `已抵扣 ¥${trialCreditYuan}`
+                  : isEn
+                    ? p.badgeEn
+                    : p.badge;
                 return (
                   <button
                     key={p.sku}
@@ -725,13 +850,13 @@ export function ProUpgradeDialog({
                         : 'bg-white/75 hover:bg-white'
                     }`}
                   >
-                    {p.badge && (
+                    {badgeText && (
                       <span
-                        className={`absolute -top-2 right-2.5 px-1.5 py-0.5 text-[10px] font-medium rounded ${
+                        className={`absolute -top-2 right-2.5 px-1.5 py-0.5 text-[10px] font-medium rounded num-tabular ${
                           active ? 'bg-[#D94E1F] text-white' : 'bg-[#EFEFED] text-[#52525B]'
                         }`}
                       >
-                        {isEn ? p.badgeEn : p.badge}
+                        {badgeText}
                       </span>
                     )}
                     <div className="text-xs font-semibold text-[#18181B]">
@@ -741,7 +866,7 @@ export function ProUpgradeDialog({
                       <span className="text-lg sm:text-xl font-bold text-[#D94E1F]">
                         ¥{displayPrice}
                       </span>
-                      {usePromoPrice && (
+                      {(usePromoPrice || hasAnnualCredit) && (
                         <span className="text-[11px] text-[#A1A1AA] line-through">¥{p.price}</span>
                       )}
                       <span className="text-[11px] text-[#A1A1AA]">

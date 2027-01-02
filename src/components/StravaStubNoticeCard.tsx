@@ -1331,7 +1331,7 @@ export function StravaStubNoticeCard({
   const trackedRef = useRef(false);
 
   useEffect(() => {
-    if (trackedRef.current || skippedStravaStubs <= 0) return;
+    if (trackedRef.current) return;
     trackedRef.current = true;
     analytics.track('sync_zero_rides_strava_stubs', {
       skippedStravaStubs,
@@ -1353,10 +1353,15 @@ export function StravaStubNoticeCard({
         <h3 className="text-sm sm:text-[15px] font-semibold text-[#18181B] num-tabular flex items-center gap-2">
           <span className="w-1.5 h-1.5 rounded-full bg-[#D94E1F] shrink-0" />
           <span>
-            {pick(
-              `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
-              `${skippedStravaStubs} Strava ${skippedStravaStubs === 1 ? 'stub' : 'stubs'} · 0 valid rides`
-            )}
+            {skippedStravaStubs > 0
+              ? pick(
+                  `${skippedStravaStubs} 条 Strava 空占位 · 0 场有效骑行`,
+                  `${skippedStravaStubs} Strava ${skippedStravaStubs === 1 ? 'stub' : 'stubs'} · 0 valid rides`
+                )
+              : pick(
+                  '已连接 Intervals.icu · 当前 0 场骑行记录',
+                  'Intervals.icu connected · 0 rides synced'
+                )}
           </span>
         </h3>
         {onConnectStrava && (

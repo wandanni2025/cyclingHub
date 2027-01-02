@@ -52,6 +52,7 @@ interface CoachChatThreadProps {
   ftp: number;
   weightKg?: number;
   icuConnected: boolean;
+  impressionCount?: number;
   nutritionToday: DailyNutritionDashboard | null;
   onOpenPro?: (trigger?: string) => void;
   onGoNutrition?: () => void;
@@ -80,6 +81,7 @@ export function CoachChatThread({
   ftp,
   weightKg = 65,
   icuConnected,
+  impressionCount = 0,
   nutritionToday,
   onOpenPro,
   onGoNutrition,
@@ -199,16 +201,21 @@ export function CoachChatThread({
               className="rounded-2xl bg-[#FFF6F2] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
             >
               <div className="space-y-1 min-w-0">
-                <div className="text-xs font-semibold text-[#D94E1F]">
+                <div className="text-xs font-semibold text-[#D94E1F] num-tabular">
                   {isEn
-                    ? `Today’s ${quota.limit || 3} free coach turns used`
-                    : `今日 ${quota.limit || 3} 次免费私教对话已用完`}
+                    ? `Today’s ${quota.limit || 1} free coach ${quota.limit === 1 ? 'turn' : 'turns'} used`
+                    : `今日 ${quota.limit || 1} 次免费私教对话已用完`}
                 </div>
-                <p className="text-[13px] text-[#52525B] leading-relaxed">
-                  {pick(
-                    '升级 Pro 解锁每日深度私教问答、不限次一句话营养自动记录、长期训练记忆与六边形全维诊断',
-                    'Upgrade to Pro for unlimited daily coaching, 1-sentence meal auto-logging, long-term training memory & full 6-axis diagnostics.'
-                  )}
+                <p className="text-[13px] text-[#52525B] leading-relaxed num-tabular">
+                  {impressionCount > 0
+                    ? pick(
+                        `已为你沉淀 ${impressionCount} 条专属生理指纹与作息记忆 · 升级 Pro 持续记住你的习惯，并解锁每日无限调课、整周排课同步与完整吃胶时间轴`,
+                        `${impressionCount} personal physiology & schedule notes saved · Upgrade to Pro to keep your coach memory active and unlock unlimited daily coaching & calendar sync.`
+                      )
+                    : pick(
+                        '升级 Pro 解锁每日无限私教调课、整周/4 周课表一键推码表、完整吃胶时间轴与专属长期记忆（7 天体验卡可全额抵扣年卡）',
+                        'Upgrade to Pro for unlimited daily coaching, 1-click multi-week calendar sync, full fueling timelines & long-term memory (7-Day Pass is 100% credited toward Annual).'
+                      )}
                 </p>
               </div>
               <button
@@ -281,17 +288,30 @@ export function CoachChatThread({
                   .replace(/\n{3,}/g, '\n\n')}
               </p>
 
-              {(msg.fuelingPlan || structuredCard?.fuelingPlan) && (
-                <FuelingPlanCard
-                  messageId={msg.id}
-                  todayYmd={todayYmd}
-                  plan={(msg.fuelingPlan || structuredCard?.fuelingPlan)!}
-                  onOpenCabinet={onOpenFuelCabinet || onGoNutrition}
-                  onNutritionUpdated={onNutritionUpdated}
-                  onSessionUpdated={onSessionUpdated}
-                  onError={onError}
-                />
-              )}
+              {(msg.fuelingPlan || structuredCard?.fuelingPlan) && (() => {
+                const priorFuelingCount = messages
+                  .slice(0, idx)
+                  .filter((m) => m.role === 'assistant' && Boolean(m.fuelingPlan || m.structuredCard?.fuelingPlan))
+                  .length;
+                const lockFuelingTail = Boolean(
+                  !isPro &&
+                    onOpenPro &&
+                    (quota.honeymoonRemaining === 0 || priorFuelingCount >= 1)
+                );
+                return (
+                  <FuelingPlanCard
+                    messageId={msg.id}
+                    todayYmd={todayYmd}
+                    plan={(msg.fuelingPlan || structuredCard?.fuelingPlan)!}
+                    lockedTimeline={lockFuelingTail}
+                    onUnlockPro={onOpenPro ? () => onOpenPro('fueling_timeline_lock') : undefined}
+                    onOpenCabinet={onOpenFuelCabinet || onGoNutrition}
+                    onNutritionUpdated={onNutritionUpdated}
+                    onSessionUpdated={onSessionUpdated}
+                    onError={onError}
+                  />
+                );
+              })()}
 
               {(msg.rideReview || structuredCard?.rideReview) && (
                 <RideReviewCard
@@ -355,6 +375,8 @@ export function CoachChatThread({
                 <PlanPreviewReceiptCard
                   preview={msg.generatedPlanPreview}
                   todayYmd={todayYmd}
+                  isPro={isPro}
+                  onOpenPro={onOpenPro}
                   onSelectWorkout={onSelectWorkout}
                   onPlanUpdated={onPlanUpdated}
                   onGoPlan={onGoPlan}
@@ -481,6 +503,16 @@ export function CoachChatThread({
                     weekPlan={(msg.weekPlan || structuredCard?.weekPlan)!}
                     todayYmd={todayYmd}
                     onSelectWorkout={onSelectWorkout}
+                    onApplyPlan={
+                      !isPro && onOpenPro
+                        ? () => {
+                            analytics.track('pro_gate_intercept', {
+                              surface: 'coach_chat_week_plan',
+                            });
+                            onOpenPro('week_plan_apply');
+                          }
+                        : undefined
+                    }
                   />
                 )}
 

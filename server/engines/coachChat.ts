@@ -19,14 +19,50 @@ import {
 } from '../../src/utils/coachOpeningHook.ts';
 
 export const FREE_DAILY_COACH_TURNS = 3;
+export const HONEYMOON_TOTAL_FREE_TURNS = 8;
+export const POST_HONEYMOON_DAILY_FREE_TURNS = 1;
 export const PRO_DAILY_COACH_TURNS = 30;
 export const MAX_COACH_CHAT_MESSAGES = 64;
 
 export interface StoredCoachChatState {
   date: string; // YYYY-MM-DD
   turnsUsedToday: number;
+  totalTurnsUsed?: number;
   messages: CoachChatMessage[];
   historyByDate?: Record<string, CoachChatMessage[]>;
+}
+
+export function countPriorDaysCoachTurns(
+  chatState: StoredCoachChatState | null | undefined,
+  todayYmd: string
+): number {
+  if (!chatState) return 0;
+  const usedToday =
+    chatState.date === todayYmd && Number.isFinite(chatState.turnsUsedToday)
+      ? Math.max(0, Math.floor(chatState.turnsUsedToday))
+      : 0;
+  if (typeof chatState.totalTurnsUsed === 'number' && Number.isFinite(chatState.totalTurnsUsed)) {
+    return Math.max(0, Math.floor(chatState.totalTurnsUsed) - usedToday);
+  }
+  let prior = 0;
+  if (chatState.historyByDate) {
+    for (const [d, msgs] of Object.entries(chatState.historyByDate)) {
+      if (d !== todayYmd && Array.isArray(msgs)) {
+        for (const m of msgs) {
+          if (m && m.role === 'user') prior++;
+        }
+      }
+    }
+  }
+  if (
+    prior === 0 &&
+    chatState.date &&
+    chatState.date !== todayYmd &&
+    Number.isFinite(chatState.turnsUsedToday)
+  ) {
+    prior = Math.max(0, Math.floor(chatState.turnsUsedToday));
+  }
+  return prior;
 }
 
 export function resolveCoachChatQuota(
@@ -34,17 +70,30 @@ export function resolveCoachChatQuota(
   todayYmd: string,
   isPro: boolean
 ): CoachChatQuota {
-  const limit = isPro ? PRO_DAILY_COACH_TURNS : FREE_DAILY_COACH_TURNS;
   const used =
     chatState && chatState.date === todayYmd && Number.isFinite(chatState.turnsUsedToday)
       ? Math.max(0, Math.floor(chatState.turnsUsedToday))
       : 0;
+  if (isPro) {
+    return {
+      used,
+      limit: PRO_DAILY_COACH_TURNS,
+      remaining: Math.max(0, PRO_DAILY_COACH_TURNS - used),
+      isPro: true,
+      date: todayYmd,
+    };
+  }
+  const priorDaysTurns = countPriorDaysCoachTurns(chatState, todayYmd);
+  const inHoneymoon = priorDaysTurns < HONEYMOON_TOTAL_FREE_TURNS;
+  const limit = inHoneymoon ? FREE_DAILY_COACH_TURNS : POST_HONEYMOON_DAILY_FREE_TURNS;
+  const honeymoonRemaining = Math.max(0, HONEYMOON_TOTAL_FREE_TURNS - (priorDaysTurns + used));
   return {
     used,
     limit,
     remaining: Math.max(0, limit - used),
-    isPro,
+    isPro: false,
     date: todayYmd,
+    honeymoonRemaining,
   };
 }
 
